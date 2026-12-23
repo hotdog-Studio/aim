@@ -4,6 +4,7 @@ import type { DesktopPlatform } from './paths.ts';
 import { ProofError } from './proof.ts';
 import { READY_TIMEOUT_MS, ServerStartError } from './server.ts';
 import { SettingsReadError } from './settings.ts';
+import type { UpdateState } from './updates.ts';
 
 export const STARTING_HEADING = 'Starting AIM…';
 export const STARTING_DETAIL = 'The first start takes a little longer: AIM is preparing its database.';
@@ -113,7 +114,26 @@ export const TRAY_SHOW_WINDOW_AT_SIGN_IN = 'Show the window at sign-in';
 export const TRAY_OPEN_ON_CARD = 'Open when a card is plugged in';
 export const TRAY_OTHER_DEVICES = 'Other devices…';
 export const TRAY_LOG_FOLDER = 'Open the log folder';
+export const TRAY_CHECK_FOR_UPDATES = 'Check for updates';
 export const TRAY_QUIT = 'Quit AIM';
+
+/**
+ * The tray's update item, and the button of the same words in Settings: restart to install an update that is downloaded, download one that is offered, or (for a copy that
+ * cannot install itself) open the release page. None when there is nothing for the person to do.
+ */
+export function updateItemText(state: UpdateState): string | undefined {
+  if (state.kind === 'ready') return `Restart to update to AIM ${state.version}`;
+  if (state.kind !== 'available') return undefined;
+  return state.canInstall ? `Update to AIM ${state.version}` : `Get AIM ${state.version}`;
+}
+
+/** The notification that says an update is downloaded and ready. */
+export const updateReadyTitle = (version: string): string => `AIM ${version} is ready`;
+
+/** What it says next: with automatic updates on, a stop installs it; with them off, only the person's own restart does. */
+export function updateReadyBody(autoUpdate: boolean): string {
+  return autoUpdate ? 'AIM updates when it next stops, or now with "Restart to update".' : 'AIM updates when you choose "Restart to update".';
+}
 
 /** What the page says under "Start when I sign in" when the system would not change AIM's start-up entry (the switch shows what the system has). */
 export const START_ENTRY_REFUSED = "Windows did not let AIM change its start-up entry, so the switch shows what Windows has. Check Settings, Apps, Startup, and try again.";

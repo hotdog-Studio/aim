@@ -5,6 +5,7 @@ import type { TraySideDeps } from './tray-side.ts';
 import type { ShellState } from './shell-types.ts';
 import type { TrayHandle, TrayView } from './tray.ts';
 import type { SettingsStore } from './settings-store.ts';
+import type { UpdateState } from './updates.ts';
 
 const PATHS = {
   dataDir: String.raw`C:\Users\José\AppData\Local\AIM`,
@@ -16,6 +17,9 @@ const PATHS = {
 
 function world(over: Partial<TraySideDeps> = {}) {
   let state: ShellState = 'running';
+  let update: UpdateState = { kind: 'idle' };
+  const checkForUpdates = vi.fn(() => Promise.resolve());
+  const updateAction = vi.fn(() => Promise.resolve());
   let view: (() => TrayView) | undefined;
   let actions: Parameters<NonNullable<TraySideDeps['createTray']>>[0]['actions'] | undefined;
   const handle: TrayHandle = { refresh: vi.fn(), balloon: vi.fn(), remove: vi.fn() };
@@ -27,6 +31,7 @@ function world(over: Partial<TraySideDeps> = {}) {
     failedHeading: () => 'AIM could not start',
     distrusted: () => false,
     finishingText: () => undefined,
+    updateState: () => update,
     store: { current: () => undefined } as unknown as SettingsStore,
     createTray: (control) => {
       view = control.view;
@@ -37,7 +42,7 @@ function world(over: Partial<TraySideDeps> = {}) {
     log: vi.fn(),
     ...over,
   });
-  side.make({ open: vi.fn(), otherDevices: vi.fn(), quit: vi.fn() });
+  side.make({ open: vi.fn(), otherDevices: vi.fn(), quit: vi.fn(), checkForUpdates, updateAction });
   return {
     side,
     openPath,
@@ -46,6 +51,11 @@ function world(over: Partial<TraySideDeps> = {}) {
     setState: (next: ShellState) => {
       state = next;
     },
+    setUpdate: (next: UpdateState) => {
+      update = next;
+    },
+    checkForUpdates,
+    updateAction,
   };
 }
 
@@ -114,5 +124,22 @@ describe('the log folder', () => {
     const linux = world({ platform: 'linux', paths: { ...LINUX_PATHS, logFile: '/var/log/aim/x.log' } });
     await linux.actions().openLogFolder();
     expect(linux.openPath).toHaveBeenCalledWith('/var/log/aim');
+  });
+});
+
+describe('the updates in the menu', () => {
+  it('shows the updater\'s state as it is at each look, and an idle updater before any is said', () => {
+    const w = world();
+    expect(w.view().update).toEqual({ kind: 'idle' });
+    w.setUpdate({ kind: 'ready', version: '1.20.4' });
+    expect(w.view().update).toEqual({ kind: 'ready', version: '1.20.4' });
+  });
+
+  it('gives the tray the shell\'s two update actions as they are, beside its own switches and log folder', async () => {
+    const w = world();
+    await w.actions().checkForUpdates();
+    await w.actions().updateAction();
+    expect(w.checkForUpdates).toHaveBeenCalledTimes(1);
+    expect(w.updateAction).toHaveBeenCalledTimes(1);
   });
 });

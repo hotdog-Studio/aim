@@ -5,7 +5,7 @@
 // for other devices are `@getOtherDevices` and `@setOtherDevices`, and the shell behind them is what `installBridge` gives back: it remembers the switch
 // as the shell does (turning it on makes the state the spec said it becomes, turning it off makes it off), and the spec may change what it says or make it refuse.
 
-import type { AimDesktop, DesktopPlatform, DesktopSettings, MenuEntryKind, OtherDevicesState, PageSettings } from '../../src/lib/desktop.ts';
+import type { AimDesktop, DesktopPlatform, DesktopSettings, InstallKind, MenuEntryKind, OtherDevicesState, PageSettings, UpdateState } from '../../src/lib/desktop.ts';
 
 const holder = (win: Window): { aimDesktop?: unknown } => win as unknown as { aimDesktop?: unknown };
 
@@ -28,6 +28,10 @@ export interface StandInOptions {
   menuEntry?: MenuEntryKind;
   /** Chromium's sandbox is off (Linux). Default: on. */
   sandboxOff?: boolean;
+  /** How this copy was installed. Default: the AppImage on Linux, the installer on Windows. */
+  installKind?: InstallKind;
+  /** Where the updater is at the start. Default: `off` (an unpacked run: the pane has no part for updates). */
+  update?: UpdateState;
 }
 
 /** What the shell's settings document is at a first start. */
@@ -51,6 +55,65 @@ export interface SettingsShell {
   failLogFolderWith: (sentence: string | undefined) => void;
   /** How many listeners are subscribed through `onSettingsChanged` now. */
   listeners: () => number;
+}
+
+/** The shell behind the updater's calls and its push: what a spec changes while the page is mounted. */
+export interface UpdateShell {
+  /** The state the shell holds now. */
+  now: () => UpdateState;
+  /** The updater moves on: the state changes and every listener is pushed it. */
+  push: (state: UpdateState) => void;
+  /** The state changes with no push (the window was asleep): only a read finds it. */
+  setSilently: (state: UpdateState) => void;
+  /** The sentence the next `getUpdateState` calls fail with, or `undefined` for none. */
+  failReadWith: (sentence: string | undefined) => void;
+  /** The sentence the next `checkForUpdates` and `updateAction` calls are refused with, or `undefined` for none. */
+  refuseWith: (sentence: string | undefined) => void;
+  /** How many listeners are subscribed through `onUpdateState` now. */
+  listeners: () => number;
+}
+
+/** The updater's four calls as stubs the spec reads back by their aliases (`@getUpdateState`, `@checkForUpdates`, `@updateAction`, `@onUpdateState`), over a shell the spec can change. */
+function updateStubs(start: UpdateState = { kind: 'off' }): { calls: Pick<AimDesktop, 'getUpdateState' | 'checkForUpdates' | 'updateAction' | 'onUpdateState'>; shell: UpdateShell } {
+  let current = start;
+  let readFailure: string | undefined;
+  let refusal: string | undefined;
+  const listeners = new Set<(state: UpdateState) => void>();
+  const getStub = cy.stub().as('getUpdateState').callsFake(() => (readFailure === undefined ? Promise.resolve(current) : Promise.reject(new Error(readFailure))));
+  const refusing = (): Promise<void> => (refusal === undefined ? Promise.resolve() : Promise.reject(new Error(refusal)));
+  const checkStub = cy.stub().as('checkForUpdates').callsFake(refusing);
+  const actStub = cy.stub().as('updateAction').callsFake(refusing);
+  const onStub = cy.stub().as('onUpdateState').callsFake((listener: (state: UpdateState) => void) => {
+    listeners.add(listener);
+    return () => {
+      listeners.delete(listener);
+    };
+  });
+  return {
+    calls: {
+      getUpdateState: getStub as unknown as AimDesktop['getUpdateState'],
+      checkForUpdates: checkStub as unknown as AimDesktop['checkForUpdates'],
+      updateAction: actStub as unknown as AimDesktop['updateAction'],
+      onUpdateState: onStub as unknown as AimDesktop['onUpdateState'],
+    },
+    shell: {
+      now: () => current,
+      push: (state) => {
+        current = state;
+        listeners.forEach((listener) => listener(state));
+      },
+      setSilently: (state) => {
+        current = state;
+      },
+      failReadWith: (sentence) => {
+        readFailure = sentence;
+      },
+      refuseWith: (sentence) => {
+        refusal = sentence;
+      },
+      listeners: () => listeners.size,
+    },
+  };
 }
 
 /** The settings calls, the subscription and the log folder, as stubs the spec reads back by their aliases, over a shell the spec can change. */
@@ -149,7 +212,7 @@ function otherDevicesStubs(options: StandInOptions['otherDevices'] = {}): { call
 }
 
 /** Puts a bridge on the page's window; its pickers are the stubs `@pickFolder` and `@pickFile`. It gives back the shell behind the switch for other devices. */
-export function installBridge(options: StandInOptions = {}): OtherDevicesShell & { settings: SettingsShell } {
+export function installBridge(options: StandInOptions = {}): OtherDevicesShell & { settings: SettingsShell; updates: UpdateShell } {
   const { folder = null, file = null, note = null, fail = false, platform = 'win32' } = options;
   const pickFolder = cy.stub().as('pickFolder');
   const pickFile = cy.stub().as('pickFile');
@@ -162,13 +225,16 @@ export function installBridge(options: StandInOptions = {}): OtherDevicesShell &
   }
   const devices = otherDevicesStubs(options.otherDevices);
   const settings = settingsStubs(options.settings);
+  const updates = updateStubs(options.update);
   const bridge: AimDesktop = {
     version: '1.19.0',
     platform,
     importFolderNote: note,
     sandboxOff: options.sandboxOff === true,
     menuEntry: options.menuEntry ?? (platform === 'linux' ? 'own' : 'unavailable'),
+    installKind: options.installKind ?? (platform === 'linux' ? 'appimage' : 'installer'),
     ...settings.calls,
+    ...updates.calls,
     pickFolder: pickFolder as unknown as AimDesktop['pickFolder'],
     pickFile: pickFile as unknown as AimDesktop['pickFile'],
     ...tellStubs(),
@@ -177,7 +243,7 @@ export function installBridge(options: StandInOptions = {}): OtherDevicesShell &
   cy.window().then((win) => {
     holder(win).aimDesktop = bridge;
   });
-  return { ...devices.shell, settings: settings.shell };
+  return { ...devices.shell, settings: settings.shell, updates: updates.shell };
 }
 
 /** The four calls that tell the shell what is going on, as stubs the spec reads back by their aliases. */
@@ -205,7 +271,9 @@ export function installHeldBridge(): { close(answer: string | null): void } {
     importFolderNote: null,
     sandboxOff: false,
     menuEntry: 'unavailable',
+    installKind: 'installer',
     ...settingsStubs().calls,
+    ...updateStubs().calls,
     pickFolder,
     pickFile: cy.stub().as('pickFile').resolves(null),
     ...tellStubs(),

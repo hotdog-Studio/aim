@@ -1,14 +1,16 @@
 import { describe, expect, it, vi } from 'vitest';
-import { CHANNELS, INFO_ARGUMENT, SETTINGS_CHANGED, STOPPING_CHANNELS, STOPPING_VIEW, parseInfo } from './bridge.ts';
+import { CHANNELS, INFO_ARGUMENT, SETTINGS_CHANGED, STOPPING_CHANNELS, STOPPING_VIEW, UPDATE_CHANGED, parseInfo } from './bridge.ts';
 import type { AimDesktopInfo } from './bridge.ts';
 import type { ContextParams, MenuContents, MenuItem, PopupContext } from './context-menu.ts';
 import type { StoppingView } from './finishing.ts';
+import { NO_UPDATES } from './ipc.ts';
 import type { InvokeEventLike } from './ipc.ts';
 import { NO_PAGE_CALLS } from './page-calls.ts';
 import type { PageCalls } from './page-calls.ts';
 import type { PickerDialog } from './pickers.ts';
 import type { QuestionDialog } from './quit-question.ts';
 import { DEFAULT_SETTINGS } from './settings.ts';
+import type { UpdateState } from './updates.ts';
 import type { WindowHandlers } from './shell.ts';
 import { MENU_BACK, MENU_COPY, MENU_COPY_LINK, MENU_FORWARD, MENU_OPEN_IN_BROWSER, MENU_RELOAD } from './texts.ts';
 import { NO_OTHER_DEVICES } from './network.ts';
@@ -406,7 +408,7 @@ describe('guardNavigation (the window stays inside its own origin)', () => {
 });
 
 describe('windowOptions', () => {
-  const info: AimDesktopInfo = { version: '1.19.0', platform: 'win32', importFolderNote: null, sandboxOff: false, menuEntry: 'unavailable' };
+  const info: AimDesktopInfo = { version: '1.19.0', platform: 'win32', importFolderNote: null, sandboxOff: false, menuEntry: 'unavailable', installKind: 'installer' };
   const options = windowOptions({ preload: 'C:\\app\\dist\\preload.cjs', info, devTools: false });
 
   it('has context isolation and the sandbox on and no Node in the page', () => {
@@ -581,7 +583,7 @@ function shellWindow(handlers: Partial<WindowHandlers> = {}, now?: () => number)
   const poppedWith: PopupContext[] = [];
   const clipboard: string[] = [];
   let stored = { ...DEFAULT_SETTINGS, revision: 1 };
-  const full: WindowHandlers = { mayClose: () => true, holdSessionEnd: () => false, sessionEnded: () => undefined, pageLost: () => undefined, page: NO_PAGE_CALLS, otherDevices: NO_OTHER_DEVICES, logFolder: () => Promise.resolve(), stopping: NO_STOPPING_CALLS, ...handlers };
+  const full: WindowHandlers = { mayClose: () => true, holdSessionEnd: () => false, sessionEnded: () => undefined, pageLost: () => undefined, page: NO_PAGE_CALLS, otherDevices: NO_OTHER_DEVICES, logFolder: () => Promise.resolve(), updates: NO_UPDATES, stopping: NO_STOPPING_CALLS, ...handlers };
   const shell = createShellWindow({
     win: fake.win,
     staticDir: process.platform === 'win32' ? String.raw`C:\app\static` : '/app/static',
@@ -928,6 +930,79 @@ describe('createShellWindow', () => {
       };
       expect(() => w.shell.settingsChanged(CHANGED)).not.toThrow();
     });
+  });
+
+  describe('the push of a changed update state', () => {
+    const STATE: UpdateState = { kind: 'downloading', version: '1.20.4', percent: 40 };
+
+    it("goes to the window's own page, over its own channel, with the state and nothing else", () => {
+      const w = shellWindow();
+      w.shell.secure(ORIGIN, SECRET);
+      w.shell.loadApp(ORIGIN, '/settings');
+      w.shell.updateChanged(STATE);
+      expect(w.sent).toEqual([{ channel: UPDATE_CHANGED, args: [STATE] }]);
+      expect(Object.values(CHANNELS)).not.toContain(UPDATE_CHANGED);
+      expect(UPDATE_CHANGED).not.toBe(SETTINGS_CHANGED);
+    });
+
+    it("goes to no page of the shell's own (the starting, stopping and failed pages), nor to a page of another origin", () => {
+      const w = shellWindow();
+      w.shell.secure(ORIGIN, SECRET);
+      w.shell.showStatus('Starting AIM…', '');
+      w.shell.updateChanged(STATE);
+      w.shell.showFailure({ heading: 'x', reason: 'y', log: [] });
+      w.shell.updateChanged(STATE);
+      w.win.webContents.loadURL('https://example.com/').catch(() => undefined);
+      w.shell.updateChanged(STATE);
+      w.win.webContents.loadURL(`${ORIGIN}.evil.example/`).catch(() => undefined);
+      w.shell.updateChanged(STATE);
+      expect(w.sent).toEqual([]);
+    });
+
+    it('goes nowhere before the window is secured for an origin, after the web is distrusted, or to a window that is gone', () => {
+      const w = shellWindow();
+      w.win.webContents.loadURL(`${ORIGIN}/`).catch(() => undefined);
+      w.shell.updateChanged(STATE);
+      expect(w.sent).toEqual([]);
+      w.shell.secure(ORIGIN, SECRET);
+      w.shell.updateChanged(STATE);
+      expect(w.sent).toHaveLength(1);
+      w.shell.distrust();
+      w.shell.updateChanged(STATE);
+      expect(w.sent).toHaveLength(1);
+      const gone = shellWindow();
+      gone.shell.secure(ORIGIN, SECRET);
+      gone.shell.loadApp(ORIGIN);
+      gone.state.destroyed = true;
+      gone.shell.updateChanged(STATE);
+      expect(gone.sent).toEqual([]);
+    });
+
+    it('a failing send is not thrown into the shell', () => {
+      const w = shellWindow();
+      w.shell.secure(ORIGIN, SECRET);
+      w.shell.loadApp(ORIGIN);
+      w.win.webContents.send = () => {
+        throw new Error('the frame is gone');
+      };
+      expect(() => w.shell.updateChanged(STATE)).not.toThrow();
+    });
+  });
+
+  it("answers the updater's calls through the shell, for the window's own page only", async () => {
+    const check = vi.fn(() => Promise.resolve());
+    const act = vi.fn(() => Promise.resolve());
+    const w = shellWindow({ updates: { state: () => ({ kind: 'ready', version: '1.20.4' }), check, act } });
+    w.shell.secure(ORIGIN, SECRET);
+    const own = { sender: { id: 7 }, senderFrame: { url: `${ORIGIN}/settings`, parent: null } };
+    await expect(w.registered.get(CHANNELS.getUpdateState)?.({ ...own, sender: { id: 8 } })).rejects.toThrow();
+    await expect(w.registered.get(CHANNELS.checkForUpdates)?.({ ...own, sender: { id: 8 } })).rejects.toThrow();
+    expect(check).not.toHaveBeenCalled();
+    await expect(w.registered.get(CHANNELS.getUpdateState)?.(own)).resolves.toEqual({ kind: 'ready', version: '1.20.4' });
+    await expect(w.registered.get(CHANNELS.checkForUpdates)?.(own)).resolves.toBeUndefined();
+    await expect(w.registered.get(CHANNELS.updateAction)?.(own)).resolves.toBeUndefined();
+    expect(check).toHaveBeenCalledTimes(1);
+    expect(act).toHaveBeenCalledTimes(1);
   });
 
   it("opens the log folder through the shell, for the window's own page only", async () => {

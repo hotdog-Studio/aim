@@ -3,7 +3,7 @@
 import type { AutostartControl } from './autostart.ts';
 import type { MenuEntryControl } from './menu-entry-linux.ts';
 import type { PageSettings } from './bridge.ts';
-import type { SettingsAccess } from './ipc.ts';
+import type { SettingsAccess, UpdatesAccess } from './ipc.ts';
 import type { OtherDevicesAccess } from './network.ts';
 import type { Notice } from './notify.ts';
 import type { StoppingView } from './finishing.ts';
@@ -15,6 +15,7 @@ import type { ProofAnswer } from './proof.ts';
 import type { StoppingCalls } from './stopping-ipc.ts';
 import type { ServerDeps, ServerHandle } from './server.ts';
 import type { DesktopSettings } from './settings.ts';
+import type { UpdateState } from './updates.ts';
 import type { TrayActions, TrayHandle, TrayView } from './tray.ts';
 
 /**
@@ -58,6 +59,8 @@ export interface WindowHandlers {
   stopping: StoppingCalls;
   /** The page's "Open the log folder": opens the shell's own folder in the file manager; rejects with the file manager's text when it could not. */
   logFolder: () => Promise<void>;
+  /** The updater's three calls (the state, a check, the one action); the window's handlers pass them on. */
+  updates: UpdatesAccess;
 }
 
 /** The shell's window as the state machine uses it (`window.ts` makes the real one over a `BrowserWindow`). */
@@ -93,6 +96,8 @@ export interface ShellWindow {
    * in a window that trusts its web, gets it; the shell's own pages and a window that is gone get nothing. Never throws.
    */
   settingsChanged: (settings: PageSettings) => void;
+  /** The updater's state changed (a download's percent too): sends it to the app's own page over the channel of the bridge's `onUpdateState`, with the settings push's guards. Never throws. */
+  updateChanged: (state: UpdateState) => void;
   /**
    * The web is no longer trusted: from this call on the window attaches the secret to nothing, cancels every request to the app's origin, never loads the
    * app again and refuses every call of the bridge. Synchronous, and there is no way back in this run.
@@ -107,6 +112,12 @@ export interface ShellWindow {
   rearm: () => boolean;
   /** Whether `rearm` would work, asked WITHOUT changing anything: the shell asks the window and its own trust first and resets neither unless both can be (a window reset and a shell that is not would disagree). */
   canRearm: () => boolean;
+}
+
+/** The updater as the shell is given it (`ShellDeps.updates`): its state and its two steps, and the means to hear every change of the state. */
+export interface ShellUpdates extends UpdatesAccess {
+  /** Calls `listener` at every change of the state; the answer takes it off again. */
+  onChange: (listener: (state: UpdateState) => void) => () => void;
 }
 
 export interface ShellDeps {
@@ -152,6 +163,8 @@ export interface ShellDeps {
   onRunning?: () => void;
   /** The shell has ended (the app quits or exits): the updater lets go of its timers and listeners. Absent: nothing happens. */
   onEnded?: () => void;
+  /** The updater's state and steps, for the tray, the window's page and the notification that an update is ready. Absent: the state is `off` and nothing is shown. */
+  updates?: ShellUpdates;
   /** Smoke mode only: says that the lock was refused, before this launch looks for the ack. Absent without smoke mode: a second launch stays silent. */
   lockRefused?: () => void;
   /** Electron's `app.quit()`. Asked for only when no server lives. */

@@ -10,6 +10,7 @@ import { parseFileRequest, parseFolderRequest, pickFile, pickFolder } from './pi
 import type { PickerDialog } from './pickers.ts';
 import type { DesktopPlatform } from './paths.ts';
 import { LOG_FOLDER_FAILED, OTHER_DEVICES_FAILED } from './texts.ts';
+import type { UpdateState } from './updates.ts';
 
 /** The frame a call came from: the part of Electron's `WebFrameMain` that the check reads. */
 export interface FrameLike {
@@ -94,6 +95,19 @@ export interface SettingsAccess {
   update: (patch: PageSettingsPatch) => Promise<PageSettings>;
 }
 
+/**
+ * The updater as the page's calls use it. `check` and `act` are STARTED by a call and never awaited: a download takes minutes, and a restart to update stops the shell, so a call that
+ * waited would hang or never answer. What they do shows in the state, which the shell pushes.
+ */
+export interface UpdatesAccess {
+  state: () => UpdateState;
+  check: () => Promise<void>;
+  act: () => Promise<void>;
+}
+
+/** A shell with no updater: the state is `off` and nothing can be started. */
+export const NO_UPDATES: UpdatesAccess = { state: () => ({ kind: 'off' }), check: () => Promise.resolve(), act: () => Promise.resolve() };
+
 export type Handler = (event: InvokeEventLike, payload?: unknown) => Promise<unknown>;
 
 /** What the page is told when a dialog fails to open: no path, no system message (the real error is logged in the main process). */
@@ -124,6 +138,8 @@ export interface HandlerParts {
   otherDevices?: OtherDevicesAccess;
   /** Opens the shell's own log folder in the file manager; rejects when it could not. Default: a shell that has none (the call fails with its sentence). */
   logFolder?: () => Promise<void>;
+  /** The updater's three calls. Default: a shell with none (the state is `off`). */
+  updates?: UpdatesAccess;
 }
 
 /**
@@ -138,7 +154,7 @@ export interface HandlerParts {
  * any other failure is logged and answered with a fixed one. `rule.distrusted` makes every handler refuse, the four fire-and-forget calls by dropping.
  */
 export function createHandlers(parts: HandlerParts): Record<ChannelName, Handler> {
-  const { rule, settings, dialog, platform, log = () => undefined, calls = NO_PAGE_CALLS, otherDevices = NO_OTHER_DEVICES, logFolder = () => Promise.reject(new Error('there is no log folder to open')) } = parts;
+  const { rule, settings, dialog, platform, log = () => undefined, calls = NO_PAGE_CALLS, otherDevices = NO_OTHER_DEVICES, logFolder = () => Promise.reject(new Error('there is no log folder to open')), updates = NO_UPDATES } = parts;
   const slot = slotOf(dialog);
   /** Runs one of the four calls for a trusted caller and a payload that passed; whatever it does wrong is logged, and the page is told nothing. */
   const tell = (event: InvokeEventLike, act: () => void): Promise<undefined> => {
@@ -155,6 +171,18 @@ export function createHandlers(parts: HandlerParts): Record<ChannelName, Handler
   const failed = (error: unknown, sentence: string): Error => {
     log(error);
     return new Error(sentence);
+  };
+  /**
+   * Starts one step of the updater for a trusted caller and answers at once: what the step does is told by the state, not by this answer. A step that fails, whether it throws or rejects
+   * (long after the answer, as a download does), is logged.
+   */
+  const starting = (event: InvokeEventLike, start: () => Promise<void>): Promise<undefined> => {
+    if (!isTrustedCall(event, rule)) return Promise.reject(new Error(REFUSED));
+    // Begun on the next turn, so a step that throws is a rejection like one that fails later: both are logged, and the answer does not wait for either.
+    void Promise.resolve()
+      .then(start)
+      .catch((error: unknown) => log(error));
+    return Promise.resolve(undefined);
   };
   /** Runs one dialog, if none is open. The flag is set before the first `await`, so two calls in one turn cannot both pass. */
   const exclusively = async (open: () => Promise<string | null>): Promise<string | null> => {
@@ -236,6 +264,12 @@ export function createHandlers(parts: HandlerParts): Record<ChannelName, Handler
         throw failed(error, LOG_FOLDER_FAILED);
       }
     },
+    [CHANNELS.getUpdateState]: (event) => {
+      if (!isTrustedCall(event, rule)) return Promise.reject(new Error(REFUSED));
+      return Promise.resolve(updates.state());
+    },
+    [CHANNELS.checkForUpdates]: (event) => starting(event, () => updates.check()),
+    [CHANNELS.updateAction]: (event) => starting(event, () => updates.act()),
     [CHANNELS.setOtherDevices]: async (event, payload) => {
       if (!isTrustedCall(event, rule)) throw new Error(REFUSED);
       if (typeof payload !== 'boolean') throw new Error(REFUSED);

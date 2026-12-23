@@ -12,6 +12,7 @@ import type { SettingsStore } from './settings-store.ts';
 import type { ShellDeps, ShellState } from './shell-types.ts';
 import { TRAY_STATUS_IDLE, TRAY_STATUS_STARTING, TRAY_STATUS_STOPPING } from './texts.ts';
 import type { TrayActions, TrayHandle, TraySwitch, TrayView } from './tray.ts';
+import type { UpdateState } from './updates.ts';
 
 /** The most characters of the activity text the menu shows; more is cut and ends in an ellipsis. */
 export const MAX_ACTIVITY_CHARS = 80;
@@ -30,7 +31,7 @@ export function activityText(text: unknown): string {
 }
 
 /** The menu's items that are not the tray's own: the shell gives them (the two switches and the log folder are made here). */
-export type ShellTrayActions = Pick<TrayActions, 'open' | 'otherDevices' | 'quit'>;
+export type ShellTrayActions = Pick<TrayActions, 'open' | 'otherDevices' | 'quit' | 'checkForUpdates' | 'updateAction'>;
 
 export interface TraySideDeps {
   platform: DesktopPlatform;
@@ -42,6 +43,8 @@ export interface TraySideDeps {
   distrusted: () => boolean;
   /** What the status line says while a file is being finished, none when none is. */
   finishingText: () => string | undefined;
+  /** Where the updater is now: the menu's "Check for updates" and update item follow it. */
+  updateState: () => UpdateState;
   store: SettingsStore;
   /** Makes the tray from what its menu shows and does; throws when the system gives none. Absent: there is no tray. */
   createTray: ShellDeps['createTray'];
@@ -102,7 +105,7 @@ export function createTraySide(deps: TraySideDeps): TraySide {
 
   const view = (): TrayView => {
     const switches = store.current() ?? DEFAULT_SETTINGS;
-    return { status: statusLine(), startAtSignIn: switches.startAtSignIn, showWindowAtSignIn: switches.showWindowAtSignIn, openOnCard: switches.openOnCard, unread: unreadShown() };
+    return { status: statusLine(), startAtSignIn: switches.startAtSignIn, showWindowAtSignIn: switches.showWindowAtSignIn, openOnCard: switches.openOnCard, unread: unreadShown(), update: deps.updateState() };
   };
 
   /** A check item was clicked: one change of the file on the one chain. A failure is logged and leaves the item as it was. */

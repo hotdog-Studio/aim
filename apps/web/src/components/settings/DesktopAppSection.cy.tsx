@@ -1,15 +1,15 @@
 import { useState } from 'react';
 import { installBridge, removeBridge } from '../../../cypress/support/desktop-bridge.ts';
-import type { DesktopSettings } from '../../lib/desktop.ts';
+import type { DesktopSettings, InstallKind, UpdateState } from '../../lib/desktop.ts';
 import { WindowProvider } from '../WindowContext.tsx';
 import { DesktopAppSection } from './DesktopAppSection.tsx';
 
 const REFUSED = 'Windows did not let AIM change its start-up entry, so the switch shows what Windows has. Check Settings, Apps, Startup, and try again.';
 
-const mount = (): void => {
+const mount = (tz = 'UTC'): void => {
   cy.mount(
     <WindowProvider browserUsername="anna">
-      <DesktopAppSection />
+      <DesktopAppSection tz={tz} />
     </WindowProvider>,
   );
 };
@@ -21,7 +21,7 @@ describe('<DesktopAppSection> in a browser', () => {
   beforeEach(removeBridge);
 
   it('is not there at all: no bridge, no pane, no heading, nothing to read', () => {
-    cy.mount(<DesktopAppSection />);
+    cy.mount(<DesktopAppSection tz="UTC" />);
     cy.get('section#desktop-app').should('not.exist');
     cy.contains('Desktop app').should('not.exist');
     cy.get('[data-cy-root]').should('be.empty');
@@ -184,7 +184,7 @@ describe('<DesktopAppSection> in the app window', () => {
           <button type="button" onClick={() => setShown(false)}>
             leave
           </button>
-          {shown && <DesktopAppSection />}
+          {shown && <DesktopAppSection tz="UTC" />}
         </WindowProvider>
       );
     };
@@ -465,5 +465,336 @@ describe('<DesktopAppSection> on Linux: the sandbox', () => {
     cy.contains('p', LINE).should('be.visible');
     cy.contains('p', "Another program manages AIM's menu entry.").should('be.visible');
     cy.get('section#desktop-app').invoke('text').should('not.match', /Windows|firewall|OneDrive/i);
+  });
+});
+
+describe('<DesktopAppSection> the part "Updates"', () => {
+  beforeEach(removeBridge);
+  afterEach(removeBridge);
+
+  const part = () => pane().contains('h3', 'Updates').closest('section');
+  const READY: UpdateState = { kind: 'ready', version: '1.20.4' };
+  const OFFERED: UpdateState = { kind: 'available', version: '1.20.4', canInstall: true };
+  const AT = Date.UTC(2026, 11, 23, 9, 5);
+
+  it('is not there while the updater is off (an unpacked run, the smoke test), before and after a push of off', () => {
+    const shell = installBridge({ update: { kind: 'off' } });
+    mount();
+    pane().find('h3').then((headings) => [...headings].map((heading) => heading.textContent)).should('deep.equal', ['Other devices']);
+    cy.contains('Check for updates').should('not.exist');
+    cy.contains('Install updates automatically').should('not.exist');
+    cy.then(() => shell.updates.push({ kind: 'checking' }));
+    cy.contains('h3', 'Updates').should('be.visible');
+    cy.then(() => shell.updates.push({ kind: 'off' }));
+    cy.contains('h3', 'Updates').should('not.exist');
+  });
+
+  it('sits after the switches and the sandbox line and before Other devices, as an h3 under the pane\'s h2', () => {
+    installBridge({ platform: 'linux', sandboxOff: true, update: { kind: 'idle' } });
+    mount();
+    cy.contains('h3', 'Updates').should('be.visible');
+    pane().find('h2, h3').then((headings) => [...headings].map((heading) => heading.textContent)).should('deep.equal', ['Desktop app', 'Updates', 'Other devices']);
+    part().prevAll('p').first().should('contain.text', 'sandbox');
+    part().next().should('have.id', 'other-devices');
+    pane().find('section#other-devices + div').contains('button', 'Open the log folder').should('be.visible');
+  });
+
+  it('holds the switch, the check button and, with something to do, the action button, in that order, with the line between', () => {
+    installBridge({ update: READY });
+    mount();
+    cy.contains('h3', 'Updates').should('be.visible');
+    part().find('label, p[role="status"], button').then((items) => [...items].map((item) => item.textContent)).should('deep.equal', [
+      'Install updates automatically',
+      '',
+      'AIM 1.20.4 is ready.',
+      'Check for updates',
+      'Restart to update to AIM 1.20.4',
+    ]);
+  });
+
+  describe('the switch "Install updates automatically"', () => {
+    it('shows what the shell holds, and saves a change under its own key', () => {
+      installBridge({ update: { kind: 'idle' }, settings: { autoUpdate: true } });
+      mount();
+      toggle('Install updates automatically').should('be.enabled').and('be.checked');
+      toggle('Install updates automatically').click();
+      cy.get('@setSettings').should('have.been.calledOnceWithExactly', { autoUpdate: false });
+      toggle('Install updates automatically').should('not.be.checked');
+      toggle('Install updates automatically').click();
+      cy.get('@setSettings').should('have.been.calledWithExactly', { autoUpdate: true });
+      toggle('Install updates automatically').should('be.checked');
+    });
+
+    it('follows a change the shell makes itself', () => {
+      const shell = installBridge({ update: { kind: 'idle' }, settings: { autoUpdate: true } });
+      mount();
+      cy.contains('h3', 'Updates').should('be.visible');
+      toggle('Install updates automatically').should('be.checked');
+      cy.then(() => shell.settings.change({ autoUpdate: false }));
+      toggle('Install updates automatically').should('not.be.checked');
+    });
+
+    it('shows the shell\'s sentence under it when the change was refused, and shows what the shell holds', () => {
+      const shell = installBridge({ update: { kind: 'idle' }, settings: { autoUpdate: true } });
+      mount();
+      cy.contains('h3', 'Updates').should('be.visible');
+      cy.then(() => shell.settings.refuseWith('AIM could not save its settings'));
+      toggle('Install updates automatically').click();
+      part().find('p[role="alert"]').should('have.text', 'AIM could not save its settings');
+      toggle('Install updates automatically').should('be.checked');
+    });
+
+    it('is greyed and unchecked until the settings have been read', () => {
+      const shell = installBridge({ update: { kind: 'idle' } });
+      cy.then(() => shell.settings.failReadWith('AIM could not read its settings'));
+      mount();
+      cy.contains('h3', 'Updates').should('be.visible');
+      toggle('Install updates automatically').should('be.disabled').and('not.be.checked');
+    });
+
+    const BY_KIND: Array<[InstallKind, boolean]> = [
+      ['installer', true],
+      ['appimage', true],
+      ['unpacked', true],
+      ['zip', false],
+    ];
+    for (const [installKind, shown] of BY_KIND) {
+      it(`for an app installed as ${installKind} is shown: ${String(shown)}`, () => {
+        installBridge({ installKind, update: { kind: 'idle' } });
+        mount();
+        cy.contains('h3', 'Updates').should('be.visible');
+        cy.contains('label', 'Install updates automatically').should(shown ? 'exist' : 'not.exist');
+        // The rest of the part is there either way.
+        part().contains('button', 'Check for updates').should('be.visible');
+      });
+    }
+  });
+
+  describe('the line that says where the updater is', () => {
+    it('says it is up to date with the time of the last check in the zone the page shows times in', () => {
+      installBridge({ update: { kind: 'idle', lastCheck: AT } });
+      mount('Europe/Copenhagen');
+      cy.contains('h3', 'Updates').should('be.visible');
+      part().contains('p', 'AIM is up to date. Last checked 2026-12-23 10:05.').should('be.visible');
+    });
+
+    it('says nothing before a check has been made', () => {
+      installBridge({ update: { kind: 'idle' } });
+      mount();
+      cy.contains('h3', 'Updates').should('be.visible');
+      part().contains('Last checked').should('not.exist');
+      part().contains('up to date').should('not.exist');
+      part().find('p[role="status"]').should('have.text', '');
+    });
+
+    it('says "Checking for updates…" while one runs', () => {
+      installBridge({ update: { kind: 'checking' } });
+      mount();
+      cy.contains('h3', 'Updates').should('be.visible');
+      part().contains('p[role="status"]', 'Checking for updates…').should('be.visible');
+    });
+
+    it('says which version is out, and has the button that downloads it', () => {
+      installBridge({ update: OFFERED });
+      mount();
+      cy.contains('h3', 'Updates').should('be.visible');
+      part().contains('p', 'AIM 1.20.4 is out.').should('be.visible');
+      part().contains('button', 'Update to AIM 1.20.4').should('be.enabled');
+      part().contains('AIM cannot update itself here').should('not.exist');
+    });
+
+    it('says an AppImage that cannot replace itself is read-only, with the release page as the button beside it', () => {
+      installBridge({ platform: 'linux', installKind: 'appimage', update: { kind: 'available', version: '1.20.4', canInstall: false } });
+      mount();
+      cy.contains('h3', 'Updates').should('be.visible');
+      part().contains('p', 'AIM 1.20.4 is out.').should('be.visible');
+      part().contains('p', 'AIM cannot update itself here: the folder of the AppImage is read-only.').should('be.visible');
+      part().contains('button', 'Get AIM 1.20.4').should('be.enabled');
+    });
+
+    it('names no read-only folder for the zip, which cannot install by design, and still has the button for the release page', () => {
+      installBridge({ installKind: 'zip', update: { kind: 'available', version: '1.20.4', canInstall: false } });
+      mount();
+      cy.contains('h3', 'Updates').should('be.visible');
+      part().contains('p', 'AIM 1.20.4 is out.').should('be.visible');
+      part().contains('read-only').should('not.exist');
+      part().contains('button', 'Get AIM 1.20.4').should('be.visible');
+    });
+
+    it('says how far the download is', () => {
+      installBridge({ update: { kind: 'downloading', version: '1.20.4', percent: 41 } });
+      mount();
+      cy.contains('h3', 'Updates').should('be.visible');
+      part().contains('p[role="status"]', 'Downloading AIM 1.20.4: 41%').should('be.visible');
+      part().contains('button', 'Update to AIM').should('not.exist');
+    });
+
+    it('says the update is ready, and has the button that restarts', () => {
+      installBridge({ update: READY });
+      mount();
+      cy.contains('h3', 'Updates').should('be.visible');
+      part().contains('p', 'AIM 1.20.4 is ready.').should('be.visible');
+      part().contains('button', 'Restart to update to AIM 1.20.4').should('be.enabled');
+    });
+
+    it('says why a check failed, as text', () => {
+      installBridge({ update: { kind: 'failed', message: '<b>no</b> network' } });
+      mount();
+      cy.contains('h3', 'Updates').should('be.visible');
+      part().contains('p', 'AIM could not check for updates: <b>no</b> network').should('be.visible');
+      part().find('b').should('not.exist');
+    });
+
+    it('names no Windows thing on Linux in any state', () => {
+      const shell = installBridge({ platform: 'linux', update: { kind: 'idle', lastCheck: AT } });
+      mount();
+      cy.contains('h3', 'Updates').should('be.visible');
+      for (const state of [{ kind: 'checking' }, OFFERED, { kind: 'available', version: '1.20.4', canInstall: false }, { kind: 'downloading', version: '1.20.4', percent: 3 }, READY, { kind: 'failed', message: 'no network' }] as UpdateState[]) {
+        cy.then(() => shell.updates.push(state));
+        part().invoke('text').should('not.match', /Windows|firewall|OneDrive/i);
+      }
+    });
+  });
+
+  describe('the buttons', () => {
+    it('"Check for updates" asks the shell for one check, once, and the page does not wait for the check to end', () => {
+      installBridge({ update: { kind: 'idle' } });
+      mount();
+      part().contains('button', 'Check for updates').click();
+      cy.get('@checkForUpdates').should('have.been.calledOnceWithExactly');
+      cy.get('@updateAction').should('not.have.been.called');
+    });
+
+    const CHECKABLE: Array<[string, UpdateState, boolean]> = [
+      ['idle', { kind: 'idle' }, true],
+      ['an offered update', OFFERED, true],
+      ['a failure', { kind: 'failed', message: 'x' }, true],
+      ['a check that runs', { kind: 'checking' }, false],
+      ['a download', { kind: 'downloading', version: '1.20.4', percent: 5 }, false],
+      ['a ready update', READY, false],
+    ];
+    for (const [name, update, enabled] of CHECKABLE) {
+      it(`"Check for updates" with ${name} can be pressed: ${String(enabled)}`, () => {
+        installBridge({ update });
+        mount();
+        cy.contains('h3', 'Updates').should('be.visible');
+        part().contains('button', 'Check for updates').should(enabled ? 'be.enabled' : 'be.disabled');
+      });
+    }
+
+    const ACTIONS: Array<[string, UpdateState]> = [
+      ['restart to update', READY],
+      ['download', OFFERED],
+      ['open the release page', { kind: 'available', version: '1.20.4', canInstall: false }],
+    ];
+    for (const [name, update] of ACTIONS) {
+      it(`the action button (${name}) asks the shell for its one action, with no argument, and not for a check`, () => {
+        installBridge({ update });
+        mount();
+        part().find('button').not(':contains("Check for updates")').first().click();
+        cy.get('@updateAction').should('have.been.calledOnceWithExactly');
+        cy.get('@checkForUpdates').should('not.have.been.called');
+      });
+    }
+
+    it('shows the sentence of a refused check or action under the buttons, and takes it away at the next try', () => {
+      const shell = installBridge({ update: OFFERED });
+      mount();
+      cy.contains('h3', 'Updates').should('be.visible');
+      cy.then(() => shell.updates.refuseWith('AIM refused this call'));
+      part().contains('button', 'Check for updates').click();
+      part().find('p[role="alert"]').should('have.text', 'AIM refused this call');
+      cy.then(() => shell.updates.refuseWith(undefined));
+      part().contains('button', 'Update to AIM 1.20.4').click();
+      part().find('p[role="alert"]').should('not.exist');
+    });
+  });
+
+  describe('following the shell', () => {
+    it('shows each state the shell pushes, one after the other, with the percent of a download', () => {
+      const shell = installBridge({ update: { kind: 'idle', lastCheck: AT } });
+      mount();
+      cy.contains('h3', 'Updates').should('be.visible');
+      part().contains('Last checked 2026-12-23 09:05').should('be.visible');
+      cy.then(() => shell.updates.push({ kind: 'checking' }));
+      part().contains('p', 'Checking for updates…').should('be.visible');
+      cy.then(() => shell.updates.push({ kind: 'downloading', version: '1.20.4', percent: 7 }));
+      part().contains('p', 'Downloading AIM 1.20.4: 7%').should('be.visible');
+      cy.then(() => shell.updates.push({ kind: 'downloading', version: '1.20.4', percent: 8 }));
+      part().contains('p', 'Downloading AIM 1.20.4: 8%').should('be.visible');
+      cy.then(() => shell.updates.push(READY));
+      part().contains('p', 'AIM 1.20.4 is ready.').should('be.visible');
+      part().contains('button', 'Restart to update to AIM 1.20.4').should('be.visible');
+    });
+
+    it('reads the state when it appears, and again when the window is shown again, which finds a state pushed while it slept', () => {
+      const shell = installBridge({ update: { kind: 'idle' } });
+      mount();
+      cy.get('@getUpdateState').its('callCount').should('equal', 1);
+      cy.then(() => shell.updates.setSilently(READY));
+      cy.window().then((win) => win.dispatchEvent(new Event('focus')));
+      part().contains('p', 'AIM 1.20.4 is ready.').should('be.visible');
+      cy.get('@getUpdateState').its('callCount').should('equal', 2);
+    });
+
+    it('does not let a read that began before a push undo it', () => {
+      const shell = installBridge({ update: { kind: 'idle' } });
+      /** The reads that are out: each ends when the spec says, with what the shell held when it began. */
+      const out: Array<() => void> = [];
+      cy.window().then((win) => {
+        const bridge = (win as unknown as { aimDesktop: { getUpdateState: () => Promise<UpdateState> } }).aimDesktop;
+        bridge.getUpdateState = () => {
+          const before = shell.updates.now();
+          return new Promise<UpdateState>((resolve) => {
+            out.push(() => resolve(before));
+          });
+        };
+      });
+      mount();
+      cy.wrap(shell.updates).should((updates) => expect(updates.listeners()).to.equal(1));
+      cy.then(() => expect(out.length).to.be.greaterThan(0));
+      cy.then(() => shell.updates.push(READY));
+      part().contains('p', 'AIM 1.20.4 is ready.').should('be.visible');
+      cy.then(() => out.forEach((end) => end()));
+      // A click that is answered is a render that has happened after the answers above: a wrong one would have been drawn by now.
+      pane().contains('button', 'Open the log folder').click();
+      cy.get('@openLogFolder').should('have.been.calledOnce');
+      part().contains('p', 'AIM 1.20.4 is ready.').should('be.visible');
+    });
+
+    it('shows nothing, and no error, when the state cannot be read: the part is for an updater that answers', () => {
+      const shell = installBridge({ update: READY });
+      cy.then(() => shell.updates.failReadWith('AIM could not do that'));
+      mount();
+      pane().contains('button', 'Open the log folder').should('be.visible');
+      cy.contains('h3', 'Updates').should('not.exist');
+    });
+
+    it('listens to the shell while it is shown and stops when it goes', () => {
+      const shell = installBridge({ update: { kind: 'idle' } });
+      const Toggle = () => {
+        const [shown, setShown] = useState(true);
+        return (
+          <WindowProvider browserUsername="anna">
+            <button type="button" onClick={() => setShown(false)}>
+              leave
+            </button>
+            {shown && <DesktopAppSection tz="UTC" />}
+          </WindowProvider>
+        );
+      };
+      cy.mount(<Toggle />);
+      cy.wrap(shell.updates).should((updates) => expect(updates.listeners()).to.equal(1));
+      cy.contains('button', 'leave').click();
+      cy.get('section#desktop-app').should('not.exist');
+      cy.wrap(shell.updates).should((updates) => expect(updates.listeners()).to.equal(0));
+    });
+
+    it('keeps the line a polite status region that is there from the start, so what is put into it is spoken', () => {
+      installBridge({ update: { kind: 'idle' } });
+      mount();
+      cy.contains('h3', 'Updates').should('be.visible');
+      part().find('p[role="status"]').should('have.attr', 'aria-live', 'polite');
+    });
   });
 });

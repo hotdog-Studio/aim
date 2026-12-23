@@ -1,8 +1,9 @@
 import { describe, expect, it, vi } from 'vitest';
 import type { DesktopPlatform } from './paths.ts';
-import { createTray, trayIconFile } from './tray.ts';
+import { canCheckForUpdates, createTray, trayIconFile } from './tray.ts';
 import type { TrayActions, TrayMenuItem, TrayView } from './tray.ts';
-import { TRAY_LOG_FOLDER, TRAY_OPEN, TRAY_OPEN_ON_CARD, TRAY_OTHER_DEVICES, TRAY_QUIT, TRAY_SHOW_WINDOW_AT_SIGN_IN, TRAY_START_AT_SIGN_IN, TRAY_TOOLTIP } from './texts.ts';
+import type { UpdateState } from './updates.ts';
+import { TRAY_CHECK_FOR_UPDATES, TRAY_LOG_FOLDER, TRAY_OPEN, TRAY_OPEN_ON_CARD, TRAY_OTHER_DEVICES, TRAY_QUIT, TRAY_SHOW_WINDOW_AT_SIGN_IN, TRAY_START_AT_SIGN_IN, TRAY_TOOLTIP } from './texts.ts';
 
 const WIN_ICONS = String.raw`C:\Users\José Müller\AppData\Local\Programs\AIM\resources\icons`;
 const LINUX_ICONS = '/tmp/.mount_AIMa1b2c3/resources/icons';
@@ -34,7 +35,7 @@ function harness(options: Options = {}) {
     destroy: vi.fn(),
   };
   const menus: TrayMenuItem[][] = [];
-  const view: TrayView = { status: 'Idle', startAtSignIn: false, showWindowAtSignIn: false, openOnCard: true, unread: false, ...options.view };
+  const view: TrayView = { status: 'Idle', startAtSignIn: false, showWindowAtSignIn: false, openOnCard: true, unread: false, update: { kind: 'idle' }, ...options.view };
   const failing = (): void => {
     if (options.actionThrows === true) throw new Error('the action failed');
   };
@@ -44,6 +45,8 @@ function harness(options: Options = {}) {
     openLogFolder: vi.fn(async () => failing()),
     quit: vi.fn(async () => failing()),
     setSwitch: vi.fn(async () => failing()),
+    checkForUpdates: vi.fn(async () => failing()),
+    updateAction: vi.fn(async () => failing()),
   };
   const log = vi.fn();
   const loadIcon = vi.fn((file: string) => {
@@ -160,9 +163,68 @@ describe('the menu', () => {
       'Open when a card is plugged in',
       'Other devices…',
       'Open the log folder',
+      'Check for updates',
       '---',
       'Quit AIM',
     ]);
+  });
+
+  it('has the update item between the separator and Quit AIM when there is something to update', () => {
+    const labels = (update: UpdateState): Array<string | undefined> => harness({ view: { update } }).lastMenu().map((entry) => (entry.type === 'separator' ? '---' : entry.label));
+    const tail = (update: UpdateState): Array<string | undefined> => labels(update).slice(-4);
+    expect(tail({ kind: 'ready', version: '1.20.4' })).toEqual(['Check for updates', '---', 'Restart to update to AIM 1.20.4', 'Quit AIM']);
+    expect(tail({ kind: 'available', version: '1.20.4', canInstall: true })).toEqual(['Check for updates', '---', 'Update to AIM 1.20.4', 'Quit AIM']);
+    expect(tail({ kind: 'available', version: '1.20.4', canInstall: false })).toEqual(['Check for updates', '---', 'Get AIM 1.20.4', 'Quit AIM']);
+    // Every other state has the same menu as no update at all: two separators, no item.
+    for (const update of [{ kind: 'off' }, { kind: 'idle', lastCheck: 7 }, { kind: 'checking' }, { kind: 'downloading', version: '1.20.4', percent: 3 }, { kind: 'failed', message: 'x' }] as const) {
+      expect(labels(update), update.kind).toEqual(labels({ kind: 'idle' }));
+    }
+  });
+
+  it('is the same order on Linux, with and without an update item', () => {
+    const update: UpdateState = { kind: 'ready', version: '1.20.4' };
+    const names = (platform: 'win32' | 'linux'): Array<string | undefined> => harness({ platform, view: { update } }).lastMenu().map((entry) => (entry.type === 'separator' ? '---' : entry.label));
+    expect(names('linux')).toEqual(names('win32'));
+  });
+
+  it('greys "Check for updates" unless a check would start now: idle, available and failed', () => {
+    const enabled = (update: UpdateState): boolean | undefined => item(harness({ view: { update } }).lastMenu(), TRAY_CHECK_FOR_UPDATES).enabled;
+    expect(enabled({ kind: 'idle' })).toBe(true);
+    expect(enabled({ kind: 'available', version: '1.20.4', canInstall: true })).toBe(true);
+    expect(enabled({ kind: 'failed', message: 'x' })).toBe(true);
+    expect(enabled({ kind: 'off' })).toBe(false);
+    expect(enabled({ kind: 'checking' })).toBe(false);
+    expect(enabled({ kind: 'downloading', version: '1.20.4', percent: 50 })).toBe(false);
+    expect(enabled({ kind: 'ready', version: '1.20.4' })).toBe(false);
+  });
+
+  it('names the same rule as a function of the state, for each kind', () => {
+    const rule = (update: UpdateState): boolean => canCheckForUpdates(update);
+    expect([{ kind: 'off' }, { kind: 'idle' }, { kind: 'checking' }, { kind: 'available', version: 'v', canInstall: false }, { kind: 'downloading', version: 'v', percent: 0 }, { kind: 'ready', version: 'v' }, { kind: 'failed', message: 'm' }].map((state) => rule(state as UpdateState))).toEqual([false, true, false, true, false, false, true]);
+  });
+
+  it('a click on "Check for updates" asks the check, and a click on the update item asks the one action, each once', async () => {
+    const h = harness({ view: { update: { kind: 'ready', version: '1.20.4' } } });
+    item(h.lastMenu(), TRAY_CHECK_FOR_UPDATES).click?.({ checked: false });
+    item(h.lastMenu(), 'Restart to update to AIM 1.20.4').click?.({ checked: false });
+    await flush();
+    expect(h.actions.checkForUpdates).toHaveBeenCalledTimes(1);
+    expect(h.actions.updateAction).toHaveBeenCalledTimes(1);
+    expect(h.actions.quit).not.toHaveBeenCalled();
+  });
+
+  it('a click on the item of an offered update and of a copy that cannot install itself asks the same action', async () => {
+    for (const update of [{ kind: 'available', version: '1.20.4', canInstall: true }, { kind: 'available', version: '1.20.4', canInstall: false }] as const) {
+      const h = harness({ view: { update } });
+      item(h.lastMenu(), update.canInstall ? 'Update to AIM 1.20.4' : 'Get AIM 1.20.4').click?.({ checked: false });
+      await flush();
+      expect(h.actions.updateAction).toHaveBeenCalledTimes(1);
+    }
+  });
+
+  it('shows a version with an ampersand as text, not as a shortcut mark', () => {
+    const h = harness({ view: { update: { kind: 'ready', version: '1.0&2' } } });
+    expect(h.lastMenu().some((entry) => entry.label === 'Restart to update to AIM 1.0&&2')).toBe(true);
   });
 
   it('the status line is never clickable, whatever it says', () => {
@@ -272,12 +334,12 @@ describe('refresh', () => {
 describe('a click that fails never reaches Electron', () => {
   it('logs an action that throws and one that rejects, and the icon\'s own click too', async () => {
     const h = harness({ actionThrows: true });
-    for (const label of [TRAY_OPEN, TRAY_OTHER_DEVICES, TRAY_LOG_FOLDER, TRAY_QUIT, TRAY_START_AT_SIGN_IN]) {
+    for (const label of [TRAY_OPEN, TRAY_OTHER_DEVICES, TRAY_LOG_FOLDER, TRAY_CHECK_FOR_UPDATES, TRAY_QUIT, TRAY_START_AT_SIGN_IN]) {
       expect(() => item(h.lastMenu(), label).click?.({ checked: true })).not.toThrow();
     }
     h.listeners.get('click')?.();
     await flush();
-    expect(h.log).toHaveBeenCalledTimes(6);
+    expect(h.log).toHaveBeenCalledTimes(7);
   });
 });
 

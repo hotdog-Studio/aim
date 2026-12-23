@@ -23,7 +23,7 @@ export interface DesktopSettings {
 }
 
 /** The settings the page may change: the shell's switches. The ports are the shell's to choose, and so is `otherDevices` (it is turned with `setOtherDevices`, after a question the shell asks); `menuEntryWritten` is the shell's own mark. */
-export type PageSetting = 'startAtSignIn' | 'showWindowAtSignIn' | 'openOnCard' | 'trayHintShown' | 'menuEntry';
+export type PageSetting = 'startAtSignIn' | 'showWindowAtSignIn' | 'openOnCard' | 'trayHintShown' | 'menuEntry' | 'autoUpdate';
 
 /**
  * The settings document as the page gets it: every call that answers with it and the push of a change carry `revision`, a number that grows with each change of the document in the
@@ -79,6 +79,22 @@ export interface OtherDevicesState {
 /** Who has AIM's entry in the applications menu: AIM itself, another program (an entry of its own names this AppImage), or nobody can (AIM does not run from an AppImage, or the system is Windows). */
 export type MenuEntryKind = 'own' | 'elsewhere' | 'unavailable';
 
+/**
+ * How this copy of AIM was installed (`InstallKind` in the shell's `install-kind.ts`, which `web-mirror.test.ts` compares): the per-user Windows installer, the Windows zip run from where it
+ * was unpacked, the Linux AppImage, or anything else (a clone's `electron .`), which has nothing to update.
+ */
+export type InstallKind = 'installer' | 'zip' | 'appimage' | 'unpacked';
+
+/** Where the updater is (`UpdateState` in the shell's `updates.ts`, which `web-mirror.test.ts` compares). `lastCheck` is a time in milliseconds since 1970. */
+export type UpdateState =
+  | { kind: 'off' }
+  | { kind: 'idle'; lastCheck?: number }
+  | { kind: 'checking' }
+  | { kind: 'available'; version: string; canInstall: boolean }
+  | { kind: 'downloading'; version: string; percent: number }
+  | { kind: 'ready'; version: string }
+  | { kind: 'failed'; message: string };
+
 /** What the page is told at once, without a call. */
 export interface AimDesktopInfo {
   version: string;
@@ -89,6 +105,8 @@ export interface AimDesktopInfo {
   sandboxOff: boolean;
   /** Who has AIM's entry in the applications menu. Always `'unavailable'` on Windows. */
   menuEntry: MenuEntryKind;
+  /** How this copy was installed: a zip has no switch for automatic updates, and the AppImage is the one that can say its folder is read-only. */
+  installKind: InstallKind;
 }
 
 /**
@@ -119,6 +137,14 @@ export interface AimDesktop extends AimDesktopInfo {
   onSettingsChanged: (listener: (settings: PageSettings) => void) => () => void;
   /** Opens the shell's own log folder in the file manager (the tray's "Open the log folder"); the page passes no path. A refusal rejects with a sentence. */
   openLogFolder: () => Promise<void>;
+  /** Where the updater is now. */
+  getUpdateState: () => Promise<UpdateState>;
+  /** Starts one check for an update and answers at once, without waiting for it: the state follows over `onUpdateState`. A refusal rejects with a sentence. */
+  checkForUpdates: () => Promise<void>;
+  /** Does the one thing the person can do about an update now (download it, restart to install it, or open the release page) and answers at once: the state follows over `onUpdateState`. A refusal rejects with a sentence. */
+  updateAction: () => Promise<void>;
+  /** The state the shell pushes at every change of the updater (a download's percent too). The answer is the function that stops the listening. */
+  onUpdateState: (listener: (state: UpdateState) => void) => () => void;
 }
 
 /** The extension, with its dot, that the shell's dialog filters each kind to. `web-mirror.test.ts` compares it with the shell's list. */
@@ -142,13 +168,15 @@ function isAimDesktop(value: unknown): value is AimDesktop {
   const bridge = value as Record<string, unknown>;
   const note = bridge['importFolderNote'];
   const kind = bridge['menuEntry'];
+  const installKind = bridge['installKind'];
   return (
     typeof bridge['version'] === 'string' &&
     (bridge['platform'] === 'win32' || bridge['platform'] === 'linux') &&
     (note === null || typeof note === 'string') &&
     typeof bridge['sandboxOff'] === 'boolean' &&
     (kind === 'own' || kind === 'elsewhere' || kind === 'unavailable') &&
-    ['getSettings', 'setSettings', 'pickFolder', 'pickFile', 'notify', 'setUnread', 'deviceAttached', 'setActivity', 'getOtherDevices', 'setOtherDevices', 'onSettingsChanged', 'openLogFolder'].every((name) => isCallable(bridge[name]))
+    (installKind === 'installer' || installKind === 'zip' || installKind === 'appimage' || installKind === 'unpacked') &&
+    ['getSettings', 'setSettings', 'pickFolder', 'pickFile', 'notify', 'setUnread', 'deviceAttached', 'setActivity', 'getOtherDevices', 'setOtherDevices', 'onSettingsChanged', 'openLogFolder', 'getUpdateState', 'checkForUpdates', 'updateAction', 'onUpdateState'].every((name) => isCallable(bridge[name]))
   );
 }
 

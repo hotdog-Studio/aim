@@ -187,14 +187,14 @@ describe('the Windows lane and the pieces it runs', () => {
     assert.ok(stages.reduce((sum, minutes) => sum + minutes, 0) + 10 + 5 <= total, `the stages add up to ${stages.reduce((sum, minutes) => sum + minutes, 0)}, the lane has ${total}`);
   });
 
-  it('runs the app\'s smoke before the build and the install check after it, and the smoke judges the bridge the page checks for: the same seventeen members', () => {
+  it('runs the app\'s smoke before the build and the install check after it, and the smoke judges the bridge the page checks for: the same twenty-two members', () => {
     const order = ['Windows app: preflight:app', 'Windows app: build:desktop', 'Windows app: install check', 'Windows app: collect'].map((name) => desktop.indexOf(`stage('${name}')`));
     assert.deepEqual(order, [...order].toSorted((a, b) => a - b));
     assert.ok(order.every((at) => at > 0));
     const page = read('apps', 'web', 'src', 'lib', 'desktop.ts');
     const calls = /\[((?:'[A-Za-z]+',? ?)+)\]\.every\(\(name\) => isCallable/.exec(page)?.[1].match(/[A-Za-z]+/g) ?? [];
-    assert.deepEqual(sorted([...calls, 'version', 'platform', 'importFolderNote', 'sandboxOff', 'menuEntry']), sorted(BRIDGE_KEYS), 'the web checks for every member the smoke expects');
-    assert.equal(BRIDGE_KEYS.length, 17);
+    assert.deepEqual(sorted([...calls, 'version', 'platform', 'importFolderNote', 'sandboxOff', 'menuEntry', 'installKind']), sorted(BRIDGE_KEYS), 'the web checks for every member the smoke expects');
+    assert.equal(BRIDGE_KEYS.length, 22);
     assert.match(read('scripts', 'preflight-app.mjs'), /settingsPushLine\(report\.page\.settingsPush\)/);
   });
 });

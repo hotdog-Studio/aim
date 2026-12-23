@@ -7,7 +7,8 @@
 import type { Notice } from './notify.ts';
 import { pathOf } from './paths.ts';
 import type { DesktopPlatform } from './paths.ts';
-import { TRAY_LOG_FOLDER, TRAY_OPEN, TRAY_OPEN_ON_CARD, TRAY_OTHER_DEVICES, TRAY_QUIT, TRAY_SHOW_WINDOW_AT_SIGN_IN, TRAY_START_AT_SIGN_IN, TRAY_TOOLTIP } from './texts.ts';
+import type { UpdateState } from './updates.ts';
+import { TRAY_CHECK_FOR_UPDATES, TRAY_LOG_FOLDER, TRAY_OPEN, TRAY_OPEN_ON_CARD, TRAY_OTHER_DEVICES, TRAY_QUIT, TRAY_SHOW_WINDOW_AT_SIGN_IN, TRAY_START_AT_SIGN_IN, TRAY_TOOLTIP, updateItemText } from './texts.ts';
 
 /** The switches of the menu: the settings keys they store (`DesktopSettings`). What they DO is not the tray's. */
 export type TraySwitch = 'startAtSignIn' | 'showWindowAtSignIn' | 'openOnCard';
@@ -20,6 +21,13 @@ export interface TrayView {
   openOnCard: boolean;
   /** The icon is the unread picture: something is unread and AIM is running. */
   unread: boolean;
+  /** Where the updater is: it decides "Check for updates" and the update item. */
+  update: UpdateState;
+}
+
+/** Whether a check would start now: not while there is no updater, a check runs, an update downloads or one is ready to install. The Settings pane's button follows the same rule. */
+export function canCheckForUpdates(update: UpdateState): boolean {
+  return update.kind === 'idle' || update.kind === 'available' || update.kind === 'failed';
 }
 
 /** What the menu's items do. The shell gives them; each may be slow or fail. */
@@ -33,6 +41,10 @@ export interface TrayActions {
   quit: () => Promise<void>;
   /** A check item was clicked: store `value` for `key`. A rejection leaves the item as it was. */
   setSwitch: (key: TraySwitch, value: boolean) => Promise<void>;
+  /** Check for updates: starts one check and does not wait for it. */
+  checkForUpdates: () => Promise<void>;
+  /** The update item: restart to install, download, or open the release page, by the state; it does not wait for the download. */
+  updateAction: () => Promise<void>;
 }
 
 /** An item of the menu, in the shape Electron's `Menu.buildFromTemplate` takes (the part the tray uses). */
@@ -130,6 +142,7 @@ export function createTray<Image extends IconImage, Menu>(deps: TrayDeps<Image, 
 
   const template = (): TrayMenuItem[] => {
     const view = deps.view();
+    const updateText = updateItemText(view.update);
     const switchItem = (label: string, key: TraySwitch, checked: boolean, enabled = true): TrayMenuItem => ({
       label,
       type: 'checkbox',
@@ -147,7 +160,9 @@ export function createTray<Image extends IconImage, Menu>(deps: TrayDeps<Image, 
       switchItem(TRAY_OPEN_ON_CARD, 'openOnCard', view.openOnCard),
       { label: TRAY_OTHER_DEVICES, click: () => guarded(deps.actions.otherDevices) },
       { label: TRAY_LOG_FOLDER, click: () => guarded(deps.actions.openLogFolder) },
+      { label: TRAY_CHECK_FOR_UPDATES, enabled: canCheckForUpdates(view.update), click: () => guarded(deps.actions.checkForUpdates) },
       { type: 'separator' },
+      ...(updateText === undefined ? [] : [{ label: asLabel(updateText), click: () => guarded(deps.actions.updateAction) }]),
       { label: TRAY_QUIT, click: () => guarded(deps.actions.quit) },
     ];
   };

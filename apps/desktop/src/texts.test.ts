@@ -3,6 +3,7 @@ import { READY_TIMEOUT_MS, ServerStartError } from './server.ts';
 import { ProofError } from './proof.ts';
 import { SettingsReadError } from './settings.ts';
 import * as texts from './texts.ts';
+import type { UpdateState } from './updates.ts';
 import {
   CLEAR_FAILED_TEXT,
   ClearStateError,
@@ -92,6 +93,26 @@ describe('the other texts', () => {
     expect(IMPORT_FOLDER_NOTE).toContain('OneDrive');
     expect(IMPORT_FOLDER_NOTE).toContain('online-only');
     expect(IMPORT_FOLDER_NOTE).toContain('choose a OneDrive folder');
+  });
+});
+
+describe('the words of the updates in the tray and the notification', () => {
+  it('has the tray item that checks, and the update item by state', () => {
+    expect(texts.TRAY_CHECK_FOR_UPDATES).toBe('Check for updates');
+    expect(texts.updateItemText({ kind: 'ready', version: '1.20.4' })).toBe('Restart to update to AIM 1.20.4');
+    expect(texts.updateItemText({ kind: 'available', version: '1.20.4', canInstall: true })).toBe('Update to AIM 1.20.4');
+    expect(texts.updateItemText({ kind: 'available', version: '1.20.4', canInstall: false })).toBe('Get AIM 1.20.4');
+  });
+
+  it('has no update item when there is nothing to do: off, idle, checking, downloading and failed', () => {
+    const states: UpdateState[] = [{ kind: 'off' }, { kind: 'idle' }, { kind: 'idle', lastCheck: 5 }, { kind: 'checking' }, { kind: 'downloading', version: '1.20.4', percent: 40 }, { kind: 'failed', message: 'no network' }];
+    for (const state of states) expect(texts.updateItemText(state), state.kind).toBeUndefined();
+  });
+
+  it('says in the notification what is ready, and what happens next by the switch', () => {
+    expect(texts.updateReadyTitle('1.20.4')).toBe('AIM 1.20.4 is ready');
+    expect(texts.updateReadyBody(true)).toBe('AIM updates when it next stops, or now with "Restart to update".');
+    expect(texts.updateReadyBody(false)).toBe('AIM updates when you choose "Restart to update".');
   });
 });
 
@@ -260,6 +281,10 @@ describe('the texts on Linux', () => {
       ['declinedSentence', texts.declinedSentence(3)],
       ['warningAnotherProgram', texts.warningAnotherProgram('http://192.168.1.5:8000')],
       ['unexpectedExitText', unexpectedExitText(9)],
+      ['updateReadyTitle', texts.updateReadyTitle('1.20.4')],
+      ['updateItemText(ready)', texts.updateItemText({ kind: 'ready', version: '1.20.4' }) ?? ''],
+      ['updateItemText(available)', texts.updateItemText({ kind: 'available', version: '1.20.4', canInstall: true }) ?? ''],
+      ['updateItemText(available, read-only)', texts.updateItemText({ kind: 'available', version: '1.20.4', canInstall: false }) ?? ''],
     );
     for (const error of [
       new ProofError('wrong'),

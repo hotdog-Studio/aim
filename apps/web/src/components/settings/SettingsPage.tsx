@@ -452,7 +452,7 @@ export function SettingsPage({
           </ul>
         </output>
       )}
-      <DesktopAppSection authDisabled={authDisabled} />
+      <DesktopAppSection authDisabled={authDisabled} tz={tz} />
       <SettingsSection
         title="Import behaviour"
         {...sectionProps('general', !sameJson(general, generalFormOf(doc.general)))}

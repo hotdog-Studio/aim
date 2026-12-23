@@ -18,6 +18,7 @@ import { createShell } from '../src/shell.ts';
 import type { ShellDeps, ShellWindow, WindowHandlers } from '../src/shell.ts';
 import type { SettingsAccess } from '../src/ipc.ts';
 import type { TrayActions, TrayHandle, TrayView } from '../src/tray.ts';
+import type { UpdateState } from '../src/updates.ts';
 
 export const SECRET = 'cd'.repeat(32);
 const WIN_PATHS = desktopPaths('win32', { LOCALAPPDATA: String.raw`C:\Users\José Müller\AppData\Local` }, { pictures: String.raw`C:\Users\José Müller\Pictures`, home: String.raw`C:\Users\José Müller` });
@@ -121,6 +122,11 @@ export interface Options {
    * `installs` is what the install answers: true (the updater takes over the quit), false (nothing was installed), or `throws`.
    */
   update?: { installs: boolean | 'throws' };
+  /**
+   * The shell is given an updater to show (`ShellDeps.updates`; default: none, as for a shell that never updates): `state` is where it stands at the start (default `idle`).
+   * `check` and `act` are never settled until the test says: a download and a stop do not end where they were asked.
+   */
+  updates?: { state?: UpdateState; checkThrows?: boolean };
 }
 
 /** Smoke mode's way of saying that the lock was refused, as `ShellDeps.lockRefused`: none unless the test asks for it (then it records `lock refused` in `events`, and fails when told to). */
@@ -186,6 +192,7 @@ export function harness(options: Options = {}) {
       return question.promise;
     }),
     settingsChanged: vi.fn<ShellWindow['settingsChanged']>(),
+    updateChanged: vi.fn<ShellWindow['updateChanged']>(),
     showStopping: vi.fn<ShellWindow['showStopping']>(),
     distrust: vi.fn(() => events.push('distrust')),
     canRearm: vi.fn(() => options.rearmRefused !== true),
@@ -274,6 +281,25 @@ export function harness(options: Options = {}) {
   });
   const onRunning = vi.fn(() => void events.push('onRunning'));
   const onEnded = vi.fn(() => void events.push('onEnded'));
+  /** The updater as the shell is given it: its state is what the test last pushed, and each listener is one the shell holds. */
+  let updateState: UpdateState = options.updates?.state ?? { kind: 'idle' };
+  const updateListeners = new Set<(state: UpdateState) => void>();
+  const updates = {
+    state: vi.fn(() => updateState),
+    check: vi.fn((): Promise<void> => {
+      events.push('updates:check');
+      if (options.updates?.checkThrows === true) throw new Error('the updater is broken');
+      return new Promise<void>(() => undefined);
+    }),
+    act: vi.fn((): Promise<void> => {
+      events.push('updates:act');
+      return new Promise<void>(() => undefined);
+    }),
+    onChange: vi.fn((listener: (state: UpdateState) => void) => {
+      updateListeners.add(listener);
+      return () => void updateListeners.delete(listener);
+    }),
+  };
   const openPath = vi.fn<ShellDeps['openPath']>(() => Promise.resolve(options.openPathResult ?? ''));
   const deps: ShellDeps = {
     platform: options.platform ?? 'win32',
@@ -361,6 +387,7 @@ export function harness(options: Options = {}) {
     ...(options.autostartControl === undefined ? {} : { autostart: options.autostartControl }),
     ...(options.menuEntry === undefined ? {} : { menuEntry: options.menuEntry }),
     ...(options.update === undefined ? {} : { installUpdate, onRunning, onEnded }),
+    ...(options.updates === undefined ? {} : { updates }),
     ...(options.tray === true || options.trayThrows === true ? { createTray, notify } : {}),
   };
   const shell = createShell(deps);
@@ -389,6 +416,13 @@ export function harness(options: Options = {}) {
     onRunning,
     onEnded,
     autostart,
+    /** The updater the shell was given (`Options.updates`), and the means to change its state as the updater does: every listener the shell holds hears it. */
+    updates,
+    pushUpdate: (state: UpdateState) => {
+      updateState = state;
+      for (const listener of updateListeners) listener(state);
+    },
+    updateListeners: () => updateListeners.size,
     /** What the system's start entry holds now, and the means to change it behind the shell's back. */
     entry,
     /** Whether the user can see the page: the window's answer, and the clock the notices' rate limit reads. */

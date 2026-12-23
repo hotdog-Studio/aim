@@ -6,7 +6,7 @@
 // refused; a call to the main process is answered only for the window's own top frame (`ipc.ts`).
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { SETTINGS_CHANGED, STOPPING_VIEW, infoArgument } from './bridge.ts';
+import { SETTINGS_CHANGED, STOPPING_VIEW, UPDATE_CHANGED, infoArgument } from './bridge.ts';
 import type { AimDesktopInfo } from './bridge.ts';
 import { attachContextMenu } from './context-menu.ts';
 import type { MenuContents, MenuItem, PopupContext } from './context-menu.ts';
@@ -440,7 +440,7 @@ export function createShellWindow(deps: ShellWindowDeps): ShellWindow {
       const rule = { origin, isOwnContents, distrusted: trust.distrusted };
       registerHandlers(
         deps.ipc,
-        createHandlers({ rule, settings: deps.settings, dialog: deps.dialog, platform: deps.platform, log: deps.log, calls: deps.handlers.page, otherDevices: deps.handlers.otherDevices, logFolder: deps.handlers.logFolder }),
+        createHandlers({ rule, settings: deps.settings, dialog: deps.dialog, platform: deps.platform, log: deps.log, calls: deps.handlers.page, otherDevices: deps.handlers.otherDevices, logFolder: deps.handlers.logFolder, updates: deps.handlers.updates }),
       );
     },
     loadApp: (origin, appPath = '/') => {
@@ -456,6 +456,16 @@ export function createShellWindow(deps: ShellWindowDeps): ShellWindow {
       try {
         if (originOf(win.webContents.getURL()) !== appOrigin) return;
         win.webContents.send(SETTINGS_CHANGED, settings);
+      } catch (error) {
+        deps.log?.(error);
+      }
+    },
+    updateChanged: (state) => {
+      // The same guards as the settings: only the app's own page, in a window that trusts its web.
+      if (!secured || appOrigin === undefined || trust.distrusted() || win.isDestroyed()) return;
+      try {
+        if (originOf(win.webContents.getURL()) !== appOrigin) return;
+        win.webContents.send(UPDATE_CHANGED, state);
       } catch (error) {
         deps.log?.(error);
       }

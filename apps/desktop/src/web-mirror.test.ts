@@ -9,14 +9,16 @@ import { describe, expect, it } from 'vitest';
 import { FILE_KIND_EXTENSIONS, NOTICE_LIMITS, fileKindOf } from '../../web/src/lib/desktop.ts';
 import { appPath } from '../../web/src/lib/desktop-feed.ts';
 import { READ_PARAM as WEB_READ_PARAM, clickedEntry, withoutClickedEntry } from '../../web/src/lib/desktop-read.ts';
-import { DESKTOP_APP_ANCHOR, NEEDS_START_AT_SIGN_IN, OPEN_LOG_FOLDER, OPEN_ON_CARD, OTHER_DEVICES_HEADING, PANE_SWITCHES, SHOW_WINDOW_AT_SIGN_IN, START_AT_SIGN_IN, menuEntrySwitch, switchEnabled } from '../../web/src/lib/desktop-pane.ts';
+import { AUTO_UPDATE_LABEL, CHECK_FOR_UPDATES, DESKTOP_APP_ANCHOR, NEEDS_START_AT_SIGN_IN, OPEN_LOG_FOLDER, OPEN_ON_CARD, OTHER_DEVICES_HEADING, PANE_SWITCHES, SHOW_WINDOW_AT_SIGN_IN, START_AT_SIGN_IN, canCheck, menuEntrySwitch, switchEnabled, updateActionText } from '../../web/src/lib/desktop-pane.ts';
 import { LOGIN_OFF } from '../../web/src/lib/other-devices.ts';
 import { PAGE_SETTINGS } from './bridge.ts';
 import { OTHER_DEVICES_PATH } from './shell.ts';
 import { MAX_BODY_CHARS, MAX_HREF_CHARS, MAX_TITLE_CHARS, isAppPath } from './page-calls.ts';
 import { READ_PARAM, openingPath } from './page-notices.ts';
 import { FILE_KINDS } from './pickers.ts';
-import { PROBLEM_LOGIN_OFF, TRAY_LOG_FOLDER, TRAY_OPEN_ON_CARD, TRAY_OTHER_DEVICES, TRAY_SHOW_WINDOW_AT_SIGN_IN, TRAY_START_AT_SIGN_IN } from './texts.ts';
+import { canCheckForUpdates } from './tray.ts';
+import type { UpdateState } from './updates.ts';
+import { PROBLEM_LOGIN_OFF, TRAY_CHECK_FOR_UPDATES, TRAY_LOG_FOLDER, TRAY_OPEN_ON_CARD, TRAY_OTHER_DEVICES, TRAY_SHOW_WINDOW_AT_SIGN_IN, TRAY_START_AT_SIGN_IN, updateItemText } from './texts.ts';
 
 const SRC = path.dirname(fileURLToPath(import.meta.url));
 const WEB_DESKTOP = path.resolve(SRC, '../../web/src/lib/desktop.ts');
@@ -35,6 +37,8 @@ const PAIRS = [
   ['DesktopPlatform', 'paths'],
   ['MenuEntryKind', 'bridge'],
   ['FileKind', 'pickers'],
+  ['UpdateState', 'updates'],
+  ['InstallKind', 'install-kind'],
 ] as const;
 
 /** A source that fails to compile when a pair differs: `const x: Same<A, B> = true` is an error when `Same` is false. `Same` is identity (the compiler's own test for two types being one), not mutual assignability, which lets an optional member on one side only, or a readonly flip, through. */
@@ -117,7 +121,7 @@ describe('the web\'s mirror of the bridge', () => {
       'a menu switch that may be text': real.replace('  menuEntry: boolean;\n', '  menuEntry: boolean | string;\n'),
       'an info without the sandbox answer': real.replace('  sandboxOff: boolean;\n', ''),
       'a sandbox answer that may be text': real.replace('  sandboxOff: boolean;\n', '  sandboxOff: boolean | string;\n'),
-      'an info without the menu entry kind': real.replace('  menuEntry: MenuEntryKind;\n}', '}'),
+      'an info without the menu entry kind': real.replace('  menuEntry: MenuEntryKind;\n', ''),
       'a menu entry kind with a fourth kind': real.replace("export type MenuEntryKind = 'own' | 'elsewhere' | 'unavailable';", "export type MenuEntryKind = 'own' | 'elsewhere' | 'unavailable' | 'unknown';"),
       'a menu entry kind that lost one': real.replace("export type MenuEntryKind = 'own' | 'elsewhere' | 'unavailable';", "export type MenuEntryKind = 'own' | 'unavailable';"),
       'a page that may set the written mark itself': real.replace("'openOnCard' | 'trayHintShown' | 'menuEntry'", "'openOnCard' | 'trayHintShown' | 'menuEntry' | 'menuEntryWritten'"),
@@ -127,6 +131,19 @@ describe('the web\'s mirror of the bridge', () => {
       'a document without its sequence number': real.replace('export interface PageSettings extends DesktopSettings {\n  revision: number;\n}', 'export interface PageSettings extends DesktopSettings {}'),
       'a sequence number that may be text': real.replace('  revision: number;\n}', '  revision: number | string;\n}'),
       'a settings call that answers without the number': real.replace('getSettings: () => Promise<PageSettings>;', 'getSettings: () => Promise<DesktopSettings>;'),
+      'an info without the install kind': real.replace('  installKind: InstallKind;\n}', '}'),
+      'an install kind with a fifth kind': real.replace("'installer' | 'zip' | 'appimage' | 'unpacked';", "'installer' | 'zip' | 'appimage' | 'unpacked' | 'deb';"),
+      'an install kind that lost one': real.replace("'installer' | 'zip' | 'appimage' | 'unpacked';", "'installer' | 'zip' | 'appimage';"),
+      'a state with no download percent': real.replace('  | { kind: \'downloading\'; version: string; percent: number }', "  | { kind: 'downloading'; version: string }"),
+      'a state that may not install': real.replace('canInstall: boolean }', 'canInstall?: boolean }'),
+      'a state with a kind more': real.replace("  | { kind: 'checking' }\n", "  | { kind: 'checking' }\n  | { kind: 'paused' }\n"),
+      'a failed state without its message': real.replace("| { kind: 'failed'; message: string };", "| { kind: 'failed' };"),
+      'a check time that may be text': real.replace('lastCheck?: number', 'lastCheck?: number | string'),
+      'a dropped call for the state of the updater': real.replace('  getUpdateState: () => Promise<UpdateState>;\n', ''),
+      'a call that checks and takes an argument': real.replace('checkForUpdates: () => Promise<void>;', 'checkForUpdates: (force: boolean) => Promise<void>;'),
+      'a dropped call for the update action': real.replace('  updateAction: () => Promise<void>;\n', ''),
+      'a subscription to the updater whose listener gets text': real.replace('onUpdateState: (listener: (state: UpdateState) => void) => () => void;', 'onUpdateState: (listener: (state: string) => void) => () => void;'),
+      'a page that may not set the update switch': real.replace("'menuEntry' | 'autoUpdate';", "'menuEntry';"),
       'a dropped log folder call': real.replace('  openLogFolder: () => Promise<void>;\n', ''),
       'a log folder call that takes a path': real.replace('openLogFolder: () => Promise<void>;', 'openLogFolder: (folder: string) => Promise<void>;'),
       'a state with a member more': real.replace('  warnings: string[];\n  problem: string | null;', '  warnings: string[];\n  problem: string | null;\n  extra: boolean;'),
@@ -203,6 +220,43 @@ describe('the web\'s mirror of the bridge', () => {
       expect(FILE_KIND_EXTENSIONS[kind as keyof typeof FILE_KINDS]).toBe(`.${extensions[0]}`);
       expect(fileKindOf(`.${extensions[0]}`)).toBe(kind);
     }
+  });
+});
+
+/** One state of each kind, with a version the words carry: what the tray and the pane are compared on. */
+const STATES: UpdateState[] = [
+  { kind: 'off' },
+  { kind: 'idle' },
+  { kind: 'idle', lastCheck: 1_766_000_000_000 },
+  { kind: 'checking' },
+  { kind: 'available', version: '1.20.4', canInstall: true },
+  { kind: 'available', version: '1.20.4', canInstall: false },
+  { kind: 'downloading', version: '1.20.4', percent: 40 },
+  { kind: 'ready', version: '1.20.4' },
+  { kind: 'failed', message: 'no network' },
+];
+
+describe('the pane "Updates" and the tray menu', () => {
+  it('say "Check for updates" in the same words', () => {
+    expect(CHECK_FOR_UPDATES).toBe(TRAY_CHECK_FOR_UPDATES);
+  });
+
+  it('say the update item in the same words for each state: restart, update, get, and nothing otherwise', () => {
+    for (const state of STATES) expect(updateActionText(state), JSON.stringify(state)).toBe(updateItemText(state));
+    expect(updateActionText({ kind: 'ready', version: '1.20.4' })).toBe('Restart to update to AIM 1.20.4');
+    expect(updateActionText({ kind: 'available', version: '1.20.4', canInstall: true })).toBe('Update to AIM 1.20.4');
+    expect(updateActionText({ kind: 'available', version: '1.20.4', canInstall: false })).toBe('Get AIM 1.20.4');
+  });
+
+  it('enable "Check for updates" for the same states: idle, available and failed', () => {
+    for (const state of STATES) expect(canCheck(state), JSON.stringify(state)).toBe(canCheckForUpdates(state));
+    expect(STATES.filter((state) => canCheck(state)).map((state) => state.kind)).toEqual(['idle', 'idle', 'available', 'available', 'failed']);
+  });
+
+  it('store the switch for automatic updates under a key the page may change, and keep it out of the three switches of the tray', () => {
+    expect(PAGE_SETTINGS as readonly string[]).toContain('autoUpdate');
+    expect(PANE_SWITCHES.map((item) => item.key as string)).not.toContain('autoUpdate');
+    expect(AUTO_UPDATE_LABEL).toBe('Install updates automatically');
   });
 });
 

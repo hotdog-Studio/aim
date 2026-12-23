@@ -11,6 +11,7 @@ function bridge(extra: Partial<Record<keyof AimDesktop, unknown>> = {}): unknown
     importFolderNote: null,
     sandboxOff: false,
     menuEntry: 'unavailable',
+    installKind: 'installer',
     getSettings: vi.fn(),
     setSettings: vi.fn(),
     pickFolder: vi.fn(),
@@ -23,6 +24,10 @@ function bridge(extra: Partial<Record<keyof AimDesktop, unknown>> = {}): unknown
     setOtherDevices: vi.fn(),
     onSettingsChanged: vi.fn(),
     openLogFolder: vi.fn(),
+    getUpdateState: vi.fn(),
+    checkForUpdates: vi.fn(),
+    updateAction: vi.fn(),
+    onUpdateState: vi.fn(),
     ...extra,
   };
 }
@@ -54,6 +59,12 @@ describe('aimDesktop', () => {
     expect(aimDesktop()).toBe(found);
   });
 
+  it.each(['installer', 'zip', 'appimage', 'unpacked'])('is the bridge of an app installed as %s', (installKind) => {
+    const found = bridge({ installKind });
+    holder.aimDesktop = found;
+    expect(aimDesktop()).toBe(found);
+  });
+
   it('is the same object every time, so a component that reads it twice sees no change', () => {
     holder.aimDesktop = bridge();
     expect(aimDesktop()).toBe(aimDesktop());
@@ -74,6 +85,13 @@ describe('aimDesktop', () => {
     ['a bridge with no menu entry answer (a shell of an older build)', bridge({ menuEntry: undefined })],
     ['a bridge whose menu entry is a boolean', bridge({ menuEntry: true })],
     ['a bridge whose menu entry is a kind nobody knows', bridge({ menuEntry: 'maybe' })],
+    ['a bridge with no install kind (a shell of an older build)', bridge({ installKind: undefined })],
+    ['a bridge whose install kind is a kind nobody knows', bridge({ installKind: 'deb' })],
+    ['a bridge whose install kind is text in another case', bridge({ installKind: 'Zip' })],
+    ['a bridge with no getUpdateState call (a shell of an older build)', bridge({ getUpdateState: undefined })],
+    ['a bridge with no checkForUpdates call', bridge({ checkForUpdates: undefined })],
+    ['a bridge whose updateAction is not a function', bridge({ updateAction: 'now' })],
+    ['a bridge with no onUpdateState call', bridge({ onUpdateState: undefined })],
     ['a bridge with no folder picker', bridge({ pickFolder: undefined })],
     ['a bridge whose file picker is not a function', bridge({ pickFile: 'yes' })],
     ['a bridge with no settings call', bridge({ getSettings: undefined })],

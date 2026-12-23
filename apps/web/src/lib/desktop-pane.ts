@@ -1,6 +1,7 @@
 // The words and the small rules of the Settings pane "Desktop app", apart from the component so a unit test can reach them. The pane mirrors the tray menu's settings, so its
 // words are the tray's, character for character (`apps/desktop/src/texts.ts`): `web-mirror.test.ts` in the desktop package compares each one, because the web cannot import them.
-import type { DesktopPlatform, DesktopSettings, MenuEntryKind } from './desktop.ts';
+import type { DesktopPlatform, DesktopSettings, InstallKind, MenuEntryKind, UpdateState } from './desktop.ts';
+import { formatTimestamp } from './format.ts';
 
 /** The pane's anchor: the tray's "Other devices…" opens the app at `/settings#desktop-app`. */
 export const DESKTOP_APP_ANCHOR = 'desktop-app';
@@ -56,4 +57,62 @@ export function menuEntrySwitch(platform: DesktopPlatform, kind: MenuEntryKind):
   if (platform !== 'linux') return { shown: false, enabled: false, note: undefined };
   const notes: Record<MenuEntryKind, string | undefined> = { own: undefined, elsewhere: MENU_ENTRY_ELSEWHERE, unavailable: MENU_ENTRY_UNAVAILABLE };
   return { shown: true, enabled: kind === 'own', note: notes[kind] };
+}
+
+/** The part of the pane about updates: its heading, the switch that lets AIM install an update by itself (the shell's `autoUpdate`; not one of the tray's three, so not in `PANE_SWITCHES`), and the tray's "Check for updates". */
+export const UPDATES_HEADING = 'Updates';
+export const AUTO_UPDATE_LABEL = 'Install updates automatically';
+export const CHECK_FOR_UPDATES = 'Check for updates';
+
+/** Whether a check would start now: idle, an update on offer, or a check that failed. The tray's "Check for updates" is greyed by the same rule (`canCheckForUpdates` in the shell's `tray.ts`). */
+export function canCheck(state: UpdateState): boolean {
+  return state.kind === 'idle' || state.kind === 'available' || state.kind === 'failed';
+}
+
+/** The button for the one thing the person can do about an update, in the words of the tray's update item; none when there is nothing to do. */
+export function updateActionText(state: UpdateState): string | undefined {
+  if (state.kind === 'ready') return `Restart to update to AIM ${state.version}`;
+  if (state.kind !== 'available') return undefined;
+  return state.canInstall ? `Update to AIM ${state.version}` : `Get AIM ${state.version}`;
+}
+
+/** Whether the pane shows the switch for automatic updates: not for the zip, which only looks for an update and points to the release page. */
+export const hasAutoUpdateSwitch = (installKind: InstallKind): boolean => installKind !== 'zip';
+
+/** What the pane says when an update is on offer but this AppImage cannot replace itself. */
+export const APPIMAGE_READ_ONLY = 'AIM cannot update itself here: the folder of the AppImage is read-only.';
+
+/** The line for a check that found nothing newer, with the time it was made in `tz`; none when there is no time, or it is not one a date can hold. */
+function lastChecked(time: number | undefined, tz: string): string | undefined {
+  if (time === undefined) return undefined;
+  const at = new Date(time);
+  return Number.isNaN(at.getTime()) ? undefined : `AIM is up to date. Last checked ${formatTimestamp(at.toISOString(), tz)}.`;
+}
+
+/**
+ * The line that says where the updater is, or none when there is nothing to say (no check yet, or no updater). `tz` is the zone the time of the last check is shown in
+ * (`formatTimestamp`).
+ */
+export function updateLine(state: UpdateState, tz: string): string | undefined {
+  switch (state.kind) {
+    case 'idle':
+      return lastChecked(state.lastCheck, tz);
+    case 'checking':
+      return 'Checking for updates…';
+    case 'available':
+      return `AIM ${state.version} is out.`;
+    case 'downloading':
+      return `Downloading AIM ${state.version}: ${state.percent}%`;
+    case 'ready':
+      return `AIM ${state.version} is ready.`;
+    case 'failed':
+      return `AIM could not check for updates: ${state.message}`;
+    case 'off':
+      return undefined;
+  }
+}
+
+/** The second line under an offered update: only an AppImage that cannot replace itself has one. Its way out is the "Get AIM" button beside it. */
+export function updateNote(state: UpdateState, installKind: InstallKind): string | undefined {
+  return state.kind === 'available' && !state.canInstall && installKind === 'appimage' ? APPIMAGE_READ_ONLY : undefined;
 }

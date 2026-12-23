@@ -48,13 +48,14 @@ import { ALREADY_RUNNING_EXIT, ServerStartError, WEB_ENDED_EXIT, serverEnv } fro
 import type { ServerHandle } from './server.ts';
 import { createSeenLaunches } from './seen-launches.ts';
 import { createStoppingSide } from './stopping-side.ts';
-import { sameSettings } from './settings.ts';
+import { DEFAULT_SETTINGS, sameSettings } from './settings.ts';
 import type { DesktopSettings } from './settings.ts';
 import { createSettingsStore } from './settings-store.ts';
 import type { LaunchWaitEvent } from './relaunch.ts';
 import type { Shell, ShellDeps, ShellState, ShellWindow, StopReason } from './shell-types.ts';
 import { ClearStateError, FAILED_HEADING, MENU_ENTRY_REFUSED, PREVIOUS_RUN_DETAIL, STARTING_DETAIL, STARTING_HEADING, STOPPING_DETAIL, STOPPING_HEADING, UNEXPECTED_EXIT_HEADING, PAGE_LOST_HEADING, PAGE_LOST_TEXT, failureText, portTakenText, relaunchFailedText, startEntryRefusedText, unexpectedExitText } from './texts.ts';
 import { createTraySide } from './tray-side.ts';
+import { createUpdateSide } from './update-side.ts';
 import { createWebTrust } from './web-trust.ts';
 import { waitForWorkerLock } from './worker-lock.ts';
 import { createWindowVisibility } from './window-visibility.ts';
@@ -171,6 +172,7 @@ export function createShell(deps: ShellDeps): Shell {
     failedHeading: () => failedHeading,
     distrusted: () => trust.distrusted(),
     finishingText: () => stoppingSide.trayText(),
+    updateState: () => updateSide.state(),
     store,
     createTray: deps.createTray,
     openPath: deps.openPath,
@@ -242,6 +244,20 @@ export function createShell(deps: ShellDeps): Shell {
     reveal: visibility.reveal,
     refreshTray: traySide.refresh,
     sign: signOfFinishing,
+    log: deps.log,
+  });
+
+  /** The updater's state: the tray's menu, the window's page and the notification that an update is ready follow it (`update-side.ts`). */
+  const updateSide = createUpdateSide({
+    updates: deps.updates,
+    window: () => window,
+    tray: traySide.handle,
+    refreshTray: traySide.refresh,
+    autoUpdate: () => (store.current() ?? DEFAULT_SETTINGS).autoUpdate,
+    notify: deps.notify,
+    openPane: () => {
+      if (state !== 'ended') openApp(OTHER_DEVICES_PATH);
+    },
     log: deps.log,
   });
 
@@ -368,6 +384,7 @@ export function createShell(deps: ShellDeps): Shell {
     refusal?.wait.abort();
     setState('ended');
     traySide.remove();
+    updateSide.stop();
     if (heldTheLock) attempt(() => deps.clearFinishing());
     if (exitCode === undefined) quitAfterStop();
     else attempt(() => deps.exit(exitCode));
@@ -996,8 +1013,8 @@ export function createShell(deps: ShellDeps): Shell {
     attempt(() => deps.clearFinishing());
     try {
       const startHidden = deps.startHidden === true;
-      window = deps.createWindow({ mayClose: visibility.mayClose, holdSessionEnd: visibility.holdSessionEnd, sessionEnded: () => requestStop('other'), pageLost: pageLoss.lost, page: page.calls, otherDevices: trust.access, logFolder: traySide.logFolder, stopping: { view: stoppingSide.view, quitNow: stoppingSide.quitNow } }, pageSettings, { hidden: startHidden });
-      const tray = traySide.make({ open: visibility.reveal, otherDevices: () => openApp(OTHER_DEVICES_PATH), quit: quitFlow.quitFromTray });
+      window = deps.createWindow({ mayClose: visibility.mayClose, holdSessionEnd: visibility.holdSessionEnd, sessionEnded: () => requestStop('other'), pageLost: pageLoss.lost, page: page.calls, otherDevices: trust.access, logFolder: traySide.logFolder, updates: updateSide.access, stopping: { view: stoppingSide.view, quitNow: stoppingSide.quitNow } }, pageSettings, { hidden: startHidden });
+      const tray = traySide.make({ open: visibility.reveal, otherDevices: () => openApp(OTHER_DEVICES_PATH), quit: quitFlow.quitFromTray, checkForUpdates: updateSide.access.check, updateAction: updateSide.access.act });
       // A start the sign-in entry made stays hidden, as after a close that hid it; with no tray there would be no way in, so the window is shown.
       if (startHidden) {
         if (tray === undefined) visibility.reveal();

@@ -6,11 +6,13 @@
 // import folder, and the shell's own switches. It gets no call that returns the window's secret, an environment variable or a file path the
 // page did not already have; the main process refuses a call from anywhere but the window's own page (`ipc.ts`).
 import type { StoppingView } from './finishing.ts';
+import type { InstallKind } from './install-kind.ts';
 import type { OtherDevicesState } from './network.ts';
 import type { DesktopPlatform } from './paths.ts';
 import type { PageNotice } from './page-calls.ts';
 import type { FileKind } from './pickers.ts';
 import type { DesktopSettings } from './settings.ts';
+import type { UpdateState } from './updates.ts';
 
 /** Who has AIM's entry in the applications menu: AIM itself, another program (an entry of its own names this AppImage), or nobody can (AIM does not run from an AppImage, or the system is Windows). */
 export type MenuEntryKind = 'own' | 'elsewhere' | 'unavailable';
@@ -25,6 +27,8 @@ export interface AimDesktopInfo {
   sandboxOff: boolean;
   /** Who has AIM's entry in the applications menu. Always `'unavailable'` on Windows. */
   menuEntry: MenuEntryKind;
+  /** How this copy of AIM was installed: the Settings pane has no switch for automatic updates in a zip, and none of the updater's part in an unpacked run. */
+  installKind: InstallKind;
 }
 
 /** The information as the shell makes it: Windows has neither a sandbox that is off nor a menu entry, whatever the parts say. */
@@ -36,7 +40,7 @@ export function desktopInfo(parts: AimDesktopInfo): AimDesktopInfo {
  * The settings the page may change: the shell's switches. The ports are the shell's to choose, and so is `otherDevices` (it is
  * written only after the native question, through `setOtherDevices`), so the type and the main process both refuse them. `menuEntryWritten` is the shell's own mark too.
  */
-export const PAGE_SETTINGS = ['startAtSignIn', 'showWindowAtSignIn', 'openOnCard', 'trayHintShown', 'menuEntry'] as const;
+export const PAGE_SETTINGS = ['startAtSignIn', 'showWindowAtSignIn', 'openOnCard', 'trayHintShown', 'menuEntry', 'autoUpdate'] as const;
 
 export type PageSetting = (typeof PAGE_SETTINGS)[number];
 
@@ -95,6 +99,14 @@ export interface AimDesktop extends AimDesktopInfo {
   onSettingsChanged: (listener: (settings: PageSettings) => void) => () => void;
   /** Opens the shell's own log folder in the file manager (the tray's "Open the log folder"); the page passes no path. A refusal rejects with a sentence. */
   openLogFolder: () => Promise<void>;
+  /** Where the updater is now. A shell that sends something that is not a state is taken for one with no updater (`off`). */
+  getUpdateState: () => Promise<UpdateState>;
+  /** Starts one check for an update and answers at once, without waiting for it: the state follows over `onUpdateState`. A refusal rejects with a sentence. */
+  checkForUpdates: () => Promise<void>;
+  /** Does the one thing the person can do about an update now (download it, restart to install it, or open the release page) and answers at once: the state follows over `onUpdateState`. A refusal rejects with a sentence. */
+  updateAction: () => Promise<void>;
+  /** The state the shell pushes at every change of the updater (a download's percent too): `listener` gets each one that is a state. The answer is the function that stops the listening. */
+  onUpdateState: (listener: (state: UpdateState) => void) => () => void;
 }
 
 /** The IPC channels, one per call of the bridge that goes to the main process. */
@@ -110,10 +122,16 @@ export const CHANNELS = {
   getOtherDevices: 'aim:other-devices:get',
   setOtherDevices: 'aim:other-devices:set',
   openLogFolder: 'aim:log-folder',
+  getUpdateState: 'aim:update:get',
+  checkForUpdates: 'aim:update:check',
+  updateAction: 'aim:update:act',
 } as const;
 
 /** The channel the shell pushes the changed settings document over, to the window's own page only (`onSettingsChanged`). It is not a call of the page, so it is not in `CHANNELS`. */
 export const SETTINGS_CHANGED = 'aim:settings:changed';
+
+/** The channel the shell pushes the updater's state over, to the window's own page only (`onUpdateState`); not a call of the page either. */
+export const UPDATE_CHANGED = 'aim:update:changed';
 
 export type ChannelName = (typeof CHANNELS)[keyof typeof CHANNELS];
 
@@ -136,11 +154,40 @@ export function parseInfo(argv: readonly string[]): AimDesktopInfo | null {
     return null;
   }
   if (!isRecord(parsed)) return null;
-  const { version, platform, importFolderNote, sandboxOff, menuEntry } = parsed;
+  const { version, platform, importFolderNote, sandboxOff, menuEntry, installKind } = parsed;
   if (typeof version !== 'string' || (platform !== 'win32' && platform !== 'linux')) return null;
   if (importFolderNote !== null && typeof importFolderNote !== 'string') return null;
   if (typeof sandboxOff !== 'boolean' || (menuEntry !== 'own' && menuEntry !== 'elsewhere' && menuEntry !== 'unavailable')) return null;
-  return { version, platform, importFolderNote, sandboxOff, menuEntry };
+  if (installKind !== 'installer' && installKind !== 'zip' && installKind !== 'appimage' && installKind !== 'unpacked') return null;
+  return { version, platform, importFolderNote, sandboxOff, menuEntry, installKind };
+}
+
+const isText = (value: unknown): value is string => typeof value === 'string';
+const isCount = (value: unknown): value is number => typeof value === 'number' && Number.isFinite(value);
+
+/**
+ * How each kind of state is read from what the shell sent: the members it has, and no others. A kind that is not here is not a state. (A `Map`, not an object: a kind named `constructor` is
+ * not one.) The shell's own `UpdateState` is the type; `web-mirror.test.ts` compares it with the web's.
+ */
+const UPDATE_STATES = new Map<unknown, (value: Record<string, unknown>) => UpdateState | undefined>([
+  ['off', () => ({ kind: 'off' })],
+  ['checking', () => ({ kind: 'checking' })],
+  [
+    'idle',
+    ({ lastCheck }) => {
+      if (lastCheck === undefined) return { kind: 'idle' };
+      return isCount(lastCheck) ? { kind: 'idle', lastCheck } : undefined;
+    },
+  ],
+  ['available', ({ version, canInstall }) => (isText(version) && typeof canInstall === 'boolean' ? { kind: 'available', version, canInstall } : undefined)],
+  ['downloading', ({ version, percent }) => (isText(version) && isCount(percent) ? { kind: 'downloading', version, percent } : undefined)],
+  ['ready', ({ version }) => (isText(version) ? { kind: 'ready', version } : undefined)],
+  ['failed', ({ message }) => (isText(message) ? { kind: 'failed', message } : undefined)],
+]);
+
+/** The updater's state in `value`, with its own members and no others, or `undefined` when it is not one: an unknown kind, or a member of the wrong type. The page is given nothing else. */
+export function updateStateOf(value: unknown): UpdateState | undefined {
+  return isRecord(value) ? UPDATE_STATES.get(value.kind)?.(value) : undefined;
 }
 
 /** The IPC call the preload has: Electron's `ipcRenderer.invoke`. */
@@ -193,6 +240,7 @@ export function createBridge(info: AimDesktopInfo, invoke: Invoke, subscribe: Su
     importFolderNote: info.importFolderNote,
     sandboxOff: info.sandboxOff,
     menuEntry: info.menuEntry,
+    installKind: info.installKind,
     getSettings: async () => (await sentenceCall(invoke, CHANNELS.getSettings)) as PageSettings,
     setSettings: async (patch) => (await sentenceCall(invoke, CHANNELS.setSettings, patch)) as PageSettings,
     pickFolder: async (options) => (await invoke(CHANNELS.pickFolder, options)) as string | null,
@@ -213,6 +261,20 @@ export function createBridge(info: AimDesktopInfo, invoke: Invoke, subscribe: Su
     },
     openLogFolder: async () => {
       await sentenceCall(invoke, CHANNELS.openLogFolder);
+    },
+    getUpdateState: async () => updateStateOf(await sentenceCall(invoke, CHANNELS.getUpdateState)) ?? { kind: 'off' },
+    checkForUpdates: async () => {
+      await sentenceCall(invoke, CHANNELS.checkForUpdates);
+    },
+    updateAction: async () => {
+      await sentenceCall(invoke, CHANNELS.updateAction);
+    },
+    onUpdateState: (listener) => {
+      if (typeof listener !== 'function') return () => undefined;
+      return subscribe(UPDATE_CHANGED, (payload) => {
+        const state = updateStateOf(payload);
+        if (state !== undefined) listener(state);
+      });
     },
   };
 }

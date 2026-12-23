@@ -106,12 +106,12 @@ describe('isUnder', () => {
 
 describe('BRIDGE_KEYS', () => {
   it("is exactly the members the shell's bridge builds (apps/desktop/src/bridge.ts createBridge, what the preload exposes), sorted: a call the bridge gains or loses is a change here too", () => {
-    const built = createBridge({ version: '1.19.0', platform: 'win32', importFolderNote: null, sandboxOff: false, menuEntry: 'unavailable' }, () => Promise.resolve(undefined), () => () => undefined);
+    const built = createBridge({ version: '1.19.0', platform: 'win32', importFolderNote: null, sandboxOff: false, menuEntry: 'unavailable', installKind: 'installer' }, () => Promise.resolve(undefined), () => () => undefined);
     assert.deepEqual([...BRIDGE_KEYS], Object.keys(built).toSorted());
   });
 
-  it('has a member for each call of the shell (the tray, the page calls, other devices) and of the desktop pane (the push of the settings, the log folder)', () => {
-    for (const call of ['notify', 'setUnread', 'deviceAttached', 'setActivity', 'getOtherDevices', 'setOtherDevices', 'onSettingsChanged', 'openLogFolder']) assert.ok(BRIDGE_KEYS.includes(call), call);
+  it('has a member for each call of the shell (the tray, the page calls, other devices) and of the desktop pane (the push of the settings, the log folder, the state of the updater and its two steps)', () => {
+    for (const call of ['notify', 'setUnread', 'deviceAttached', 'setActivity', 'getOtherDevices', 'setOtherDevices', 'onSettingsChanged', 'openLogFolder', 'getUpdateState', 'checkForUpdates', 'updateAction', 'onUpdateState']) assert.ok(BRIDGE_KEYS.includes(call), call);
   });
 });
 

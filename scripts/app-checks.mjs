@@ -36,7 +36,7 @@ export function isUnder(child, parent, platform = 'win32') {
 }
 
 /** The keys `window.aimDesktop` has in this release (apps/desktop/src/bridge.ts, sorted). */
-export const BRIDGE_KEYS = ['deviceAttached', 'getOtherDevices', 'getSettings', 'importFolderNote', 'menuEntry', 'notify', 'onSettingsChanged', 'openLogFolder', 'pickFile', 'pickFolder', 'platform', 'sandboxOff', 'setActivity', 'setOtherDevices', 'setSettings', 'setUnread', 'version'];
+export const BRIDGE_KEYS = ['checkForUpdates', 'deviceAttached', 'getOtherDevices', 'getSettings', 'getUpdateState', 'importFolderNote', 'installKind', 'menuEntry', 'notify', 'onSettingsChanged', 'onUpdateState', 'openLogFolder', 'pickFile', 'pickFolder', 'platform', 'sandboxOff', 'setActivity', 'setOtherDevices', 'setSettings', 'setUnread', 'updateAction', 'version'];
 
 /** The permissions the page may not be given: each must read `denied` from inside the page. */
 export const REFUSED_PERMISSIONS = ['geolocation', 'notifications', 'camera', 'microphone', 'clipboard-read'];

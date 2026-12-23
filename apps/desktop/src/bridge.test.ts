@@ -1,11 +1,11 @@
 import { describe, expect, it, vi } from 'vitest';
-import { BRIDGE_NAME, CALL_FAILED, CHANNELS, INFO_ARGUMENT, PAGE_SETTINGS, SETTINGS_CHANGED, STOPPING_BRIDGE_NAME, STOPPING_CHANNELS, STOPPING_VIEW, createBridge, createStoppingBridge, desktopInfo, infoArgument, installBridge, parseInfo } from './bridge.ts';
+import { BRIDGE_NAME, CALL_FAILED, CHANNELS, INFO_ARGUMENT, PAGE_SETTINGS, SETTINGS_CHANGED, STOPPING_BRIDGE_NAME, STOPPING_CHANNELS, STOPPING_VIEW, UPDATE_CHANGED, createBridge, createStoppingBridge, desktopInfo, infoArgument, installBridge, parseInfo } from './bridge.ts';
 import type { StoppingView } from './finishing.ts';
 import type { AimDesktop, AimDesktopInfo } from './bridge.ts';
 import { FILE_KINDS } from './pickers.ts';
 import { OTHER_DEVICES_FAILED } from './texts.ts';
 
-const INFO: AimDesktopInfo = { version: '1.19.0', platform: 'win32', importFolderNote: 'Kept out of OneDrive: it would upload your raw files.', sandboxOff: false, menuEntry: 'unavailable' };
+const INFO: AimDesktopInfo = { version: '1.19.0', platform: 'win32', importFolderNote: 'Kept out of OneDrive: it would upload your raw files.', sandboxOff: false, menuEntry: 'unavailable', installKind: 'installer' };
 
 describe('the information the window starts with', () => {
   it('goes through the command line and comes back whole, with text that is not plain ASCII', () => {
@@ -19,12 +19,13 @@ describe('the information the window starts with', () => {
     expect(parseInfo(['--other'])).toBeNull();
     expect(parseInfo([`${INFO_ARGUMENT}%E0%A4%A`])).toBeNull();
     expect(parseInfo([`${INFO_ARGUMENT}not-json`])).toBeNull();
-    const good = { version: '1', platform: 'linux', importFolderNote: null, sandboxOff: false, menuEntry: 'own' };
+    const good = { version: '1', platform: 'linux', importFolderNote: null, sandboxOff: false, menuEntry: 'own', installKind: 'appimage' };
     const without = (key: string): Record<string, unknown> => Object.fromEntries(Object.entries(good).filter(([name]) => name !== key));
     for (const bad of [
       null, 5, [], 'x',
       { ...good, version: 1 }, { ...good, platform: 'darwin' }, { ...good, platform: 'freebsd' }, { ...good, platform: '' }, { ...good, platform: 7 }, { ...good, importFolderNote: 7 },
-      without('platform'), without('importFolderNote'), without('sandboxOff'), without('menuEntry'),
+      without('platform'), without('importFolderNote'), without('sandboxOff'), without('menuEntry'), without('installKind'),
+      { ...good, installKind: 'deb' }, { ...good, installKind: '' }, { ...good, installKind: 'Zip' }, { ...good, installKind: 3 }, { ...good, installKind: null },
       { ...good, sandboxOff: 'yes' }, { ...good, sandboxOff: 0 }, { ...good, sandboxOff: null },
       { ...good, menuEntry: 'maybe' }, { ...good, menuEntry: '' }, { ...good, menuEntry: true }, { ...good, menuEntry: 'Own' },
     ]) {
@@ -35,17 +36,17 @@ describe('the information the window starts with', () => {
 
 describe('the platforms the information accepts', () => {
   it('takes a Linux info whole, with no import folder note', () => {
-    const info: AimDesktopInfo = { version: '1.20.0', platform: 'linux', importFolderNote: null, sandboxOff: false, menuEntry: 'own' };
+    const info: AimDesktopInfo = { version: '1.20.0', platform: 'linux', importFolderNote: null, sandboxOff: false, menuEntry: 'own', installKind: 'appimage' };
     expect(parseInfo([infoArgument(info)])).toEqual(info);
   });
 
   it.each([['own', true], ['own', false], ['elsewhere', true], ['unavailable', false]] as const)('takes a Linux info with the menu entry %s and the sandbox off %s whole', (menuEntry, sandboxOff) => {
-    const info: AimDesktopInfo = { version: '1.20.0', platform: 'linux', importFolderNote: null, sandboxOff, menuEntry };
+    const info: AimDesktopInfo = { version: '1.20.0', platform: 'linux', importFolderNote: null, sandboxOff, menuEntry, installKind: 'appimage' };
     expect(parseInfo([infoArgument(info)])).toEqual(info);
   });
 
   it('gives the page the sandbox and the menu entry the shell told, and a Windows info the same members', () => {
-    const linux = createBridge({ version: '1.20.0', platform: 'linux', importFolderNote: null, sandboxOff: true, menuEntry: 'elsewhere' }, vi.fn(), vi.fn());
+    const linux = createBridge({ version: '1.20.0', platform: 'linux', importFolderNote: null, sandboxOff: true, menuEntry: 'elsewhere', installKind: 'appimage' }, vi.fn(), vi.fn());
     expect(linux.sandboxOff).toBe(true);
     expect(linux.menuEntry).toBe('elsewhere');
     const windows = createBridge(INFO, vi.fn(), vi.fn());
@@ -53,28 +54,34 @@ describe('the platforms the information accepts', () => {
     expect(windows.menuEntry).toBe('unavailable');
   });
 
+  it.each(['installer', 'zip', 'appimage', 'unpacked'] as const)('takes the install kind %s whole and gives it to the page', (installKind) => {
+    const info: AimDesktopInfo = { ...INFO, installKind };
+    expect(parseInfo([infoArgument(info)])).toEqual(info);
+    expect(createBridge(info, vi.fn(), vi.fn()).installKind).toBe(installKind);
+  });
+
   it('carries the platform the shell gave into the bridge', () => {
-    const bridge = createBridge({ version: '1.20.0', platform: 'linux', importFolderNote: null, sandboxOff: false, menuEntry: 'own' }, vi.fn(), vi.fn());
+    const bridge = createBridge({ version: '1.20.0', platform: 'linux', importFolderNote: null, sandboxOff: false, menuEntry: 'own', installKind: 'appimage' }, vi.fn(), vi.fn());
     expect(bridge.platform).toBe('linux');
   });
 });
 
 describe('the information the shell makes', () => {
   it('keeps what Linux says of the sandbox and the menu entry', () => {
-    const linux: AimDesktopInfo = { version: '1.20.0', platform: 'linux', importFolderNote: null, sandboxOff: true, menuEntry: 'elsewhere' };
+    const linux: AimDesktopInfo = { version: '1.20.0', platform: 'linux', importFolderNote: null, sandboxOff: true, menuEntry: 'elsewhere', installKind: 'appimage' };
     expect(desktopInfo(linux)).toEqual(linux);
   });
 
   it('gives Windows the sandbox on and no menu entry, whatever it was handed', () => {
-    const handed: AimDesktopInfo = { version: '1.20.0', platform: 'win32', importFolderNote: null, sandboxOff: true, menuEntry: 'own' };
+    const handed: AimDesktopInfo = { version: '1.20.0', platform: 'win32', importFolderNote: null, sandboxOff: true, menuEntry: 'own', installKind: 'zip' };
     expect(desktopInfo(handed)).toEqual({ ...handed, sandboxOff: false, menuEntry: 'unavailable' });
   });
 });
 
 describe('the bridge', () => {
-  it('has the information, the two settings calls and the subscription to their changes, the two pickers, the two calls of the switch for other devices, the log folder and the four calls that tell the shell what is going on, and nothing else', () => {
+  it('has the information, the two settings calls and the subscription to their changes, the two pickers, the two calls of the switch for other devices, the log folder, the three calls of the updater with the subscription to its state, and the four calls that tell the shell what is going on, and nothing else', () => {
     const bridge = createBridge(INFO, vi.fn(), vi.fn());
-    expect(Object.keys(bridge).sort()).toEqual(['deviceAttached', 'getOtherDevices', 'getSettings', 'importFolderNote', 'menuEntry', 'notify', 'onSettingsChanged', 'openLogFolder', 'pickFile', 'pickFolder', 'platform', 'sandboxOff', 'setActivity', 'setOtherDevices', 'setSettings', 'setUnread', 'version']);
+    expect(Object.keys(bridge).sort()).toEqual(['checkForUpdates', 'deviceAttached', 'getOtherDevices', 'getSettings', 'getUpdateState', 'importFolderNote', 'installKind', 'menuEntry', 'notify', 'onSettingsChanged', 'onUpdateState', 'openLogFolder', 'pickFile', 'pickFolder', 'platform', 'sandboxOff', 'setActivity', 'setOtherDevices', 'setSettings', 'setUnread', 'updateAction', 'version']);
     expect(bridge.version).toBe('1.19.0');
     expect(bridge.platform).toBe('win32');
     expect(bridge.importFolderNote).toBe(INFO.importFolderNote);
@@ -90,7 +97,7 @@ describe('the bridge', () => {
     const bridge = createBridge(INFO, vi.fn(), vi.fn());
     // @ts-expect-error the ports are the shell's to choose
     void bridge.setSettings({ webPort: 9000 });
-    expect(PAGE_SETTINGS).toEqual(['startAtSignIn', 'showWindowAtSignIn', 'openOnCard', 'trayHintShown', 'menuEntry']);
+    expect(PAGE_SETTINGS).toEqual(['startAtSignIn', 'showWindowAtSignIn', 'openOnCard', 'trayHintShown', 'menuEntry', 'autoUpdate']);
     // The shell alone knows whether it ever wrote the menu entry.
     // @ts-expect-error the menu entry's written mark is the shell's own
     void bridge.setSettings({ menuEntryWritten: true });
@@ -198,7 +205,7 @@ describe('the four calls that tell the shell what is going on', () => {
       [CHANNELS.deviceAttached],
       [CHANNELS.setActivity, 'Importing 41 of 120'],
     ]);
-    expect(new Set([...Object.values(CHANNELS), SETTINGS_CHANGED]).size).toBe(Object.keys(CHANNELS).length + 1);
+    expect(new Set([...Object.values(CHANNELS), SETTINGS_CHANGED, UPDATE_CHANGED]).size).toBe(Object.keys(CHANNELS).length + 2);
   });
 
   it('never throw into the page: not when the main process refuses (a rejected answer), and not when the call cannot be made at all', async () => {
@@ -403,6 +410,106 @@ describe('the subscription given something that is not a listener', () => {
       expect(typeof stop).toBe('function');
       expect(() => stop()).not.toThrow();
     }
+    expect(subscribe).not.toHaveBeenCalled();
+  });
+});
+
+describe('the updater\'s three calls', () => {
+  it('are invokes of their own channels that carry no argument, and the channels are the ones the shell registers', async () => {
+    const invoke = vi.fn(async (channel: string) => (channel === CHANNELS.getUpdateState ? { kind: 'idle' } : undefined));
+    const bridge = createBridge(INFO, invoke, vi.fn());
+    await expect(bridge.getUpdateState()).resolves.toEqual({ kind: 'idle' });
+    await expect(bridge.checkForUpdates()).resolves.toBeUndefined();
+    await expect(bridge.updateAction()).resolves.toBeUndefined();
+    expect(invoke.mock.calls).toEqual([[CHANNELS.getUpdateState], [CHANNELS.checkForUpdates], [CHANNELS.updateAction]]);
+    expect([CHANNELS.getUpdateState, CHANNELS.checkForUpdates, CHANNELS.updateAction, UPDATE_CHANGED]).toEqual(['aim:update:get', 'aim:update:check', 'aim:update:act', 'aim:update:changed']);
+  });
+
+  it('show the sentence of a refusal without Electron\'s wrapper, and the general sentence for one with none', async () => {
+    const wrapped = createBridge(INFO, () => Promise.reject(new Error("Error invoking remote method 'aim:update:check': Error: AIM refused this call")), vi.fn());
+    await expect(wrapped.checkForUpdates()).rejects.toThrow(new Error('AIM refused this call'));
+    await expect(wrapped.updateAction()).rejects.toThrow(new Error('AIM refused this call'));
+    await expect(wrapped.getUpdateState()).rejects.toThrow(new Error('AIM refused this call'));
+    const bare = createBridge(INFO, () => Promise.reject(new Error('')), vi.fn());
+    await expect(bare.updateAction()).rejects.toThrow(new Error(CALL_FAILED));
+  });
+
+  it('answer the state the shell gave when it is one, and the off state when it is not (the page never gets a shape it does not know)', async () => {
+    for (const answer of [undefined, null, 'idle', 4, [], {}, { kind: 'sleeping' }, { kind: 'ready' }, { kind: 'ready', version: 3 }]) {
+      await expect(createBridge(INFO, () => Promise.resolve(answer), vi.fn()).getUpdateState(), JSON.stringify(answer)).resolves.toEqual({ kind: 'off' });
+    }
+    await expect(createBridge(INFO, () => Promise.resolve({ kind: 'ready', version: '1.20.4', extra: 'x' }), vi.fn()).getUpdateState()).resolves.toEqual({ kind: 'ready', version: '1.20.4' });
+  });
+});
+
+describe('the subscription to the updater\'s state', () => {
+  function pushes() {
+    const listeners = new Map<string, Set<(payload: unknown) => void>>();
+    const subscribe = vi.fn((channel: string, listener: (payload: unknown) => void) => {
+      const set = listeners.get(channel) ?? new Set();
+      set.add(listener);
+      listeners.set(channel, set);
+      return () => {
+        set.delete(listener);
+      };
+    });
+    return { subscribe, push: (channel: string, payload: unknown) => listeners.get(channel)?.forEach((listener) => listener(payload)), count: (channel: string) => listeners.get(channel)?.size ?? 0 };
+  }
+
+  const VALID = [
+    { kind: 'off' },
+    { kind: 'idle' },
+    { kind: 'idle', lastCheck: 1_766_000_000_000 },
+    { kind: 'checking' },
+    { kind: 'available', version: '1.20.4', canInstall: true },
+    { kind: 'available', version: '1.20.4', canInstall: false },
+    { kind: 'downloading', version: '1.20.4', percent: 41 },
+    { kind: 'ready', version: '1.20.4' },
+    { kind: 'failed', message: 'no network' },
+  ];
+
+  it('hands the page each state the shell pushed, from its own channel only, and stops when told', () => {
+    const { subscribe, push, count } = pushes();
+    const seen = vi.fn();
+    const stop = createBridge(INFO, vi.fn(), subscribe).onUpdateState(seen);
+    expect(subscribe.mock.calls[0]?.[0]).toBe(UPDATE_CHANGED);
+    for (const state of VALID) push(UPDATE_CHANGED, state);
+    push(SETTINGS_CHANGED, { kind: 'ready', version: '9' });
+    expect(seen.mock.calls.map((call) => call[0])).toEqual(VALID);
+    stop();
+    expect(count(UPDATE_CHANGED)).toBe(0);
+    push(UPDATE_CHANGED, { kind: 'checking' });
+    expect(seen).toHaveBeenCalledTimes(VALID.length);
+  });
+
+  it('drops a push that is not a state of the updater: another kind, a missing or mistyped member, a percent or a time that is not a finite number', () => {
+    const { subscribe, push } = pushes();
+    const seen = vi.fn();
+    createBridge(INFO, vi.fn(), subscribe).onUpdateState(seen);
+    for (const payload of [
+      undefined, null, 'ready', 5, [{ kind: 'idle' }], {}, { kind: 7 }, { kind: 'Ready', version: '1' }, { kind: 'rebooting' },
+      { kind: 'idle', lastCheck: 'now' }, { kind: 'idle', lastCheck: Number.NaN }, { kind: 'idle', lastCheck: Number.POSITIVE_INFINITY },
+      { kind: 'available', version: '1' }, { kind: 'available', version: 1, canInstall: true }, { kind: 'available', version: '1', canInstall: 'yes' },
+      { kind: 'downloading', version: '1' }, { kind: 'downloading', version: '1', percent: '3' }, { kind: 'downloading', version: '1', percent: Number.NaN }, { kind: 'downloading', percent: 3 },
+      { kind: 'ready' }, { kind: 'ready', version: null }, { kind: 'failed' }, { kind: 'failed', message: 4 },
+    ]) {
+      push(UPDATE_CHANGED, payload);
+    }
+    expect(seen).not.toHaveBeenCalled();
+  });
+
+  it('hands the page a state with nothing but its own members', () => {
+    const { subscribe, push } = pushes();
+    const seen = vi.fn();
+    createBridge(INFO, vi.fn(), subscribe).onUpdateState(seen);
+    push(UPDATE_CHANGED, { kind: 'downloading', version: '1.20.4', percent: 5, path: String.raw`C:\secret`, __proto__: { x: 1 } });
+    expect(seen).toHaveBeenCalledExactlyOnceWith({ kind: 'downloading', version: '1.20.4', percent: 5 });
+  });
+
+  it('answers an unsubscribe that does nothing for something that is not a listener', () => {
+    const subscribe = vi.fn(() => () => undefined);
+    const bridge = createBridge(INFO, vi.fn(), subscribe);
+    for (const listener of [undefined, null, 'x', 4, {}]) expect(() => bridge.onUpdateState(listener as never)()).not.toThrow();
     expect(subscribe).not.toHaveBeenCalled();
   });
 });

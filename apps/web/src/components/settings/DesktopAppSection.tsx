@@ -9,6 +9,7 @@ import type { PaneSwitch } from '../../lib/desktop-pane.ts';
 import { sentenceOf } from '../../lib/other-devices.ts';
 import { Button } from '../ui/Button.tsx';
 import { ERROR, HINT, LINK_BUTTON, MUTED } from '../ui/text.ts';
+import { DesktopUpdates } from './DesktopUpdates.tsx';
 import { OtherDevices } from './OtherDevices.tsx';
 
 /**
@@ -17,17 +18,17 @@ import { OtherDevices } from './OtherDevices.tsx';
  * for the start entry) shows here, because the shell pushes every change of its settings (`onSettingsChanged`) and the pane reads them again when the window is shown again.
  * The page holds no rule of its own beyond what the shell says: a refusal of the system comes back as a sentence under its switch, and the switch shows what the shell has.
  */
-export function DesktopAppSection({ authDisabled = false }: Readonly<{ authDisabled?: boolean }>): ReactElement | null {
+export function DesktopAppSection({ authDisabled = false, tz }: Readonly<{ authDisabled?: boolean; tz: string }>): ReactElement | null {
   const desktop = useDesktop();
-  return desktop === undefined ? null : <Pane desktop={desktop} authDisabled={authDisabled} />;
+  return desktop === undefined ? null : <Pane desktop={desktop} authDisabled={authDisabled} tz={tz} />;
 }
 
-/** What a switch of the pane changes: the tray's items, and the menu switch that only the Linux app has. */
-type Changing = PaneSwitch | 'menuEntry';
+/** What a switch of the pane changes: the tray's items, the menu switch that only the Linux app has, and the switch for automatic updates in the part "Updates". */
+type Changing = PaneSwitch | 'menuEntry' | 'autoUpdate';
 
 type Sentences = Partial<Record<Changing | 'read' | 'folder', string>>;
 
-function Pane({ desktop, authDisabled }: Readonly<{ desktop: AimDesktop; authDisabled: boolean }>): ReactElement {
+function Pane({ desktop, authDisabled, tz }: Readonly<{ desktop: AimDesktop; authDisabled: boolean; tz: string }>): ReactElement {
   const headingId = useId();
   const rows = useId();
   const sectionRef = useRef<HTMLElement>(null);
@@ -224,6 +225,7 @@ function Pane({ desktop, authDisabled }: Readonly<{ desktop: AimDesktop; authDis
           </a>
         </p>
       )}
+      <DesktopUpdates desktop={desktop} settings={settings} changing={changing === 'autoUpdate'} sentence={sentences.autoUpdate} onSwitch={(value) => void change('autoUpdate', value)} tz={tz} />
       <OtherDevices authDisabled={authDisabled} headingLevel={3} />
       <div className="space-y-1 border-t border-zinc-200 pt-3 dark:border-zinc-800">
         <Button onClick={() => void openLogFolder()}>{OPEN_LOG_FOLDER}</Button>

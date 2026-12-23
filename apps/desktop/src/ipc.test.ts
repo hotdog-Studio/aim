@@ -2,9 +2,10 @@ import { describe, expect, it, vi } from 'vitest';
 import { CHANNELS, PAGE_SETTINGS } from './bridge.ts';
 import { LOG_FOLDER_FAILED, OTHER_DEVICES_FAILED, START_ENTRY_REFUSED } from './texts.ts';
 import type { PageSettings, PageSettingsPatch } from './bridge.ts';
-import { PICKER_FAILED, REFUSED, SETTINGS_NOT_READ, SETTINGS_NOT_SAVED, SettingsRefusedError, createHandlers, isTrustedCall, registerHandlers, validatePatch } from './ipc.ts';
-import type { CallerRule, Handler, InvokeEventLike } from './ipc.ts';
+import { NO_UPDATES, PICKER_FAILED, REFUSED, SETTINGS_NOT_READ, SETTINGS_NOT_SAVED, SettingsRefusedError, createHandlers, isTrustedCall, registerHandlers, validatePatch } from './ipc.ts';
+import type { CallerRule, Handler, InvokeEventLike, UpdatesAccess } from './ipc.ts';
 import { NO_OTHER_DEVICES, OtherDevicesError } from './network.ts';
+import type { UpdateState } from './updates.ts';
 import type { OtherDevicesAccess, OtherDevicesState } from './network.ts';
 import { MAX_START_LENGTH } from './pickers.ts';
 import type { OpenDialogOptions, PickerDialog } from './pickers.ts';
@@ -89,7 +90,13 @@ describe('validatePatch', () => {
     expect(validatePatch({ trayHintShown: true, startAtSignIn: false })).toEqual({ trayHintShown: true, startAtSignIn: false });
     expect(validatePatch({})).toEqual({});
     expect(validatePatch(Object.assign(Object.create(null) as object, { openOnCard: true }))).toEqual({ openOnCard: true });
-    expect([...PAGE_SETTINGS].sort()).toEqual(['menuEntry', 'openOnCard', 'showWindowAtSignIn', 'startAtSignIn', 'trayHintShown']);
+    expect([...PAGE_SETTINGS].sort()).toEqual(['autoUpdate', 'menuEntry', 'openOnCard', 'showWindowAtSignIn', 'startAtSignIn', 'trayHintShown']);
+  });
+
+  it('takes the switch for automatic updates, a true or false, and nothing that only looks like it', () => {
+    expect(validatePatch({ autoUpdate: false })).toEqual({ autoUpdate: false });
+    expect(() => validatePatch({ autoUpdate: 'off' })).toThrow(REFUSED);
+    expect(() => validatePatch({ autoUpdated: true })).toThrow(REFUSED);
   });
 
   it('takes the menu entry\'s switch, and refuses the mark of whether AIM wrote it, which is the shell\'s own', () => {
@@ -223,6 +230,93 @@ describe('the log folder call', () => {
   it('is a call that fails with that sentence in a shell that has no folder to open', async () => {
     const handlers = createHandlers({ platform: 'win32', rule, settings: fakeSettings(), dialog: noDialog() });
     await expect(handlers[CHANNELS.openLogFolder](good)).rejects.toThrow(LOG_FOLDER_FAILED);
+  });
+});
+
+describe('the updater\'s calls', () => {
+  const READY: UpdateState = { kind: 'ready', version: '1.20.4' };
+
+  /** An updater whose `check` and `act` start something that does not end until the test says so: a download, or a stop. */
+  function updater(state: UpdateState = READY) {
+    const check = vi.fn<() => Promise<void>>(() => new Promise<void>(() => undefined));
+    const act = vi.fn<() => Promise<void>>(() => new Promise<void>(() => undefined));
+    const access: UpdatesAccess = { state: () => state, check, act };
+    return { access, check, act };
+  }
+  const handlersOf = (access: UpdatesAccess, extra: { log?: (error: unknown) => void; distrusted?: boolean } = {}): Record<string, Handler> =>
+    createHandlers({ platform: 'win32', rule: { ...rule, distrusted: () => extra.distrusted === true }, settings: fakeSettings(), dialog: noDialog(), updates: access, log: extra.log });
+
+  it('answers the state to the window\'s own page', async () => {
+    const { access } = updater();
+    await expect(handlersOf(access)[CHANNELS.getUpdateState]?.(good)).resolves.toEqual(READY);
+  });
+
+  it('starts the check and the action and answers at once, without waiting for either (a download or a stop would never answer)', async () => {
+    const { access, check, act } = updater();
+    const handlers = handlersOf(access);
+    await expect(handlers[CHANNELS.checkForUpdates]?.(good, { anything: 1 })).resolves.toBeUndefined();
+    await expect(handlers[CHANNELS.updateAction]?.(good, 'ignored')).resolves.toBeUndefined();
+    expect(check).toHaveBeenCalledExactlyOnceWith();
+    expect(act).toHaveBeenCalledExactlyOnceWith();
+  });
+
+  it('logs a check or an action that fails after it was answered, and tells the page nothing of it', async () => {
+    const log = vi.fn();
+    const failure = new Error('the release page could not be opened');
+    const access: UpdatesAccess = { state: () => READY, check: () => Promise.reject(failure), act: () => Promise.reject(failure) };
+    const handlers = handlersOf(access, { log });
+    await expect(handlers[CHANNELS.checkForUpdates]?.(good)).resolves.toBeUndefined();
+    await expect(handlers[CHANNELS.updateAction]?.(good)).resolves.toBeUndefined();
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    expect(log).toHaveBeenCalledTimes(2);
+    expect(log).toHaveBeenCalledWith(failure);
+  });
+
+  it('logs a check that throws at once, and still answers the page without waiting', async () => {
+    const log = vi.fn();
+    const failure = new Error('boom');
+    const access: UpdatesAccess = {
+      state: () => READY,
+      check: () => {
+        throw failure;
+      },
+      act: () => Promise.resolve(),
+    };
+    await expect(handlersOf(access, { log })[CHANNELS.checkForUpdates]?.(good)).resolves.toBeUndefined();
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    expect(log).toHaveBeenCalledExactlyOnceWith(failure);
+  });
+
+  it.each([CHANNELS.getUpdateState, CHANNELS.checkForUpdates, CHANNELS.updateAction])('%s refuses another window, another origin, a frame inside a page and a frame that is gone, before the updater is asked', async (channel) => {
+    const { access, check, act } = updater();
+    const handlers = handlersOf(access);
+    for (const event of [
+      { sender: { id: 'other' }, senderFrame: good.senderFrame },
+      { sender: OWN, senderFrame: { url: 'https://example.com/', parent: null } },
+      { sender: OWN, senderFrame: { url: `${ORIGIN}/`, parent: {} } },
+      { sender: OWN, senderFrame: null },
+    ] as InvokeEventLike[]) {
+      await expect(handlers[channel]?.(event), JSON.stringify(event)).rejects.toThrow(REFUSED);
+    }
+    expect(check).not.toHaveBeenCalled();
+    expect(act).not.toHaveBeenCalled();
+  });
+
+  it.each([CHANNELS.getUpdateState, CHANNELS.checkForUpdates, CHANNELS.updateAction])('%s refuses every call once the web is no longer trusted', async (channel) => {
+    const { access, check, act } = updater();
+    await expect(handlersOf(access, { distrusted: true })[channel]?.(good)).rejects.toThrow(REFUSED);
+    expect(check).not.toHaveBeenCalled();
+    expect(act).not.toHaveBeenCalled();
+  });
+
+  it('is a shell with no updater when none was given: the state is off and nothing is started', async () => {
+    const handlers = createHandlers({ platform: 'win32', rule, settings: fakeSettings(), dialog: noDialog() });
+    await expect(handlers[CHANNELS.getUpdateState](good)).resolves.toEqual({ kind: 'off' });
+    await expect(handlers[CHANNELS.checkForUpdates](good)).resolves.toBeUndefined();
+    await expect(handlers[CHANNELS.updateAction](good)).resolves.toBeUndefined();
+    await expect(NO_UPDATES.check()).resolves.toBeUndefined();
+    await expect(NO_UPDATES.act()).resolves.toBeUndefined();
+    expect(NO_UPDATES.state()).toEqual({ kind: 'off' });
   });
 });
 
@@ -566,6 +660,9 @@ describe('registerHandlers', () => {
       [CHANNELS.getOtherDevices]: seen as Handler,
       [CHANNELS.setOtherDevices]: seen as Handler,
       [CHANNELS.openLogFolder]: seen as Handler,
+      [CHANNELS.getUpdateState]: seen as Handler,
+      [CHANNELS.checkForUpdates]: seen as Handler,
+      [CHANNELS.updateAction]: seen as Handler,
     };
     const dispose = registerHandlers(ipc, handlers);
     expect([...registered.keys()].sort()).toEqual(Object.values(CHANNELS).sort());
