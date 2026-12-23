@@ -2,12 +2,19 @@
 // Linux x64 and arm64 builds included. Run with `node --test scripts/third-party.test.mjs` (`corepack pnpm test:scripts`
 // runs every scripts/*.test.mjs).
 import assert from 'node:assert/strict';
-import { existsSync, readdirSync, readFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { describe, it } from 'node:test';
+import { after, before, describe, it } from 'node:test';
 import {
+  BUNDLED_MAP,
+  BUNDLED_TITLE,
   ELECTRON_LICENCE,
   baseId,
+  buildShellBundle,
+  bundledIdsOfMetafile,
+  bundledInfoOf,
+  bundledSection,
   current,
   desktopAppSection,
   electronVersionOf,
@@ -18,11 +25,14 @@ import {
   homepageOf,
   imageInstalls,
   installedPackage,
+  licenceFileOf,
   licenseOf,
   linuxDesktopAppSection,
   linuxFetchedToolsSection,
   missingFrom,
+  normalHomepage,
   parseLockfile,
+  readBundledMap,
   readMap,
   render,
   rowsOf,
@@ -708,5 +718,202 @@ describe("Microsoft's Visual C++ runtime files that Hugin's installer carries: t
 
   it('draws no legal conclusion about them', () => {
     for (const section of [fetched, app]) assert.doesNotMatch(section, /\b(?:complies|compliant|permitted|is allowed|may be distributed|no obligation|redistributable under)\b/i);
+  });
+});
+
+describe('the packages bundled into the desktop shell: what the bundler\'s metafile says', () => {
+  const store = '../../node_modules/.pnpm';
+  const input = (dir, name, file = 'index.js') => `${store}/${dir}/node_modules/${name}/${file}`;
+
+  it('gives each package once, as name@version, sorted, whatever the number of its files', () => {
+    const metafile = {
+      outputs: {
+        'dist/main.cjs': {
+          inputs: {
+            'src/main.ts': {},
+            [input('semver@7.7.4', 'semver')]: {},
+            [input('semver@7.7.4', 'semver', 'functions/parse.js')]: {},
+            [input('ms@2.1.3', 'ms')]: {},
+          },
+        },
+      },
+    };
+    assert.deepEqual(bundledIdsOfMetafile(metafile), ['ms@2.1.3', 'semver@7.7.4']);
+  });
+
+  it('reads a scoped name, and cuts the peer suffix pnpm adds to a folder name', () => {
+    const metafile = {
+      outputs: {
+        'dist/main.cjs': { inputs: { [input('@scope+pkg@1.2.3', '@scope/pkg')]: {}, [input('debug@4.4.3_supports-color@8.1.1', 'debug')]: {} } },
+      },
+    };
+    assert.deepEqual(bundledIdsOfMetafile(metafile), ['@scope/pkg@1.2.3', 'debug@4.4.3']);
+  });
+
+  it('counts every output of the build, and leaves out the shell\'s own files, a workspace package and a path that is not in the store', () => {
+    const metafile = {
+      outputs: {
+        'dist/main.cjs': { inputs: { 'src/entry.ts': {}, '../../packages/core/src/platform.ts': {}, '../../node_modules/loose/index.js': {} } },
+        'dist/preload.cjs': { inputs: { [input('tiny@1.0.0', 'tiny')]: {} } },
+      },
+    };
+    assert.deepEqual(bundledIdsOfMetafile(metafile), ['tiny@1.0.0']);
+  });
+
+  it('reads a Windows path the same way', () => {
+    const metafile = { outputs: { 'dist/main.cjs': { inputs: { '..\\..\\node_modules\\.pnpm\\ms@2.1.3\\node_modules\\ms\\index.js': {} } } } };
+    assert.deepEqual(bundledIdsOfMetafile(metafile), ['ms@2.1.3']);
+  });
+});
+
+describe('the licence file and the home page of a bundled package', () => {
+  const folders = [];
+  const folderWith = (files) => {
+    const dir = mkdtempSync(path.join(tmpdir(), 'aim-licence-'));
+    folders.push(dir);
+    for (const [name, text] of Object.entries(files)) writeFileSync(path.join(dir, name), text);
+    return dir;
+  };
+  after(() => {
+    for (const dir of folders) rmSync(dir, { recursive: true, force: true });
+  });
+
+  it('finds LICENSE, license.md, LICENCE-MIT and COPYING in any case, and gives the text with LF line ends', () => {
+    for (const name of ['LICENSE', 'license', 'license.md', 'LICENCE', 'LICENSE-MIT', 'LICENSE.txt', 'COPYING', 'Copying.txt']) {
+      assert.deepEqual(licenceFileOf(folderWith({ [name]: 'The text\r\nof it.\r\n', 'package.json': '{}' })), { file: name, text: 'The text\nof it.' }, name);
+    }
+  });
+
+  it('takes the first by name when there are several, and ignores a file that only starts like a licence', () => {
+    assert.equal(licenceFileOf(folderWith({ 'LICENSE-MIT': 'mit', LICENSE: 'plain', 'licensee.js': 'x', 'license-checker.json': 'x' }))?.file, 'LICENSE');
+    assert.equal(licenceFileOf(folderWith({ 'licensee.js': 'x', 'README.md': 'x' })), undefined);
+  });
+
+  it('says there is none for a package with no such file', () => {
+    assert.equal(licenceFileOf(folderWith({ 'package.json': '{}' })), undefined);
+  });
+
+  it('writes the home page as an https link: a given home page as it is, a repository in any of the forms npm accepts as the project\'s page', () => {
+    assert.equal(normalHomepage({ homepage: 'https://lodash.com/' }), 'https://lodash.com/');
+    assert.equal(normalHomepage({ repository: 'sindresorhus/has-flag' }), 'https://github.com/sindresorhus/has-flag');
+    assert.equal(normalHomepage({ repository: 'github:owner/repo' }), 'https://github.com/owner/repo');
+    assert.equal(normalHomepage({ repository: 'git@github.com:jprichardson/node-jsonfile.git' }), 'https://github.com/jprichardson/node-jsonfile');
+    assert.equal(normalHomepage({ repository: { url: 'git+ssh://git@github.com/isaacs/sax-js.git' } }), 'https://github.com/isaacs/sax-js');
+    assert.equal(normalHomepage({ repository: { url: 'git://github.com/visionmedia/debug.git' } }), 'https://github.com/visionmedia/debug');
+    assert.equal(normalHomepage({ repository: { url: 'git+https://github.com/o/r.git' } }), 'https://github.com/o/r');
+    assert.equal(normalHomepage({}), '');
+    assert.equal(normalHomepage({ repository: 'not a repository' }), '');
+  });
+
+  it('refuses a package that this machine did not install, naming it', () => {
+    assert.throws(() => bundledInfoOf(root, 'no-such-package@1.0.0'), /no-such-package@1\.0\.0.*install/);
+  });
+});
+
+describe('the notices section for the packages bundled into the desktop shell', () => {
+  const map = {
+    'zeta@2.0.0': { license: 'ISC', homepage: 'https://zeta.example', text: 'Zeta licence text' },
+    'alpha@1.0.0': { license: 'MIT', homepage: 'https://alpha.example', text: 'Alpha licence text\n\nSecond paragraph' },
+    'alpha@0.9.0': { license: 'MIT', homepage: '', text: 'Older alpha text' },
+    'tick@1.0.0': { license: 'MIT', homepage: 'https://tick.example', text: 'Text with ``` inside\n````\nand more' },
+    'bare@1.0.0': { license: 'MIT', homepage: 'https://bare.example', text: null },
+  };
+  const lines = bundledSection(map);
+  const text = lines.join('\n');
+
+  it('is a section of its own that says it is in both apps and where the bundle is', () => {
+    assert.equal(lines[0], BUNDLED_TITLE);
+    assert.equal(BUNDLED_TITLE, "## Packages bundled into the desktop app's shell (Windows and Linux)");
+    assert.match(text, /in the Windows app and in the Linux AppImage alike/);
+    assert.match(text, /5 packages\./);
+    assert.match(text, /resources\/THIRD-PARTY-NOTICES\.md/);
+  });
+
+  it('has one row for each, sorted by name and version, in the style of the production table', () => {
+    const rows = lines.filter((line) => line.startsWith('| ') && !line.startsWith('| Package') && !line.startsWith('| ---'));
+    assert.deepEqual(rows, [
+      '| alpha | 0.9.0 | MIT |  |',
+      '| alpha | 1.0.0 | MIT | https://alpha.example |',
+      '| bare | 1.0.0 | MIT | https://bare.example |',
+      '| tick | 1.0.0 | MIT | https://tick.example |',
+      '| zeta | 2.0.0 | ISC | https://zeta.example |',
+    ]);
+    assert.ok(lines.includes('| Package | Version | Licence | Home page |'));
+  });
+
+  it('gives each text in full, in a fence that no line of the text can close', () => {
+    assert.match(text, /#### alpha 1\.0\.0 \(MIT\)\n\n```text\nAlpha licence text\n\nSecond paragraph\n```\n/);
+    assert.match(text, /#### tick 1\.0\.0 \(MIT\)\n\n`````text\nText with ``` inside\n````\nand more\n`````\n/);
+    assert.ok(text.indexOf('#### alpha 0.9.0') < text.indexOf('#### alpha 1.0.0') && text.indexOf('#### alpha 1.0.0') < text.indexOf('#### zeta 2.0.0'));
+  });
+
+  it('says so, and gives the licence the package declares, for a package that carries no licence file', () => {
+    assert.match(text, /#### bare 1\.0\.0 \(MIT\)\n\nThe package carries no licence file; its package\.json declares the licence MIT\.\n/);
+  });
+
+  it('is left out of render() when none is given, and put after the production table when given', () => {
+    assert.doesNotMatch(render([]), /Packages bundled into/);
+    const rendered = render([], [], [], [], lines);
+    assert.ok(rendered.indexOf('## Production dependencies') < rendered.indexOf(BUNDLED_TITLE) && rendered.indexOf(BUNDLED_TITLE) < rendered.indexOf('## Not in the list'));
+  });
+});
+
+describe('THIRD-PARTY-NOTICES.md and the desktop shell\'s bundle of this checkout', () => {
+  const map = readBundledMap(root);
+  const notices = current(root);
+  const start = notices.indexOf(BUNDLED_TITLE);
+  // A licence text may hold a line that starts with `## `, so the section ends at the next section's own title.
+  const section = notices.slice(start, notices.indexOf('## Programs that', start));
+  let outDir;
+  let built;
+
+  before(() => {
+    outDir = mkdtempSync(path.join(tmpdir(), 'aim-shell-bundle-'));
+    built = buildShellBundle(root, outDir);
+  });
+  after(() => rmSync(outDir, { recursive: true, force: true }));
+
+  it('lists exactly the packages a real build of the shell bundles (run `node scripts/third-party.mjs --refresh` after a change)', () => {
+    assert.deepEqual(Object.keys(map).toSorted(), bundledIdsOfMetafile(built.metafile));
+  });
+
+  it('bundles the updater and everything it needs, and leaves only Electron\'s own module to be found at run time', () => {
+    assert.ok(bundledIdsOfMetafile(built.metafile).some((id) => id.startsWith('electron-updater@')));
+    assert.doesNotMatch(built.main, /require\("electron-updater[^"]*"\)/);
+    assert.match(built.main, /require\("electron"\)/);
+    assert.doesNotMatch(built.main, /require\("(?:builder-util-runtime|fs-extra|js-yaml|semver|lazy-val|sax)"\)/);
+  });
+
+  it('is in the notices, as the generator gives it', () => {
+    assert.ok(start > 0, 'the section is in the notices');
+    assert.equal(section.trim(), bundledSection(map).join('\n').trim());
+  });
+
+  it('has a row for each package, with the version and licence its installed package.json declares', () => {
+    for (const [id, info] of Object.entries(map)) {
+      const [name, version] = [id.slice(0, id.lastIndexOf('@')), id.slice(id.lastIndexOf('@') + 1)];
+      assert.ok(section.includes(`| ${name} | ${version} | ${info.license} |`), id);
+      const installed = installedPackage(root, name, version);
+      if (installed !== undefined) assert.equal(info.license, licenseOf(installed), id);
+    }
+  });
+
+  it('carries the licence text of each package as its installed package holds it', () => {
+    for (const [id, info] of Object.entries(map)) {
+      assert.ok(info.text === null || section.includes(info.text), id);
+      const [name, version] = [id.slice(0, id.lastIndexOf('@')), id.slice(id.lastIndexOf('@') + 1)];
+      if (installedPackage(root, name, version) !== undefined) assert.deepEqual(bundledInfoOf(root, id), info, id);
+    }
+  });
+
+  it('says it is in both apps and gives a text, or the lack of a file, for every package', () => {
+    assert.match(section, /in the Windows app and in the Linux AppImage alike/);
+    assert.ok(Object.values(map).every((info) => info.text === null || info.text.length > 100));
+    assert.ok(Object.values(map).some((info) => info.text !== null));
+  });
+
+  it('keeps the committed list in one file, which the generator reads', () => {
+    assert.equal(BUNDLED_MAP, 'scripts/third-party-bundled.json');
+    assert.ok(existsSync(path.join(root, BUNDLED_MAP)));
   });
 });

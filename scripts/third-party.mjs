@@ -4,7 +4,9 @@
 //   node scripts/third-party.mjs            # rewrite THIRD-PARTY-NOTICES.md from pnpm-lock.yaml and scripts/third-party-licenses.json
 //   node scripts/third-party.mjs --check    # exit 1 when the file on disk is not what they give
 //   node scripts/third-party.mjs --refresh  # add the licence of every shipped package the map lacks (installed package.json, else the npm
-//                                           # registry), drop the ones no longer shipped, then rewrite the file
+//                                           # registry), drop the ones no longer shipped, rebuild the list of the packages the desktop shell's
+//                                           # bundle holds (a real build of the shell in a temporary folder, read from the bundler's metafile, with
+//                                           # each package's licence text from the installed package), then rewrite the file
 //
 // The set is every package reachable from the workspaces' `dependencies` and `optionalDependencies` in `pnpm-lock.yaml` (not the dev
 // dependencies), minus the builds a target of the image cannot load. The image is `node:24-bookworm-slim` for linux/amd64 and
@@ -13,8 +15,11 @@
 // tree needed. A licence cannot be read from the lockfile, nor from a package that this machine did not install, so
 // `scripts/third-party-licenses.json` caches each shipped package's declared licence and home page; `scripts/third-party.test.mjs` fails
 // when a shipped package is missing from it, so a dependency change that does not run `--refresh` fails `corepack pnpm test:scripts`.
+import { spawnSync } from 'node:child_process';
 import console from 'node:console';
-import { existsSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { createRequire } from 'node:module';
+import { tmpdir } from 'node:os';
 import path from 'node:path';
 import process from 'node:process';
 
@@ -24,6 +29,8 @@ export const NOTICES = 'THIRD-PARTY-NOTICES.md';
 export const LICENSE_MAP = 'scripts/third-party-licenses.json';
 export const LOCKFILE = 'pnpm-lock.yaml';
 export const DOCKERFILE = 'Dockerfile';
+/** The packages the desktop shell's bundle holds, with each one's licence, home page and licence text: written by `--refresh` from the installed packages, read by `generate`. */
+export const BUNDLED_MAP = 'scripts/third-party-bundled.json';
 
 /** The platforms the image runs on: Debian bookworm (glibc) on amd64 and arm64 (`Dockerfile`). */
 export const IMAGE_TARGETS = [
@@ -152,20 +159,24 @@ export function homepageOf(pkg) {
 /** `{ license, homepage }` of a package.json. */
 export const infoOf = (pkg) => ({ license: licenseOf(pkg), homepage: homepageOf(pkg) });
 
-/** The `package.json` of `name@version` as pnpm installed it under `root`, or undefined when this machine did not install it. */
-export function installedPackage(root, name, version) {
+/** The folder of `name@version` as pnpm installed it under `root`, or undefined when this machine did not install it. */
+export function installedPackageDir(root, name, version) {
   const store = path.join(root, 'node_modules', '.pnpm');
   if (!existsSync(store)) return undefined;
   const prefix = `${name.replace('/', '+')}@${version}`;
-  for (const dir of readdirSync(store)) {
-    if (dir !== prefix && !dir.startsWith(`${prefix}_`)) continue;
-    try {
-      return JSON.parse(readFileSync(path.join(store, dir, 'node_modules', name, 'package.json'), 'utf8'));
-    } catch {
-      return undefined;
-    }
+  const dir = readdirSync(store).find((entry) => entry === prefix || entry.startsWith(`${prefix}_`));
+  return dir === undefined ? undefined : path.join(store, dir, 'node_modules', name);
+}
+
+/** The `package.json` of `name@version` as pnpm installed it under `root`, or undefined when this machine did not install it. */
+export function installedPackage(root, name, version) {
+  const dir = installedPackageDir(root, name, version);
+  if (dir === undefined) return undefined;
+  try {
+    return JSON.parse(readFileSync(path.join(dir, 'package.json'), 'utf8'));
+  } catch {
+    return undefined;
   }
-  return undefined;
 }
 
 /** The registry's record of one version. */
@@ -478,8 +489,130 @@ export function linuxDesktopAppSection(manifest, electronVersion, exiftoolVersio
   ];
 }
 
-/** The text of THIRD-PARTY-NOTICES.md for `rows`, with `fetched` (the lines of `fetchedToolsSection`), `app` (those of `desktopAppSection`) and `linux` (the lines of the two Linux sections) before "Not in the list" when given. Ends with one newline. */
-export function render(rows, fetched = [], app = [], linux = []) {
+// ── The packages bundled into the desktop shell ──────────────────────────────────────────────────────────────────────────────────────
+
+export const BUNDLED_TITLE = "## Packages bundled into the desktop app's shell (Windows and Linux)";
+
+/**
+ * The packages a build of the shell bundles, as sorted `name@version` ids, from the bundler's own metafile (`tsup --metafile`): every input of every output that lies in pnpm's store
+ * (`node_modules/.pnpm/<name>@<version>[_peers]/node_modules/<name>/…`, in either kind of path separator). The shell's own files and the workspace's packages are not in the store.
+ */
+export function bundledIdsOfMetafile(metafile) {
+  const ids = new Set();
+  for (const output of Object.values(metafile.outputs ?? {})) {
+    for (const input of Object.keys(output.inputs ?? {})) {
+      const found = /node_modules\/\.pnpm\/([^/]+)\/node_modules\/((?:@[^/]+\/)?[^/]+)\//.exec(input.replaceAll('\\', '/'));
+      if (found === null) continue;
+      const [, dir, name] = found;
+      ids.add(`${name}@${dir.slice(name.replace('/', '+').length + 1).split('_')[0]}`);
+    }
+  }
+  return [...ids].toSorted(byText);
+}
+
+/**
+ * Builds the shell as `corepack pnpm build` does (apps/desktop's own tsup config), into `outDir`, with the bundler's metafile. Returns the metafile and the text of `main.cjs`.
+ * It runs the bundler's own program with this Node and writes nothing outside `outDir`.
+ */
+export function buildShellBundle(root, outDir) {
+  const desktop = path.join(root, 'apps', 'desktop');
+  const tsup = createRequire(path.join(desktop, 'package.json')).resolve('tsup/package.json');
+  const bin = path.join(path.dirname(tsup), JSON.parse(readFileSync(tsup, 'utf8')).bin.tsup);
+  const run = spawnSync(process.execPath, [bin, '--metafile', '--out-dir', outDir], { cwd: desktop, encoding: 'utf8' });
+  if (run.status !== 0) throw new Error(`tsup failed (${run.status}): ${run.stderr || run.stdout || run.error?.message}`);
+  return { metafile: JSON.parse(readFileSync(path.join(outDir, 'metafile-cjs.json'), 'utf8')), main: readFileSync(path.join(outDir, 'main.cjs'), 'utf8') };
+}
+
+/** The ids of the packages a real build of the shell bundles, built in a folder of its own that is removed after. */
+export function bundledIds(root) {
+  const outDir = mkdtempSync(path.join(tmpdir(), 'aim-shell-bundle-'));
+  try {
+    return bundledIdsOfMetafile(buildShellBundle(root, outDir).metafile);
+  } finally {
+    rmSync(outDir, { recursive: true, force: true });
+  }
+}
+
+export const readBundledMap = (root) => JSON.parse(readFileSync(path.join(root, BUNDLED_MAP), 'utf8'));
+
+/**
+ * The licence file at the root of an installed package: the first, by name, of the files called LICENSE, LICENCE or COPYING (any case, with or without an extension or a `-MIT` style
+ * ending). `{ file, text }` with LF line ends and no blank lines at either end, or undefined when the package has none.
+ */
+export function licenceFileOf(dir) {
+  const file = readdirSync(dir)
+    .filter((name) => /^(?:licen[cs]e|copying)(?:[.-][^/]*)?$/i.test(name) && !/\.(?:[cm]?js|json|ts)$/i.test(name))
+    .toSorted(byText)[0];
+  if (file === undefined) return undefined;
+  return { file, text: readFileSync(path.join(dir, file), 'utf8').replaceAll('\r\n', '\n').trim() };
+}
+
+/** The home page of a package.json as an https link: its `homepage`, else its repository in any form npm accepts (`owner/repo`, `github:owner/repo`, `git@host:owner/repo.git`, `git+ssh://…`, `git://…`); empty for none. */
+export function normalHomepage(pkg) {
+  if (typeof pkg.homepage === 'string') return pkg.homepage;
+  const repo = typeof pkg.repository === 'string' ? pkg.repository : pkg.repository?.url;
+  if (typeof repo !== 'string') return '';
+  const plain = repo.replace(/^git\+/, '').replace(/\.git$/, '');
+  const forms = [
+    [/^(?:github:)?([\w.-]+\/[\w.-]+)$/, 'https://github.com/$1'],
+    [/^(?:ssh:\/\/)?git@([^:/]+)[:/](.+)$/, 'https://$1/$2'],
+    [/^(?:git|https?):\/\/(.+)$/, 'https://$1'],
+  ];
+  for (const [form, link] of forms) {
+    if (form.test(plain)) return plain.replace(form, link);
+  }
+  return '';
+}
+
+/** `{ license, homepage, text }` of an installed package: its declared licence, its home page and its licence file's text (null when it carries none). Throws when this machine did not install `id`. */
+export function bundledInfoOf(root, id) {
+  const [name, version] = splitId(id);
+  const dir = installedPackageDir(root, name, version);
+  if (dir === undefined) throw new Error(`${id} is not installed here: run \`corepack pnpm install\` to read its licence`);
+  const pkg = JSON.parse(readFileSync(path.join(dir, 'package.json'), 'utf8'));
+  return { license: licenseOf(pkg), homepage: normalHomepage(pkg), text: licenceFileOf(dir)?.text ?? null };
+}
+
+/** The bundled-packages map for `ids`, each read from its installed package. */
+export const refreshBundled = (root, ids) => Object.fromEntries(ids.map((id) => [id, bundledInfoOf(root, id)]));
+
+/** The longest run of backquotes in `text`: a fence longer than it cannot be closed from inside. */
+const longestFence = (text) => Math.max(0, ...[...text.matchAll(/`+/g)].map((run) => run[0].length));
+
+/**
+ * The notices section for the packages the desktop shell's bundle holds, as lines: a table in the style of the production dependencies' one, then each package's licence text in
+ * full as its package carries it (or the lack of a licence file, with the licence it declares). The section is in both apps because the shell is one file shared by the Windows
+ * app and the Linux AppImage.
+ */
+export function bundledSection(map) {
+  const rows = rowsOf(Object.keys(map), map);
+  return [
+    BUNDLED_TITLE,
+    '',
+    "The desktop app's shell (`resources/app.asar`, the same one file in the Windows app and in the Linux AppImage) is built by a bundler from AIM's own code and the packages below: the updater (`electron-updater`) and what it needs.",
+    'They are development dependencies of the desktop app, not of the image, so the production table above does not list them. The versions are the ones the bundler read, and `corepack pnpm test:scripts` builds the shell and fails when the bundle gains',
+    'or loses a package this section does not list. This file is inside the app, as `resources/THIRD-PARTY-NOTICES.md`, in the Windows app and in the Linux AppImage alike. Each package keeps its own licence; its text follows the table, as the package carries it.',
+    '',
+    `${rows.length} packages.`,
+    '',
+    ...TABLE_HEAD,
+    ...rows.map((entry) => row(entry)),
+    '',
+    ...rows.flatMap((entry) => {
+      const { text } = map[`${entry.name}@${entry.version}`];
+      const fence = '`'.repeat(Math.max(3, longestFence(text ?? '') + 1));
+      return [
+        `#### ${entry.name} ${entry.version} (${entry.license})`,
+        '',
+        ...(text === null ? [`The package carries no licence file; its package.json declares the licence ${entry.license}.`] : [`${fence}text`, text, fence]),
+        '',
+      ];
+    }),
+  ];
+}
+
+/** The text of THIRD-PARTY-NOTICES.md for `rows`, with `fetched` (the lines of `fetchedToolsSection`), `app` (those of `desktopAppSection`) and `linux` (the lines of the two Linux sections) before "Not in the list" when given, and `bundled` (the lines of `bundledSection`) after the production table. Ends with one newline. */
+export function render(rows, fetched = [], app = [], linux = [], bundled = []) {
   const copyleft = rows.filter((r) => COPYLEFT.test(r.license));
   const lines = [
     '# Third-party notices',
@@ -507,6 +640,7 @@ export function render(rows, fetched = [], app = [], linux = []) {
     ...TABLE_HEAD,
     ...rows.map((entry) => row(entry)),
     '',
+    ...bundled,
     ...fetched,
     ...app,
     ...linux,
@@ -544,7 +678,7 @@ export function generate(root) {
   const exiftool = exiftoolVersionOf(readFileSync(path.join(root, LOCKFILE), 'utf8'));
   const exiftoolPerl = exiftoolPerlVersionOf(readFileSync(path.join(root, LOCKFILE), 'utf8'));
   const linux = [...linuxFetchedToolsSection(manifest), ...linuxDesktopAppSection(manifest, electron, exiftoolPerl)];
-  return render(rowsOf(shippedFrom(root), readMap(root)), fetchedToolsSection(manifest), desktopAppSection(manifest, electron, FETCHED_KEY, exiftool), linux);
+  return render(rowsOf(shippedFrom(root), readMap(root)), fetchedToolsSection(manifest), desktopAppSection(manifest, electron, FETCHED_KEY, exiftool), linux, bundledSection(readBundledMap(root)));
 }
 
 /** The notices file on disk at `root`, with line endings as git stores them. */
@@ -557,6 +691,9 @@ if (import.meta.main) {
     const map = await refreshMap(root, ids, existsSync(path.join(root, LICENSE_MAP)) ? readMap(root) : {});
     writeFileSync(path.join(root, LICENSE_MAP), mapText(map));
     console.log(`${LICENSE_MAP}: ${ids.length} packages`);
+    const bundled = refreshBundled(root, bundledIds(root));
+    writeFileSync(path.join(root, BUNDLED_MAP), mapText(bundled));
+    console.log(`${BUNDLED_MAP}: ${Object.keys(bundled).length} packages`);
   }
   const text = generate(root);
   if (process.argv.includes('--check')) {

@@ -48,6 +48,7 @@ export const ALLOWED = [
   { reason: 'the "D3" number format of C#', files: /^tools\/win-helper\/Wpd\.cs$/, token: /^D3$/, line: /ToString\("D3"/ },
   { reason: 'the public version scheme: the minor number of a release is its sprint (sprint 0 gives 1.0.0, sprint 1 gives 1.1.0)', files: /^docs\/versioning\.md$/, token: /^sprint [01]$/, line: /sprint 0 gives `1\.0\.0`, sprint 1 gives `1\.1\.0`/ },
   { reason: 'the release test that a sprint branch below the main line skips its release: sprint 13 is test data', files: /^scripts\/ci-release\.test\.mjs$/, token: /^sprint 13$/, line: /Skipping release.*sprint 13|\/sprint 13\/\)/ },
+  { reason: "the public address in a bundled package's own copyright line, which its licence text has to carry unchanged (the notices only)", files: /^THIRD-PARTY-NOTICES\.md$/, token: /^@gmail$/i, line: /^Copyright \(c\) .*<[a-z]+@gmail\.com>/ },
   { reason: "7-Zip is a program's name", token: /^build 7$/, line: /build 7-Zip/ },
 ];
 
@@ -99,6 +100,14 @@ describe('findings', () => {
     assert.deepEqual(findings('EOS R5 (R7)', 'apps/worker/src/a.test.ts').map((f) => f.match), ['R7']);
     assert.deepEqual(findings("model: 'Canon EOS R5', camera: 'R5'", 'apps/worker/src/a.test.ts'), []);
     assert.deepEqual(findings('EOS R5', 'apps/web/src/a.ts').map((f) => f.match), ['R5']);
+  });
+
+  it('lets the public address in a bundled package\'s own copyright line through, in the notices only', () => {
+    const line = 'Copyright (c) Sindre Sorhus <sindresorhus@gmail.com> (sindresorhus.com)';
+    assert.deepEqual(findings(line, 'THIRD-PARTY-NOTICES.md'), []);
+    assert.deepEqual(findings('Copyright (c) 2012-2015, JP Richardson <jprichardson@gmail.com>', 'THIRD-PARTY-NOTICES.md'), []);
+    assert.deepEqual(findings(line, 'docs/a.md').map((f) => f.match), ['@gmail']);
+    assert.deepEqual(findings('write to me <me@gmail.com>', 'THIRD-PARTY-NOTICES.md').map((f) => f.match), ['@gmail']);
   });
 
   it('skips this guard and the wiki test, which have to name the patterns', () => {

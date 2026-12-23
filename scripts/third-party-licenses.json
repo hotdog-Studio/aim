@@ -507,6 +507,10 @@
     "license": "ISC",
     "homepage": "https://github.com/npm/node-semver"
   },
+  "semver@7.8.6": {
+    "license": "ISC",
+    "homepage": "https://github.com/npm/node-semver"
+  },
   "set-cookie-parser@3.2.1": {
     "license": "MIT",
     "homepage": "https://github.com/nfriedly/set-cookie-parser"
