@@ -1,0 +1,44 @@
+Package: perl-base
+Priority: optional
+Section: misc
+Installed-Size: 100
+Maintainer: Ubuntu Developers <ubuntu-devel-discuss@lists.ubuntu.com>
+Architecture: amd64
+Version: 5.34.0-3ubuntu1.3
+Depends: libc6 (>= 2.34)
+Filename: pool/main/p/perl-security/perl-base_5.34.0-3ubuntu1.3_amd64.deb
+Size: 2665
+SHA256: 9137a2102ad36453926e44c085858a0c345df0a71b0a396671411ee453bb1783
+Description: a stand-in
+ A second line of the description,
+ and a third that starts with a dot-free text.
+
+Package: libtilde
+Priority: optional
+Section: misc
+Installed-Size: 100
+Maintainer: Ubuntu Developers <ubuntu-devel-discuss@lists.ubuntu.com>
+Architecture: amd64
+Version: 1.0-1
+Depends: libc6 (>= 2.34)
+Filename: pool/main/libt/libtilde/libtilde_1.0-1_amd64.deb
+Size: 2776
+SHA256: 038fb86c79769c73358de3c34a2f6825b3ffba531a08bd40f173ef4445550e9e
+Description: a stand-in
+ A second line of the description,
+ and a third that starts with a dot-free text.
+
+Package: libgphoto2-6
+Priority: optional
+Section: misc
+Installed-Size: 100
+Maintainer: Ubuntu Developers <ubuntu-devel-discuss@lists.ubuntu.com>
+Architecture: amd64
+Version: 2.5.27-1
+Depends: libc6 (>= 2.34)
+Filename: pool/main/libg/libgphoto2/libgphoto2-6_2.5.27-1_amd64.deb
+Size: 2887
+SHA256: bd1b888deaddee66d3b1282ed684963d14ede78d896dfb63aee22af388d19d0a
+Description: a stand-in
+ A second line of the description,
+ and a third that starts with a dot-free text.

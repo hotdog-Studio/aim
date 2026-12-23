@@ -395,7 +395,7 @@ async function obtainArchive({ name, tool, tmp, from, deps, manifest }) {
 /**
  * What the marker of a fetched tool says (written last: its presence means the tool is complete): the tool, its version and kind, `sha256` (the archive's hash, or a set's identity: a hash over
  * its sorted part hashes), where it came from, how many bytes were downloaded, when, and the files. `made.extra` adds what only some have: an installer tool's `runtime` (the files kept from the installer), and a set's `parts` (each package's name, version, file, hash,
- * size and whether its copyright file stayed) and `run` (the library path and PATH entries, relative to the tool's folder, that the worker adds to the tool's spawn: tools-manifest.json).
+ * size and whether its copyright file stayed) and `run` (the library path and PATH entries, relative to the tool's folder, and the environment entries, that the worker adds to the tool's spawn: tools-manifest.json; written as the manifest has them, a `${dir}` in an environment value unexpanded, because the worker expands it).
  */
 const markerOf = (name, tool, made, at) => ({ schema: 1, tool: name, version: tool.version, kind: tool.kind, sha256: archiveIdentity(tool), sourceUrl: tool.url, archiveBytes: made.archiveBytes, fetchedAt: at, files: made.files, ...made.extra });
 

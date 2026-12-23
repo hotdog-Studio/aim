@@ -169,6 +169,18 @@ describe('tools:fetch for a Linux key, from a folder of downloads, with no netwo
     assert.equal(hugin.danglingLinks, 0, 'no link of this set leads to nothing');
   });
 
+  it('writes the environment entries of a set into its marker as they stand, the placeholder for the tool\'s folder unexpanded (the worker expands it)', async () => {
+    writeDownloads();
+    const dir = ['$', '{dir}'].join('');
+    const run = { libraryPath: ['usr/lib/x86_64-linux-gnu'], path: ['usr/bin'], env: { LANG: 'C', PERL5LIB: `${dir}/usr/share/perl5:${dir}/usr/lib/x86_64-linux-gnu/perl5/5.34` } };
+    const manifest = manifestFor({ hugin: { run } });
+    assert.deepEqual(manifestProblems(manifest), []);
+    const done = await fetchTools(options({ only: ['hugin'] }), depsFor(manifest).deps);
+    assert.equal(done.exitCode, 0);
+    assert.deepEqual(marker('hugin').run, run);
+    assert.equal(marker('hugin').run.env.PERL5LIB.startsWith(`${dir}/`), true);
+  });
+
   it('says it is in place on the next run (a set by its identity and every part\'s hash) and unpacks nothing then', async () => {
     writeDownloads();
     const manifest = manifestFor();
@@ -474,11 +486,11 @@ describe('tools:fetch for a Linux key, from a folder of downloads, with no netwo
   it('refuses a manifest whose set is broken before it touches anything (the command runs the manifest rules first)', async () => {
     const manifest = manifestFor();
     manifest.platforms['linux-x64'].tools.hugin.parts[0].url = 'https://example.org/x/hugin-tools_1.0-1_amd64.deb';
-    assert.match(manifestProblems(manifest).join('\n'), /comes from snapshot\.debian\.org only/);
+    assert.match(manifestProblems(manifest).join('\n'), /comes from snapshot\.debian\.org or snapshot\.ubuntu\.com only/);
     const { deps, lines } = depsFor(manifest);
     const done = await fetchTools(options(), deps);
     assert.equal(done.exitCode, 1);
-    assert.match(lines.join('\n'), /manifest: .*comes from snapshot\.debian\.org only/);
+    assert.match(lines.join('\n'), /manifest: .*comes from snapshot\.debian\.org or snapshot\.ubuntu\.com only/);
     assert.equal(existsSync(platformDir()), false);
   });
 

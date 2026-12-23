@@ -1,8 +1,8 @@
 {
   "schema": 1,
   "note": "Data only: scripts/tools-manifest.mjs validates it and scripts/tools-fetch.mjs (corepack pnpm tools:fetch) reads it. Every value was read from the publisher's own page, release record or a winget-pkgs manifest on the date in `readOn`, never from a download made here. A bump edits this file and the Dockerfile pin together (scripts/tools-manifest.test.mjs fails on a difference).",
-  "allowedHosts": ["github.com", "sourceforge.net", "nodejs.org", "snapshot.debian.org"],
-  "redirectHosts": ["github.com", "githubusercontent.com", "sourceforge.net", "snapshot.debian.org"],
+  "allowedHosts": ["github.com", "sourceforge.net", "nodejs.org", "snapshot.debian.org", "snapshot.ubuntu.com"],
+  "redirectHosts": ["github.com", "githubusercontent.com", "sourceforge.net", "snapshot.debian.org", "snapshot.ubuntu.com"],
   "platforms": {
     "win32-x64": {
       "node": {

@@ -1,0 +1,44 @@
+Package: perl-base
+Priority: optional
+Section: misc
+Installed-Size: 100
+Maintainer: Ubuntu Developers <ubuntu-devel-discuss@lists.ubuntu.com>
+Architecture: amd64
+Version: 5.34.0-3ubuntu1.3
+Depends: libc6 (>= 2.34)
+Filename: pool/main/p/perl/perl-base_5.34.0-3ubuntu1.3_amd64.deb
+Size: 2110
+SHA256: 9137a2102ad36453926e44c085858a0c345df0a71b0a396671411ee453bb1783
+Description: a stand-in
+ A second line of the description,
+ and a third that starts with a dot-free text.
+
+Package: zlib1g
+Priority: optional
+Section: misc
+Installed-Size: 100
+Maintainer: Ubuntu Developers <ubuntu-devel-discuss@lists.ubuntu.com>
+Architecture: amd64
+Version: 1:1.2.11.dfsg-2ubuntu9.2
+Depends: libc6 (>= 2.34)
+Filename: pool/main/z/zlib/zlib1g_1.2.11.dfsg-2ubuntu9.2_amd64.deb
+Size: 2221
+SHA256: 4ca9b9d8317b71cb2b9759a89918d8fac1934a7ca775d6a0b82dd6d724aad515
+Description: a stand-in
+ A second line of the description,
+ and a third that starts with a dot-free text.
+
+Package: libepoch
+Priority: optional
+Section: misc
+Installed-Size: 100
+Maintainer: Ubuntu Developers <ubuntu-devel-discuss@lists.ubuntu.com>
+Architecture: amd64
+Version: 1:0.9-1
+Depends: libc6 (>= 2.34)
+Filename: pool/main/libe/libepoch/libepoch_0.9-1_amd64.deb
+Size: 2332
+SHA256: 9cefb73f3ed5921056615b24866c95a003622f337b4b372d7e923162eab2552f
+Description: a stand-in
+ A second line of the description,
+ and a third that starts with a dot-free text.

@@ -125,7 +125,7 @@ describe('the Linux archive kinds of the tools manifest', () => {
 
   describe('a set of Debian packages', () => {
     it('refuses a part that is not on snapshot.debian.org, or http, or whose URL names another file', () => {
-      assert.match(problemsOf((t) => (t.hugin.parts[0].url = 'https://github.com/x/hugin-tools_1.0-1%2Bb1_amd64.deb')), /parts\[0\]\.url: a Debian package comes from snapshot\.debian\.org only/);
+      assert.match(problemsOf((t) => (t.hugin.parts[0].url = 'https://github.com/x/hugin-tools_1.0-1%2Bb1_amd64.deb')), /parts\[0\]\.url: a package comes from snapshot\.debian\.org or snapshot\.ubuntu\.com only/);
       assert.match(problemsOf((t) => (t.hugin.parts[0].url = t.hugin.parts[0].url.replace('https:', 'http:'))), /is not https/);
       assert.match(problemsOf((t) => (t.hugin.parts[1].url = t.hugin.parts[1].url.replace('libaec0_1.0', 'libaec9_1.0'))), /parts\[1\]\.url ends in .* not in libaec0_1\.0-1\+b1_amd64\.deb/);
       assert.match(problemsOf((_, __, m) => (m.allowedHosts = ['github.com', 'nodejs.org'])), /host snapshot\.debian\.org is not on the allow-list/);
@@ -304,9 +304,11 @@ describe('the Linux entries of the real manifest (every pinned value: versions, 
     }
   });
 
-  it('adds snapshot.debian.org to both host lists, and the lists stay short', () => {
-    assert.ok(real.allowedHosts.includes('snapshot.debian.org'));
-    assert.ok(real.redirectHosts.includes('snapshot.debian.org'));
-    assert.ok(real.redirectHosts.length <= 4);
+  it('adds snapshot.debian.org and snapshot.ubuntu.com to both host lists, and the lists stay short', () => {
+    for (const host of ['snapshot.debian.org', 'snapshot.ubuntu.com']) {
+      assert.ok(real.allowedHosts.includes(host), host);
+      assert.ok(real.redirectHosts.includes(host), host);
+    }
+    assert.ok(real.redirectHosts.length <= 5);
   });
 });

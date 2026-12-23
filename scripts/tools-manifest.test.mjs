@@ -9,7 +9,7 @@ import { describe, it } from 'node:test';
 import { URL } from 'node:url';
 import { git } from './git.mjs';
 import { ascmhlVersion, dockerfilePin } from './lane-tools.mjs';
-import { fetchedToolsDir, loadManifest, manifestProblems, MARKER, nodeOf, nodePinProblems, pinProblems, platformKey, runtimeFileName, safeRelative, toolsOf, vendorToolsDir } from './tools-manifest.mjs';
+import { fetchedToolsDir, loadManifest, manifestProblems, MARKER, nodeOf, nodePinProblems, pinProblems, platformKey, runtimeFileName, safeRelative, SNAPSHOT_HOSTS, toolsOf, vendorToolsDir } from './tools-manifest.mjs';
 import { probesFor } from './lane-tools.mjs';
 import { LANE_PROGRAMS, SYSTEM_PROGRAMS } from './tools-set-programs.mjs';
 
@@ -164,14 +164,14 @@ describe('the tools manifest', () => {
   it('has no http URL anywhere, and every download host is on the short allow-list', () => {
     const text = readFileSync(path.join(import.meta.dirname, 'tools-manifest.json'), 'utf8');
     assert.doesNotMatch(text, /http:\/\//);
-    assert.deepEqual(manifest.allowedHosts, ['github.com', 'sourceforge.net', 'nodejs.org', 'snapshot.debian.org']);
+    assert.deepEqual(manifest.allowedHosts, ['github.com', 'sourceforge.net', 'nodejs.org', 'snapshot.debian.org', 'snapshot.ubuntu.com']);
     for (const tool of Object.values(toolsOf(manifest, 'win32-x64'))) {
       if (tool.url === undefined) continue;
       const { protocol, hostname } = new URL(tool.url);
       assert.equal(protocol, 'https:');
       assert.ok(manifest.allowedHosts.some((h) => hostname === h || hostname.endsWith(`.${h}`)), hostname);
     }
-    assert.ok(manifest.redirectHosts.length <= 4, 'the redirect allow-list is meant to be short');
+    assert.ok(manifest.redirectHosts.length <= 5, 'the redirect allow-list is meant to be short');
   });
 
   it('lands every tool in a folder of its own and every file at a safe relative path', () => {
@@ -468,5 +468,108 @@ describe('names Windows treats as devices, and lengths', () => {
     assert.equal(runtimeFileName(`${'a'.repeat(252)}.dll`), false);
     assert.equal(runtimeFileName('nul.dll'), false);
     assert.equal(runtimeFileName('com1.dll'), false);
+  });
+});
+
+describe('the sets of Ubuntu packages: two snapshot hosts for the parts of a set, one at a time, and the environment of a run', () => {
+  /** The real manifest, with its Linux set of Debian packages and the settings of its run, for a test to break. */
+  const problemsAfter = (change) => {
+    const m = win();
+    change(m.platforms['linux-x64'].tools.hugin, m);
+    return manifestProblems(m).join('\n');
+  };
+  const onHost = (part, host) => (part.url = part.url.replace('snapshot.debian.org', host));
+  /** The opening of a placeholder and the placeholder of the tool's folder, spelled in two pieces so that no plain string looks like a forgotten template. */
+  const OPEN = '$' + '{';
+  const DIR = `${OPEN}dir}`;
+
+  it('names the two hosts, in this order, and allows both for the download and for a redirect', () => {
+    assert.deepEqual(SNAPSHOT_HOSTS, ['snapshot.debian.org', 'snapshot.ubuntu.com']);
+    for (const host of SNAPSHOT_HOSTS) {
+      assert.ok(manifest.allowedHosts.includes(host), `allowedHosts has ${host}`);
+      assert.ok(manifest.redirectHosts.includes(host), `redirectHosts has ${host}`);
+    }
+  });
+
+  it('accepts the parts of a set from either host, and a set whose parts are all on the one host', () => {
+    assert.deepEqual(manifestProblems(manifest), [], "the manifest as it is: Debian's host");
+    assert.equal(problemsAfter((hugin) => hugin.parts.forEach((p) => onHost(p, 'snapshot.ubuntu.com'))), '');
+  });
+
+  it('refuses a part on a third host, naming the two it may come from, even when the host is allowed for downloads', () => {
+    const text = problemsAfter((hugin, m) => {
+      m.allowedHosts.push('example.org');
+      hugin.parts[3].url = 'https://example.org/archive/debian/pool/x.deb';
+    });
+    assert.match(text, /parts\[3\]\.url: a package comes from snapshot\.debian\.org or snapshot\.ubuntu\.com only/);
+  });
+
+  it('refuses a set whose parts name both hosts, naming both once for the set', () => {
+    const text = problemsAfter((hugin) => onHost(hugin.parts[10], 'snapshot.ubuntu.com'));
+    assert.match(text, /hugin: the parts come from both snapshot\.debian\.org and snapshot\.ubuntu\.com: a set takes all its packages from one snapshot/);
+    assert.equal(text.split('come from both').length, 2, 'said once for the set, not once per part');
+    assert.match(problemsAfter((hugin) => onHost(hugin.parts[0], 'snapshot.ubuntu.com')), /come from both/);
+  });
+
+  it('refuses the Ubuntu host when it is off the allow-list, as it refuses any host that is', () => {
+    const text = problemsAfter((hugin, m) => {
+      hugin.parts.forEach((p) => onHost(p, 'snapshot.ubuntu.com'));
+      m.allowedHosts = m.allowedHosts.filter((h) => h !== 'snapshot.ubuntu.com');
+    });
+    assert.match(text, /host snapshot\.ubuntu\.com is not on the allow-list/);
+  });
+
+  describe('run.env', () => {
+    const envOf = (env) => problemsAfter((hugin) => (hugin.run.env = env));
+
+    it("takes names to strings, with the tool's folder as the one placeholder, and an empty object", () => {
+      assert.equal(envOf({ LANG: 'C', PERL5LIB: `${DIR}/usr/share/perl5:${DIR}/usr/lib/perl5`, GCONV_PATH: DIR, A1_B2: 'x' }), '');
+      assert.equal(envOf({}), '');
+      assert.equal(envOf({ EMPTY: '' }), '');
+    });
+
+    it('refuses what is not an object of names to strings', () => {
+      for (const env of [[], null, 'LANG=C', 7, [['LANG', 'C']]]) assert.match(envOf(env), /hugin\.run\.env is an object of names to strings/, JSON.stringify(env));
+      for (const value of [1, null, true, ['C'], { x: 1 }]) assert.match(envOf({ LANG: value }), /hugin\.run\.env\.LANG is a string/, JSON.stringify(value));
+    });
+
+    it('refuses a name that is not upper-case letters, digits and underscores starting with a letter', () => {
+      for (const name of ['lang', 'Lang', '1LANG', '_LANG', 'LA-NG', 'LA NG', 'LANG=', '', 'L\u00c4NG']) assert.match(envOf({ [name]: 'C' }), /hugin\.run\.env: .* is not a variable name/, JSON.stringify(name));
+    });
+
+    it("refuses PATH, LD_LIBRARY_PATH and every LD_ name: the set's two lists are how a tool says those", () => {
+      for (const name of ['PATH', 'LD_LIBRARY_PATH', 'LD_PRELOAD', 'LD_AUDIT', 'LD_BIND_NOW', 'LD_']) assert.match(envOf({ [name]: 'x' }), new RegExp(`hugin\\.run\\.env: ${name} is set by the set's lists or never allowed`), name);
+      assert.equal(envOf({ LDFLAGS: 'x', OLD_PATH: 'x', PATHEXT: 'x' }), '', 'a name that only starts like one is fine');
+    });
+
+    it("refuses any placeholder but the tool's folder: another name, a bare opener, an unclosed one", () => {
+      for (const value of [`${DIR}/x:${OPEN}other}`, `${OPEN}HOME}/x`, `${OPEN}}`, `${OPEN}dir`, `${DIR}${OPEN}`, `${OPEN}dirx}`, `${OPEN}DIR}`, `${OPEN} dir }`]) {
+        assert.match(envOf({ LANG: value }), /hugin\.run\.env\.LANG: .* may carry \$\{dir\} and no other \$\{\.\.\.\}/, JSON.stringify(value));
+      }
+      assert.equal(envOf({ A: '$HOME', B: `${DIR}${DIR}/x`, C: '$' }), '', 'a dollar sign alone, and the placeholder twice, are fine');
+    });
+
+    it('refuses a value with a NUL (an environment cannot hold one)', () => {
+      assert.match(envOf({ LANG: 'C\u0000x' }), /hugin\.run\.env\.LANG: .* NUL/);
+    });
+
+    it('counts its entries with the two lists toward the 32 the worker reads', () => {
+      const names = (n) => Object.fromEntries(Array.from({ length: n }, (_, i) => [`V${i}`, 'x']));
+      const used = (h) => h.run.libraryPath.length + h.run.path.length;
+      assert.equal(problemsAfter((h) => (h.run.env = names(32 - used(h)))), '');
+      assert.match(problemsAfter((h) => (h.run.env = names(33 - used(h)))), /hugin\.run: .* 33 entries, more than 32/);
+    });
+
+    it('does not stand in for the two lists: a set with an env and no lists is still refused', () => {
+      const text = problemsAfter((hugin) => {
+        hugin.run = { env: { LANG: 'C' } };
+      });
+      assert.match(text, /hugin\.run\.libraryPath is a non-empty list/);
+      assert.match(text, /hugin\.run\.path is a non-empty list/);
+    });
+
+    it('leaves a set without env as it was: nothing is asked for it', () => {
+      assert.equal(problemsAfter((hugin) => delete hugin.run.env), '');
+    });
   });
 });

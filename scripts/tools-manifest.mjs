@@ -27,8 +27,11 @@ export const STATE_FILE = '.fetch-state.json';
 export const KINDS = ['zip', 'msi-admin', 'pip-venv', 'tar.gz', 'tar.xz', 'bz2', 'deb', 'deb-set'];
 /** The kinds whose archive holds many files, of which the entry's `files` take some by their exact member names (the zip also by `find`). */
 const MEMBER_KINDS = new Set(['tar.gz', 'tar.xz', 'deb']);
-/** The only host a Debian package of a set comes from: a snapshot URL, which answers with a redirect to `/file/<sha1>/...` on the same host. */
-export const SNAPSHOT_HOST = 'snapshot.debian.org';
+/**
+ * The only hosts a package of a set comes from: Debian's snapshot and Ubuntu's, whose URLs answer with a redirect to a file on the same host. A set takes
+ * all its packages from one of them (a set that names both is refused: its packages would not be one archive's).
+ */
+export const SNAPSHOT_HOSTS = ['snapshot.debian.org', 'snapshot.ubuntu.com'];
 
 const KEY = /^(?:win32|linux|darwin)-(?:x64|arm64)$/;
 const TOOL_NAME = /^[a-z][a-z0-9-]*$/;
@@ -39,9 +42,15 @@ const FILE_NAME = /^\w[\w.-]*$/;
 /** A runtime file the fetch keeps from an installer: a plain name ending in `.dll`, no separator, no `..`. */
 const RUNTIME_FILE = /^\w[\w.-]*\.dll$/i;
 /** A Debian package's name, and its file as the pool names it (a `+` or a `~` in the version, no epoch). */
-const PART_NAME = /^[a-z0-9][a-z0-9+.-]*$/;
+export const PART_NAME = /^[a-z0-9][a-z0-9+.-]*$/;
 const PART_FILE = /^[a-z0-9][a-z0-9+.~_-]*\.deb$/;
 const HOST = /^[a-z0-9]+(?:\.[a-z0-9]+)+$/;
+/** The name of an environment variable a set's run may set: upper-case letters, digits and underscores, starting with a letter (the worker's reader takes the same). */
+const ENV_NAME = /^[A-Z][A-Z0-9_]*$/;
+/** The only placeholder a value of `run.env` may carry: the tool's own folder, which the worker fills in when it starts the tool (written in two pieces so it is no template string). */
+const ENV_PLACEHOLDER = '$' + '{dir}';
+/** How many entries a set's run may have in all (its library path, its PATH entries and its environment): the worker refuses a marker with more. */
+const MAX_RUN_ENTRIES = 32;
 /** A Windows device name (`NUL`, `com1.txt`, and since Windows 11 `COM¹` to `COM³` and `LPT¹` to `LPT³` too): a file by that name cannot be made or removed the ordinary way. */
 const DEVICE_NAME = /^(?:con|prn|aux|nul|com[\d\u00b9\u00b2\u00b3]|lpt[\d\u00b9\u00b2\u00b3])(?:\..*)?$/i;
 /** The longest a file or folder name may be on Windows (a name is cut off there; a longer one is a mistake or an attack). */
@@ -183,10 +192,20 @@ function urlFileName(value) {
   }
 }
 
-/** One Debian package of a set: where it comes from (snapshot.debian.org alone), what it is called, its hash and its size within the per-part cap. */
+/** The snapshot host a part's URL is on (one of SNAPSHOT_HOSTS), undefined when its URL is no URL or is on another host. */
+function snapshotHostOf(url) {
+  try {
+    const { hostname } = new URL(url);
+    return SNAPSHOT_HOSTS.find((host) => hostMatches(hostname, host));
+  } catch {
+    return undefined;
+  }
+}
+
+/** One package of a set: where it comes from (a snapshot host), what it is called, its hash and its size within the per-part cap. */
 function partProblems(label, part, tool, hosts) {
   const problems = urlProblems(`${label}.url`, part.url, hosts);
-  if (urlFileName(part.url) !== undefined && !hostMatches(new URL(part.url).hostname, SNAPSHOT_HOST)) problems.push(`${label}.url: a Debian package comes from ${SNAPSHOT_HOST} only`);
+  if (urlFileName(part.url) !== undefined && snapshotHostOf(part.url) === undefined) problems.push(`${label}.url: a package comes from ${SNAPSHOT_HOSTS.join(' or ')} only`);
   if (typeof part.name !== 'string' || !PART_NAME.test(part.name)) problems.push(`${label}.name ${JSON.stringify(part.name)} is not a Debian package name`);
   if (typeof part.version !== 'string' || part.version === '') problems.push(`${label}.version is the package's version`);
   if (typeof part.file !== 'string' || !PART_FILE.test(part.file)) problems.push(`${label}.file ${JSON.stringify(part.file)} is not a Debian package file name`);
@@ -210,16 +229,42 @@ function partsUniqueProblems(label, parts) {
   return problems;
 }
 
+/** A set takes all its packages from one snapshot host: the problem when its parts are on two, naming both (a part on no snapshot host is its own problem). */
+function partsHostProblems(label, parts) {
+  const used = SNAPSHOT_HOSTS.filter((host) => parts.some((part) => snapshotHostOf(part.url) === host));
+  return used.length < 2 ? [] : [`${label}: the parts come from both ${used.join(' and ')}: a set takes all its packages from one snapshot`];
+}
+
 /** A list of safe relative paths inside the tool's folder, not empty unless `empty` allows it. */
 function pathListProblems(label, list, empty = false) {
   if (!Array.isArray(list) || (!empty && list.length === 0)) return [`${label} is a non-empty list of safe relative paths`];
   return list.filter((p) => !safeRelative(p)).map((p) => `${label}: ${JSON.stringify(p)} is not a safe relative path`);
 }
 
+/** One entry of `run.env`: a name the worker takes and a string value that carries no placeholder but the tool's folder. */
+function envEntryProblems(label, name, value) {
+  const at = `${label}.env`;
+  if (!ENV_NAME.test(name)) return [`${at}: ${JSON.stringify(name)} is not a variable name (upper-case letters, digits and underscores, starting with a letter)`];
+  if (name === 'PATH' || name.startsWith('LD_')) return [`${at}: ${name} is set by the set's lists or never allowed (PATH and every LD_ name)`];
+  if (typeof value !== 'string') return [`${at}.${name} is a string`];
+  if (value.replaceAll(ENV_PLACEHOLDER, '').includes('$' + '{')) return [`${at}.${name}: ${JSON.stringify(value)} may carry ${ENV_PLACEHOLDER} and no other $` + '{...}'];
+  return value.includes('\u0000') ? [`${at}.${name}: the value holds a NUL`] : [];
+}
+
+/** `run.env`: names to strings, the environment the worker adds to the tool's spawn; the two lists and the environment hold 32 entries together. */
+function envProblems(label, run) {
+  if (run.env === undefined) return [];
+  if (run.env === null || typeof run.env !== 'object' || Array.isArray(run.env)) return [`${label}.env is an object of names to strings`];
+  const problems = Object.entries(run.env).flatMap(([name, value]) => envEntryProblems(label, name, value));
+  const total = [run.libraryPath, run.path].filter((list) => Array.isArray(list)).reduce((sum, list) => sum + list.length, Object.keys(run.env).length);
+  return total > MAX_RUN_ENTRIES ? [...problems, `${label}: the library path, the PATH entries and the environment hold ${total} entries, more than ${MAX_RUN_ENTRIES}`] : problems;
+}
+
 /** What a set says about the tool it makes: the run settings the worker applies to its spawn, what is dropped from the unpacked packages and whether each licence file stays. */
 function runProblems(label, tool) {
   const problems = [...pathListProblems(`${label}.run.libraryPath`, tool.run?.libraryPath), ...pathListProblems(`${label}.run.path`, tool.run?.path)];
   if (tool.run === undefined) problems.push(`${label}.run says the library path and the PATH entries of the set`);
+  else problems.push(...envProblems(`${label}.run`, tool.run));
   problems.push(...pathListProblems(`${label}.drop`, tool.drop, true));
   if (typeof tool.keepCopyright !== 'boolean') problems.push(`${label}.keepCopyright is true or false (each package keeps its own usr/share/doc/<package>/copyright)`);
   return problems;
@@ -232,7 +277,7 @@ function setProblems(label, tool, manifest) {
   if (!Number.isInteger(tool.maxBytes) || tool.maxBytes <= 0) problems.push(`${label}.maxBytes is a positive integer (the cap of one part)`);
   if (!Number.isInteger(tool.limits?.maxEntries) || !Number.isInteger(tool.limits?.maxUnpackedBytes)) problems.push(`${label}.limits needs integer maxEntries and maxUnpackedBytes (of the whole set)`);
   if (!Array.isArray(tool.parts) || tool.parts.length === 0) return [...problems, `${label}.parts is a non-empty list`];
-  problems.push(...tool.parts.flatMap((part, i) => partProblems(`${label}.parts[${i}]`, part, tool, manifest.allowedHosts)), ...partsUniqueProblems(label, tool.parts), ...runProblems(label, tool));
+  problems.push(...tool.parts.flatMap((part, i) => partProblems(`${label}.parts[${i}]`, part, tool, manifest.allowedHosts)), ...partsUniqueProblems(label, tool.parts), ...partsHostProblems(label, tool.parts), ...runProblems(label, tool));
   return problems;
 }
 

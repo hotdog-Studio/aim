@@ -1,0 +1,29 @@
+Package: gphoto2
+Priority: optional
+Section: misc
+Installed-Size: 100
+Maintainer: Ubuntu Developers <ubuntu-devel-discuss@lists.ubuntu.com>
+Architecture: amd64
+Version: 2.5.27-1build2
+Depends: libc6 (>= 2.34)
+Filename: pool/universe/g/gphoto2/gphoto2_2.5.27-1build2_amd64.deb
+Size: 1888
+SHA256: 0a08d63016e65c4ebdfc3899a34d3970a7a8cc612fe357af3bab9448b01f108d
+Description: a stand-in
+ A second line of the description,
+ and a third that starts with a dot-free text.
+
+Package: libimage-exiftool-perl
+Priority: optional
+Section: misc
+Installed-Size: 100
+Maintainer: Ubuntu Developers <ubuntu-devel-discuss@lists.ubuntu.com>
+Architecture: all
+Version: 12.40+dfsg-1
+Depends: libc6 (>= 2.34)
+Filename: pool/universe/e/exiftool/libimage-exiftool-perl_12.40+dfsg-1_all.deb
+Size: 1999
+SHA256: c07138120ec45333ba72fd591d1bd36de5538c7fb582d26494f0b4b3bbd578ed
+Description: a stand-in
+ A second line of the description,
+ and a third that starts with a dot-free text.
