@@ -109,6 +109,12 @@
       "cases": 1
     },
     {
+      "file": "apps/worker/src/config-dir.test.ts",
+      "title": "prepareConfigDir on a real Linux folder (Linux only: mode bits)",
+      "group": "posix-modes",
+      "cases": 3
+    },
+    {
       "file": "apps/worker/src/exporters/ascmhl.test.ts",
       "title": "takes the folder name from the root, whatever characters it has (POSIX only: a Windows folder cannot be named with : or ?)",
       "group": "posix-fs",
@@ -443,6 +449,12 @@
       "title": "a second plug whose files moved by whole quarter-hours is recognised by their bytes and writes nothing",
       "group": "root",
       "cases": 3
+    },
+    {
+      "file": "packages/core/src/platform.test.ts",
+      "title": "with the real system home (Linux only: os.homedir reads the passwd entry)",
+      "group": "posix-fs",
+      "cases": 1
     },
     {
       "file": "scripts/build-app.test.mjs",

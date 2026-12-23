@@ -39,7 +39,7 @@ try {
     reportFinishing: finishingSender(process),
   });
 } catch (e) {
-  // A second AIM on this config folder (exit 3), or a Windows config folder that could not be made private (exit 1): a plain
+  // A second AIM on this config folder (exit 3), a config folder that could not be made private or a desktop start on macOS (exit 1): a plain
   // message and nothing else started. Any other failure is a crash with its stack.
   const failure = startFailure(e);
   if (failure === undefined) throw e;

@@ -2,7 +2,7 @@ import { spawn } from 'node:child_process';
 import type { ChildProcessWithoutNullStreams } from 'node:child_process';
 import { once } from 'node:events';
 import { existsSync } from 'node:fs';
-import { link as fsLink, mkdir, mkdtemp, readFile, readdir, rename as fsRename, rm, stat, utimes, writeFile } from 'node:fs/promises';
+import { chmod, link as fsLink, mkdir, mkdtemp, readFile, readdir, rename as fsRename, rm, stat, utimes, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { defaultDirs } from '@aim/core/platform';
@@ -12,7 +12,7 @@ import {
   ALREADY_RUNNING_EXIT,
   AlreadyRunning,
   ConfigDirNotPrivate,
-  DesktopWindowsOnly,
+  DesktopNotSupported,
   LOCK_FILE,
   acquireInstanceLock,
   icaclsGrantArgs,
@@ -1171,11 +1171,10 @@ describe('prepareConfigDir makes the import folder when AIM_ALLOWED_ROOTS is uns
     expect(await madeFor('win32', { ...env, AIM_IMPORT_ROOT: 'F:\\Pics' }, config)).toEqual([config, 'F:\\Pics']);
   });
 
-  it('Linux makes no import folder, and AIM_DESKTOP=1 refuses the start before any folder is made', async () => {
+  it('macOS refuses AIM_DESKTOP=1 before any folder is made', async () => {
     const made: string[] = [];
     const mkdir = (d: string): Promise<string | undefined> => Promise.resolve(void made.push(d));
-    await expect(prepareConfigDir('/cfg', 'linux', { run: fakeRun().run, log: () => {}, env: { ...USER, AIM_DESKTOP: '1' }, mkdir })).rejects.toBeInstanceOf(DesktopWindowsOnly);
-    await expect(prepareConfigDir('/cfg', 'darwin', { run: fakeRun().run, log: () => {}, env: { ...USER, AIM_DESKTOP: '1' }, mkdir })).rejects.toBeInstanceOf(DesktopWindowsOnly);
+    await expect(prepareConfigDir('/cfg', 'darwin', { run: fakeRun().run, log: () => {}, env: { ...USER, AIM_DESKTOP: '1' }, mkdir })).rejects.toBeInstanceOf(DesktopNotSupported);
     expect(made).toEqual([]);
   });
 
@@ -1193,6 +1192,140 @@ describe('prepareConfigDir makes the import folder when AIM_ALLOWED_ROOTS is uns
   });
 });
 
+describe('prepareConfigDir on a Linux desktop: a private config folder and the import folder', () => {
+  /** The environment of a Linux desktop install with a listed folder, so no import folder is made (the tests of the import folder say otherwise). */
+  const HOME_ENV: NodeJS.ProcessEnv = { AIM_DESKTOP: '1', HOME: '/home/ana', AIM_ALLOWED_ROOTS: '/srv/pics' };
+  const CONFIG = '/home/ana/.local/share/AIM/config';
+
+  /** A file system that records what was asked of it: `mode` is what the folder has before (undefined: it was not there; mkdir then makes it with the mode it is given). */
+  function fakeFolders(mode: number | undefined, chmodFails?: Error) {
+    const made: { dir: string; options: { recursive: true; mode?: number } }[] = [];
+    const chmods: { dir: string; mode: number }[] = [];
+    const lines: string[] = [];
+    let current = mode;
+    const deps = {
+      run: fakeRun().run,
+      log: (line: string) => void lines.push(line),
+      mkdir: (dir: string, options: { recursive: true; mode?: number }): Promise<string | undefined> => {
+        made.push({ dir, options });
+        if (dir !== CONFIG) return Promise.resolve(dir);
+        const was = current;
+        current ??= options.mode;
+        return Promise.resolve(was === undefined ? dir : undefined);
+      },
+      statMode: (): Promise<number> => Promise.resolve(current ?? 0),
+      chmod: (dir: string, to: number): Promise<void> => {
+        if (chmodFails !== undefined) return Promise.reject(chmodFails);
+        chmods.push({ dir, mode: to });
+        current = to;
+        return Promise.resolve();
+      },
+    };
+    return { made, chmods, lines, deps };
+  }
+
+  it('creates the folder with mode 0700 and says nothing about it', async () => {
+    const fs = fakeFolders(undefined);
+    await prepareConfigDir(CONFIG, 'linux', { ...fs.deps, env: HOME_ENV });
+    expect(fs.made[0]).toEqual({ dir: CONFIG, options: { recursive: true, mode: 0o700 } });
+    expect(fs.chmods).toEqual([]);
+    expect(fs.lines).toEqual([]);
+  });
+
+  it('turns an existing folder with looser bits into 0700 and logs it', async () => {
+    const fs = fakeFolders(0o755);
+    await prepareConfigDir(CONFIG, 'linux', { ...fs.deps, env: HOME_ENV });
+    expect(fs.chmods).toEqual([{ dir: CONFIG, mode: 0o700 }]);
+    expect(fs.lines).toEqual([`made the config folder private: ${CONFIG}`]);
+  });
+
+  it('leaves an existing 0700 folder alone', async () => {
+    const fs = fakeFolders(0o700);
+    await prepareConfigDir(CONFIG, 'linux', { ...fs.deps, env: HOME_ENV });
+    expect(fs.chmods).toEqual([]);
+    expect(fs.lines).toEqual([]);
+  });
+
+  it('refuses to start with the folder and the reason when chmod fails', async () => {
+    const fs = fakeFolders(0o755, new Error('EPERM: operation not permitted'));
+    const failed = await prepareConfigDir(CONFIG, 'linux', { ...fs.deps, env: HOME_ENV }).then(
+      () => undefined,
+      (e: unknown) => e,
+    );
+    expect(failed).toBeInstanceOf(ConfigDirNotPrivate);
+    expect(startFailure(failed)).toEqual({ code: 1, message: (failed as Error).message });
+    expect((failed as Error).message).toContain(CONFIG);
+    expect((failed as Error).message).toContain('EPERM: operation not permitted');
+    expect(fs.made.map((m) => m.dir)).toEqual([CONFIG]); // no import folder for a start that is refused
+  });
+
+  it('refuses the same way when the folder\'s mode cannot be read', async () => {
+    const fs = fakeFolders(0o755);
+    const statMode = (): Promise<number> => Promise.reject(new Error('EACCES: permission denied'));
+    await expect(prepareConfigDir(CONFIG, 'linux', { ...fs.deps, statMode, env: HOME_ENV })).rejects.toThrow(/EACCES: permission denied/);
+  });
+
+  it('asks for no icacls or whoami: it is not Windows', async () => {
+    const recorder = fakeRun();
+    await prepareConfigDir(CONFIG, 'linux', { ...fakeFolders(0o700).deps, run: recorder.run, env: HOME_ENV });
+    expect(recorder.calls).toEqual([]);
+  });
+
+  it('makes the import folder, <home>/Pictures/AIM or AIM_IMPORT_ROOT, when AIM_ALLOWED_ROOTS is unset or *, and not when it is a list', async () => {
+    const madeIn = async (env: NodeJS.ProcessEnv): Promise<string[]> => {
+      const fs = fakeFolders(0o700);
+      await prepareConfigDir(CONFIG, 'linux', { ...fs.deps, env });
+      return fs.made.map((m) => m.dir);
+    };
+    expect(await madeIn({ ...HOME_ENV, AIM_ALLOWED_ROOTS: undefined })).toEqual([CONFIG, '/home/ana/Pictures/AIM']);
+    expect(await madeIn({ ...HOME_ENV, AIM_ALLOWED_ROOTS: '*' })).toEqual([CONFIG, '/home/ana/Pictures/AIM']);
+    expect(await madeIn({ ...HOME_ENV, AIM_ALLOWED_ROOTS: '  ' })).toEqual([CONFIG, '/home/ana/Pictures/AIM']);
+    expect(await madeIn({ ...HOME_ENV, AIM_ALLOWED_ROOTS: undefined, AIM_IMPORT_ROOT: '/pics' })).toEqual([CONFIG, '/pics']);
+    expect(await madeIn(HOME_ENV)).toEqual([CONFIG]);
+  });
+
+  it('logs and goes on when the import folder cannot be made', async () => {
+    const fs = fakeFolders(0o700);
+    const mkdir = (dir: string, options: { recursive: true; mode?: number }): Promise<string | undefined> =>
+      dir === '/pics' ? Promise.reject(new Error('read-only')) : fs.deps.mkdir(dir, options);
+    await prepareConfigDir(CONFIG, 'linux', { ...fs.deps, mkdir, env: { ...HOME_ENV, AIM_ALLOWED_ROOTS: undefined, AIM_IMPORT_ROOT: '/pics' } });
+    expect(fs.lines).toEqual(['Could not create the import folder /pics: read-only']);
+  });
+
+  it('a server on Linux (no AIM_DESKTOP) makes the config folder only, with no mode and no check', async () => {
+    const fs = fakeFolders(0o755);
+    await prepareConfigDir('/config', 'linux', { ...fs.deps, env: { HOME: '/home/ana' } });
+    expect(fs.made).toEqual([{ dir: '/config', options: { recursive: true } }]);
+    expect(fs.chmods).toEqual([]);
+  });
+});
+
+describe.skipIf(process.platform !== 'linux')('prepareConfigDir on a real Linux folder (Linux only: mode bits)', () => {
+  const modeOf = async (dir: string): Promise<number> => (await stat(dir)).mode & 0o777;
+
+  it('makes a new config folder, and its parents, 0700, whatever the umask lets through', async () => {
+    const dir = path.join(base, 'AIM', 'config');
+    await prepareConfigDir(dir, 'linux', { run: fakeRun().run, log: () => {}, env: { AIM_DESKTOP: '1', HOME: base, AIM_ALLOWED_ROOTS: '/srv/pics' } });
+    expect(await modeOf(dir)).toBe(0o700);
+  });
+
+  it('turns an existing 0755 folder into 0700 and logs it', async () => {
+    const dir = path.join(base, 'config');
+    await mkdir(dir, { mode: 0o755 });
+    await chmod(dir, 0o755);
+    const lines: string[] = [];
+    await prepareConfigDir(dir, 'linux', { run: fakeRun().run, log: (l) => lines.push(l), env: { AIM_DESKTOP: '1', HOME: base, AIM_ALLOWED_ROOTS: '/srv/pics' } });
+    expect(await modeOf(dir)).toBe(0o700);
+    expect(lines).toEqual([`made the config folder private: ${dir}`]);
+  });
+
+  it('makes the import folder under the real home when none is named', async () => {
+    const dir = path.join(base, 'config');
+    await prepareConfigDir(dir, 'linux', { run: fakeRun().run, log: () => {}, env: { AIM_DESKTOP: '1', HOME: base } });
+    expect((await stat(path.join(base, 'Pictures', 'AIM'))).isDirectory()).toBe(true);
+  });
+});
+
 describe('startFailure', () => {
   it('knows only the two start-up refusals', () => {
     expect(startFailure(new Error('boom'))).toBeUndefined();
@@ -1200,7 +1333,17 @@ describe('startFailure', () => {
     expect(startFailure(new AlreadyRunning(9))?.code).toBe(3);
   });
 
-  it('refuses AIM_DESKTOP=1 off Windows with one plain sentence and the exit code of the other start refusals (1)', () => {
-    expect(startFailure(new DesktopWindowsOnly())).toEqual({ code: 1, message: 'the AIM desktop app runs on Windows only; on Linux, run the server image (docker)' });
+  it('refuses AIM_DESKTOP=1 on macOS with one plain sentence and the exit code of the other start refusals (1)', () => {
+    expect(startFailure(new DesktopNotSupported())).toEqual({
+      code: 1,
+      message: 'The AIM desktop app runs on Windows and Linux. On this system, run the server image (docker).',
+    });
+  });
+
+  it('refuses a config folder that could not be made private with the folder and the reason, exit code 1', () => {
+    const failure = startFailure(new ConfigDirNotPrivate('/home/ana/.local/share/AIM/config', 'EPERM: operation not permitted', 'chmod'));
+    expect(failure?.code).toBe(1);
+    expect(failure?.message).toContain('/home/ana/.local/share/AIM/config');
+    expect(failure?.message).toContain('EPERM: operation not permitted');
   });
 });

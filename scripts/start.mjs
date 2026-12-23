@@ -49,7 +49,7 @@ import { execFile, spawn } from 'node:child_process';
 import console from 'node:console';
 import { existsSync, mkdirSync, openSync, readFileSync, renameSync, rmSync, statSync, writeSync } from 'node:fs';
 import { readFile } from 'node:fs/promises';
-import { constants } from 'node:os';
+import { constants, homedir as systemHome } from 'node:os';
 import { dirname, join, posix, resolve as resolvePath, win32 } from 'node:path';
 import { performance } from 'node:perf_hooks';
 import { clearTimeout, setTimeout } from 'node:timers';
@@ -383,24 +383,34 @@ export const parentWatchOf = (platform) => platform !== 'win32';
 
 /**
  * The config folder when nothing else says: `AIM_CONFIG_DIR`, else Linux `/config`, Windows `<ProgramData>\AIM` (`C:\ProgramData`
- * when the variable is missing); macOS has none and throws. In the Windows desktop app (`AIM_DESKTOP=1`, and nothing else; the desktop app is Windows-only) the per-user folder:
- * `<LOCALAPPDATA>\AIM\config` (`<USERPROFILE>\AppData\Local` when that is missing); with no profile to build from it throws as macOS does. This file is
+ * when the variable is missing); macOS has none and throws. In the desktop app (`AIM_DESKTOP=1`, and nothing else) the per-user folder:
+ * on Windows `<LOCALAPPDATA>\AIM\config` (`<USERPROFILE>\AppData\Local` when that is missing; with no profile to build from it throws as macOS does); on Linux
+ * `<data>/config`, the data folder being `<XDG_DATA_HOME>/AIM` when that is an absolute path, else `<home>/.local/share/AIM`, the home being `HOME` when that
+ * is an absolute path, else `homedir()` (the system's home for this user; default `os.homedir()`). This file is
  * copied alone into the image and the build folder and cannot import packages/core/src/platform.ts, so it holds its own copy;
  * scripts/start-stop.test.mjs pins the two to the same answers.
  */
-export function defaultConfigDir(platform, env) {
+export function defaultConfigDir(platform, env, homedir = systemHome) {
   if (env.AIM_CONFIG_DIR !== undefined) return env.AIM_CONFIG_DIR;
   if (platform === 'darwin') throw new Error('Set AIM_CONFIG_DIR: AIM has no default folders on this system');
-  if (platform === 'win32' && env.AIM_DESKTOP === '1') return desktopConfigDir(env);
+  if (env.AIM_DESKTOP === '1') return platform === 'win32' ? windowsDesktopConfigDir(env) : linuxDesktopConfigDir(env, homedir);
   if (platform !== 'win32') return '/config';
   return win32.join(env.ProgramData || String.raw`C:\ProgramData`, 'AIM');
 }
 
-/** The per-user config folder of the Windows desktop app (the twin of `desktopConfigDir` in packages/core/src/platform.ts); a missing profile throws. */
-function desktopConfigDir(env) {
+/** The per-user config folder of the Windows desktop app (the twin of `windowsDesktopConfigDir` in packages/core/src/platform.ts); a missing profile throws. */
+function windowsDesktopConfigDir(env) {
   const local = env.LOCALAPPDATA || (env.USERPROFILE ? win32.join(env.USERPROFILE, 'AppData', 'Local') : undefined);
   if (local === undefined) throw new Error('Set AIM_CONFIG_DIR: AIM has no default folders on this system');
   return win32.join(local, 'AIM', 'config');
+}
+
+/** The per-user config folder of the Linux desktop app (the twin of the Linux branch of `defaultConfigDirOf` in packages/core/src/platform.ts). */
+function linuxDesktopConfigDir(env, homedir) {
+  const xdg = env.XDG_DATA_HOME;
+  if (xdg && posix.isAbsolute(xdg)) return posix.join(xdg, 'AIM', 'config');
+  const home = env.HOME && posix.isAbsolute(env.HOME) ? env.HOME : homedir();
+  return posix.join(home, '.local', 'share', 'AIM', 'config');
 }
 
 /** Where the worker is reached: `AIM_WORKER_URL`, the setting the web uses too, without trailing slashes; else the loopback default. */

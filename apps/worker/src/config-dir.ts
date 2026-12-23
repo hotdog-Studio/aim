@@ -1,7 +1,7 @@
-// The config folder at start-up: private on Windows, and one AIM per folder on every platform.
+// The config folder at start-up: private on Windows and in a Linux desktop install, and one AIM per folder on every platform.
 import { randomUUID } from 'node:crypto';
 import { readFileSync } from 'node:fs';
-import { link, mkdir as fsMkdir, readdir, readFile, rename, rm, rmdir, stat, writeFile } from 'node:fs/promises';
+import { chmod as fsChmod, link, mkdir as fsMkdir, readdir, readFile, rename, rm, rmdir, stat, writeFile } from 'node:fs/promises';
 import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
@@ -38,18 +38,25 @@ const TRUSTEE_NAMES: Record<string, string> = {
   'S-1-5-2': String.raw`NT AUTHORITY\NETWORK`,
 };
 
-/** The Windows config folder could not be made private and is the default one: AIM does not start. */
+/** What stopped the config folder being made private: `icacls` (Windows), `account` (Windows: `whoami` could not say which), `chmod` (a Linux desktop install). */
+type NotPrivateCause = 'icacls' | 'account' | 'chmod';
+
+/** The config folder could not be made private (the Windows default folder, or a Linux desktop install's): AIM does not start. */
 export class ConfigDirNotPrivate extends Error {
   /** `cause` is `account` when the account AIM runs as could not be read (`whoami`): the folder's place is then not what is wrong, and the message does not advise moving it. */
-  constructor(dir: string, reason: string, cause: 'icacls' | 'account' = 'icacls') {
-    super(
-      cause === 'account'
-        ? `AIM could not read which Windows account it runs as (${reason}), so it did not make its config folder ${dir} private.`
-        : String.raw`AIM could not make its config folder ${dir} private (${reason}). Set AIM_CONFIG_DIR to a folder in your own user profile, for example C:\Users\<you>\AppData\Local\AIM, and start AIM again.`,
-    );
+  constructor(dir: string, reason: string, cause: NotPrivateCause = 'icacls') {
+    super(NOT_PRIVATE_MESSAGES[cause](dir, reason));
     this.name = 'ConfigDirNotPrivate';
   }
 }
+
+/** The sentence for each cause. */
+const NOT_PRIVATE_MESSAGES: Record<NotPrivateCause, (dir: string, reason: string) => string> = {
+  account: (dir, reason) => `AIM could not read which Windows account it runs as (${reason}), so it did not make its config folder ${dir} private.`,
+  icacls: (dir, reason) =>
+    String.raw`AIM could not make its config folder ${dir} private (${reason}). Set AIM_CONFIG_DIR to a folder in your own user profile, for example C:\Users\<you>\AppData\Local\AIM, and start AIM again.`,
+  chmod: (dir, reason) => `AIM could not make its config folder ${dir} private (${reason}). Set AIM_CONFIG_DIR to a folder in your own home folder, and start AIM again.`,
+};
 
 /** Another AIM holds the lock on this config folder. */
 export class AlreadyRunning extends Error {
@@ -61,18 +68,18 @@ export class AlreadyRunning extends Error {
   }
 }
 
-/** `AIM_DESKTOP=1` on a system other than Windows: the desktop app runs on Windows only, so a Linux or macOS worker does not start with it. */
-export class DesktopWindowsOnly extends Error {
+/** `AIM_DESKTOP=1` on a system without the desktop app (macOS): a worker there does not start with it. */
+export class DesktopNotSupported extends Error {
   constructor() {
-    super('the AIM desktop app runs on Windows only; on Linux, run the server image (docker)');
-    this.name = 'DesktopWindowsOnly';
+    super('The AIM desktop app runs on Windows and Linux. On this system, run the server image (docker).');
+    this.name = 'DesktopNotSupported';
   }
 }
 
 /** What `main.ts` prints and exits with for a start that one of the errors above stopped; undefined for any other error. */
 export function startFailure(error: unknown): { code: number; message: string } | undefined {
   if (error instanceof AlreadyRunning) return { code: ALREADY_RUNNING_EXIT, message: error.message };
-  if (error instanceof ConfigDirNotPrivate || error instanceof DesktopWindowsOnly) return { code: 1, message: error.message };
+  if (error instanceof ConfigDirNotPrivate || error instanceof DesktopNotSupported) return { code: 1, message: error.message };
   return undefined;
 }
 
@@ -86,7 +93,11 @@ export interface ConfigDirDeps {
   /** For `SystemRoot` (where `icacls` and `whoami` are), `AIM_ALLOWED_ROOTS` and the default folders. The account is not read from it: it is the token's, which `whoami` says. Default `process.env`. */
   env?: NodeJS.ProcessEnv;
   /** Default `fs.promises.mkdir`; it resolves with the first folder it created, or undefined when the folder was there. */
-  mkdir?: (dir: string, options: { recursive: true }) => Promise<string | undefined>;
+  mkdir?: (dir: string, options: { recursive: true; mode?: number }) => Promise<string | undefined>;
+  /** A Linux desktop install's check of the config folder: its permission bits (`mode & 0o777`). Default `fs.promises.stat`. */
+  statMode?: (dir: string) => Promise<number>;
+  /** Sets the permission bits of a Linux desktop install's config folder. Default `fs.promises.chmod`. */
+  chmod?: (dir: string, mode: number) => Promise<unknown>;
   /** Removes an empty folder (the one AIM created and could not make private). Default `fs.promises.rmdir`. */
   rmdir?: (dir: string) => Promise<unknown>;
   /** Where `icacls /save` writes the list for the check (it is removed afterwards). Default a new name in the OS temp folder. */
@@ -138,6 +149,9 @@ export function strangersOf(trustees: readonly string[], ownSid: string): string
   return [...new Set(others.map((t) => TRUSTEE_NAMES[t.toUpperCase()] ?? t))];
 }
 
+/** The permission bits of a Linux desktop install's config folder: its owner alone. */
+const PRIVATE_MODE = 0o700;
+
 /**
  * Creates the config folder. On Windows, a folder AIM just created gets its access list set to the account running AIM, SYSTEM
  * and Administrators with the parent's entries removed (`%ProgramData%` is readable by every account, and the folder holds the
@@ -145,12 +159,15 @@ export function strangersOf(trustees: readonly string[], ownSid: string): string
  * reported when the owner chose the folder. At every start the list is read back (as an SDDL, so in any language of Windows), and
  * one `system.error` names any other principal that is allowed in. An existing folder's list is never rewritten, since the owner may have set it on purpose. On Windows
  * the import root (`AIM_IMPORT_ROOT`, else the default) is created when `AIM_ALLOWED_ROOTS` is unset or `*` and it is missing, with no list change.
- * Off Windows nothing is made but the config folder, and `AIM_DESKTOP=1` refuses the start (`DesktopWindowsOnly`) before that: the desktop app is Windows-only.
+ * In a Linux desktop install (`AIM_DESKTOP=1`) the folder is created with mode 0700 and one with looser bits is made 0700 (logged); when that cannot be done the start is
+ * refused (`ConfigDirNotPrivate`), and the import root is created as on Windows. On a Linux server nothing is made but the config folder (a container's `/import` is the
+ * volume the owner mounted). `AIM_DESKTOP=1` on macOS refuses the start (`DesktopNotSupported`) before any folder is made.
  */
 export async function prepareConfigDir(dir: string, platform: Platform, deps: ConfigDirDeps): Promise<void> {
   const env = deps.env ?? process.env;
-  if (platform !== 'win32' && isDesktop(env)) throw new DesktopWindowsOnly();
+  if (platform === 'darwin' && isDesktop(env)) throw new DesktopNotSupported();
   const mkdir = deps.mkdir ?? fsMkdir;
+  if (platform === 'linux' && isDesktop(env)) return prepareLinuxDesktop(dir, env, mkdir, deps);
   const created = (await mkdir(dir, { recursive: true })) !== undefined;
   // A container's `/import` is the volume the owner mounted: only Windows makes its own import folder.
   if (platform !== 'win32') return;
@@ -161,6 +178,23 @@ export async function prepareConfigDir(dir: string, platform: Platform, deps: Co
   await checkPrivate(dir, own, icacls, deps);
   if (importRootInUse(env, platform)) await ensureImportRoot(env, platform, mkdir, deps.log);
 }
+
+/** The config folder of a Linux desktop install: made with 0700 (the folder holds the worker token and the database), made 0700 when it was there with more, then the import root. */
+async function prepareLinuxDesktop(dir: string, env: NodeJS.ProcessEnv, mkdir: NonNullable<ConfigDirDeps['mkdir']>, deps: ConfigDirDeps): Promise<void> {
+  try {
+    await mkdir(dir, { recursive: true, mode: PRIVATE_MODE });
+    const mode = (await (deps.statMode ?? readMode)(dir)) & 0o777;
+    if (mode !== PRIVATE_MODE) {
+      await (deps.chmod ?? fsChmod)(dir, PRIVATE_MODE);
+      deps.log(`made the config folder private: ${dir}`);
+    }
+  } catch (e) {
+    throw new ConfigDirNotPrivate(dir, messageOf(e), 'chmod');
+  }
+  if (importRootInUse(env, 'linux')) await ensureImportRoot(env, 'linux', mkdir, deps.log);
+}
+
+const readMode = async (dir: string): Promise<number> => (await stat(dir)).mode;
 
 /** The SID of the account whose token this process holds (`whoami /user`), or why it could not be read: no name is ever guessed in its place. */
 type OwnSid = { sid: string } | { reason: string };

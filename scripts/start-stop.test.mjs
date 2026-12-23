@@ -11,7 +11,7 @@ import { join, posix, win32 } from 'node:path';
 import process from 'node:process';
 import { afterEach, beforeEach, describe, it } from 'node:test';
 import { setImmediate } from 'node:timers';
-import { configDirOf } from '../packages/core/src/platform.ts';
+import { configDirOf, defaultConfigDirOf } from '../packages/core/src/platform.ts';
 import {
   HELPER_SPAWN_OPTIONS,
   ownToolEnv,
@@ -67,6 +67,27 @@ describe('defaultConfigDir', () => {
       }
     });
   }
+});
+
+describe('defaultConfigDir on a Linux desktop without a usable HOME: the system\'s home, as the core says', () => {
+  const homedir = () => '/home/from-passwd';
+  for (const HOME of [undefined, '', 'relative/home', '~']) {
+    it(`HOME ${JSON.stringify(HOME)} gives the system's home`, () => {
+      const env = { AIM_DESKTOP: '1', HOME };
+      assert.equal(defaultConfigDir('linux', env, homedir), '/home/from-passwd/.local/share/AIM/config');
+      assert.equal(defaultConfigDirOf('linux', env, homedir), '/home/from-passwd/.local/share/AIM/config');
+    });
+  }
+
+  it('the real os.homedir() is the default of both', () => {
+    const env = { AIM_DESKTOP: '1' };
+    assert.equal(defaultConfigDir('linux', env), configDirOf(env, 'linux'));
+  });
+
+  it('an absolute XDG_DATA_HOME needs no home at all', () => {
+    const noHome = () => assert.fail('the home is not asked for');
+    assert.equal(defaultConfigDir('linux', { AIM_DESKTOP: '1', XDG_DATA_HOME: '/data' }, noHome), '/data/AIM/config');
+  });
 });
 
 describe('workerUrlOf', () => {
@@ -712,12 +733,21 @@ describe('defaultConfigDir in desktop mode: the twin of the core per-user folder
     ['win32', { AIM_DESKTOP: '1', AIM_CONFIG_DIR: 'E:\\mine', ...user }, 'E:\\mine'],
     ['win32', { AIM_DESKTOP: '0', ...user, ProgramData: 'D:\\PD' }, 'D:\\PD\\AIM'],
     ['win32', { AIM_DESKTOP: 'true', ...user }, 'C:\\ProgramData\\AIM'],
-    // The desktop app is Windows-only: on Linux AIM_DESKTOP changes no folder, and the worker refuses to start with it.
-    ['linux', { AIM_DESKTOP: '1', HOME: '/home/jose' }, '/config'],
-    ['linux', { AIM_DESKTOP: '1', HOME: '/home/jose', XDG_DATA_HOME: '/data/xdg' }, '/config'],
-    ['linux', { AIM_DESKTOP: '1' }, '/config'],
+    ['linux', { AIM_DESKTOP: '1', HOME: '/home/jose' }, '/home/jose/.local/share/AIM/config'],
+    ['linux', { AIM_DESKTOP: '1', HOME: '/home/ana' }, '/home/ana/.local/share/AIM/config'],
+    ['linux', { AIM_DESKTOP: '1', HOME: '/home/ana/' }, '/home/ana/.local/share/AIM/config'],
+    ['linux', { AIM_DESKTOP: '1', HOME: '/home/jose', XDG_DATA_HOME: '/data/xdg' }, '/data/xdg/AIM/config'],
+    ['linux', { AIM_DESKTOP: '1', HOME: '/home/ana', XDG_DATA_HOME: '/data' }, '/data/AIM/config'],
+    ['linux', { AIM_DESKTOP: '1', HOME: '/home/jose', XDG_DATA_HOME: '/data/xdg/' }, '/data/xdg/AIM/config'],
+    ['linux', { AIM_DESKTOP: '1', HOME: '/home/jose', XDG_DATA_HOME: 'rel' }, '/home/jose/.local/share/AIM/config'],
+    ['linux', { AIM_DESKTOP: '1', HOME: '/home/jose', XDG_DATA_HOME: '' }, '/home/jose/.local/share/AIM/config'],
+    ['linux', { AIM_DESKTOP: '1', HOME: '/home/José Müller', XDG_DATA_HOME: '/mnt/Données AIM' }, '/mnt/Données AIM/AIM/config'],
+    ['linux', { AIM_DESKTOP: '1', HOME: '/home/José Müller' }, '/home/José Müller/.local/share/AIM/config'],
+    ['linux', { AIM_DESKTOP: '1', XDG_DATA_HOME: '/data/xdg' }, '/data/xdg/AIM/config'],
     ['linux', { AIM_DESKTOP: '1', AIM_CONFIG_DIR: '/mine', HOME: '/home/jose' }, '/mine'],
+    // Without AIM_DESKTOP=1 a Linux start is the server: /config, whatever else is set.
     ['linux', { AIM_DESKTOP: '', HOME: '/home/jose', XDG_DATA_HOME: '/data/xdg' }, '/config'],
+    ['linux', { AIM_DESKTOP: '0', HOME: '/home/jose' }, '/config'],
     ['linux', { HOME: '/home/jose' }, '/config'],
     ['darwin', { AIM_DESKTOP: '1', HOME: '/Users/x' }, undefined],
     ['darwin', { AIM_DESKTOP: '1', AIM_CONFIG_DIR: '/Users/x/aim' }, '/Users/x/aim'],

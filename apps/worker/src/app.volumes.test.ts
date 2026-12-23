@@ -186,7 +186,7 @@ describe('the volumes source type in the worker', { timeout: 20_000 }, () => {
   });
 });
 
-describe('a worker off Windows (the desktop app is Windows-only)', { timeout: 20_000 }, () => {
+describe('a worker off Windows', { timeout: 20_000 }, () => {
   it('a Linux run registers block and ptp and no volumes', async () => {
     worker = await createWorker(options({ platform: 'linux' }));
     expect(worker.plugins.get('source', 'block')).toBeDefined();
@@ -194,13 +194,19 @@ describe('a worker off Windows (the desktop app is Windows-only)', { timeout: 20
     expect(worker.plugins.get('source', 'volumes')).toBeUndefined();
   });
 
-  it.each(['linux', 'darwin'] satisfies Platform[])('AIM_DESKTOP=1 refuses the start on %s with one plain sentence, and nothing is made', async (platform) => {
-    const base = options({ platform });
+  it('AIM_DESKTOP=1 refuses the start on macOS with one plain sentence, and nothing is made', async () => {
+    const base = options({ platform: 'darwin' });
     const failure = await createWorker({ ...base, env: { ...base.env, AIM_DESKTOP: '1' } }).then(
       () => undefined,
       (e: unknown) => startFailure(e),
     );
-    expect(failure).toEqual({ code: 1, message: 'the AIM desktop app runs on Windows only; on Linux, run the server image (docker)' });
+    expect(failure).toEqual({ code: 1, message: 'The AIM desktop app runs on Windows and Linux. On this system, run the server image (docker).' });
     await expect(readFile(path.join(configDir, 'aim.lock'), 'utf8')).rejects.toThrow();
+  });
+
+  it('AIM_DESKTOP=1 starts on Linux: the config folder is made (private) and the lock is taken', async () => {
+    const base = options({ platform: 'linux' });
+    worker = await createWorker({ ...base, env: { ...base.env, AIM_DESKTOP: '1', AIM_ALLOWED_ROOTS: configDir } });
+    expect(JSON.parse(await readFile(path.join(configDir, 'aim.lock'), 'utf8')).pid).toBe(process.pid);
   });
 });
