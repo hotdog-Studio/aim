@@ -52,11 +52,15 @@ describe('the Jenkinsfile as Groovy', () => {
 });
 
 /**
- * Jenkins compiles the script's main block, and each top-level function, into ONE Java method, and a Java method cannot pass 64 KB of bytecode. Every closure written inside a block is part of that
- * method too. The main block (with its lanes and stages written inside it) failed to compile at 38,091 bytes of code and compiled at 31,006, so each piece stays under 12,000: about two and a half
- * times under what compiled. A lane or a group of stages that grows past it moves into a function of its own. Bytes of code are counted on the comment-free text: the non-blank lines, leading spaces stripped.
+ * Jenkins compiles the script's body (everything outside the functions: the imports, the fields' first values, the job's properties and the main block), and each top-level function, into ONE Java method,
+ * and a Java method cannot pass 64 KB of bytecode. Every closure written inside a block is part of that method too. The main block (with its lanes and stages written inside it) failed to compile at 38,088
+ * bytes of code and compiled at 31,003, as this test counts them, so each piece stays under 12,000: about two and a half times under what compiled. A lane or a group of stages that grows past it moves into a
+ * function of its own. Bytes of code are counted on the comment-free text: the non-blank lines, leading spaces stripped.
  */
 const CODE_BUDGET_BYTES = 12_000;
+
+/** The header of a top-level function at the first column, with any return type (`def name(...) {`, `String name(...) {`, `void name(...) {`, `List<String> name(...) {`): its type, its name and its parameters. */
+const FUNCTION_HEADER = /^(?:(?:public|private|protected|static|final)\s+)*([A-Za-z_][\w.<>[\]]*)\s+(\w+)\(([^)]*)\)\s*\{$/gm;
 
 /** The bytes of code in `text`: its non-blank lines (a comment is blank in `code`), leading spaces stripped, joined by one newline each. */
 function codeBytes(text) {
@@ -67,24 +71,34 @@ function codeBytes(text) {
   return Buffer.byteLength(lines.join('\n'));
 }
 
-/** What Jenkins compiles to one Java method each: the main block (from `node {` to the end) and every top-level function (from its `def` line to the `}` that closes it in the first column), as `{ name, from, to, params }` (offsets in `code`). */
+/** What Jenkins compiles to one Java method each, as `{ name, from, to, params }` (offsets in `code`): the main block (from `node {` to the end) first, then every top-level function, whatever its return type (from its header line to the `}` that closes it in the first column). */
 function compiledPieces() {
   const mainFrom = at('\nnode {') + 1;
   const pieces = [{ name: 'the main block (node { ... })', from: mainFrom, to: code.length, params: [] }];
-  for (const found of code.matchAll(/^def (\w+)\(([^)]*)\) \{$/gm)) {
+  for (const found of code.matchAll(FUNCTION_HEADER)) {
     const close = code.indexOf('\n}\n', found.index);
-    assert.ok(close > found.index, `the function ${found[1]} never closes in the first column`);
-    const params = found[2].split(',').map((param) => param.trim().split(/\s+/).pop()).filter(Boolean);
-    pieces.push({ name: `def ${found[1]}`, from: found.index, to: close + 2, params });
+    assert.ok(close > found.index, `the function ${found[2]} never closes in the first column`);
+    const params = found[3].split(',').map((param) => param.trim().split(/\s+/).pop()).filter(Boolean);
+    pieces.push({ name: `${found[1]} ${found[2]}`, from: found.index, to: close + 2, params });
   }
   return pieces;
 }
 
+/** Everything outside the functions: the imports, the fields, the job's properties and the main block, which Jenkins compiles together. */
+function scriptBody() {
+  let rest = '';
+  let from = 0;
+  for (const piece of compiledPieces().slice(1)) {
+    rest += code.slice(from, piece.from);
+    from = piece.to;
+  }
+  return rest + code.slice(from);
+}
+
 describe('the Jenkinsfile stays within the size Java allows one method (each piece Jenkins compiles is under its budget)', () => {
-  it(`has the main block and every top-level function under ${CODE_BUDGET_BYTES} bytes of code, and names any piece that is over`, () => {
-    const over = compiledPieces()
-      .map((piece) => [piece.name, codeBytes(code.slice(piece.from, piece.to))])
-      .filter(([, bytes]) => bytes > CODE_BUDGET_BYTES);
+  it(`has everything outside the functions (the main block among it) and every top-level function under ${CODE_BUDGET_BYTES} bytes of code, and names any piece that is over`, () => {
+    const measured = [['the script outside its functions (imports, fields, properties, the main block)', scriptBody()], ...compiledPieces().slice(1).map((piece) => [piece.name, code.slice(piece.from, piece.to)])];
+    const over = measured.map(([name, text]) => [name, codeBytes(text)]).filter(([, bytes]) => bytes > CODE_BUDGET_BYTES);
     assert.deepEqual(
       over.map(([name, bytes]) => `${name}: ${bytes} bytes, over the ${CODE_BUDGET_BYTES} a piece may have; move part of it into a function of its own`),
       [],
@@ -93,11 +107,18 @@ describe('the Jenkinsfile stays within the size Java allows one method (each pie
 
   it('measures every top-level function there is, and each lane and the stage groups are among them (so the check above cannot pass by finding nothing)', () => {
     const named = compiledPieces().map((piece) => piece.name);
-    assert.equal(named.length, 1 + code.split('\n').filter((line) => /^def \w+\(/.test(line)).length, 'every function at the first column is measured');
+    const openers = code.split('\n').filter((line) => /^\S.*\{$/.test(line) && !line.startsWith('node {'));
+    assert.equal(named.length, 1 + openers.length, 'every line at the first column that opens a block (but the main block) is a function header this test measures, whatever its return type');
+    assert.equal(new Set(named).size, named.length, 'one piece for each function');
     for (const lane of ['appImageStages', 'desktopStages', 'controllerStages', 'platformStages']) {
       assert.ok(named.includes(`def ${lane}`), `${lane} is a function of its own`);
     }
     assert.ok(codeBytes('  a\n\n   \n    b\n') === 3, 'blank lines and leading spaces are not counted');
+    assert.deepEqual(
+      [...'String a(int x) {\nvoid b() {\nboolean c(String s, List l) {\nList<String> d() {\ndef e(x) {\nnode { timestamps {\nproperties([\n'.matchAll(FUNCTION_HEADER)].map((found) => found[2]),
+      ['a', 'b', 'c', 'd', 'e'],
+      'a typed function is a piece; the main block and a call are not',
+    );
   });
 });
 
@@ -115,6 +136,17 @@ const names = segments(raw)
   .join('');
 /** The script fields: every `@Field def name` at the first column. */
 const FIELDS = [...code.matchAll(/^@Field def (\w+)/gm)].map((found) => found[1]);
+
+/** The names a piece changes with a bare name (no dot before it): `=`, a compound assignment (`+=`, `-=`, `*=`, `/=`, `%=`, `&=`, `|=`, `^=`, `<<=`, `>>=`, `>>>=`, `**=`), `++`/`--` and `<<` (an append). */
+function assignedNames(body) {
+  const forms = [
+    /(?<![\w.$])(\w+)\s*(?:\*\*|<<|>>>|>>|[-+*/%&|^])?=(?![=~])/g,
+    /(?<![\w.$])(\w+)\s*(?:\+\+|--)/g,
+    /(?:\+\+|--)\s*(\w+)\b/g,
+    /(?<![\w.$])(\w+)\s*<<(?!=)/g,
+  ];
+  return forms.flatMap((form) => [...body.matchAll(form)].map((found) => found[1]));
+}
 
 describe('the run\'s shared values are script fields: a function sees and assigns them, and no name is left to become a binding variable', () => {
   it('declares each field once, with a literal first value that reads nothing of the build (a field is made before env and params exist)', () => {
@@ -147,12 +179,13 @@ describe('the run\'s shared values are script fields: a function sees and assign
         ...[...body.matchAll(/for \((?:int|def) (\w+)/g)].map((found) => found[1]),
         ...[...body.matchAll(/catch \((\w+)\)/g)].map((found) => found[1]),
       ]);
-      const assigned = [...body.matchAll(/(?<![\w.$])(\w+)\s*=(?![=~])/g)].map((found) => found[1]);
+      const assigned = assignedNames(body);
       const loose = [...new Set(assigned)].filter((name) => !declared.has(name) && !FIELDS.includes(name));
       assert.deepEqual(loose, [], `${piece.name} assigns a name that is no local, no parameter and no field`);
     }
-    // the checker itself sees one: a made-up piece with an undeclared assignment is reported
-    assert.deepEqual([...'  later = 1\n  def known = 2\n'.matchAll(/(?<![\w.$])(\w+)\s*=(?![=~])/g)].map((found) => found[1]), ['later', 'known']);
+    // the checker itself sees every form: a made-up piece is reported for each name it changes, and for none it only reads or compares
+    const sample = 'a = 1\nb += 2\nc -= 3\nd *= 4\ne /= 5\nf %= 6\ng <<= 7\nh >>= 8\ni >>>= 9\nj **= 10\nk |= 1\nl &= 1\nm ^= 1\nn++\n--o\np << 1\nq.r = 1\ns == 1\nt != 1\nu <= 1\nv >= 1\nw =~ /x/\nx ==~ /y/\n';
+    assert.deepEqual([...new Set(assignedNames(sample))].sort(), ['a', 'b', 'c', 'd', 'e', 'f', 'g', 'h', 'i', 'j', 'k', 'l', 'm', 'n', 'o', 'p']);
   });
 
   it('runs the stage functions from the main block in the order they are defined in the file (the order tests below read the positions of the definitions), and nothing else is in the main block but the try, its catch and its finally', () => {

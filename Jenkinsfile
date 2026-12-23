@@ -721,6 +721,7 @@ def desktopStages() {
 
 // The controller's own stages, from Install to the quality gate: run alone for a build with no platform images, and beside the platforms' build for one that has them (below).
 def controllerStages() {
+    // the image object docker.build returns: kept only so that the Build image line keeps its form; nothing reads it
     def app
     stage('Install') {
         // pnpm via corepack, pinned by the `packageManager` field in package.json.
