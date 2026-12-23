@@ -420,6 +420,18 @@ export function createShellWindow(deps: ShellWindowDeps): ShellWindow {
     log: (error) => deps.log?.(error),
   });
 
+  // The shell's pushes to the page (the settings, the updater's state) share one guard: only the app's own page, in a window that trusts its web. The shell's own pages (file:), a
+  // page of another origin and a window that is gone are sent nothing.
+  const pushToApp = (channel: string, payload: unknown): void => {
+    if (!secured || appOrigin === undefined || trust.distrusted() || win.isDestroyed()) return;
+    try {
+      if (originOf(win.webContents.getURL()) !== appOrigin) return;
+      win.webContents.send(channel, payload);
+    } catch (error) {
+      deps.log?.(error);
+    }
+  };
+
   return {
     showStatus: (heading, detail) => load(pageUrl(deps.staticDir, { kind: 'status', heading, detail })),
     prepare: async () => {
@@ -450,26 +462,8 @@ export function createShellWindow(deps: ShellWindowDeps): ShellWindow {
       const target = new URL(appPath, origin);
       if (target.origin === origin) load(target.href);
     },
-    settingsChanged: (settings) => {
-      // Only the app's own page, in a window that trusts its web: the shell's own pages (file:), a page of another origin and a window that is gone are sent nothing.
-      if (!secured || appOrigin === undefined || trust.distrusted() || win.isDestroyed()) return;
-      try {
-        if (originOf(win.webContents.getURL()) !== appOrigin) return;
-        win.webContents.send(SETTINGS_CHANGED, settings);
-      } catch (error) {
-        deps.log?.(error);
-      }
-    },
-    updateChanged: (state) => {
-      // The same guards as the settings: only the app's own page, in a window that trusts its web.
-      if (!secured || appOrigin === undefined || trust.distrusted() || win.isDestroyed()) return;
-      try {
-        if (originOf(win.webContents.getURL()) !== appOrigin) return;
-        win.webContents.send(UPDATE_CHANGED, state);
-      } catch (error) {
-        deps.log?.(error);
-      }
-    },
+    settingsChanged: (settings) => pushToApp(SETTINGS_CHANGED, settings),
+    updateChanged: (state) => pushToApp(UPDATE_CHANGED, state),
     showStopping: (view) => {
       // Only the shell's own Stopping page is sent a view: not the app's page, not the failed page, not another site, and not a window that is gone.
       if (win.isDestroyed()) return;

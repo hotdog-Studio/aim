@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useId, useRef, useState } from 'react';
 import type { ReactElement } from 'react';
 import { useDesktop } from '../../hooks/useDesktop.ts';
+import { useWakeRead } from '../../hooks/useWakeRead.ts';
 import type { AimDesktop, PageSettings } from '../../lib/desktop.ts';
 import { DESKTOP_APP_ANCHOR, DESKTOP_APP_TITLE, MENU_ENTRY_LABEL, NEEDS_START_AT_SIGN_IN, OPEN_LOG_FOLDER, PANE_SWITCHES, SANDBOX_LINK_TEXT, SANDBOX_LINK_URL, SANDBOX_OFF_TEXT, menuEntrySwitch, switchEnabled } from '../../lib/desktop-pane.ts';
 import type { PaneSwitch } from '../../lib/desktop-pane.ts';
@@ -68,18 +69,6 @@ function Pane({ desktop, authDisabled, tz }: Readonly<{ desktop: AimDesktop; aut
     }
   }, [desktop, say, adopt]);
 
-  /** The wake-up read in flight: the window's focus and the page's visibility often come together, and one read answers both. */
-  const waking = useRef(false);
-  const wake = useCallback(async (): Promise<void> => {
-    if (waking.current) return;
-    waking.current = true;
-    try {
-      await read();
-    } finally {
-      waking.current = false;
-    }
-  }, [read]);
-
   useEffect(() => {
     alive.current = true;
     return () => {
@@ -88,18 +77,7 @@ function Pane({ desktop, authDisabled, tz }: Readonly<{ desktop: AimDesktop; aut
   }, []);
 
   // When the pane appears, and again when the window is shown or comes back to the front: the start entry may have been changed in Task Manager meanwhile, which only a read finds.
-  useEffect(() => {
-    void read();
-    const again = (): void => {
-      if (document.visibilityState === 'visible') void wake();
-    };
-    globalThis.addEventListener('focus', again);
-    document.addEventListener('visibilitychange', again);
-    return () => {
-      globalThis.removeEventListener('focus', again);
-      document.removeEventListener('visibilitychange', again);
-    };
-  }, [read, wake]);
+  useWakeRead(read);
 
   // A change in the tray shows at once: the shell pushes the document.
   useEffect(() => desktop.onSettingsChanged((next) => alive.current && adopt(next)), [desktop, adopt]);

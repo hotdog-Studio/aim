@@ -163,7 +163,8 @@ export function parseInfo(argv: readonly string[]): AimDesktopInfo | null {
 }
 
 const isText = (value: unknown): value is string => typeof value === 'string';
-const isCount = (value: unknown): value is number => typeof value === 'number' && Number.isFinite(value);
+const isCount = (value: unknown): value is number => typeof value === 'number' && Number.isInteger(value) && value >= 0;
+const isPercent = (value: unknown): value is number => isCount(value) && value <= 100;
 
 /**
  * How each kind of state is read from what the shell sent: the members it has, and no others. A kind that is not here is not a state. (A `Map`, not an object: a kind named `constructor` is
@@ -180,7 +181,7 @@ const UPDATE_STATES = new Map<unknown, (value: Record<string, unknown>) => Updat
     },
   ],
   ['available', ({ version, canInstall }) => (isText(version) && typeof canInstall === 'boolean' ? { kind: 'available', version, canInstall } : undefined)],
-  ['downloading', ({ version, percent }) => (isText(version) && isCount(percent) ? { kind: 'downloading', version, percent } : undefined)],
+  ['downloading', ({ version, percent }) => (isText(version) && isPercent(percent) ? { kind: 'downloading', version, percent } : undefined)],
   ['ready', ({ version }) => (isText(version) ? { kind: 'ready', version } : undefined)],
   ['failed', ({ message }) => (isText(message) ? { kind: 'failed', message } : undefined)],
 ]);

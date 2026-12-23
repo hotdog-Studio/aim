@@ -251,6 +251,20 @@ describe('the updater\'s calls', () => {
     await expect(handlersOf(access)[CHANNELS.getUpdateState]?.(good)).resolves.toEqual(READY);
   });
 
+  it('rejects the call when the state cannot be read, as the other calls\' failures are (a throw inside the handler is a rejection, not a throw)', async () => {
+    const failure = new Error('the updater is gone');
+    const access: UpdatesAccess = {
+      state: () => {
+        throw failure;
+      },
+      check: () => Promise.resolve(),
+      act: () => Promise.resolve(),
+    };
+    const call = handlersOf(access)[CHANNELS.getUpdateState]?.(good);
+    expect(call).toBeInstanceOf(Promise);
+    await expect(call).rejects.toBe(failure);
+  });
+
   it('starts the check and the action and answers at once, without waiting for either (a download or a stop would never answer)', async () => {
     const { access, check, act } = updater();
     const handlers = handlersOf(access);

@@ -47,7 +47,6 @@ import { STILL_CLOSING_CANCEL, STILL_CLOSING_DETAIL, STILL_CLOSING_MESSAGE, STIL
 import { NO_TRAY_HOST_LINE, TRAY_HOST_ANSWERED_LINE, trayHostPresent, waitForTrayHost } from './tray-host-linux.ts';
 import { createTray } from './tray.ts';
 import { makeUpdater, wireUpdates } from './update-wiring.ts';
-import type { UpdateState } from './updates.ts';
 import { createShellWindow, declineClientCertificate, windowOptions } from './window.ts';
 
 // The app smoke's recorder (smoke.ts): `undefined` unless AIM_DESKTOP_SMOKE names a file, and then the shell only observes and writes that file.
@@ -259,8 +258,6 @@ function startShell(plan: Extract<BootPlan, { ok: true }>, parts: StartParts): v
   });
 
   // The updater (updates.ts): it checks the GitHub release once the app runs and installs only after the shell's own stop (`installUpdate` below).
-  // Who hears the updater's state: the shell's update side, which shows it in the tray, the page and a notification.
-  const stateListeners = new Set<(state: UpdateState) => void>();
   const wiring = wireUpdates({
     kind,
     updater: makeUpdater(kind, { appImage: () => new AppImageUpdater(), installer: () => new NsisUpdater() }, note),
@@ -279,9 +276,6 @@ function startShell(plan: Extract<BootPlan, { ok: true }>, parts: StartParts): v
     now: () => Date.now(),
     note,
     logError: log,
-    onState: (state) => {
-      for (const listener of stateListeners) listener(state);
-    },
     env: process.env,
     pid: process.pid,
   });
@@ -382,17 +376,7 @@ function startShell(plan: Extract<BootPlan, { ok: true }>, parts: StartParts): v
     // An update that is ready is installed once the server has stopped (a restart to update, or the person's quit); the updater then quits the app.
     ...wiring.shellDeps,
     // The tray, the window's page and a notification show the updater's state; the page and the tray start its two steps.
-    updates: {
-      state: () => wiring.updates.state(),
-      check: () => wiring.updates.check(),
-      act: () => wiring.updates.act(),
-      onChange: (listener) => {
-        stateListeners.add(listener);
-        return () => {
-          stateListeners.delete(listener);
-        };
-      },
-    },
+    updates: wiring.view,
   });
 
   Menu.setApplicationMenu(null);

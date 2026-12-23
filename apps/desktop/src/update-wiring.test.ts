@@ -202,6 +202,56 @@ describe('the chain from the updater to the shell and back', () => {
     expect(c.restartToUpdate).toHaveBeenCalledTimes(1);
   });
 
+  describe('the view the shell is given', () => {
+    it('answers the state, and starts the two steps of the updater it was made with (a ready update: the action restarts to update)', async () => {
+      const c = chain();
+      c.wiring.shellDeps.onRunning();
+      await flush();
+      expect(c.wiring.view.state()).toEqual(c.wiring.updates.state());
+      expect(c.wiring.view.state().kind).toBe('ready');
+      await expect(c.wiring.view.act()).resolves.toBeUndefined();
+      expect(c.restartToUpdate).toHaveBeenCalledTimes(1);
+      await expect(c.wiring.view.check()).resolves.toBeUndefined();
+    });
+
+    it('tells a listener every change of the state, in order', async () => {
+      const c = chain();
+      const kinds: string[] = [];
+      c.wiring.view.onChange((state) => kinds.push(state.kind));
+      c.wiring.shellDeps.onRunning();
+      await flush();
+      expect(kinds).toEqual(['checking', 'downloading', 'ready']);
+    });
+
+    it('tells every listener, and a listener taken off hears nothing more', async () => {
+      const c = chain();
+      const first: string[] = [];
+      const second: string[] = [];
+      const off = c.wiring.view.onChange((state) => first.push(state.kind));
+      c.wiring.view.onChange((state) => second.push(state.kind));
+      off();
+      c.wiring.shellDeps.onRunning();
+      await flush();
+      expect(first).toEqual([]);
+      expect(second).toEqual(['checking', 'downloading', 'ready']);
+    });
+
+    it('contains a listener that throws: the others and the updater go on, and the failure is logged', async () => {
+      const failure = new Error('the tray is gone');
+      const c = chain();
+      const heard: string[] = [];
+      c.wiring.view.onChange(() => {
+        throw failure;
+      });
+      c.wiring.view.onChange((state) => heard.push(state.kind));
+      c.wiring.shellDeps.onRunning();
+      await flush();
+      expect(heard).toEqual(['checking', 'downloading', 'ready']);
+      expect(c.wiring.view.state().kind).toBe('ready');
+      expect(c.errors).toEqual([failure, failure, failure]);
+    });
+  });
+
   describe('an AppImage renamed by the update', () => {
     const NEW = '/home/anna/Apps/AIM-1.20.4-x86_64.AppImage';
 

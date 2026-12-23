@@ -266,7 +266,8 @@ export function createHandlers(parts: HandlerParts): Record<ChannelName, Handler
     },
     [CHANNELS.getUpdateState]: (event) => {
       if (!isTrustedCall(event, rule)) return Promise.reject(new Error(REFUSED));
-      return Promise.resolve(updates.state());
+      // Read inside the promise: a state that cannot be read rejects the call, as the other calls' failures do.
+      return Promise.resolve().then(() => updates.state());
     },
     [CHANNELS.checkForUpdates]: (event) => starting(event, () => updates.check()),
     [CHANNELS.updateAction]: (event) => starting(event, () => updates.act()),

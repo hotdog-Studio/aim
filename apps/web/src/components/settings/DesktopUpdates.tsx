@@ -2,6 +2,7 @@
 
 import { useCallback, useEffect, useId, useRef, useState } from 'react';
 import type { ReactElement } from 'react';
+import { useWakeRead } from '../../hooks/useWakeRead.ts';
 import type { AimDesktop, PageSettings, UpdateState } from '../../lib/desktop.ts';
 import { AUTO_UPDATE_LABEL, CHECK_FOR_UPDATES, UPDATES_HEADING, canCheck, hasAutoUpdateSwitch, updateActionText, updateLine, updateNote } from '../../lib/desktop-pane.ts';
 import { sentenceOf } from '../../lib/other-devices.ts';
@@ -47,18 +48,6 @@ export function DesktopUpdates({ desktop, settings, changing, sentence, onSwitch
     }
   }, [desktop]);
 
-  /** The wake-up read in flight: the window's focus and the page's visibility often come together, and one read answers both. */
-  const waking = useRef(false);
-  const wake = useCallback(async (): Promise<void> => {
-    if (waking.current) return;
-    waking.current = true;
-    try {
-      await read();
-    } finally {
-      waking.current = false;
-    }
-  }, [read]);
-
   useEffect(() => {
     alive.current = true;
     return () => {
@@ -66,18 +55,8 @@ export function DesktopUpdates({ desktop, settings, changing, sentence, onSwitch
     };
   }, []);
 
-  useEffect(() => {
-    void read();
-    const again = (): void => {
-      if (document.visibilityState === 'visible') void wake();
-    };
-    globalThis.addEventListener('focus', again);
-    document.addEventListener('visibilitychange', again);
-    return () => {
-      globalThis.removeEventListener('focus', again);
-      document.removeEventListener('visibilitychange', again);
-    };
-  }, [read, wake]);
+  // When the part appears, and again when the window is shown or comes back to the front.
+  useWakeRead(read);
 
   useEffect(
     () =>

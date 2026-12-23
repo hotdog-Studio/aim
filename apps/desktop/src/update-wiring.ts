@@ -2,7 +2,7 @@
 // entries that follow a renamed AppImage. `main.ts` calls these with the real updater, shell and entries; the tests call them with fakes, so the whole chain runs without
 // Electron. Nothing here loads Electron or electron-updater.
 import type { InstallKind } from './install-kind.ts';
-import type { Shell, ShellDeps } from './shell-types.ts';
+import type { Shell, ShellDeps, ShellUpdates } from './shell-types.ts';
 import { createUpdates, updaterLogger } from './updates.ts';
 import type { UpdateState, UpdateStop, Updates, UpdaterLike } from './updates.ts';
 
@@ -56,7 +56,6 @@ export interface UpdateWiring {
   note: (line: string) => void;
   /** A failure that changes nothing else. */
   logError: (error: unknown) => void;
-  onState?: (state: UpdateState) => void;
   env: NodeJS.ProcessEnv;
   pid: number;
 }
@@ -66,13 +65,15 @@ export type UpdateShellDeps = Required<Pick<ShellDeps, 'installUpdate' | 'onRunn
 
 /**
  * The updater, and the three calls the shell makes of it: it is told the app runs, it installs once the server has stopped, and it is put away at the end. The updater's own
- * stop goes to the shell as the person's own ask: a restart to update through `restartToUpdate`, and (the test switch) a quit through `quit`.
+ * stop goes to the shell as the person's own ask: a restart to update through `restartToUpdate`, and (the test switch) a quit through `quit`. The `view` is what the shell is
+ * given to show the updater: its state and two steps, and the means to hear every change of the state (a listener that fails is logged and the others still hear it).
  */
-export function wireUpdates(parts: UpdateWiring): { updates: Updates; shellDeps: UpdateShellDeps } {
+export function wireUpdates(parts: UpdateWiring): { updates: Updates; view: ShellUpdates; shellDeps: UpdateShellDeps } {
   const stopShell = (after: UpdateStop): void => {
     const shell = parts.shell();
     void (after === 'quit' ? shell.quit() : shell.restartToUpdate());
   };
+  const listeners = new Set<(state: UpdateState) => void>();
   const updates = createUpdates({
     kind: parts.kind,
     updater: parts.updater,
@@ -93,12 +94,32 @@ export function wireUpdates(parts: UpdateWiring): { updates: Updates; shellDeps:
     setTimer: parts.setTimer,
     now: parts.now,
     log: parts.note,
-    onState: parts.onState ?? (() => undefined),
+    onState: (state) => {
+      for (const listener of listeners) {
+        try {
+          listener(state);
+        } catch (error) {
+          parts.logError(error);
+        }
+      }
+    },
     env: parts.env,
     pid: parts.pid,
   });
+  const view: ShellUpdates = {
+    state: () => updates.state(),
+    check: () => updates.check(),
+    act: () => updates.act(),
+    onChange: (listener) => {
+      listeners.add(listener);
+      return () => {
+        listeners.delete(listener);
+      };
+    },
+  };
   return {
     updates,
+    view,
     shellDeps: {
       installUpdate: (restart) => updates.installAfterStop(restart),
       onRunning: () => updates.start(),
