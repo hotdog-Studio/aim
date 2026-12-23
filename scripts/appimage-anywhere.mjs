@@ -1,17 +1,20 @@
 #!/usr/bin/env node
 // Proves the programs inside the Linux AppImage run on clean systems other than the one it was built on.
 //
-//   node scripts/appimage-anywhere.mjs --appimage <file> --arch x64|arm64
+//   node scripts/appimage-anywhere.mjs --appimage <file> --arch x64|arm64 [--pull]
 //
 // The AppImage is extracted ONCE, in a container of the build image (scripts/appimage-image.mjs), into a fresh Docker volume: a volume keeps the links and modes of the tree on Windows. The
-// container also writes the check program (scripts/appimage-anywhere-check.mjs, built here with the worker's own bundler options) into the extracted `worker/dist`, beside `main.mjs`, so the
-// packages and the bundled tools folder resolve exactly as they do for the worker. Then, for each image of ANYWHERE_IMAGES, a container of that image (no network, an ordinary user, no
-// capability, an empty HOME, the volume read-only) runs AIM's own Node from the extracted app on the check program. The check asks (Node's version, the three native modules, each
-// program of `shipped-programs.txt` through the worker's resolver, ExifTool on the shipped Perl) and prints one JSON document; the VERDICT is made here, on the host, by the real-tool
-// lane's own probes (`probesForBundle` of scripts/lane-tools.mjs and `checkTools` of scripts/assert-lane-tools.mjs), so the lane and this proof agree by construction.
+// AppImage and the check program (scripts/appimage-anywhere-check.mjs, built here with the worker's own bundler options) go into that container as ONE tar on its stdin, so no folder of this
+// machine is mounted: where this script runs in a container that shares its host's Docker, a bind source would be a path the host does not have. The container unpacks the tar into the
+// volume and moves the check program into the extracted `worker/dist`, beside `main.mjs`, so the packages and the bundled tools folder resolve exactly as they do for the worker. Then,
+// for each image of ANYWHERE_IMAGES, a container of that image (no network, an ordinary user, no capability, an empty HOME, the volume read-only) runs AIM's own Node from the extracted
+// app on the check program. The check asks (Node's version, the three native modules, each program of `shipped-programs.txt` through the worker's resolver, ExifTool on the shipped Perl)
+// and prints one JSON document; the VERDICT is made here, on the host, by the real-tool lane's own probes (`probesForBundle` of scripts/lane-tools.mjs and `checkTools` of
+// scripts/assert-lane-tools.mjs), so the lane and this proof agree by construction.
 //
-// Electron itself is not run here: it needs the desktop's libraries (scripts/preflight-app.mjs runs it). Nothing is pulled (`--pull never`): an image that is not here ends the run at once,
-// naming the one `docker pull` that fixes it. Every image runs even after a failure, one line each; the exit code is 1 when any failed, 2 for a bad command line. The volume and
+// Electron itself is not run here: it needs the desktop's libraries (scripts/preflight-app.mjs runs it). Nothing is pulled by a container (`--pull never`), and the script pulls only with
+// `--pull`: then each image of the architecture's list that is not here is pulled by its digest first. Without it, an image that is not here ends the run at once, naming the one
+// `docker pull` that fixes it. Every image runs even after a failure, one line each; the exit code is 1 when any failed, 2 for a bad command line. The volume and
 // every container are removed in every outcome (a red run, an exception, a stop signal). Everything that touches the system is injected (`deps`), so scripts/appimage-anywhere.test.mjs
 // drives it with a fake Docker.
 import { Buffer } from 'node:buffer';
@@ -29,7 +32,6 @@ import { checkTools, PROBE_TIMEOUT_MS, pinsOf } from './assert-lane-tools.mjs';
 import { UBUNTU_IMAGE } from './appimage-image.mjs';
 import { removeOnSignal } from './lane-run.mjs';
 import { probesForBundle } from './lane-tools.mjs';
-import { runner } from './run.mjs';
 import { loadManifest, nodeOf, toolsOf } from './tools-manifest.mjs';
 
 const ROOT = path.join(import.meta.dirname, '..');
@@ -83,6 +85,8 @@ export const MAX_BUFFER = 16 * 1024 * 1024;
 
 const EXTRACT_TIMEOUT_MS = 900_000;
 const RUN_TIMEOUT_MS = 900_000;
+/** The most one `docker pull` may take: a hung registry ends that image's pull, not the build's whole bound. */
+const PULL_TIMEOUT_MS = 600_000;
 
 /** The user the images run as: an ordinary one, as a person's desktop session is. */
 const USER = '1000:1000';
@@ -112,35 +116,84 @@ export function containerNames(arch, id, count = ANYWHERE_IMAGES[arch].length) {
   return { volume, extract: `${volume}-extract`, runs: Array.from({ length: count }, (_, index) => `${volume}-${index}`) };
 }
 
-/** The shell script of the extraction container, run with `sh -c`: copies the AppImage in, extracts it, puts the check program beside the worker's main.mjs and opens the tree for reading. */
-function extractionScript(file) {
+/** The name the AppImage has in the tar, whatever its own file name: the extraction script runs it by this one. */
+export const APPIMAGE_ENTRY = 'app.AppImage';
+
+const BLOCK = 512;
+
+/** `value` as `width - 1` octal digits and a NUL, the number field of a tar header. */
+function octalField(value, width) {
+  return `${value.toString(8).padStart(width - 1, '0')}\0`;
+}
+
+/** The ustar header of one regular file: owned by root, with no time of its own (so the same files always make the same bytes), its checksum filled in. */
+function tarHeader({ name, mode, size }) {
+  if (name === '' || Buffer.byteLength(name) > 100) throw new Error(`tar entry name '${name}' is empty or longer than the 100 bytes of a ustar header`);
+  const header = Buffer.alloc(BLOCK);
+  header.write(name, 0, 'latin1');
+  header.write(octalField(mode, 8), 100, 'latin1');
+  header.write(octalField(0, 8), 108, 'latin1');
+  header.write(octalField(0, 8), 116, 'latin1');
+  header.write(octalField(size, 12), 124, 'latin1');
+  header.write(octalField(0, 12), 136, 'latin1');
+  header.write('        ', 148, 'latin1');
+  header.write('0', 156, 'latin1');
+  header.write('ustar\0', 257, 'latin1');
+  header.write('00', 263, 'latin1');
+  const sum = header.reduce((total, byte) => total + byte, 0);
+  header.write(`${sum.toString(8).padStart(6, '0')}\0 `, 148, 'latin1');
+  return header;
+}
+
+/**
+ * A tar (ustar) of `entries`, each `{ name, mode, data }` (a Buffer): the one stream the extraction container reads on its stdin. Every entry is a regular file of root's, its data padded to
+ * whole 512-byte blocks, and the end is two empty blocks.
+ */
+export function tarArchive(entries) {
+  const parts = entries.flatMap(({ name, mode, data }) => [tarHeader({ name, mode, size: data.length }), data, Buffer.alloc((BLOCK - (data.length % BLOCK)) % BLOCK)]);
+  return Buffer.concat([...parts, Buffer.alloc(2 * BLOCK)]);
+}
+
+/** The tar the extraction container unpacks: the AppImage `appImage` (executable, under a fixed name) and the check program `checkFile`, both read whole. */
+export function archiveOf({ appImage, checkFile }) {
+  return tarArchive([
+    { name: APPIMAGE_ENTRY, mode: 0o755, data: readFileSync(appImage) },
+    { name: CHECK_FILE, mode: 0o644, data: readFileSync(checkFile) },
+  ]);
+}
+
+/** The shell script of the extraction container, run with `sh -c`: unpacks the tar on its stdin into the volume, extracts the AppImage, puts the check program beside the worker's main.mjs and opens the tree for reading. */
+function extractionScript() {
   const dist = `${APP_DIR}/worker/dist`;
   return [
     'set -eu',
     `cd ${MOUNT}`,
-    `cp /in/${file} app.AppImage`,
-    'chmod 755 app.AppImage',
-    './app.AppImage --appimage-extract >/dev/null',
+    'tar -xf -',
+    `./${APPIMAGE_ENTRY} --appimage-extract >/dev/null`,
     `test -f ${dist}/main.mjs`,
-    `cp /check/${CHECK_FILE} ${dist}/${CHECK_FILE}`,
-    'rm -f app.AppImage',
+    `mv ${CHECK_FILE} ${dist}/${CHECK_FILE}`,
+    `rm -f ${APPIMAGE_ENTRY}`,
     `chmod -R a+rX ${MOUNT}/squashfs-root`,
     '',
   ].join('\n');
 }
 
 /**
- * The arguments of `docker run` for the extraction: one container of the build image, removed at its end, no network, nothing pulled. It mounts the fresh volume, the AppImage's own folder
- * and the folder of the check program, the last two read-only, and nothing else. The extraction needs no FUSE (`--appimage-extract` reads the file itself).
+ * The arguments of `docker run` for the extraction: one container of the build image that reads its stdin (the tar of `archiveOf`), removed at its end, no network, nothing pulled. It mounts
+ * the fresh volume and nothing else: no folder of this machine is named, so it works where the Docker daemon is not on this machine's file system. The extraction needs no FUSE
+ * (`--appimage-extract` reads the file itself).
  */
-export function extractionArgs({ arch, volume, name, appImage, checkDir }) {
+export function extractionArgs({ arch, volume, name }) {
   return [
-    'run', '--rm', '--pull', 'never', '--network', 'none', '--name', name, ...platformArgs(arch),
+    'run', '-i', '--rm', '--pull', 'never', '--network', 'none', '--name', name, ...platformArgs(arch),
     '--mount', `type=volume,src=${volume},dst=${MOUNT}`,
-    '--mount', `type=bind,src=${path.dirname(appImage)},dst=/in,readonly`,
-    '--mount', `type=bind,src=${checkDir},dst=/check,readonly`,
-    UBUNTU_IMAGE, 'sh', '-c', extractionScript(path.basename(appImage)),
+    UBUNTU_IMAGE, 'sh', '-c', extractionScript(),
   ];
+}
+
+/** The arguments of `docker pull` for one image of the list, by its digest (arm64 adds its platform). */
+export function pullArgs({ arch, image }) {
+  return ['pull', ...platformArgs(arch), image];
 }
 
 /**
@@ -168,25 +221,33 @@ export function removalCommands({ volume, names }) {
 export function optionProblem({ arch, appimage }, isFile) {
   if (!ARCHES.includes(arch)) return `--arch must be ${ARCHES.join(' or ')} (got '${arch}')`;
   if (typeof appimage !== 'string' || !isFile(appimage)) return `--appimage ${appimage} is not a file`;
-  if (path.dirname(appimage).includes(',')) return `--appimage ${appimage} is in a folder whose path holds a comma, which a docker --mount option cannot carry: copy it elsewhere`;
-  if (!/^[\w.+-]+$/.test(path.basename(appimage))) return `--appimage ${appimage}: the file name may hold letters, digits and . _ + - only`;
   return undefined;
 }
 
 const OPTION_NAMES = new Set(['--appimage', '--arch']);
 
-/** The options of a command line: `{ options: { appimage, arch } }` (`appimage` resolved against `cwd`) or `{ error }`. Nothing starts on a wrong value. */
+/** The options of a command line: `{ options: { appimage, arch, pull } }` (`appimage` resolved against `cwd`; `pull` is true when `--pull` stands alone anywhere) or `{ error }`. Nothing starts on a wrong value. */
 export function parseArgs(argv, cwd = process.cwd(), isFile = (file) => existsSync(file) && statSync(file).isFile()) {
   const given = {};
-  for (let at = 0; at < argv.length; at += 2) {
+  let pull = false;
+  let at = 0;
+  while (at < argv.length) {
     const option = argv[at];
-    if (!OPTION_NAMES.has(option)) return { error: `unknown option ${option}` };
-    if (argv[at + 1] === undefined) return { error: `${option} needs a value` };
-    if (argv[at + 1].startsWith('--')) return { error: `${option} needs a value, not the option ${argv[at + 1]}` };
-    given[option.slice(2)] = argv[at + 1];
+    if (option === '--pull') {
+      pull = true;
+      at += 1;
+    } else if (OPTION_NAMES.has(option)) {
+      const value = argv[at + 1];
+      if (value === undefined) return { error: `${option} needs a value` };
+      if (value.startsWith('--')) return { error: `${option} needs a value, not the option ${value}` };
+      given[option.slice(2)] = value;
+      at += 2;
+    } else {
+      return { error: `unknown option ${option}` };
+    }
   }
   for (const required of ['appimage', 'arch']) if (given[required] === undefined) return { error: `--${required} is required` };
-  const options = { appimage: path.resolve(cwd, given.appimage), arch: given.arch };
+  const options = { appimage: path.resolve(cwd, given.appimage), arch: given.arch, pull };
   const problem = optionProblem(options, isFile);
   return problem === undefined ? { options } : { error: problem };
 }
@@ -364,21 +425,39 @@ export async function buildCheckProgram({ root, outDir }, deps = {}) {
 
 // ── The run ──────────────────────────────────────────────────────────────────────────────────────────────────────────
 
+/** The images the run needs for `arch`: the build image (the extraction's) and the architecture's list, each once. */
+const imagesNeeded = (arch) => [...new Set([UBUNTU_IMAGE, ...ANYWHERE_IMAGES[arch]])];
+
+/** Whether the daemon has `image`. */
+const isHere = (image, runSync) => runSync('docker', ['image', 'inspect', image], { stdio: 'ignore' }).status === 0;
+
 /** The sentences, one per image that is not here, with the one command that fixes each. */
 function missingImages(arch, runSync) {
-  const images = [...new Set([UBUNTU_IMAGE, ...ANYWHERE_IMAGES[arch]])];
   const pull = arch === 'arm64' ? 'docker pull --platform linux/arm64' : 'docker pull';
-  return images.filter((image) => runSync('docker', ['image', 'inspect', image], { stdio: 'ignore' }).status !== 0).map((image) => `${pull} ${image}`);
+  return imagesNeeded(arch).filter((image) => !isHere(image, runSync)).map((image) => `${pull} ${image}`);
+}
+
+/** Pulls, by digest and one after the other, each image of the run that is not here (`--pull`); throws with docker's words when a pull fails, so nothing is built on a missing image. */
+function pullMissing(arch, { runSync, log }) {
+  for (const image of imagesNeeded(arch)) {
+    if (!isHere(image, runSync)) {
+      log(`pulling ${image}`);
+      const pulled = runSync('docker', pullArgs({ arch, image }), { timeout: PULL_TIMEOUT_MS });
+      if (pulled.status !== 0) throw new Error(`docker pull ${image} ended with exit ${pulled.status}: ${firstLines(pulled.stderr)}`);
+    }
+  }
 }
 
 /**
  * Proves the programs of the AppImage `o.appimage` run on every image of `ANYWHERE_IMAGES[o.arch]`. Resolves with `{ ok, results }`, one `{ image, problems, summary, line }` per image, in
- * order; throws (nothing judged) when an image is not here, the check program cannot be built or the extraction fails. The volume, every container and the check program's folder are removed
- * in every outcome. `deps`: `runSync(command, args, options)` (spawnSync's result shape), `log(line)`, `id` (names the volume), `probes`, `expectedNode`, `jpeg` (a Buffer),
- * `expectedShipped` (what the manifest ships for the key), `makeDir()` (makes the folder the check program is built in: resolves its path), `buildCheck(dir)` (resolves `{ dir, file }`) and `removeDir(dir)`, which runs in every outcome, a failed build included.
+ * order; throws (nothing judged) when an image is not here (or, with `o.pull`, cannot be pulled), the check program cannot be built or the extraction fails. The volume, every container and the
+ * check program's folder are removed in every outcome. `deps`: `runSync(command, args, options)` (spawnSync's result shape: `options.input` is the stdin), `log(line)`, `id` (names the volume),
+ * `probes`, `expectedNode`, `jpeg` (a Buffer), `expectedShipped` (what the manifest ships for the key), `makeDir()` (makes the folder the check program is built in: resolves its path),
+ * `buildCheck(dir)` (resolves `{ dir, file }`), `archive({ appImage, checkFile })` (the tar the extraction reads on its stdin: a Buffer) and `removeDir(dir)`, which runs in every outcome, a failed build included.
  */
 export async function proveAnywhere(o, deps) {
   const images = ANYWHERE_IMAGES[o.arch];
+  if (o.pull === true) pullMissing(o.arch, deps);
   const missing = missingImages(o.arch, deps.runSync);
   if (missing.length > 0) throw new Error(`these images are not here, and this script never pulls: run ${missing.join(' ; ')}`);
   const names = containerNames(o.arch, deps.id);
@@ -386,8 +465,9 @@ export async function proveAnywhere(o, deps) {
   const started = [];
   try {
     const built = await deps.buildCheck(dir);
-    // runImages is synchronous (every docker call is a blocking runSync), so this return ends it inside the try: the clean-up below cannot start before it has.
-    return runImages({ o, images, names, built, started, deps });
+    // The tar is made before the volume: an AppImage that cannot be read starts nothing. runImages is synchronous (every docker call is a blocking runSync), so this return ends it inside the try: the clean-up below cannot start before it has.
+    const archive = deps.archive({ appImage: o.appimage, checkFile: built.file });
+    return runImages({ o, images, names, archive, started, deps });
   } finally {
     // The folder is removed whatever happened, its build failing included; the containers and the volume only when a container was started.
     if (started.length > 0) for (const args of removalCommands({ volume: names.volume, names: started })) deps.runSync('docker', args, { stdio: 'ignore' });
@@ -396,12 +476,12 @@ export async function proveAnywhere(o, deps) {
 }
 
 /** The extraction and the runs of each image, in order; `started` collects the names of the containers made, so the caller removes them whatever happens here. */
-function runImages({ o, images, names, built, started, deps }) {
+function runImages({ o, images, names, archive, started, deps }) {
   const volumeMade = deps.runSync('docker', ['volume', 'create', names.volume]);
   if (volumeMade.status !== 0) throw new Error(`docker volume create ${names.volume} ended with exit ${volumeMade.status}: ${firstLines(volumeMade.stderr)}`);
   deps.log(`extracting ${path.basename(o.appimage)} once into the volume ${names.volume}`);
   started.push(names.extract);
-  const extracted = deps.runSync('docker', extractionArgs({ arch: o.arch, volume: names.volume, name: names.extract, appImage: o.appimage, checkDir: built.dir }), { timeout: EXTRACT_TIMEOUT_MS });
+  const extracted = deps.runSync('docker', extractionArgs({ arch: o.arch, volume: names.volume, name: names.extract }), { timeout: EXTRACT_TIMEOUT_MS, input: archive });
   if (extracted.status !== 0) throw new Error(`the extraction of ${o.appimage} ended with exit ${extracted.status}: ${firstLines(extracted.stderr)}`);
   const spec = encodeSpec(specOf({ probes: deps.probes, jpeg: deps.jpeg }));
   const results = images.map((image, index) => {
@@ -418,6 +498,15 @@ function runImages({ o, images, names, built, started, deps }) {
 /** `spawnSync` that gives every call the buffer of MAX_BUFFER (the repo's runner passes none on: node's default is 1 MiB, and a document past it would end the call with ENOBUFS). */
 export const bufferedSpawnSync = (spawn) => (command, args, options) => spawn(command, args, { ...options, maxBuffer: MAX_BUFFER });
 
+/**
+ * The `runSync` of the real run: `spawn` (spawnSync) from the folder `cwd` with the environment `env`, its output as text and the 16 MiB buffer, with the call's own `input` (the stdin of the
+ * extraction), `stdio` and `timeout` passed on. The repository's runner (scripts/run.mjs) passes on no stdin, which the tar needs.
+ */
+export const hostRunSync = (spawn, cwd, env) => {
+  const buffered = bufferedSpawnSync(spawn);
+  return (command, args, options = {}) => buffered(command, args, { cwd, env, encoding: 'utf8', ...options });
+};
+
 /** Makes the folder the check program is built in, and remembers it in `tracked` for a stop signal; the run itself removes it in every outcome. */
 export async function makeCheckFolder(tracked) {
   tracked.dir = await mkdtemp(path.join(os.tmpdir(), 'aim-anywhere-check-'));
@@ -428,11 +517,11 @@ async function main() {
   const parsed = parseArgs(process.argv.slice(2));
   if (parsed.error !== undefined) {
     console.error(`appimage-anywhere: ${parsed.error}`);
-    console.error('usage: appimage-anywhere.mjs --appimage <file> --arch x64|arm64');
+    console.error('usage: appimage-anywhere.mjs --appimage <file> --arch x64|arm64 [--pull]');
     return 2;
   }
-  const { appimage, arch } = parsed.options;
-  const { runSync } = runner(ROOT, process.env, { spawnSync: bufferedSpawnSync(spawnSync) });
+  const { appimage, arch, pull } = parsed.options;
+  const runSync = hostRunSync(spawnSync, ROOT, process.env);
   const id = randomBytes(4).toString('hex');
   const tracked = { dir: undefined };
   const names = containerNames(arch, id);
@@ -451,10 +540,11 @@ async function main() {
     const { TINY_JPEG } = await import(new URL('../test/helpers/media.ts', import.meta.url).href);
     const { fetchedToolsFor } = await import(new URL('../apps/worker/src/tool-needs.ts', import.meta.url).href);
     const outcome = await proveAnywhere(
-      { appimage, arch },
+      { appimage, arch, pull },
       {
         runSync,
         log: console.log,
+        archive: archiveOf,
         id,
         probes: probesForAnywhere(pins),
         expectedNode: nodeOf(manifest, `linux-${arch}`).version,

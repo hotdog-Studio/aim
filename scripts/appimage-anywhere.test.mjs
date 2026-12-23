@@ -16,6 +16,8 @@ import { UBUNTU_IMAGE } from './appimage-image.mjs';
 import {
   ANYWHERE_IMAGES,
   APP_DIR,
+  APPIMAGE_ENTRY,
+  archiveOf,
   buildCheckProgram,
   CHECK_FILE,
   checkBuildOptions,
@@ -33,13 +35,16 @@ import {
   MAX_BUFFER,
   bufferedSpawnSync,
   expectedShipped,
+  hostRunSync,
   optionProblem,
   parseArgs,
   probesForAnywhere,
   proveAnywhere,
+  pullArgs,
   removalCommands,
   specOf,
   encodeSpec,
+  tarArchive,
 } from './appimage-anywhere.mjs';
 import { probesForBundle } from './lane-tools.mjs';
 import { loadManifest, nodeOf, toolsOf } from './tools-manifest.mjs';
@@ -57,6 +62,8 @@ const ID = 'abc123';
 const VOLUME = `aim-anywhere-x64-${ID}`;
 const EXTRACT = `${VOLUME}-extract`;
 const DIGEST = /@sha256:[0-9a-f]{64}$/;
+/** What the fake archive of a run is: the one buffer the extraction container must be given on its stdin. */
+const TAR = Buffer.from('the tar of the appimage and the check program');
 
 /** The programs the Linux keys ship, as the build writes them in shipped-programs.txt: the provides and the alsoChecks of every tool the manifest ships. */
 const shippedOf = (key) => [...new Set(Object.values(toolsOf(MANIFEST, key)).filter((tool) => tool.ships === true).flatMap((tool) => [...tool.provides, ...(tool.alsoChecks ?? [])]))].toSorted();
@@ -177,35 +184,36 @@ describe('the probes the images are asked', () => {
 });
 
 describe('extractionArgs', () => {
-  const args = extractionArgs({ arch: 'x64', volume: VOLUME, name: EXTRACT, appImage: APPIMAGE, checkDir: CHECK_DIR });
+  const args = extractionArgs({ arch: 'x64', volume: VOLUME, name: EXTRACT });
   const at = (list, flag) => list[list.indexOf(flag) + 1];
 
-  it('runs one container of the build image: removed at its end, no network, no pull, named', () => {
-    assert.deepEqual(args.slice(0, 7), ['run', '--rm', '--pull', 'never', '--network', 'none', '--name']);
-    assert.equal(args[7], EXTRACT);
+  it('runs one container of the build image that reads its stdin: removed at its end, no network, no pull, named', () => {
+    assert.deepEqual(args.slice(0, 9), ['run', '-i', '--rm', '--pull', 'never', '--network', 'none', '--name', EXTRACT]);
     assert.equal(args[args.indexOf(UBUNTU_IMAGE) + 1], 'sh');
     assert.equal(args[args.indexOf(UBUNTU_IMAGE) + 2], '-c');
   });
 
-  it('mounts the fresh volume, the folder of the AppImage and the folder of the check program, the last two read-only, and nothing else', () => {
+  it('mounts the fresh volume and nothing else: no bind mount, so no host path is named (the Jenkins node is a container that shares the host\'s Docker)', () => {
     const mounts = args.flatMap((arg, index) => (args[index - 1] === '--mount' ? [arg] : []));
-    assert.deepEqual(mounts, [`type=volume,src=${VOLUME},dst=/aim`, `type=bind,src=${path.dirname(APPIMAGE)},dst=/in,readonly`, `type=bind,src=${CHECK_DIR},dst=/check,readonly`]);
+    assert.deepEqual(mounts, [`type=volume,src=${VOLUME},dst=/aim`]);
     assert.ok(!args.includes('-v') && !args.includes('--volume'));
+    assert.ok(!args.some((arg) => arg.includes('type=bind') || arg.includes(APPIMAGE) || arg.includes(CHECK_DIR)), 'no path of this machine reaches the daemon');
   });
 
-  it('copies the AppImage in, extracts it into the volume and puts the check program beside the worker\'s main.mjs, before anything else reads the tree', () => {
+  it('unpacks the tar on stdin into the volume, extracts the AppImage and puts the check program beside the worker\'s main.mjs, before anything else reads the tree', () => {
     const script = args.at(-1);
     assert.match(script, /set -eu/);
-    assert.ok(script.includes(`/in/${path.basename(APPIMAGE)}`));
-    assert.ok(script.includes('--appimage-extract'));
-    assert.ok(script.includes(`/check/${CHECK_FILE} ${APP_DIR}/worker/dist/${CHECK_FILE}`) || script.includes(`/check/${CHECK_FILE} "${APP_DIR}/worker/dist/${CHECK_FILE}"`));
-    assert.ok(script.indexOf('--appimage-extract') < script.indexOf(`/check/${CHECK_FILE}`));
+    assert.ok(script.indexOf('cd /aim') < script.indexOf('tar -xf -'), 'unpacked inside the volume');
+    assert.ok(script.includes(`./${APPIMAGE_ENTRY} --appimage-extract`));
+    assert.ok(script.includes(`mv ${CHECK_FILE} ${APP_DIR}/worker/dist/${CHECK_FILE}`));
+    assert.ok(script.indexOf('tar -xf -') < script.indexOf('--appimage-extract') && script.indexOf('--appimage-extract') < script.indexOf(`mv ${CHECK_FILE}`));
     assert.ok(script.includes('chmod'), 'the user of the image runs reads what the root of this container wrote');
+    assert.ok(!script.includes('/in/') && !script.includes('/check/'), 'nothing is read from a mounted folder any more');
   });
 
   it('adds --platform linux/arm64 for arm64 and nothing for x64, and never runs privileged', () => {
     assert.ok(!args.includes('--platform'));
-    const arm = extractionArgs({ arch: 'arm64', volume: VOLUME, name: EXTRACT, appImage: APPIMAGE, checkDir: CHECK_DIR });
+    const arm = extractionArgs({ arch: 'arm64', volume: VOLUME, name: EXTRACT });
     assert.equal(at(arm, '--platform'), 'linux/arm64');
     for (const list of [args, arm]) assert.ok(!list.includes('--privileged'));
   });
@@ -268,12 +276,96 @@ describe('removalCommands', () => {
   });
 });
 
+describe('pullArgs', () => {
+  it('pulls the image by its digest, with nothing else for x64 and --platform linux/arm64 for arm64', () => {
+    const image = ANYWHERE_IMAGES.x64[2];
+    assert.deepEqual(pullArgs({ arch: 'x64', image }), ['pull', image]);
+    assert.deepEqual(pullArgs({ arch: 'arm64', image }), ['pull', '--platform', 'linux/arm64', image]);
+  });
+});
+
+/** The entries of a tar (ustar, as `tarArchive` writes it) read back by the rules of the format: the checksum of every header is checked on the way. */
+function readTar(buffer) {
+  const field = (block, from, to) => {
+    const text = block.toString('latin1', from, to);
+    const end = text.indexOf('\0');
+    return end < 0 ? text : text.slice(0, end);
+  };
+  const entries = [];
+  let offset = 0;
+  while (offset + 512 <= buffer.length && !buffer.subarray(offset, offset + 512).every((byte) => byte === 0)) {
+    const block = buffer.subarray(offset, offset + 512);
+    const sum = [...block].reduce((total, byte, index) => total + (index >= 148 && index < 156 ? 32 : byte), 0);
+    assert.equal(Number.parseInt(field(block, 148, 156), 8), sum, 'the checksum of the header');
+    assert.equal(field(block, 257, 262), 'ustar');
+    const size = Number.parseInt(field(block, 124, 135), 8);
+    entries.push({ name: field(block, 0, 100), mode: Number.parseInt(field(block, 100, 107), 8), size, type: field(block, 156, 157), data: buffer.subarray(offset + 512, offset + 512 + size) });
+    offset += 512 + Math.ceil(size / 512) * 512;
+  }
+  return { entries, rest: buffer.subarray(offset) };
+}
+
+describe('tarArchive', () => {
+  it('holds each file under its name and mode with its bytes, every entry on whole 512-byte blocks, and ends with two empty blocks', () => {
+    const big = Buffer.alloc(1025, 7);
+    const tar = tarArchive([
+      { name: 'app.AppImage', mode: 0o755, data: big },
+      { name: 'check.mjs', mode: 0o644, data: Buffer.from('export {};\n') },
+      { name: 'empty', mode: 0o600, data: Buffer.alloc(0) },
+    ]);
+    assert.equal(tar.length % 512, 0);
+    const { entries, rest } = readTar(tar);
+    assert.deepEqual(entries.map(({ name, mode, size, type }) => [name, mode, size, type]), [['app.AppImage', 0o755, 1025, '0'], ['check.mjs', 0o644, 11, '0'], ['empty', 0o600, 0, '0']]);
+    assert.ok(entries[0].data.equals(big));
+    assert.equal(entries[1].data.toString(), 'export {};\n');
+    assert.equal(rest.length, 1024);
+    assert.ok(rest.every((byte) => byte === 0));
+  });
+
+  it('owns every file by root and gives it no time of its own, so the same files always make the same bytes', () => {
+    const tar = tarArchive([{ name: 'a', mode: 0o644, data: Buffer.from('a') }]);
+    assert.equal(tar.toString('latin1', 108, 116), '0000000\0');
+    assert.equal(tar.toString('latin1', 116, 124), '0000000\0');
+    assert.equal(tar.toString('latin1', 136, 148), '00000000000\0');
+    assert.ok(tarArchive([{ name: 'a', mode: 0o644, data: Buffer.from('a') }]).equals(tar));
+  });
+
+  it('refuses a name a ustar header cannot hold', () => {
+    assert.throws(() => tarArchive([{ name: 'x'.repeat(101), mode: 0o644, data: Buffer.alloc(0) }]), /name/);
+    assert.throws(() => tarArchive([{ name: '', mode: 0o644, data: Buffer.alloc(0) }]), /name/);
+  });
+});
+
+describe('archiveOf', () => {
+  it('reads the AppImage and the check program and makes the one tar the extraction unpacks: the AppImage executable under a fixed name, whatever its own name', () => {
+    const dir = mkdtempSync(path.join(tmpdir(), 'aim-anywhere-test-'));
+    try {
+      const appImage = path.join(dir, 'AIM 1,0.AppImage');
+      const checkFile = path.join(dir, CHECK_FILE);
+      writeFileSync(appImage, 'the appimage');
+      writeFileSync(checkFile, 'the check');
+      const { entries } = readTar(archiveOf({ appImage, checkFile }));
+      assert.deepEqual(entries.map(({ name, mode }) => [name, mode]), [[APPIMAGE_ENTRY, 0o755], [CHECK_FILE, 0o644]]);
+      assert.deepEqual(entries.map(({ data }) => data.toString()), ['the appimage', 'the check']);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});
+
 describe('optionProblem and parseArgs', () => {
   const present = () => true;
 
-  it('reads --appimage and --arch, resolving the file against the working folder', () => {
+  it('reads --appimage and --arch, resolving the file against the working folder; nothing is pulled unless --pull is given', () => {
     const parsed = parseArgs(['--appimage', 'dist/AIM.AppImage', '--arch', 'arm64'], path.resolve('/work'), present);
-    assert.deepEqual(parsed, { options: { appimage: path.resolve('/work', 'dist/AIM.AppImage'), arch: 'arm64' } });
+    assert.deepEqual(parsed, { options: { appimage: path.resolve('/work', 'dist/AIM.AppImage'), arch: 'arm64', pull: false } });
+  });
+
+  it('reads --pull as a flag with no value, wherever it stands', () => {
+    for (const argv of [['--appimage', 'a.AppImage', '--arch', 'x64', '--pull'], ['--pull', '--appimage', 'a.AppImage', '--arch', 'x64'], ['--appimage', 'a.AppImage', '--pull', '--arch', 'x64']]) {
+      assert.deepEqual(parseArgs(argv, path.resolve('/work'), present), { options: { appimage: path.resolve('/work', 'a.AppImage'), arch: 'x64', pull: true } }, argv.join(' '));
+    }
+    assert.match(parseArgs(['--appimage', 'a.AppImage', '--arch', '--pull'], '/work', present).error, /--arch needs a value, not the option --pull/);
   });
 
   it('refuses what is missing, unknown or absent with a sentence naming the option, before anything starts', () => {
@@ -287,14 +379,11 @@ describe('optionProblem and parseArgs', () => {
     assert.match(parseArgs(['--appimage', '--arch', 'x64'], '/work', present).error, /--appimage needs a value, not the option --arch/);
   });
 
-  it('refuses a folder whose path holds a comma, which a --mount option cannot carry', () => {
-    assert.match(optionProblem({ arch: 'x64', appimage: path.resolve('a,b', 'AIM.AppImage') }, present), /comma/);
+  it('takes any folder and file name: the file travels inside a tar under a fixed name, so no mount option or shell word carries its path', () => {
     assert.equal(optionProblem({ arch: 'x64', appimage: APPIMAGE }, present), undefined);
-  });
-
-  it('refuses a file name the container\'s shell script would have to quote (letters, digits and . _ + - only)', () => {
-    assert.match(optionProblem({ arch: 'x64', appimage: path.resolve('out', 'AIM 1.AppImage') }, present), /file name/);
-    assert.match(optionProblem({ arch: 'x64', appimage: path.resolve('out', "AIM'1.AppImage") }, present), /file name/);
+    for (const appimage of [path.resolve('a,b', 'AIM.AppImage'), path.resolve('out', 'AIM 1.AppImage'), path.resolve('out', "AIM'1.AppImage")]) {
+      assert.equal(optionProblem({ arch: 'x64', appimage }, present), undefined, appimage);
+    }
   });
 });
 
@@ -505,17 +594,31 @@ describe('imageLine', () => {
 
 /**
  * A fake `docker`: records every call (`[command, ...args]`), answers `image inspect` from `missing`, ends the extraction with `extractStatus` and answers the run of each image from
- * `results` (by the image of the run) or with a healthy document. `explode` makes the run of that image throw.
+ * `results` (by the image of the run) or with a healthy document. `explode` makes the run of that image throw. A `docker pull` makes its image present, unless `pullFails` names it.
  */
-function fakeWorld({ arch = 'x64', missing = [], extractStatus = 0, results = {}, explode, buildFails = false, noDir = false, timeouts = false } = {}) {
+function fakeWorld({ arch = 'x64', missing = [], extractStatus = 0, results = {}, explode, buildFails = false, noDir = false, timeouts = false, pullFails, noArchive = false } = {}) {
   const calls = [];
   const logs = [];
   const removed = [];
   const optionsOfRuns = [];
+  const optionsOfPulls = [];
+  const absent = new Set(missing);
   const images = ANYWHERE_IMAGES[arch];
+  /** What docker answers to a pull: the image is here afterwards, unless it is the one that fails. */
+  const answerPull = (args, options) => {
+    optionsOfPulls.push(options);
+    if (args.at(-1) === pullFails) return { status: 1, stdout: '', stderr: 'Error response from daemon: pull access denied\n' };
+    absent.delete(args.at(-1));
+    return { status: 0, stdout: '', stderr: '' };
+  };
   const deps = {
     id: ID,
     log: (line) => logs.push(line),
+    archive: ({ appImage, checkFile }) => {
+      calls.push(['archive', appImage, checkFile]);
+      if (noArchive) throw new Error('the AppImage cannot be read');
+      return TAR;
+    },
     probes: PROBES,
     expectedNode: NODE_VERSION,
     jpeg: Buffer.from('jpeg'),
@@ -537,7 +640,8 @@ function fakeWorld({ arch = 'x64', missing = [], extractStatus = 0, results = {}
     runSync: (command, args, options) => {
       calls.push([command, ...args]);
       if (args[0] === 'run') optionsOfRuns.push(options);
-      if (args[0] === 'image' && args[1] === 'inspect') return { status: missing.includes(args[2]) ? 1 : 0, stdout: '', stderr: '' };
+      if (args[0] === 'image' && args[1] === 'inspect') return { status: absent.has(args[2]) ? 1 : 0, stdout: '', stderr: '' };
+      if (args[0] === 'pull') return answerPull(args, options);
       if (args[0] === 'run' && args.includes(EXTRACT)) return { status: extractStatus, stdout: '', stderr: extractStatus === 0 ? '' : 'sh: 1: ./app.AppImage: Exec format error\n', options };
       if (args[0] === 'run') {
         const image = images.find((ref) => args.includes(ref));
@@ -548,7 +652,7 @@ function fakeWorld({ arch = 'x64', missing = [], extractStatus = 0, results = {}
       return { status: 0, stdout: '', stderr: '' };
     },
   };
-  return { calls, logs, removed, optionsOfRuns, deps };
+  return { calls, logs, removed, optionsOfRuns, optionsOfPulls, deps };
 }
 const verbs = (calls, ...verb) => calls.filter((call) => call[0] === 'docker' && verb.every((word, index) => call[index + 1] === word));
 const runsOf = (calls) => verbs(calls, 'run');
@@ -556,7 +660,7 @@ const runsOf = (calls) => verbs(calls, 'run');
 describe('proveAnywhere', () => {
   const O = { arch: 'x64', appimage: APPIMAGE };
 
-  it('checks every image is here, builds the check program, makes the volume, extracts once, runs each image in order and removes everything', async () => {
+  it('checks every image is here, builds the check program, makes the tar, makes the volume, extracts once, runs each image in order and removes everything', async () => {
     const { calls, deps, logs, removed } = fakeWorld();
     const result = await proveAnywhere(O, deps);
     assert.equal(result.ok, true);
@@ -568,11 +672,27 @@ describe('proveAnywhere', () => {
     );
     assert.deepEqual(calls[6], ['make-dir']);
     assert.deepEqual(calls[7], ['build-check', CHECK_DIR]);
-    assert.deepEqual(calls[8], ['docker', 'volume', 'create', VOLUME]);
-    assert.deepEqual(calls[9], ['docker', ...extractionArgs({ arch: 'x64', volume: VOLUME, name: EXTRACT, appImage: APPIMAGE, checkDir: CHECK_DIR })]);
+    assert.deepEqual(calls[8], ['archive', APPIMAGE, path.join(CHECK_DIR, CHECK_FILE)]);
+    assert.deepEqual(calls[9], ['docker', 'volume', 'create', VOLUME]);
+    assert.deepEqual(calls[10], ['docker', ...extractionArgs({ arch: 'x64', volume: VOLUME, name: EXTRACT })]);
     assert.equal(runsOf(calls).length, 7, 'one extraction and six images');
     assert.deepEqual(removed, [CHECK_DIR]);
     assert.equal(logs.filter((line) => line.startsWith('ok')).length, 6);
+  });
+
+  it('sends the tar to the extraction container on its stdin and to no other container', async () => {
+    const { deps, optionsOfRuns } = fakeWorld();
+    await proveAnywhere(O, deps);
+    assert.equal(optionsOfRuns[0].input, TAR);
+    assert.equal(typeof optionsOfRuns[0].timeout, 'number');
+    for (const options of optionsOfRuns.slice(1)) assert.equal(options.input, undefined);
+  });
+
+  it('makes no volume and starts no container when the AppImage cannot be read into the tar, and still removes the folder', async () => {
+    const { calls, deps, removed } = fakeWorld({ noArchive: true });
+    await assert.rejects(() => proveAnywhere(O, deps), /the AppImage cannot be read/);
+    assert.ok(!calls.some((call) => call[1] === 'volume' || call[1] === 'run' || call[1] === 'rm'));
+    assert.deepEqual(removed, [CHECK_DIR]);
   });
 
   it('runs the images in the order of the list, each with the volume and the spec of the probes', async () => {
@@ -638,6 +758,54 @@ describe('proveAnywhere', () => {
     for (const call of runsOf(calls)) assert.equal(call[call.indexOf('--pull') + 1], 'never');
   });
 
+  describe('with --pull', () => {
+    it('pulls each image that is not here by its digest, once, before anything else is made, and skips the ones that are here', async () => {
+      const missing = [ANYWHERE_IMAGES.x64[1], ANYWHERE_IMAGES.x64[5]];
+      const { calls, deps, optionsOfPulls } = fakeWorld({ missing });
+      const result = await proveAnywhere({ ...O, pull: true }, deps);
+      assert.equal(result.ok, true);
+      assert.deepEqual(verbs(calls, 'pull'), missing.map((ref) => ['docker', ...pullArgs({ arch: 'x64', image: ref })]));
+      const made = calls.findIndex((call) => call[0] === 'make-dir');
+      assert.ok(verbs(calls, 'pull').every((call) => calls.indexOf(call) < made), 'every pull comes before the first thing made');
+      for (const ref of missing) {
+        const pulled = calls.findIndex((call) => call[1] === 'pull' && call.at(-1) === ref);
+        assert.deepEqual(calls[pulled - 1], ['docker', 'image', 'inspect', ref], 'the image is looked for just before its pull');
+      }
+      assert.equal(optionsOfPulls.length, 2);
+      for (const options of optionsOfPulls) assert.equal(typeof options.timeout, 'number');
+    });
+
+    it('pulls nothing when every image is here', async () => {
+      const { calls, deps } = fakeWorld();
+      await proveAnywhere({ ...O, pull: true }, deps);
+      assert.equal(verbs(calls, 'pull').length, 0);
+      assert.equal(verbs(calls, 'image', 'inspect').length, 6 + 6, 'once to decide the pull, once for the check that none is missing');
+    });
+
+    it('pulls the arm64 images with --platform linux/arm64', async () => {
+      const missing = [ANYWHERE_IMAGES.arm64[1]];
+      const { calls, deps } = fakeWorld({ arch: 'arm64', missing });
+      const arm = { arch: 'arm64', appimage: APPIMAGE, pull: true };
+      const result = await proveAnywhere(arm, deps);
+      assert.equal(result.ok, true);
+      assert.deepEqual(verbs(calls, 'pull'), [['docker', 'pull', '--platform', 'linux/arm64', missing[0]]]);
+    });
+
+    it('fails at once with the words of docker when a pull fails: nothing is built or made, and the next image is not pulled', async () => {
+      const missing = [ANYWHERE_IMAGES.x64[1], ANYWHERE_IMAGES.x64[2]];
+      const { calls, deps } = fakeWorld({ missing, pullFails: missing[0] });
+      await assert.rejects(() => proveAnywhere({ ...O, pull: true }, deps), (error) => error.message.includes(`docker pull ${missing[0]} ended with exit 1`) && error.message.includes('pull access denied'));
+      assert.equal(verbs(calls, 'pull').length, 1);
+      assert.ok(!calls.some((call) => call[0] === 'make-dir' || call[0] === 'build-check' || call[1] === 'volume' || call[1] === 'run'));
+    });
+
+    it('still ends a run whose image is missing after the pulls with the one pull command that fixes it', async () => {
+      const { deps } = fakeWorld({ missing: [ANYWHERE_IMAGES.x64[3]] });
+      const stuck = { ...deps, runSync: (command, args, options) => (args[0] === 'pull' ? { status: 0, stdout: '', stderr: '' } : deps.runSync(command, args, options)) };
+      await assert.rejects(() => proveAnywhere({ ...O, pull: true }, stuck), (error) => error.message.includes(`docker pull ${ANYWHERE_IMAGES.x64[3]}`));
+    });
+  });
+
   it('stops after a failed extraction with the words of the container, runs no image and still removes the volume and the container', async () => {
     const { calls, deps, removed } = fakeWorld({ extractStatus: 126 });
     await assert.rejects(() => proveAnywhere(O, deps), /the extraction of .*AIM-1\.20\.0-linux-x86_64\.AppImage ended with exit 126.*Exec format error/);
@@ -701,6 +869,22 @@ describe('the real seams of the run', () => {
     });
     spawn('docker', ['info'], { timeout: 5, stdio: 'ignore' });
     assert.deepEqual(seen, [['docker', ['info'], { timeout: 5, stdio: 'ignore', maxBuffer: MAX_BUFFER }]]);
+  });
+
+  it('runs every command from the repository, with the environment and text output the lane\'s runner gives, and passes the stdin (input), the time bound and the buffer on', () => {
+    const seen = [];
+    const spawn = (command, args, options) => {
+      seen.push([command, args, options]);
+      return { status: 0 };
+    };
+    const env = { PATH: '/bin' };
+    const input = Buffer.from('tar');
+    hostRunSync(spawn, '/repo', env)('docker', ['run', '-i'], { input, timeout: 9 });
+    hostRunSync(spawn, '/repo', env)('docker', ['info'], { stdio: 'ignore' });
+    assert.deepEqual(seen, [
+      ['docker', ['run', '-i'], { cwd: '/repo', env, encoding: 'utf8', input, timeout: 9, maxBuffer: MAX_BUFFER }],
+      ['docker', ['info'], { cwd: '/repo', env, encoding: 'utf8', stdio: 'ignore', maxBuffer: MAX_BUFFER }],
+    ]);
   });
 
   it('makes the folder of the check program under the temp folder and remembers it for a stop signal', async () => {
@@ -893,8 +1077,15 @@ describe('the check program over a made-up server folder', { skip: NOT_LINUX }, 
 });
 
 describe('the script as a whole', () => {
-  it('has a usage line that names both options', () => {
+  it('has a usage line that names every option, the flag that pulls included', () => {
     const source = readFileSync(path.join(import.meta.dirname, 'appimage-anywhere.mjs'), 'utf8');
     assert.match(source, /--appimage <file> --arch x64\|arm64/);
+    assert.ok(source.includes('usage: appimage-anywhere.mjs --appimage <file> --arch x64|arm64 [--pull]'));
+  });
+
+  it('mounts nothing of the host: no bind mount and no -v, so it works where the Docker daemon is not on this machine\'s file system', () => {
+    const source = readFileSync(path.join(import.meta.dirname, 'appimage-anywhere.mjs'), 'utf8').split('\n').filter((line) => !line.trimStart().startsWith('//') && !line.trimStart().startsWith('*') && !line.trimStart().startsWith('/**')).join('\n');
+    assert.ok(!source.includes('type=bind'));
+    assert.ok(!/'-v'|'--volume'/.test(source));
   });
 });
