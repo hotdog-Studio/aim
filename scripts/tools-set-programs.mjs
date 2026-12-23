@@ -1,16 +1,16 @@
 // The program folders of a fetched SET of Debian packages: what they hold, said in one line and recorded in the marker, and the names a set may not
 // hold. The worker's resolver searches a set's program folders (the marker's `run.path`: Debian's `usr/bin`) BEFORE PATH, for any name it is asked: a package that
-// brought a program with the name of another tool's program, or of a system program the worker asks for by name (`mount`, `lsblk`, `gphoto2`), would be run in its place.
+// brought a program with the name of another tool's program, or of a system program the worker asks for by name (`mount`, `lsblk`), would be run in its place.
 // The fetch refuses such a set after it is unpacked and before anything is put in place.
 import { readdir, realpath, stat } from 'node:fs/promises';
 import path from 'node:path';
 import { printable } from './printable.mjs';
 
 /**
- * The programs the worker asks for by name that no key of the manifest fetches (the system's: the block-device commands, gphoto2, the Immich CLI and the Windows
- * helper). `scripts/tools-manifest.test.mjs` pins the list to the worker's own table (`apps/worker/src/tool-needs.ts`: every name it asks for, less FETCHED_TOOLS).
+ * The programs the worker asks for by name that no key of the manifest fetches (the system's: the block-device commands, the Immich CLI and the Windows
+ * helper). `scripts/tools-manifest.test.mjs` pins the list to the worker's own table (`apps/worker/src/tool-needs.ts`: every name it asks for, less what `fetchedToolsFor` lists for any key).
  */
-export const SYSTEM_PROGRAMS = ['aim-helper', 'blkid', 'blockdev', 'gio', 'gphoto2', 'immich', 'lsblk', 'mount', 'udisksctl', 'umount'];
+export const SYSTEM_PROGRAMS = ['aim-helper', 'blkid', 'blockdev', 'gio', 'immich', 'lsblk', 'mount', 'udisksctl', 'umount'];
 
 const byName = (a, b) => a.localeCompare(b);
 

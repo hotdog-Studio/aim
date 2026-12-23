@@ -378,6 +378,8 @@ describe('the tools check in a bundled folder, with PATH empty for the question 
   const manifest = loadManifest();
   const provided = bundledProgramNames(manifest, 'linux-x64');
   const probes = probesFor(PINS);
+  /** Programs the manifest carries that no probe asks for yet: the lane image has no gphoto2 of its own for a probe to start. */
+  const UNPROBED = ['gphoto2'];
   const resolverIn = (dir) => createToolResolver({ platform: 'linux', env: { PATH: '' }, toolsDir: undefined, bundledDir: () => dir });
 
   /** A stand-in file for each program the manifest carries, laid out like the fetched tools (a folder per tool, the set's programs in usr/bin), and a marker for the set. */
@@ -413,11 +415,11 @@ describe('the tools check in a bundled folder, with PATH empty for the question 
     ...over,
   });
 
-  it('knows which programs the manifest carries for a Linux key: the 14 of its tools, and not the four the lane makes or installs itself', () => {
-    assert.deepEqual([...provided].toSorted((a, b) => a.localeCompare(b)), ['align_image_stack', 'autooptimiser', 'cpclean', 'cpfind', 'dnglab', 'enblend', 'enfuse', 'ffmpeg', 'ffprobe', 'hugin_executor', 'pano_modify', 'pto_gen', 'rclone', 'restic'].toSorted((a, b) => a.localeCompare(b)));
+  it('knows which programs the manifest carries for a Linux key: the 15 of its tools, and not the four the lane makes or installs itself', () => {
+    assert.deepEqual([...provided].toSorted((a, b) => a.localeCompare(b)), ['align_image_stack', 'autooptimiser', 'cpclean', 'cpfind', 'dnglab', 'enblend', 'enfuse', 'ffmpeg', 'ffprobe', 'gphoto2', 'hugin_executor', 'pano_modify', 'pto_gen', 'rclone', 'restic'].toSorted((a, b) => a.localeCompare(b)));
     for (const name of ['heif-enc', 'ascmhl', 'ascmhl-debug', 'immich']) assert.equal(provided.has(name), false, name);
     for (const key of ['linux-x64', 'linux-arm64']) {
-      for (const program of bundledProgramNames(manifest, key)) assert.ok(probes.some((p) => p.cmd === program), `the manifest carries ${program} for ${key} and no probe asks for it`);
+      for (const program of bundledProgramNames(manifest, key)) assert.ok(UNPROBED.includes(program) || probes.some((p) => p.cmd === program), `the manifest carries ${program} for ${key} and no probe asks for it`);
     }
   });
 
@@ -428,7 +430,7 @@ describe('the tools check in a bundled folder, with PATH empty for the question 
     assert.deepEqual(results.filter((r) => !r.ok), []);
     assert.equal(results.length, probes.length);
     for (const r of results) assert.equal(r.source, provided.has(r.name) ? 'bundled' : 'machine', r.name);
-    for (const name of provided) assert.ok(where.get(name).startsWith(dir), `${name} was found at ${where.get(name)}`);
+    for (const name of [...provided].filter((program) => !UNPROBED.includes(program))) assert.ok(where.get(name).startsWith(dir), `${name} was found at ${where.get(name)}`);
     assert.equal(where.get('heif-enc'), '/usr/bin/heif-enc');
     for (const { file } of asked) assert.ok(path.isAbsolute(file));
   });

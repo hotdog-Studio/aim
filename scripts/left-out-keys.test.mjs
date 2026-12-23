@@ -10,12 +10,14 @@ const manifest = loadManifest();
 const sorted = (list) => [...list].toSorted((a, b) => a.localeCompare(b));
 /** What the executor of a Hugin program starts by name: not provided by the manifest as a program of its own. */
 const STARTED_BY_HUGIN = ['nona'];
+/** The tools only the Linux keys ship: gphoto2 has no Windows build, and only the Windows installer has a record of what a person left out, so it has no key. */
+const LINUX_ONLY_TOOLS = ['gphoto2'];
 
 describe('the left-out record', () => {
-  it('has a key for every tool of every platform the manifest ships, and for no other', async () => {
+  it('has a key for every tool of every platform the manifest ships, and for no other (bar a Linux-only tool, which no Windows installer leaves out)', async () => {
     const { LEFT_OUT_PROGRAMS } = await import(new URL('../apps/worker/src/tools.ts', import.meta.url).href);
     for (const key of Object.keys(manifest.platforms)) {
-      const shipped = Object.entries(toolsOf(manifest, key)).filter(([, tool]) => tool.ships).map(([name]) => name);
+      const shipped = Object.entries(toolsOf(manifest, key)).filter(([name, tool]) => tool.ships && !LINUX_ONLY_TOOLS.includes(name)).map(([name]) => name);
       assert.deepEqual(sorted(Object.keys(LEFT_OUT_PROGRAMS)), sorted(shipped), `the record's keys are what ${key} ships`);
     }
   });

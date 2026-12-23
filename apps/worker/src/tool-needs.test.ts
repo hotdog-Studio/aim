@@ -9,7 +9,7 @@ import { AppSettingsSchema } from '@aim/core/settings';
 import type { AppSettings } from '@aim/core/settings';
 import { usesRclone } from './exporters/restic.ts';
 import { builtinRegistry } from './plugins/load.ts';
-import { FETCHED_TOOLS, HELPER_TOOL, INSTALL_ON_LINUX, OPTIONAL_PROGRAMS, TOOL_NEEDS, allNeeds, bareToolNames, installText, isProductSource, missingToolWarnings, toolNames, toolsReport } from './tool-needs.ts';
+import { HELPER_TOOL, fetchedToolsFor, INSTALL_ON_LINUX, OPTIONAL_PROGRAMS, TOOL_NEEDS, allNeeds, bareToolNames, installText, isProductSource, missingToolWarnings, toolNames, toolsReport } from './tool-needs.ts';
 import type { ToolLookup } from './tool-needs.ts';
 import { LEFT_OUT_PROGRAMS } from './tools.ts';
 import type { ResolvedTool } from './tools.ts';
@@ -23,6 +23,9 @@ function lookupOf(found: Record<string, string>, shims: string[] = []): ToolLook
     return { name, path: file, via: 'path', runnable: true };
   };
 }
+
+/** The keys of the manifest, which the worker's lists of fetched programs are per. */
+const KEYS = ['win32-x64', 'linux-x64', 'linux-arm64'];
 
 /** The fact the worker is given when it runs from a checkout that has `scripts/tools-fetch.mjs` (x64): the fetch command exists. */
 const CHECKOUT = { arch: 'x64', checkout: true };
@@ -102,7 +105,7 @@ describe('TOOL_NEEDS', () => {
       expect(need.windows).toBeUndefined();
       expect(need.fetchedBy).toBeUndefined();
       expect(need.when).toBeUndefined();
-      for (const tool of need.tools) expect(FETCHED_TOOLS.has(tool)).toBe(false);
+      for (const tool of need.tools) for (const key of KEYS) expect(fetchedToolsFor(key), key).not.toContain(tool);
     }
   });
 });
@@ -467,8 +470,17 @@ describe("Hugin's tools on Windows: 'Not available on Windows' only when its ins
     }
   });
 
-  it('is exactly the programs the fetch command provides that AIM starts (a script test pins the same list against the manifest)', () => {
-    expect([...FETCHED_TOOLS].toSorted()).toEqual(['cpclean', 'cpfind', 'dnglab', 'enfuse', 'ffmpeg', 'ffprobe', 'hugin_executor', 'pano_modify', 'pto_gen', 'rclone', 'restic', 'autooptimiser', 'align_image_stack'].toSorted());
+  it('is exactly the programs the fetch command provides for each key that AIM starts (a script test pins the same lists against the manifest)', () => {
+    const everywhere = ['cpclean', 'cpfind', 'dnglab', 'enfuse', 'ffmpeg', 'ffprobe', 'hugin_executor', 'pano_modify', 'pto_gen', 'rclone', 'restic', 'autooptimiser', 'align_image_stack'];
+    expect([...fetchedToolsFor('win32-x64')].toSorted()).toEqual(everywhere.toSorted());
+    for (const key of ['linux-x64', 'linux-arm64']) expect([...fetchedToolsFor(key)].toSorted(), key).toEqual([...everywhere, 'gphoto2'].toSorted());
+  });
+
+  it('fetches gphoto2 for both Linux keys and not for win32-x64, and nothing for a key the manifest has not', () => {
+    expect(fetchedToolsFor('linux-x64')).toContain('gphoto2');
+    expect(fetchedToolsFor('linux-arm64')).toContain('gphoto2');
+    expect(fetchedToolsFor('win32-x64')).not.toContain('gphoto2');
+    for (const key of ['darwin-arm64', 'linux-riscv64', 'win32-arm64', 'toString', '']) expect(fetchedToolsFor(key), key).toEqual([]);
   });
 });
 
@@ -480,7 +492,7 @@ describe('toolsReport on Linux: what is fetched, what a person installs', () => 
   });
   const report = (found: Record<string, string> = {}, arch = 'x64', platform: 'linux' | 'darwin' = 'linux', checkout = true) =>
     toolsReport(everything, lookupOf(found), platform, new Set(), { arch, checkout });
-  const BUNDLED_TOOLS = ['ffmpeg', 'ffprobe', 'dnglab', 'rclone', 'restic', 'align_image_stack', 'enfuse', 'pto_gen', 'cpfind', 'cpclean', 'autooptimiser', 'pano_modify', 'hugin_executor'];
+  const BUNDLED_TOOLS = ['ffmpeg', 'ffprobe', 'gphoto2', 'dnglab', 'rclone', 'restic', 'align_image_stack', 'enfuse', 'pto_gen', 'cpfind', 'cpclean', 'autooptimiser', 'pano_modify', 'hugin_executor'];
 
   it('offers the fetch for a missing tool the fetch provides, on both bundled architectures (x64, arm64), and for nothing else', async () => {
     for (const arch of ['x64', 'arm64']) {
@@ -558,7 +570,8 @@ describe('toolsReport on Linux: what is fetched, what a person installs', () => 
     expect((await report()).some((t) => t.unavailable === true)).toBe(false);
     const tools = await report({ ffmpeg: '/x/ffmpeg' });
     expect(tools.find((t) => t.name === 'ffmpeg')).not.toHaveProperty('fetchable');
-    expect(tools.find((t) => t.name === 'gphoto2')).not.toHaveProperty('fetchable');
+    expect(tools.find((t) => t.name === 'gphoto2')).toMatchObject({ found: false, fetchable: true });
+    expect(tools.find((t) => t.name === 'lsblk')).not.toHaveProperty('fetchable');
   });
 
   it('has a text for every tool the table names but the helper, the Immich CLI and udisksctl (a desktop never shows an install text, and udisksctl is a desktop tool), and for nothing else (ascmhl is a checker the tests start, not a tool of the product)', () => {
@@ -874,6 +887,21 @@ describe('programs AIM starts only when the system has them (OPTIONAL_PROGRAMS)'
 describe('gphoto2 on a Linux desktop and on a Linux server', () => {
   const cameras = doc({ sources: [instance('g', 'ptp')] });
   const none = lookupOf({});
+
+  it('is shipped on an installed Linux app of either architecture (it went missing from the install) and fetched in a checkout, never on Windows', async () => {
+    for (const arch of ['x64', 'arm64']) {
+      const app = await toolsReport(cameras, none, 'linux', new Set(), { arch, checkout: false, bundled: true }, new Set(), true);
+      expect(app.find((t) => t.name === 'gphoto2'), arch).toMatchObject({ found: false, shipped: true });
+      const checkout = await toolsReport(cameras, none, 'linux', new Set(), { arch, checkout: true });
+      expect(checkout.find((t) => t.name === 'gphoto2'), arch).toMatchObject({ found: false, fetchable: true });
+    }
+    const docker = await toolsReport(cameras, none, 'linux', new Set(), { arch: 'x64', checkout: false });
+    expect(docker.find((t) => t.name === 'gphoto2')).not.toHaveProperty('shipped');
+    expect(docker.find((t) => t.name === 'gphoto2')).not.toHaveProperty('fetchable');
+    const windows = await toolsReport(cameras, none, 'win32', new Set(), { arch: 'x64', checkout: true, bundled: true });
+    expect(windows.find((t) => t.name === 'gphoto2')).not.toHaveProperty('fetchable');
+    expect(windows.find((t) => t.name === 'gphoto2')).not.toHaveProperty('shipped');
+  });
 
   it('has an install sentence on the server and none on the desktop, which carries gphoto2 itself', async () => {
     const server = await toolsReport(cameras, none, 'linux', new Set(), { arch: 'x64', checkout: false });

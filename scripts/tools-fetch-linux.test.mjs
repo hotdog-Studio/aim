@@ -375,8 +375,8 @@ describe('tools:fetch for a Linux key, from a folder of downloads, with no netwo
     assert.ok(progress.some((l) => /the program folder usr\/bin holds 4 names: .*ffmpeg/.test(l)), 'the names are said even when the set is refused');
   });
 
-  it('refuses a set whose program folder holds the name of a program of Node, or one the worker asks the system for (mount, lsblk, gphoto2 ...)', async () => {
-    for (const [name, pattern] of [['node', /the name of a program of the tool node: refused/], ['mount', /the name of a system program the worker asks for by name: refused/], ['gphoto2', /system program/]]) {
+  it('refuses a set whose program folder holds the name of a program of Node, or one the worker asks the system for (mount, lsblk, udisksctl ...)', async () => {
+    for (const [name, pattern] of [['node', /the name of a program of the tool node: refused/], ['mount', /the name of a system program the worker asks for by name: refused/], ['udisksctl', /system program/]]) {
       const manifest = manifestFor();
       const extra = fakeDeb({ [`usr/bin/${name}`]: { data: 'X', mode: 0o755 } });
       manifest.platforms['linux-x64'].tools.hugin.parts[2] = partOf('libgomp1', extra);

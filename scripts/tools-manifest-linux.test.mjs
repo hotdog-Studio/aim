@@ -202,10 +202,10 @@ describe('the Linux entries of the real manifest (every pinned value: versions, 
     'linux-arm64': { node: '261af2af250dfd7e9f25cf151d1b2713a0adf8f10a9ad116c4947f68627affe8', ffmpeg: '6cad88ae5bcec356cfc5d7979a036cc4007128201928a0cf243df3db483276cc', rclone: '7e1e8d69654941b7b7df84ee74c5f7fb09cce7d5496947fb7bf16b55ff427d10' },
   };
 
-  it('is sound, has the same five tools on both architectures, and keeps Node beside them as the platform\'s own entry', () => {
+  it('is sound, has the same six tools on both architectures, and keeps Node beside them as the platform\'s own entry', () => {
     assert.deepEqual(manifestProblems(real), []);
     for (const key of KEYS) {
-      assert.deepEqual(Object.keys(tools(key)), ['ffmpeg', 'rclone', 'restic', 'dnglab', 'hugin'], key);
+      assert.deepEqual(Object.keys(tools(key)), ['ffmpeg', 'rclone', 'restic', 'dnglab', 'hugin', 'gphoto2'], key);
       assert.equal(real.platforms[key].node.provides[0], 'node');
       assert.ok(!Object.hasOwn(tools(key), 'node'));
     }
@@ -360,6 +360,88 @@ describe('the Linux entries of the real manifest (every pinned value: versions, 
       for (const name of ['rclone', 'restic', 'dnglab']) assert.match(tools(key)[name].builtByNote, /sourceUrl .* is derived from the version, not read from a page/, name);
       assert.match(real.platforms[key].node.builtByNote, /sourceUrl .* is derived from the version/);
     }
+  });
+
+  describe('gphoto2: the Ubuntu 22.04 packages of gphoto2 and libgphoto2, one set per Linux key', () => {
+    const SNAPSHOT = 'https://snapshot.ubuntu.com/ubuntu/20261222T000000Z/';
+    const COUNTS = { 'linux-x64': 56, 'linux-arm64': 55 };
+    const SIZES = { 'linux-x64': 21_982_840, 'linux-arm64': 21_491_862 };
+    const LARGEST = { 'linux-x64': 10_582_876, 'linux-arm64': 10_511_390 };
+    const dir = '$' + '{dir}';
+    const names = (key) => tools(key).gphoto2.parts.map((p) => p.name);
+
+    it('provides gphoto2 only, as a set of version 2.5.27-1 with a per-part cap above its largest part (libicu70)', () => {
+      for (const key of KEYS) {
+        const { gphoto2 } = tools(key);
+        assert.deepEqual(gphoto2.provides, ['gphoto2'], key);
+        assert.equal(gphoto2.version, '2.5.27-1');
+        assert.equal(gphoto2.kind, 'deb-set');
+        assert.equal(gphoto2.maxBytes, 16_777_216);
+        assert.equal(Math.max(...gphoto2.parts.map((p) => p.size)), LARGEST[key]);
+        assert.equal(gphoto2.parts.find((p) => p.size === LARGEST[key]).name, 'libicu70');
+        assert.ok(LARGEST[key] <= gphoto2.maxBytes);
+        assert.equal(gphoto2.ships, true);
+      }
+    });
+
+    it('carries the packages as pinned by the resolved set of each key: every URL on snapshot.ubuntu.com at one stamp, the files of this architecture, no two parts alike', () => {
+      for (const key of KEYS) {
+        const { parts } = tools(key).gphoto2;
+        assert.equal(parts.length, COUNTS[key], key);
+        assert.equal(parts.reduce((sum, p) => sum + p.size, 0), SIZES[key], key);
+        assert.ok(parts.every((p) => p.url.startsWith(`${SNAPSHOT}pool/`) && p.file.endsWith(`_${arch[key][1]}.deb`) && p.url.endsWith(p.file.replaceAll('+', '%2B'))), 'every part is a snapshot URL of this architecture');
+        assert.equal(new Set(parts.map((p) => p.sha256)).size, parts.length, 'no two parts share a hash');
+        assert.equal(new Set(parts.map((p) => p.name)).size, parts.length, 'no two parts share a name');
+        assert.equal(parts.find((p) => p.name === 'gphoto2').version, '2.5.27-1');
+        for (const name of ['libgphoto2-6', 'libgphoto2-port12']) assert.equal(parts.find((p) => p.name === name).version, '2.5.27-1ubuntu0.3', name);
+        for (const name of ['libgssapi-krb5-2', 'libk5crypto3', 'libkrb5-3', 'libkrb5support0']) assert.equal(parts.find((p) => p.name === name)?.version, '1.19.2-2ubuntu0.13', name);
+      }
+    });
+
+    it('differs between the two keys by libtinfo6 alone, which x64 carries and arm64 does not, the same versions of everything else', () => {
+      assert.deepEqual(names('linux-x64').filter((name) => !names('linux-arm64').includes(name)), ['libtinfo6']);
+      assert.deepEqual(names('linux-arm64').filter((name) => !names('linux-x64').includes(name)), []);
+      const versionOf = (key, name) => tools(key).gphoto2.parts.find((p) => p.name === name).version;
+      for (const name of names('linux-arm64')) assert.equal(versionOf('linux-arm64', name), versionOf('linux-x64', name), name);
+    });
+
+    it('points libgphoto2 at the set\'s own drivers (CAMLIBS and IOLIBS, below the folder of the tool), puts the library folders before the system\'s and usr/bin on PATH', () => {
+      for (const key of KEYS) {
+        const triplet = arch[key][3];
+        assert.deepEqual(tools(key).gphoto2.run, {
+          libraryPath: [`usr/lib/${triplet}`, `lib/${triplet}`],
+          path: ['usr/bin'],
+          env: { CAMLIBS: `${dir}/usr/lib/${triplet}/libgphoto2/2.5.27`, IOLIBS: `${dir}/usr/lib/${triplet}/libgphoto2_port/0.12.0` },
+        });
+      }
+    });
+
+    it('drops doc, man and locale and keeps each copyright file, with Hugin\'s limits and no program checked beyond the one it provides', () => {
+      for (const key of KEYS) {
+        const { gphoto2, hugin } = tools(key);
+        assert.deepEqual(gphoto2.drop, ['usr/share/doc', 'usr/share/man', 'usr/share/locale']);
+        assert.equal(gphoto2.keepCopyright, true);
+        assert.deepEqual(gphoto2.limits, hugin.limits);
+        assert.equal(Object.hasOwn(gphoto2, 'alsoChecks'), false);
+      }
+    });
+
+    it('names its licences, its builder and its source, reads the six indexes of its key, and says in its note how the set was made', () => {
+      for (const key of KEYS) {
+        const { gphoto2 } = tools(key);
+        assert.equal(gphoto2.licence, "LGPL-2.0-or-later; some camera drivers and libgphoto2's exif.c are GPL-2.0-only, GPL-2.0-or-later or GPL-3.0-or-later (libgphoto2-6's copyright file lists each)");
+        assert.deepEqual(gphoto2.builtBy, { name: 'Ubuntu (the Ubuntu 22.04 packages of gphoto2 and libgphoto2)', thirdParty: true, url: 'https://launchpad.net/ubuntu/+source/libgphoto2' });
+        assert.equal(gphoto2.sourceUrl, `${SNAPSHOT}pool/universe/g/gphoto2/gphoto2_2.5.27-1.dsc`);
+        assert.equal(gphoto2.readOn, '2026-12-23');
+        assert.deepEqual(gphoto2.sources, ['jammy', 'jammy-updates', 'jammy-security'].flatMap((suite) => ['main', 'universe'].map((component) => `${SNAPSHOT}dists/${suite}/${component}/binary-${arch[key][1]}/Packages.xz`)));
+        assert.match(gphoto2.builtByNote, new RegExp(`^${COUNTS[key]} Ubuntu 22\\.04 \\(jammy\\) packages for ${arch[key][1]}, `));
+        assert.match(gphoto2.builtByNote, /ubuntu:22\.04@sha256:f8094bc50f643efc04935a4bc01e4050c7e117cfaefc6653c8215aa876f7762f/);
+        assert.match(gphoto2.builtByNote, /ldd of gphoto2 and of every driver file the packages install \(27 files\) lists 72 libraries/);
+        assert.match(gphoto2.builtByNote, /GLIBC_2\.35/);
+        assert.match(gphoto2.builtByNote, /CAMLIBS and IOLIBS/);
+        assert.match(gphoto2.builtByNote, /libncurses6 has no copyright file of its own/);
+      }
+    });
   });
 
   it('adds snapshot.debian.org and snapshot.ubuntu.com to both host lists, and the lists stay short', () => {

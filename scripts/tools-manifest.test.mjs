@@ -57,7 +57,7 @@ describe('the tools manifest', () => {
       assert.ok(!Object.values(toolsOf(manifest, 'win32-x64')).some((t) => t.provides.includes('node')));
       const needs = await import(new URL('../apps/worker/src/tool-needs.ts', import.meta.url).href);
       assert.ok(!needs.toolNames().includes('node'), 'the worker asks for no program named node');
-      assert.ok(!needs.FETCHED_TOOLS.has('node'), 'node is not offered as a fetched tool');
+      for (const key of Object.keys(manifest.platforms)) assert.ok(!needs.fetchedToolsFor(key).includes('node'), `node is not offered as a fetched tool on ${key}`);
     });
 
     it("refuses a major that is not .node-version's, and a .node-version that has no major", () => {
@@ -290,7 +290,7 @@ describe('the tools manifest', () => {
     assert.match(toolsOf(manifest, 'win32-x64').hugin.builtByNote, /steps of its own with the user's rights/);
   });
 
-  it('keeps the two lists of the worker of fetched things in step with the manifest: the platforms that have a bundled place, and the programs offered for fetching', async () => {
+  it('keeps the two lists of the worker of fetched things in step with the manifest: the platforms that have a bundled place, and the programs offered for fetching on each', async () => {
     const tools = await import(new URL('../apps/worker/src/tools.ts', import.meta.url).href);
     const needs = await import(new URL('../apps/worker/src/tool-needs.ts', import.meta.url).href);
     assert.equal(tools.TOOL_MARKER, MARKER, 'the worker reads the marker file the fetch writes');
@@ -298,7 +298,7 @@ describe('the tools manifest', () => {
     const asked = new Set(needs.toolNames());
     for (const key of Object.keys(manifest.platforms)) {
       const provided = Object.entries(toolsOf(manifest, key)).filter(([, t]) => t.ships).flatMap(([, t]) => t.provides);
-      assert.deepEqual([...needs.FETCHED_TOOLS].toSorted((a, b) => a.localeCompare(b)), provided.filter((p) => asked.has(p)).toSorted((a, b) => a.localeCompare(b)), `the worker's list of fetched programs is what ${key} fetches`);
+      assert.deepEqual([...needs.fetchedToolsFor(key)].toSorted((a, b) => a.localeCompare(b)), provided.filter((p) => asked.has(p)).toSorted((a, b) => a.localeCompare(b)), `the worker's list of fetched programs is what ${key} fetches`);
       for (const need of needs.allNeeds().filter((n) => n.windows === 'when-found')) assert.ok(Object.hasOwn(toolsOf(manifest, key), need.fetchedBy), `${need.typeId} names a tool ${key} has`);
     }
   });
@@ -306,12 +306,27 @@ describe('the tools manifest', () => {
   it('keeps the list of system programs a set may not carry (the fetch\'s) in step with the worker\'s table: every program the worker asks for by name that no key fetches', async () => {
     const needs = await import(new URL('../apps/worker/src/tool-needs.ts', import.meta.url).href);
     // The table's names, and the programs AIM starts only when the system has them (OPTIONAL_PROGRAMS: no row, but a fetched set may not carry them either).
-    const asked = [...needs.toolNames(), ...needs.OPTIONAL_PROGRAMS].filter((name) => !needs.FETCHED_TOOLS.has(name));
+    const fetchedSomewhere = new Set(Object.keys(manifest.platforms).flatMap((key) => needs.fetchedToolsFor(key)));
+    const everyName = [...needs.toolNames(), ...needs.OPTIONAL_PROGRAMS];
+    const asked = everyName.filter((name) => !fetchedSomewhere.has(name));
     assert.deepEqual([...SYSTEM_PROGRAMS].toSorted((a, b) => a.localeCompare(b)), asked.toSorted((a, b) => a.localeCompare(b)));
+    // Every name the worker asks for is fetched by some key or is the system's, never both.
+    for (const name of everyName) assert.equal(fetchedSomewhere.has(name) !== SYSTEM_PROGRAMS.includes(name), true, `${name} is fetched by some key or is a system program, not both and not neither`);
     for (const key of Object.keys(manifest.platforms)) {
       const provided = new Set(Object.values(toolsOf(manifest, key)).flatMap((t) => [...t.provides, ...(t.alsoChecks ?? [])]));
       for (const name of SYSTEM_PROGRAMS) assert.equal(provided.has(name), false, `${key} provides ${name}, which a set may not carry: it is the system's`);
     }
+  });
+
+  it('fetches gphoto2 for both Linux keys and not for win32-x64, in the manifest and in the worker\'s lists, and ships no gphoto2 on a key that has no list for it', async () => {
+    const needs = await import(new URL('../apps/worker/src/tool-needs.ts', import.meta.url).href);
+    for (const key of ['linux-x64', 'linux-arm64']) {
+      assert.deepEqual(toolsOf(manifest, key).gphoto2.provides, ['gphoto2'], key);
+      assert.ok(needs.fetchedToolsFor(key).includes('gphoto2'), key);
+    }
+    assert.equal(Object.hasOwn(toolsOf(manifest, 'win32-x64'), 'gphoto2'), false);
+    assert.equal(needs.fetchedToolsFor('win32-x64').includes('gphoto2'), false);
+    assert.equal(SYSTEM_PROGRAMS.includes('gphoto2'), false, 'gphoto2 is fetched, so it is no system program');
   });
 
   it('keeps the list of programs the lane\'s suites ask for that no key fetches in step with the lane\'s probes (scripts/lane-tools.mjs): every probe that is neither fetched nor in the worker\'s table', () => {

@@ -95,15 +95,27 @@ export const allNeeds = (): ToolNeed[] => Object.values(TOOL_NEEDS).flat();
 /** Every tool name in the table, once, in the order it first appears. */
 export const toolNames = (): string[] => [...new Set(allNeeds().flatMap((need) => need.tools))];
 
-/**
- * The programs `corepack pnpm tools:fetch` fetches that AIM starts (the manifest's `provides`, the same on win32-x64, linux-x64 and linux-arm64, less ascmhl, which only the
- * tests use, and enblend, which no need lists); `scripts/tools-manifest.test.mjs` pins it to the manifest's three keys. Where the fetch has a key for the worker's system
- * (`fetchesOn`), a missing one is offered with the command that gets it.
- */
-export const FETCHED_TOOLS: ReadonlySet<string> = new Set([
+/** What every key of the manifest fetches that AIM starts. */
+const FETCHED_ON_EVERY_KEY: readonly string[] = [
   'ffmpeg', 'ffprobe', 'rclone', 'restic', 'dnglab',
   'align_image_stack', 'enfuse', 'pto_gen', 'cpfind', 'cpclean', 'autooptimiser', 'pano_modify', 'hugin_executor',
-]);
+];
+
+/** The Linux keys also fetch gphoto2, which the Linux app ships (Windows has no gphoto2 build). A set added later for Linux joins here. */
+const FETCHED_ON_LINUX: readonly string[] = [...FETCHED_ON_EVERY_KEY, 'gphoto2'];
+
+const FETCHED_BY_KEY: Readonly<Record<string, readonly string[]>> = {
+  'win32-x64': FETCHED_ON_EVERY_KEY,
+  'linux-x64': FETCHED_ON_LINUX,
+  'linux-arm64': FETCHED_ON_LINUX,
+};
+
+/**
+ * The programs `corepack pnpm tools:fetch` fetches for `key` (the manifest's `platforms` key, `<platform>-<arch>`) that AIM starts: the manifest's `provides`, less ascmhl, which only the
+ * tests use, and enblend, which no need lists. A key the manifest has not (macOS, another architecture) fetches nothing. `scripts/tools-manifest.test.mjs` pins the lists to the manifest.
+ * Where the fetch has a key for the worker's system (`fetchKeyOn`), a missing one is offered with the command that gets it.
+ */
+export const fetchedToolsFor = (key: string): readonly string[] => (Object.hasOwn(FETCHED_BY_KEY, key) ? (FETCHED_BY_KEY[key] ?? []) : []);
 
 /**
  * What a person does to get a tool the worker cannot find, on Linux (the desktop app carries its tools and a person installs the rest). Each text
@@ -153,11 +165,16 @@ export interface ToolFetch {
 }
 
 /**
- * Whether a missing tool on `platform` is offered `corepack pnpm tools:fetch`: only where the command exists (a checkout) and has programs for the system: Windows as
- * it always was (whatever its architecture), else a platform and architecture the manifest has a key for (linux-x64, linux-arm64); another architecture and macOS fetch nothing.
+ * The key of the manifest whose programs `corepack pnpm tools:fetch` fetches on `platform`, or undefined when a missing tool is offered no fetch: only where the command exists (a
+ * checkout) and has programs for the system: Windows as it always was (win32-x64, whatever its architecture), else a platform and architecture the manifest has a key for (linux-x64,
+ * linux-arm64); another architecture and macOS fetch nothing.
  */
-const fetchesOn = (platform: Platform, fetch: ToolFetch | undefined): boolean =>
-  fetch?.checkout === true && (platform === 'win32' || BUNDLED_PLATFORM_KEYS.has(`${platform}-${fetch.arch}`));
+function fetchKeyOn(platform: Platform, fetch: ToolFetch | undefined): string | undefined {
+  if (fetch?.checkout !== true) return undefined;
+  if (platform === 'win32') return 'win32-x64';
+  const key = `${platform}-${fetch.arch}`;
+  return BUNDLED_PLATFORM_KEYS.has(key) ? key : undefined;
+}
 
 /** The answer to "where is this tool": `resolveTool` in the worker. Only looks at the file system; nothing is started. */
 export type ToolLookup = (name: string) => Promise<ResolvedTool | undefined>;
@@ -226,9 +243,9 @@ export async function toolsReport(doc: AppSettings, lookup: ToolLookup, platform
       return { name, found: false, left_out: true, left_out_item: leftOutItem(name), neededBy: neededBy.map((need, i) => (users[i]!.when === undefined ? need : { ...need, conditional: true as const })) };
     }
     // Missing, and `corepack pnpm tools:fetch` gets it on this system: said so, so a user who never ran it is not told the program cannot exist here.
-    const fetchable = fetchesOn(platform, fetch) && FETCHED_TOOLS.has(name) && unavailable.unavailable !== true ? ({ fetchable: true } as const) : {};
+    const fetchable = fetchedToolsFor(fetchKeyOn(platform, fetch) ?? '').includes(name) && unavailable.unavailable !== true ? ({ fetchable: true } as const) : {};
     // Missing from an installed app that has a bundled folder: the tool came with AIM, so it was removed from the install (a scanner that quarantines `rclone.exe` is the real case); installing AIM again is the remedy, and nothing is fetched there.
-    const shipped = found === undefined && fetch?.checkout === false && fetch.bundled === true && BUNDLED_PLATFORM_KEYS.has(`${platform}-${fetch.arch}`) && FETCHED_TOOLS.has(name) && unavailable.unavailable !== true ? ({ shipped: true } as const) : {};
+    const shipped = found === undefined && fetch?.checkout === false && fetch.bundled === true && fetchedToolsFor(`${platform}-${fetch.arch}`).includes(name) && unavailable.unavailable !== true ? ({ shipped: true } as const) : {};
     // Missing, and a person can install it (Linux server): said how. A tool that is found, bundled or not, never carries it. On a Linux desktop none does: the
     // AppImage ships what AIM runs, and the rest (util-linux, the disk service) is the system's.
     const installable = desktop ? undefined : installText(name, platform);
