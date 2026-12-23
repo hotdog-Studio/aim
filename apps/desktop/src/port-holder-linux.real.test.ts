@@ -36,14 +36,14 @@ afterEach(async () => {
 });
 
 /** The environment of the listeners: the shell's own, the config folder they were started for and a secret the reader must never keep. */
-const environment = (configDir: string | undefined): NodeJS.ProcessEnv => ({
-  ...process.env,
-  ...(configDir === undefined ? {} : { AIM_CONFIG_DIR: configDir }),
+const environment = (configDir: string | null): NodeJS.ProcessEnv => ({
+  ...Object.fromEntries(Object.entries(process.env).filter(([name]) => name !== 'AIM_CONFIG_DIR')),
+  ...(configDir === null ? {} : { AIM_CONFIG_DIR: configDir }),
   AIM_WEB_SECRET: SECRET,
 });
 
 /** Starts the listener as a process of this test and resolves with it and its port. */
-async function startListener(configDir: string | undefined = CONFIG): Promise<{ child: ChildProcess; port: number }> {
+async function startListener(configDir: string | null = CONFIG): Promise<{ child: ChildProcess; port: number }> {
   const child = spawn(process.execPath, ['-e', LISTENER], { stdio: ['ignore', 'pipe', 'inherit'], env: environment(configDir) });
   children.push(child);
   const port = await new Promise<number>((resolve, reject) => {
@@ -131,7 +131,7 @@ describe.skipIf(process.platform !== 'linux')('the Linux port holder over the re
 
   it('is not this install\'s when it was started for another config folder, or for none, and when the server Node is another program', async () => {
     const elsewhere = await startListener(path.join(CONFIG, 'other'));
-    const bare = await startListener(undefined);
+    const bare = await startListener(null);
     const mine = await startListener();
     const same = holdersOf(process.execPath);
     for (const port of [elsewhere.port, bare.port]) {
