@@ -5,17 +5,13 @@
 import fs from 'node:fs';
 import type { SourceRunner } from '@aim/core/plugins';
 import { isRecord } from '@aim/core/util';
-import { messageOf } from '../errors.ts';
 import { ROOT_STAT_TIMEOUT_MS, boundedStat } from '../fsutil.ts';
 import type { StatTimer } from '../fsutil.ts';
-import { LSBLK_ARGS_BY_COLUMN, LSBLK_ENV, NEXT_MOUNT_COLUMN, devPathOf, hasMountField, mountsOf, parseLsblk, volumeIdFor } from '../lsblk.ts';
+import { devPathOf, hasMountField, mountsOf, parseLsblk, runLsblk, volumeIdFor } from '../lsblk.ts';
 import type { BlockCandidate, MountColumn, Raw } from '../lsblk.ts';
 import { isWithinRoot } from '../root-compare.ts';
 import { MOUNTABLE_FSTYPES } from './block.ts';
 import type { VolumeInfo, VolumeLister, VolumeStanding } from './volume-lister.ts';
-
-/** lsblk reads sysfs and the udev database: milliseconds, unless the system is wedged (the block source's bound). */
-const LSBLK_TIMEOUT_MS = 5_000;
 
 /** The folders of the running system: a disk with a node mounted at one of them, or below it, is the system's and never a card. */
 const SYSTEM_FOLDERS = ['/boot', '/usr', '/var', '/home'];
@@ -223,16 +219,11 @@ class LinuxLister implements Required<Pick<VolumeLister, 'list' | 'confirm'>> {
     return mounts.find((_mount, i) => answers[i]);
   }
 
-  /** lsblk's output; a lsblk that does not know the current mount column is asked again with the next one (the block source's order), and remembers. */
+  /** lsblk's output; the mount column it settled on is kept for the next call (`runLsblk`: the block source's order). */
   private async lsblk(): Promise<string> {
-    try {
-      return (await this.deps.run('lsblk', LSBLK_ARGS_BY_COLUMN[this.mountColumn], { timeoutMs: LSBLK_TIMEOUT_MS, env: LSBLK_ENV })).stdout;
-    } catch (error) {
-      const next = NEXT_MOUNT_COLUMN[this.mountColumn];
-      if (next === undefined || !messageOf(error).includes('unknown column')) throw error;
-      this.mountColumn = next;
-      return this.lsblk();
-    }
+    const answer = await runLsblk(this.deps.run, this.mountColumn);
+    this.mountColumn = answer.column;
+    return answer.stdout;
   }
 
   private say(key: string, line: string): void {

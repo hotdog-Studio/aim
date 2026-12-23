@@ -1,4 +1,5 @@
 import { isRecord } from '@aim/core/util';
+import { messageOf } from './errors.ts';
 
 /** Arguments for `lsblk`; the columns are exactly what `parseLsblk` reads. */
 export const LSBLK_ARGS = [
@@ -23,6 +24,27 @@ export const LSBLK_ARGS_BY_COLUMN: Record<MountColumn, string[]> = { plural: LSB
 export const NEXT_MOUNT_COLUMN: Partial<Record<MountColumn, MountColumn>> = { plural: 'singular', singular: 'none' };
 /** lsblk's complaint about a column it lacks is matched in English, so lsblk runs in the C locale. */
 export const LSBLK_ENV = { LC_ALL: 'C' };
+/** lsblk reads sysfs and the udev database: milliseconds, unless the system is wedged. The bound of every lsblk call. */
+export const LSBLK_TIMEOUT_MS = 5_000;
+
+/** The part of a runner `runLsblk` uses (the worker's `Runner` and the sources' `SourceRunner` both fit). */
+export type LsblkRunner = (cmd: string, args: string[], opts: { timeoutMs: number; env: Record<string, string> }) => Promise<{ stdout: string }>;
+
+/**
+ * Runs `lsblk` alone, in the C locale and bounded, with the columns of `column`. A lsblk that does not know that mount column (it says "unknown column")
+ * is asked again with the next one (`NEXT_MOUNT_COLUMN`). Answers the output and the column it settled on, which the caller keeps for its next call;
+ * any other failure, and an unknown column when none is left, is thrown as it is.
+ */
+export async function runLsblk(run: LsblkRunner, column: MountColumn): Promise<{ stdout: string; column: MountColumn }> {
+  try {
+    const { stdout } = await run('lsblk', LSBLK_ARGS_BY_COLUMN[column], { timeoutMs: LSBLK_TIMEOUT_MS, env: LSBLK_ENV });
+    return { stdout, column };
+  } catch (error) {
+    const next = NEXT_MOUNT_COLUMN[column];
+    if (next === undefined || !messageOf(error).includes('unknown column')) throw error;
+    return runLsblk(run, next);
+  }
+}
 
 export interface BlockCandidate {
   devPath: string;

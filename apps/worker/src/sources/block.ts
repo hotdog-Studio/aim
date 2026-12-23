@@ -2,14 +2,12 @@ import { mkdir, readdir, rmdir } from 'node:fs/promises';
 import path from 'node:path';
 import type { DeviceInfo, Source, SourceCapabilities } from '@aim/core/plugins';
 import { messageOf } from '../errors.ts';
-import { LSBLK_ARGS_BY_COLUMN, LSBLK_ENV, NEXT_MOUNT_COLUMN, parseBlkidExport, parseLsblk, volumeIdFor } from '../lsblk.ts';
+import { parseBlkidExport, parseLsblk, runLsblk, volumeIdFor } from '../lsblk.ts';
 import type { BlockCandidate, MountColumn } from '../lsblk.ts';
 import { deviceHeld as sysDeviceHeld } from '../sys.ts';
 import type { Runner } from '../sys.ts';
 import { DirSession } from './dir-session.ts';
 
-/** lsblk reads sysfs and the udev database: milliseconds, unless the system is wedged. */
-const LSBLK_TIMEOUT_MS = 5_000;
 /** blkid reads the card's superblocks, which a slow USB reader answers within seconds. */
 const BLKID_TIMEOUT_MS = 10_000;
 /** A mount reads the filesystem's metadata (an exFAT bitmap, an NTFS log) through that reader. */
@@ -157,14 +155,9 @@ export class BlockSource implements Source {
    * then (every device is a card, as before), never a poll that fails. What it learns it keeps for the next polls.
    */
   private async lsblk(): Promise<string> {
-    try {
-      return (await this.run('lsblk', LSBLK_ARGS_BY_COLUMN[this.mountColumn], { timeoutMs: LSBLK_TIMEOUT_MS, env: LSBLK_ENV })).stdout;
-    } catch (e) {
-      const next = NEXT_MOUNT_COLUMN[this.mountColumn];
-      if (next === undefined || !messageOf(e).includes('unknown column')) throw e;
-      this.mountColumn = next;
-      return this.lsblk();
-    }
+    const answer = await runLsblk(this.run, this.mountColumn);
+    this.mountColumn = answer.column;
+    return answer.stdout;
   }
 
   /** The one line that says the own-disk skip cannot work here (it fails safe). */

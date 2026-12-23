@@ -1,5 +1,6 @@
 import { readFileSync } from 'node:fs';
-import { LSBLK_ARGS, normalizeBool, parseBlkidExport, parseLsblk, volumeIdFor } from './lsblk.ts';
+import { LSBLK_ARGS, LSBLK_ARGS_BY_COLUMN, LSBLK_TIMEOUT_MS, normalizeBool, parseBlkidExport, parseLsblk, runLsblk, volumeIdFor } from './lsblk.ts';
+import type { LsblkRunner } from './lsblk.ts';
 
 function fixture(name: string): unknown {
   const url = new URL(`../../../test/fixtures/lsblk/${name}.json`, import.meta.url);
@@ -357,5 +358,48 @@ describe('parseLsblk: the built-in card slot', () => {
     const whole = { blockdevices: [{ name: 'mmcblk0', path: '/dev/mmcblk0', type: 'disk', fstype: 'vfat', uuid: 'BBBB-0002', size: 1000, rm: false, hotplug: false, tran: null }] };
     expect(parseLsblk(whole, { builtInSlots: true }).map((c) => c.devPath)).toEqual(['/dev/mmcblk0']);
     expect(parseLsblk(whole)).toEqual([]);
+  });
+});
+
+describe('runLsblk', () => {
+  const unknown = (column: string): Error => new Error(`lsblk: unknown column: ${column}`);
+
+  /** A runner that answers each call with the next of `answers` (the last repeats): a text, or an error to throw. */
+  function runnerOf(...answers: Array<string | Error>): { run: LsblkRunner; calls: Array<{ cmd: string; args: string[]; opts: { timeoutMs: number; env: Record<string, string> } }> } {
+    const calls: Array<{ cmd: string; args: string[]; opts: { timeoutMs: number; env: Record<string, string> } }> = [];
+    const run: LsblkRunner = async (cmd, args, opts) => {
+      calls.push({ cmd, args, opts });
+      const answer = answers[Math.min(calls.length, answers.length) - 1]!;
+      if (answer instanceof Error) throw answer;
+      return { stdout: answer };
+    };
+    return { run, calls };
+  }
+
+  it('runs lsblk alone with the columns of the given mount column, in the C locale and bounded, and answers its output and the column', async () => {
+    const { run, calls } = runnerOf('{"blockdevices":[]}');
+    expect(await runLsblk(run, 'plural')).toEqual({ stdout: '{"blockdevices":[]}', column: 'plural' });
+    expect(calls).toEqual([{ cmd: 'lsblk', args: LSBLK_ARGS, opts: { timeoutMs: LSBLK_TIMEOUT_MS, env: { LC_ALL: 'C' } } }]);
+    expect(LSBLK_TIMEOUT_MS).toBe(5000);
+  });
+
+  it('asks again with the next mount column on "unknown column" and answers the column it settled on', async () => {
+    const one = runnerOf(unknown('MOUNTPOINTS'), 'one');
+    expect(await runLsblk(one.run, 'plural')).toEqual({ stdout: 'one', column: 'singular' });
+    expect(one.calls.map((c) => c.args)).toEqual([LSBLK_ARGS, LSBLK_ARGS_BY_COLUMN.singular]);
+    const none = runnerOf(unknown('MOUNTPOINTS'), unknown('MOUNTPOINT'), 'none');
+    expect(await runLsblk(none.run, 'plural')).toEqual({ stdout: 'none', column: 'none' });
+    expect(none.calls.map((c) => c.args)).toEqual([LSBLK_ARGS, LSBLK_ARGS_BY_COLUMN.singular, LSBLK_ARGS_BY_COLUMN.none]);
+  });
+
+  it('starts at the column it is given, so a caller that remembers one does not ask the others again', async () => {
+    const { run, calls } = runnerOf('x');
+    expect(await runLsblk(run, 'singular')).toEqual({ stdout: 'x', column: 'singular' });
+    expect(calls.map((c) => c.args)).toEqual([LSBLK_ARGS_BY_COLUMN.singular]);
+  });
+
+  it('throws any other failure as it is, and an unknown column when there is no column left', async () => {
+    await expect(runLsblk(runnerOf(new Error('lsblk: failed to read sysfs')).run, 'plural')).rejects.toThrow(/failed to read sysfs/);
+    await expect(runLsblk(runnerOf(unknown('MOUNTPOINT')).run, 'none')).rejects.toThrow(/unknown column/);
   });
 });
