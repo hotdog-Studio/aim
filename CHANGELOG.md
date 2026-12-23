@@ -5,6 +5,34 @@ numbers follow AIM's own scheme, `1.<sprint>.<patch>` ([docs/versioning.md](docs
 green release build is a patch release. There is one section per minor version, with its patch releases summarised. The releases are the git tags
 `v1.0.0` onward; 1.19 and later are released from `main`.
 
+## [1.20.x] - not released yet
+
+AIM as a desktop app on Linux, and a desktop app that updates itself. The release notes are in [docs/release-notes/1.20.md](docs/release-notes/1.20.md).
+
+### Added
+
+- **The Linux desktop app, an AppImage** for x64 and for arm64: one file you make executable and run, built on Ubuntu 22.04 so it runs there and on newer systems. It is AIM with a window, AIM's own Node and every program the features start (ffmpeg, rclone, restic, dnglab, Hugin, gphoto2 and ExifTool on its own Perl). It adds itself to the applications menu, has a tray where the desktop has one (and quits when its window is closed where there is none), can start when you sign in, and sends notifications through the desktop. Cards come from the desktop's drives (`lsblk` and `udisksctl`), the Steam Deck's own card slot offers FAT and exFAT cards only, and Eject unmounts a card without powering the reader off ([docs/deploy.md](docs/deploy.md#the-linux-desktop-app)). The arm64 AppImage is built and start-checked, and no arm64 desktop has tried it.
+- **Chromium's sandbox on Linux.** The app uses it where the system allows it. Where the system refuses it to an AppImage (Ubuntu 24.04 and newer), the launcher turns it off, Settings, Desktop app says so with a link, and [docs/deploy.md](docs/deploy.md#chromiums-sandbox-on-linux) has the one-time fix for an administrator.
+- **Cameras on Linux.** The AppImage carries gphoto2 and asks the desktop to let go of a camera it holds; a camera the user may not open is named in words, with the udev rule that fixes it ([docs/deploy.md](docs/deploy.md#cameras-on-linux)).
+- **Both desktop apps update themselves**, the Windows app and the Linux one, only after AIM's own stop: a check when AIM is up and every six hours, a download, and a Restart to update button (Settings, Desktop app, and the tray), with a switch to turn automatic installs off. An update is trusted as a download by hand is: it comes from the GitHub release over HTTPS and its SHA-512 is in the update file, and there is no publisher signature. The zip only tells you a new version is out. A Windows app of 1.19.30 or older has no updater: install 1.20 by hand once ([docs/deploy.md](docs/deploy.md#updates-of-the-desktop-apps)).
+- **The release has update files** (`latest.yml`, `latest-linux.yml` and `latest-linux-arm64.yml`) beside the four programs and `SHA256SUMS`, eight files in all. A release is made as a draft and published only when every file is on it, so an app never sees a half-finished release. A build of a sprint branch makes no release.
+- **`shipped-programs.txt`**, the list of the programs that come inside a build. A program on that list is never looked up on `PATH`, so a copy on the machine cannot stand in for the one the build carries; the exceptions are the tools folder a person fills, the installer's record of a tool left out, a build with no list, and `AIM_BUNDLED_TOOLS_DIR`.
+- **Run settings for a program in the tools folder**: a `.aim-tool.json` file can give a program environment variables (a name of capitals, digits and underscores that starts with a capital, except `PATH` and names starting `LD_`) and use `${dir}` for its own folder.
+- **The Linux app smoke and its seccomp profile** (`scripts/seccomp-userns.json`): the AppImage build starts the app twice in containers with no network, once with Chromium's sandbox on and once off, a "runs anywhere" check starts its programs in clean containers of six systems, and a Linux desktop check runs the whole app on a real desktop, update included ([docs/testing.md](docs/testing.md#the-desktop-app)).
+
+### Changed
+
+- **The desktop app is no longer Windows only.** The README, the deployment notes and the architecture notes describe both apps. macOS still has no app.
+- **A card on a Linux desktop is read through the desktop's drives** (`volumes`) in place of the raw block devices, and a mount is always read-only.
+- **The Windows real-tool lane's allow list can let a whole suite run no case**, with the reason beside it. The one suite on it is `exiftool-options.lane.test.ts`, which runs ExifTool on the shipped Perl and has no form on Windows, where no Perl is fetched.
+- **The proxy line in the log names the real heading** of [docs/deploy.md](docs/deploy.md#behind-a-proxy-for-aims-own-requests).
+- **A kept release is bigger**: about 1.5 GB instead of about 0.65 GB with the Linux files ([docs/versioning.md](docs/versioning.md)).
+
+### Fixed
+
+- **The real-tool lane on Windows** no longer reports the ExifTool-on-Perl suite as having run no case on every run.
+- **Two tests have plain titles** and the packager pins' comment names what fetches the files now.
+
 ## [1.19.x] - released up to `v1.19.30`
 
 AIM as a Windows desktop app. The 1.19 releases are tagged from `v1.19.0`; the GitHub releases with the Windows installer, the zip and `SHA256SUMS` start at `v1.19.27`; the full per-release history of these releases is kept outside the repository. What a user meets, in short:
