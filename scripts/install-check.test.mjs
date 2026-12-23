@@ -804,7 +804,9 @@ describe('the drive script itself (scripts/install-check.ahk; it cannot run here
     assert.match(body, /Out\("shown`t" name "`t" WinGetClass\("ahk_id " hwnd\) "`t" Flat\(WinGetTitle\("ahk_id " hwnd\)\)\)/);
     assert.match(body, /FileExist\(stopFile\)/);
     assert.match(body, /A_TickCount < limit/);
-    assert.match(body, /Out\("unwatched`t"/);
+    assert.match(body, /how := "stopped"/, 'ended by the stop file');
+    assert.match(body, /how := "limit"/, 'ended by its own bound');
+    assert.match(body, /Out\("unwatched`t" how "`t"/, 'the last line says which of the two ended it');
     assert.match(script, /else if \(mode = "watch"\)\s+Watch\(\)/);
     assert.ok(script.includes('DetectHiddenWindows false'), 'a window that is hidden is not a window that showed');
   });
@@ -1053,9 +1055,11 @@ describe('the silent update: the window watch', () => {
   });
 
   it('is read from the result: that it ran, and each window it saw (the program, the class, the title)', () => {
-    const result = parseDriveResult(resultText(['watching', 'a.exe,b.exe'], ['shown', 'a.exe', '#32770', 'AIM Setup'], ['shown', 'b.exe', 'Static', ''], ['unwatched', 5]));
+    const result = parseDriveResult(resultText(['watching', 'a.exe,b.exe'], ['shown', 'a.exe', '#32770', 'AIM Setup'], ['shown', 'b.exe', 'Static', ''], ['unwatched', 'stopped', 5]));
     assert.equal(result.watching, 'a.exe,b.exe');
-    assert.equal(result.unwatched, '5', 'the last line, that the watch lasted to its end');
+    assert.equal(result.unwatched, 'stopped', 'the last line, and how the watch ended: by the stop file');
+    assert.equal(result.unwatchedAfter, '5', 'after how many seconds');
+    assert.equal(parseDriveResult(resultText(['unwatched', 'limit', 1820])).unwatched, 'limit');
     assert.equal(parseDriveResult('').unwatched, undefined);
     assert.deepEqual(result.shown, [{ exe: 'a.exe', className: '#32770', title: 'AIM Setup' }, { exe: 'b.exe', className: 'Static', title: '' }]);
     assert.equal(parseDriveResult('').watching, undefined);
@@ -1063,7 +1067,7 @@ describe('the silent update: the window watch', () => {
   });
 
   it('is a failure when a window showed, and when it never ran (a silent run is proved by what the watch saw, so a watch that did not run proves nothing)', () => {
-    const whole = { watching: 'a.exe', unwatched: '5', ended: { exitCode: 0, timedOut: false } };
+    const whole = { watching: 'a.exe', unwatched: 'stopped', ended: { exitCode: 0, timedOut: false } };
     assert.deepEqual(installerWindowProblems({ ...whole, shown: [] }), []);
     assert.match(installerWindowProblems({ ...whole, shown: [{ exe: 'AIM-1.19.18-win-x64-setup.exe', className: '#32770', title: 'AIM Setup' }] }).join('\n'), /an installer window showed: AIM-[\d.]+-[a-z0-9-]+-setup\.exe \(class #32770, 'AIM Setup'\)/);
     assert.match(installerWindowProblems({ ...whole, watching: undefined, unwatched: undefined, shown: [] }).join('\n'), /the window watch did not run/);
@@ -1071,10 +1075,12 @@ describe('the silent update: the window watch', () => {
   });
 
   it('is a failure when the watch did not last to the end of the update: no last line (it died half-way), an exit that is not 0, or a bound it did not keep, each in its own words', () => {
-    const whole = { watching: 'a.exe', unwatched: '5', shown: [] };
+    const whole = { watching: 'a.exe', unwatched: 'stopped', shown: [] };
     assert.match(installerWindowProblems({ ...whole, unwatched: undefined, ended: { exitCode: 1, timedOut: false } }).join('\n'), /the window watch stopped before the update ended: its result has no unwatched line/);
     assert.match(installerWindowProblems({ ...whole, ended: { exitCode: 1, timedOut: false } }).join('\n'), /the window watch exited 1/);
     assert.match(installerWindowProblems({ ...whole, ended: { exitCode: null, timedOut: true } }).join('\n'), /the window watch did not finish within its bound/);
+    assert.match(installerWindowProblems({ ...whole, unwatched: 'limit', unwatchedAfter: '1820', ended: { exitCode: 0, timedOut: false } }).join('\n'), /the window watch reached its own limit of 1820 s before the update ended, so it is not known whether an installer window showed after that/);
+    assert.match(installerWindowProblems({ ...whole, unwatched: 'sideways', ended: { exitCode: 0, timedOut: false } }).join('\n'), /the window watch ended in a way the check does not know: 'sideways'/);
     assert.match(installerWindowProblems({ ...whole, ended: undefined }).join('\n'), /the window watch was not waited for to its end/);
     assert.match(installerWindowProblems({ ...whole, unwatched: undefined, error: 'a window could not be read', ended: { exitCode: 1, timedOut: false } }).join('\n'), /the watch said: a window could not be read/);
   });
@@ -1186,12 +1192,27 @@ const SHELL_LOG = `${DATA}\\logs\\shell.log`;
 /** The installer the updater starts: the same file name as the lane's installer, from the updater's cache folder. */
 const UPDATER_INSTALLER = Object.freeze({ pid: 9100, name: 'AIM-1.19.18-win-x64-setup.exe', path: `${LOCAL}\\aim-updater\\pending\\AIM-1.19.18-win-x64-setup.exe` });
 /** The updater's cache folder, where the installer it downloaded is kept. */
-const UPDATER_PENDING = `${LOCAL}\\aim-updater\\pending`;
+const UPDATER_CACHE = `${LOCAL}\\aim-updater`;
+const UPDATER_PENDING = `${UPDATER_CACHE}\\pending`;
+/** What lies beside the updater's cache folder under the user's app data, and is none of the check's: the clean-up must leave each alone. */
+const NOT_THE_CACHE = Object.freeze([`${LOCAL}\\aim-updater-old\\pending\\x.exe`, `${LOCAL}\\other-updater\\pending\\x.exe`, `${LOCAL}\\aim-updater.txt`, `${LOCAL}\\Programs\\Other\\other.exe`]);
 /** The AIM the silent update starts: the shell and the server. */
 const AIM_UPDATING = Object.freeze([
   Object.freeze({ pid: 600, name: 'AIM.exe', path: `${PROGRAM}\\AIM.exe` }),
   Object.freeze({ pid: 601, name: 'node.exe', path: `${PROGRAM}\\resources\\aim\\node.exe` }),
 ]);
+
+/** The last line a fake window watch writes: how it ended (by the stop file, by its own limit) or the error that killed it. */
+function watchLastLine(silent) {
+  if (silent.watchDies) return ['error', 'the watch died'];
+  return silent.watchLimit ? ['unwatched', 'limit', WATCH_SECONDS] : ['unwatched', 'stopped', 3];
+}
+
+/** How the fake window watch's process ended. */
+function watchRun(silent) {
+  if (silent.watchDies) return { exitCode: 1, timedOut: false, output: '' };
+  return { exitCode: silent.watchTimesOut ? null : 0, timedOut: silent.watchTimesOut === true, output: '' };
+}
 
 /** A Windows PC as far as the check looks at it: files, the registry's few keys, processes and a clock (sleep moves it and runs what was due). The installer, the uninstaller and AIM are simulated by it. */
 function makeWorld(options = {}) {
@@ -1234,6 +1255,7 @@ function makeWorld(options = {}) {
   };
   const sizeOf = (p) => [...world.files.values()].filter((entry) => lower(entry.path).startsWith(`${lower(p)}\\`) && entry.data !== DIR).reduce((sum, entry) => sum + entry.data.length, 0);
   Object.assign(world, { put, childrenOf, removeTree, sizeOf });
+  for (const kept of options.keep ?? []) put(kept, Buffer.alloc(5));
   world.at = (ms, action) => world.pending.push({ at: world.clock + ms, action });
   /** The kind of the next driven install: the first over nothing is the new install, the first over an install the upgrade, the one after that the silent update's set-up. */
   world.kindNow = () => {
@@ -1487,10 +1509,9 @@ function makeWorld(options = {}) {
         await new Promise((resolve) => {
           world.watchDone = resolve;
         });
-        const lines = [...(silent.noWatch ? [] : [['watching', given.exe]]), ...world.shown.map((window) => ['shown', ...window]), ...(silent.watchDies ? [['error', 'the watch died']] : [['unwatched', 3]])];
+        const lines = [...(silent.noWatch ? [] : [['watching', given.exe]]), ...world.shown.map((window) => ['shown', ...window]), watchLastLine(silent)];
         world.put(given.result, Buffer.from(`${lines.map((line) => line.join('\t')).join('\n')}\n`));
-        if (silent.watchDies) return { exitCode: 1, timedOut: false, output: '' };
-        return silent.watchTimesOut ? { exitCode: null, timedOut: true, output: '' } : { exitCode: 0, timedOut: false, output: '' };
+        return watchRun(silent);
       }
       if (options.timedOutOutput !== undefined && !args.some((arg) => arg.startsWith('mode='))) {
         world.installerRunning = true;
@@ -1941,6 +1962,12 @@ describe('the whole check: the silent update', () => {
     assert.match(problemAt(late.text, 'silentUpdate: no installer window'), /the window watch did not finish within its bound/);
   });
 
+  it('names a watch that reached its own limit before the update ended, since what showed after that is not known', async () => {
+    const { code, text } = await runWith({ watchLimit: true });
+    assert.equal(code, 1);
+    assert.match(problemAt(text, 'silentUpdate: no installer window'), new RegExp(`the window watch reached its own limit of ${WATCH_SECONDS} s before the update ended`));
+  });
+
   it('names an AIM that runs after the update (nothing starts it: there is no --force-run), once the settle time has gone by', async () => {
     const { code, text } = await runWith({ startsAim: true });
     assert.equal(code, 1);
@@ -2018,14 +2045,23 @@ describe('the whole check: the silent update', () => {
     assert.match(text, /FAILED at step 'silentUpdate: the update': the process list could not be read/);
     assert.deepEqual(world.processes.filter((process) => process.pid === UPDATER_INSTALLER.pid), [], text);
     assert.match(text, /install check: cleanup: ended AIM-[\d.]+-[a-z0-9-]+-setup\.exe pid 9100 \(the installer the updater started\)/);
-    assert.ok(!world.files.has(lower(UPDATER_PENDING)), 'the updater\'s cache folder is gone');
-    assert.match(text, new RegExp(`install check: cleanup: removed the updater's cache folder \\(${UPDATER_PENDING.replaceAll('\\', '\\\\')}\\)`));
+    assert.ok(!world.files.has(lower(UPDATER_CACHE)), 'the updater\'s cache folder is gone');
+    assert.match(text, new RegExp(`install check: cleanup: removed the updater's cache folder \\(${UPDATER_CACHE.replaceAll('\\', '\\\\')}\\)`));
+  });
+
+  it('removes the updater\'s cache folder when the update downloaded its installer and no installer was ever seen running, and nothing beside it', async () => {
+    const { world, code, text } = await runWith({ installerUnseen: true }, { keep: NOT_THE_CACHE });
+    assert.equal(code, 1);
+    assert.ok(world.files.has(lower(UPDATER_PENDING)) === false, text);
+    assert.ok(!world.files.has(lower(UPDATER_CACHE)), text);
+    for (const kept of NOT_THE_CACHE) assert.ok(world.files.has(lower(kept)), `${kept} is none of the cache folder's`);
+    assert.match(text, /cleanup: removed the updater's cache folder/);
   });
 
   it('removes the updater\'s cache folder after a good run too (one installer of several hundred MB is left there by every update)', async () => {
     const { world, code, text } = await runWith({});
     assert.equal(code, 0, text);
-    assert.ok(!world.files.has(lower(UPDATER_PENDING)), text);
+    assert.ok(!world.files.has(lower(UPDATER_CACHE)), text);
   });
 
   it('leaves the PC clean after the update, whatever it did: no program, no entry, no AIM, the watch ended', async () => {
@@ -2406,8 +2442,24 @@ describe('the clean-up alone (--clean)', () => {
     world.put(UPDATER_INSTALLER.path, Buffer.alloc(10));
     assert.equal(await runClean(deps), 0, joined(world));
     assert.deepEqual(world.processes, []);
-    assert.ok(!world.files.has(lower(UPDATER_PENDING)), joined(world));
+    assert.ok(!world.files.has(lower(UPDATER_CACHE)), joined(world));
     assert.match(joined(world), /cleanup: ended AIM-[\d.]+-[a-z0-9-]+-setup\.exe pid 9100 \(the installer the updater started\)/);
+  });
+
+  it('removes the updater\'s cache folder by its name when no installer runs from it any more (the update downloaded it, the check was killed), and nothing else under the app data', async () => {
+    const { world, deps } = leftBehind();
+    world.put(UPDATER_INSTALLER.path, Buffer.alloc(10));
+    for (const other of NOT_THE_CACHE) world.put(other, Buffer.alloc(5));
+    assert.equal(await runClean(deps), 0, joined(world));
+    assert.ok(!world.files.has(lower(UPDATER_CACHE)), joined(world));
+    for (const kept of NOT_THE_CACHE) assert.ok(world.files.has(lower(kept)), `${kept} is none of the cache folder's`);
+    assert.match(joined(world), /cleanup: removed the updater's cache folder/);
+  });
+
+  it('says nothing of the updater\'s cache folder when there is none', async () => {
+    const { world, deps } = leftBehind();
+    assert.equal(await runClean(deps), 0, joined(world));
+    assert.doesNotMatch(joined(world), /updater's cache folder/);
   });
 
   it('removes only what the check made of a data folder that was there before it', async () => {
@@ -2462,7 +2514,9 @@ describe('the bounds', () => {
       PHASE_SECONDS.silentUpdate,
       BOUNDS.installerEnd + driveSeconds(BOUNDS.upgradeInstall) + BOUNDS.installerEnd + BOUNDS.tail + 3 * BOUNDS.reads + update + BOUNDS.watchStop + BOUNDS.reads + BOUNDS.dump,
     );
-    assert.equal(WATCH_SECONDS, update + BOUNDS.watchStop, 'the watch\'s own bound is the update\'s waits and its stop: it ends by itself when nothing stops it');
+    assert.equal(WATCH_SECONDS, update + BOUNDS.watchMargin, 'the watch\'s own limit is the update\'s waits and a margin: the stop file is written at the end of the waits, so a run that keeps its bounds never reaches it');
+    assert.equal(BOUNDS.watchMargin, 120, 'the margin covers the feed\'s and AIM\'s start before the first wait, each poll that overshoots its wait and a slow process list (two reads\' allowances), and costs the phase nothing: it is in no phase bound');
+    assert.ok(BOUNDS.watchMargin >= 2 * BOUNDS.reads);
     assert.equal(BOUNDS.updateInstall, BOUNDS.upgradeInstall, 'a silent install extracts what the driven upgrade extracts');
   });
 

@@ -31,6 +31,16 @@ const builderDir = path.dirname(fromDesktop.resolve('electron-builder/package.js
 const fromBuilder = createRequire(path.join(builderDir, 'package.json'));
 const libDir = path.dirname(fromBuilder.resolve('app-builder-lib/package.json'));
 
+describe('the updater\'s cache folder', () => {
+  it('is the name the packager writes into app-update.yml (updaterCacheDirName), which the install check removes the folder by', () => {
+    const { AppInfo } = createRequire(path.join(libDir, 'package.json'))(path.join(libDir, 'out', 'appInfo.js'));
+    const info = new AppInfo({ metadata: { ...sample.extraMetadata }, config: sample }, null);
+    assert.equal(typeof config.UPDATER_CACHE_DIR, 'string');
+    assert.equal(config.UPDATER_CACHE_DIR, info.updaterCacheDirName);
+    assert.equal(config.UPDATER_CACHE_DIR, 'aim-updater');
+  });
+});
+
 describe('the pins', () => {
   it('Electron and the packager are the versions the lockfile pins, and the configuration names the installed Electron\'s version', () => {
     const desktop = json('apps', 'desktop', 'package.json');

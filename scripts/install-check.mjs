@@ -31,7 +31,7 @@ import process from 'node:process';
 import { setTimeout } from 'node:timers';
 import { pathToFileURL } from 'node:url';
 import { promisify } from 'node:util';
-import { APP_ID, SERVER_BUILD_DIR } from '../apps/desktop/electron-builder.config.mjs';
+import { APP_ID, SERVER_BUILD_DIR, UPDATER_CACHE_DIR } from '../apps/desktop/electron-builder.config.mjs';
 import { artifactNames, BUILD_FOLDER, endWindowsProcess, listWindowsProcesses, listWindowsWindows } from './ci-desktop.mjs';
 import { exiftoolVersionOf, installerComponents, RECORD_COMMENT, SHORTCUT_LINE } from './installer-components.mjs';
 import { loadManifest, MARKER } from './tools-manifest.mjs';
@@ -489,7 +489,7 @@ const restOf = (fields, count) => fields.slice(count).join('\t');
  * A line is a kind and tab-separated fields; the last field of a line that ends in a text takes the rest of the line. Lines of a kind it does not know are ignored.
  */
 export function parseDriveResult(text) {
-  const result = { pid: undefined, pages: [], statics: { components: [], finish: [] }, buttons: [], tree: { before: [], after: [] }, descriptions: [], boxes: { before: [], after: [] }, how: [], pressed: [], closed: undefined, closedProc: undefined, error: undefined, dump: [], problems: [], treeInfo: [], notes: [], watching: undefined, unwatched: undefined, shown: [] };
+  const result = { pid: undefined, pages: [], statics: { components: [], finish: [] }, buttons: [], tree: { before: [], after: [] }, descriptions: [], boxes: { before: [], after: [] }, how: [], pressed: [], closed: undefined, closedProc: undefined, error: undefined, dump: [], problems: [], treeInfo: [], notes: [], watching: undefined, unwatched: undefined, unwatchedAfter: undefined, shown: [] };
   for (const line of String(text ?? '').split('\n')) {
     const fields = line.replace(/\r$/, '').split('\t');
     switch (fields[0]) {
@@ -545,7 +545,8 @@ export function parseDriveResult(text) {
         result.watching = restOf(fields, 1);
         break;
       case 'unwatched':
-        result.unwatched = restOf(fields, 1);
+        result.unwatched = fields[1];
+        result.unwatchedAfter = restOf(fields, 2);
         break;
       case 'shown':
         result.shown.push({ exe: fields[1], className: fields[2], title: restOf(fields, 3) });
@@ -773,9 +774,11 @@ export function watchArgs({ installer, resultFile, stopFile }) {
  * `watching`, its last line `unwatched` and a clean exit are all wanted), and no window of an installer showed. `ended` is how the watch's process ended (`{ exitCode, timedOut }`), undefined when it could not be waited for;
  * `error` is the watch's own error line, when it wrote one.
  */
-export function installerWindowProblems({ watching, unwatched, shown, ended, error }) {
+export function installerWindowProblems({ watching, unwatched, unwatchedAfter, shown, ended, error }) {
   const problems = [];
   if (watching === undefined) problems.push('the window watch did not run (its result has no watching line), so it is not known whether an installer window showed');
+  else if (unwatched === 'limit') problems.push(`the window watch reached its own limit of ${unwatchedAfter} s before the update ended, so it is not known whether an installer window showed after that`);
+  else if (unwatched !== undefined && unwatched !== 'stopped') problems.push(`the window watch ended in a way the check does not know: '${unwatched}'`);
   else if (unwatched === undefined) {
     const said = error === undefined ? '' : ` (the watch said: ${error})`;
     problems.push(`the window watch stopped before the update ended: its result has no unwatched line, so it is not known whether an installer window showed after its last line${said}`);
@@ -836,7 +839,7 @@ export function installRanProblems({ installerSeen, installerEnded, installingSa
  * may run before the upgrade starts, or the uninstaller's own copy may run: each is waited for at most this long, and a process of the check's still there at the bound is a problem and is ended.
  * The silent update's waits, each from the one before: `updateReady` is how long AIM, started with the feed, may take to check, download the installer (the feed is on this computer) and say its update is ready; `updateStop` how
  * long it may take to stop by itself after that; `updateAppear` how long the installer it starts may take to appear; `updateInstall` how long that silent install may take (the same work as the driven upgrade, which has
- * the same bound); `updateSettle` how long nothing may start AIM again; `watchStop` how long the window watch may take to end once told.
+ * the same bound); `updateSettle` how long nothing may start AIM again; `watchStop` how long the window watch may take to end once told; `watchMargin` how much longer than the update's waits the watch may run before its own limit (`WATCH_SECONDS`) ends it.
  */
 export const BOUNDS = Object.freeze({
   refusal: 120,
@@ -865,10 +868,15 @@ export const BOUNDS = Object.freeze({
   updateInstall: 1200,
   updateSettle: 20,
   watchStop: 30,
+  watchMargin: 120,
 });
 
-/** The window watch's own bound, in seconds: every wait of the update, and its stop. It ends by itself at this bound when nothing stops it. */
-export const WATCH_SECONDS = BOUNDS.updateReady + BOUNDS.updateStop + BOUNDS.updateAppear + BOUNDS.updateInstall + BOUNDS.updateSettle + BOUNDS.watchStop;
+/**
+ * The window watch's own limit, in seconds: every wait of the update and a margin (`watchMargin`). The stop file is written when the update's waits are over, so a run that keeps its bounds never reaches it; the margin is for what
+ * happens between the watch's start and the end of the waits and is in none of them: the feed's and AIM's start before the first wait, each poll that overshoots the wait it ends, and a slow process list. A watch that does reach
+ * the limit says so (`unwatched limit`) and the check fails on it. The margin is in no phase's bound, because the watch is told to stop at the end of the waits, so it costs the check no time.
+ */
+export const WATCH_SECONDS = BOUNDS.updateReady + BOUNDS.updateStop + BOUNDS.updateAppear + BOUNDS.updateInstall + BOUNDS.updateSettle + BOUNDS.watchMargin;
 
 /** The most one drive of the installer takes: the script waits for the components page (by its controls), then for the tree's lines to come, then for the install and the Finish page, then for the window to close; plus slack. */
 export const driveSeconds = (installWait) => BOUNDS.pageWait + installWait + BOUNDS.controlWait + BOUNDS.closeWait + BOUNDS.driveSlack;
@@ -940,7 +948,6 @@ export function makeContext(deps) {
     settingsBefore: undefined,
     lastDrive: undefined,
     recorded: [],
-    updaterFolders: new Set(),
     dumped: false,
     held: [],
     stopped: false,
@@ -1637,11 +1644,10 @@ async function shellLogSince(ctx, update) {
   return bytes === undefined ? '' : bytes.subarray(update.logOffset).toString('utf8');
 }
 
-/** The processes of `list` that are the installer the updater started; says so in `update` the first time one is seen, and keeps the folder it runs from (the updater's cache folder) for the clean-up to remove. */
+/** The processes of `list` that are the installer the updater started; says so in `update` the first time one is seen. */
 function noteUpdaterInstaller(ctx, update, list) {
   const found = updaterInstallersIn(list, { installer: ctx.deps.installer, local: localAppData(ctx.deps.env) });
   if (found.length > 0) update.installerSeen = true;
-  for (const process of found) ctx.updaterFolders.add(win32.dirname(process.path));
   return found;
 }
 
@@ -1741,6 +1747,7 @@ async function endUpdate(ctx, update, { feed, watch, stopFile, resultFile }) {
       const result = parseDriveResult((await deps.fs.read(resultFile))?.toString('utf8'));
       update.watching = result.watching;
       update.unwatched = result.unwatched;
+      update.unwatchedAfter = result.unwatchedAfter;
       update.watchError = result.error;
       update.shown = result.shown;
     } catch (error) {
@@ -1786,7 +1793,7 @@ async function installEvidence(ctx, update) {
 async function silentUpdate(ctx) {
   const { deps } = ctx;
   const drive = silentUpdateDrive(deps.expected.optional);
-  const update = { next: nextPatch(deps.version), installerSeen: false, installerEnded: false, watching: undefined, unwatched: undefined, watchEnded: undefined, watchError: undefined, shown: [], aimAfter: [], started: undefined, logOffset: 0 };
+  const update = { next: nextPatch(deps.version), installerSeen: false, installerEnded: false, watching: undefined, unwatched: undefined, unwatchedAfter: undefined, watchEnded: undefined, watchError: undefined, shown: [], aimAfter: [], started: undefined, logOffset: 0 };
   await inStep(ctx, 'silentUpdate: no other installer runs', () => noInstallerRuns(ctx, 'silentUpdate'));
   await inStep(ctx, 'silentUpdate: the drive', () => driveInstaller(ctx, drive));
   await inStep(ctx, 'silentUpdate: the files', () => filesStep(ctx, drive));
@@ -1903,14 +1910,14 @@ async function cleanup(ctx) {
     await endProcesses(ctx, 'cleanup', installers, 'the installer the check started');
     // the installer the updater started runs from the updater's cache folder, not from the path of the check's own: found by its name and where it runs from
     const updaters = updaterInstallersIn(list, { installer: deps.installer, local: localAppData(deps.env) });
-    for (const process of updaters) ctx.updaterFolders.add(win32.dirname(process.path));
     await endProcesses(ctx, 'cleanup', updaters.filter((process) => !installers.includes(process)), 'the installer the updater started');
   });
   await attempt("the updater's cache folder could not be removed", async () => {
-    for (const folder of ctx.updaterFolders) {
-      await deps.fs.remove(folder); // NOSONAR S9382: each folder in turn
-      ctx.say(`cleanup: removed the updater's cache folder (${folder})`);
-    }
+    // the updater's cache folder, by its name under the user's app data (`UPDATER_CACHE_DIR`: the packager's `updaterCacheDirName`) and nothing else: whether or not the check saw an installer run from it
+    const folder = win32.join(localAppData(deps.env), UPDATER_CACHE_DIR);
+    if (!(await deps.fs.exists(folder))) return;
+    await deps.fs.remove(folder);
+    ctx.say(`cleanup: removed the updater's cache folder (${folder})`);
   });
   problems.push(...(await removeInstall(ctx, 'cleanup')));
   await sayLogTail(ctx);

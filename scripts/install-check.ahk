@@ -92,14 +92,16 @@ CloseWindows() {
 }
 
 ; The windows of the programs named in `exe` (names separated by commas), watched until the `stop` file exists or `seconds` have passed: every top-level window that SHOWS is written once, with its program,
-; its class and its title (a window that is hidden is not seen: DetectHiddenWindows is off, and a silent installer's is hidden). It says first that it runs, and last that it ended, so that a watch that never ran is not
-; taken for a watch that saw nothing. It reads and writes nothing else: no window is pressed, closed or hidden.
+; its class and its title (a window that is hidden is not seen: DetectHiddenWindows is off, and a silent installer's is hidden). It says first that it runs, and last how it ended (`stopped`: the stop file came; `limit`: its own bound came first, and what showed after
+; that was not seen), so that a watch that never ran, or died, is not taken for a watch that saw nothing. It reads and writes nothing else: no window is pressed, closed or hidden.
 Watch() {
     stopFile := Opts.Get("stop", "")
     limit := A_TickCount + Number(Opts.Get("seconds", "60")) * 1000
     seen := Map()
     Out("watching`t" ExeName)
-    while (A_TickCount < limit && !(stopFile != "" && FileExist(stopFile))) {
+    how := "limit"
+    while (A_TickCount < limit) {
+        stopped := stopFile != "" && FileExist(stopFile)
         for name in StrSplit(ExeName, ",") {
             try {
                 for hwnd in WinGetList("ahk_exe " name) {
@@ -110,9 +112,14 @@ Watch() {
                 }
             }
         }
+        ; one more look after the stop file came, so a window that showed in the last moment is seen
+        if (stopped) {
+            how := "stopped"
+            break
+        }
         Sleep(200)
     }
-    Out("unwatched`t" Round((A_TickCount - StartTick) / 1000, 1))
+    Out("unwatched`t" how "`t" Round((A_TickCount - StartTick) / 1000, 1))
 }
 
 Drive() {

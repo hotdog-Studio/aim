@@ -21,6 +21,8 @@ const ROOT = path.join(APP, '..', '..');
 export const APP_ID = 'io.github.hotdog-studio.aim';
 /** The product's name: the program is `AIM.exe`, the install folder `AIM`, the Start menu entry `AIM`. */
 export const PRODUCT_NAME = 'AIM';
+/** The folder under the user's app data (`%LOCALAPPDATA%`) where the updater keeps the installer it downloaded: the packager writes this name into `app-update.yml` as `updaterCacheDirName` (the app's name, in lower case, and `-updater`); a test compares it with the packager's own. */
+export const UPDATER_CACHE_DIR = `${PRODUCT_NAME.toLowerCase()}-updater`;
 /** The publisher: a person (the exe's company name and the uninstall entry's publisher come from the app's package.json `author`), no company. */
 export const PUBLISHER = 'Thomas Southcott';
 // Electron's version (the installed package's own: a test compares them; the packager would otherwise read it from node_modules), its zips' names and their SHA-256 are pinned in
