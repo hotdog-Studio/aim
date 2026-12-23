@@ -8,6 +8,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import process from 'node:process';
 import { describe, it } from 'node:test';
+import { setTimeout as sleep } from 'node:timers/promises';
 import { pathToFileURL } from 'node:url';
 import { desktopEntryText } from '../apps/desktop/src/desktop-file.ts';
 import { launchWaitLine } from '../apps/desktop/src/relaunch.ts';
@@ -1881,8 +1882,27 @@ describe('the real parts of the update round: the page, the link and the mode', 
 
 });
 
+/**
+ * Waits until process `pid` (a child this test started and killed, whose parent has ended: its exit event cannot be waited for) is gone, asking every 50 ms for at most `boundMs`, and fails naming the pid when it is
+ * still there. The wait is needed before the child's working folder is removed: Windows keeps a live process's working folder, and `rmSync`'s retries do not wait there (they throw `EPERM` at once), while it ends a
+ * killed process a moment later.
+ */
+async function waitUntilGone(pid, boundMs = 10_000) {
+  const until = Date.now() + boundMs;
+  for (;;) {
+    try {
+      process.kill(pid, 0);
+    } catch (error) {
+      if (error.code === 'ESRCH') return;
+      throw error;
+    }
+    if (Date.now() >= until) throw new Error(`the child (pid ${pid}) was still there ${boundMs} ms after it was killed`);
+    await sleep(50); // NOSONAR S9382: one look after another, a pause between
+  }
+}
+
 describe('the programs the check starts', () => {
-  it('never keep the check open: a child that will not end does not stop the process from ending once the run is done', () => {
+  it('never keep the check open: a child that will not end does not stop the process from ending once the run is done', async () => {
     const dir = mkdtempSync(path.join(tmpdir(), 'desktop-check-test-'));
     const script = pathToFileURL(path.join(import.meta.dirname, 'desktop-check-linux.mjs')).href;
     const program = [
@@ -1902,8 +1922,9 @@ describe('the programs the check starts', () => {
         } catch {
           // already gone
         }
+        await waitUntilGone(pid);
       }
-      rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+      rmSync(dir, { recursive: true, force: true });
     }
   });
 });
