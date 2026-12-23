@@ -373,7 +373,8 @@ export function makeCommands(deps: CommandDeps): WorkerCommands {
       if (device.state === 'ejected') throw new ConflictError(EJECTED_MESSAGE);
       if (device.ejecting === true) throw new ConflictError(UNMOUNTING_MESSAGE);
       // A camera another program holds may have no row yet, and a job needs one.
-      if (device.info.busy === true) throw new ConflictError(CAMERA_BUSY_MESSAGE);
+      // A held camera says what holds it when it knows (`problem`), else the default words.
+      if (device.info.busy === true) throw new ConflictError(device.info.problem ?? CAMERA_BUSY_MESSAGE);
       if (device.info.unreachable === true) throw new ConflictError(CAMERA_UNREACHABLE_MESSAGE);
       // The add-time gate is still opening and checking the card; it decides first. A drop folder
       // still settling is no gate's: Import ▾ then imports it at once (spec: Drop source).

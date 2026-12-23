@@ -143,8 +143,8 @@ describe('CameraSource.poll (the rules over any transport)', () => {
       throw new BusyError(naming);
     });
     const { source } = sourceOf(transport);
-    // The camera is still listed as busy, as before.
-    expect(await source.poll()).toEqual([{ ...CAMERA, id: `ptp-Nikon Z 6_2-${USB.key}`, busy: true }]);
+    // The camera is still listed as busy, as before, now with the transport's words for its card.
+    expect(await source.poll()).toEqual([{ ...CAMERA, id: `ptp-Nikon Z 6_2-${USB.key}`, busy: true, problem: naming }]);
     const named = await source.open(CAMERA).catch((e: unknown) => e);
     expect(named).toBeInstanceOf(BusyError);
     expect((named as BusyError).message).toBe(naming);
@@ -154,6 +154,78 @@ describe('CameraSource.poll (the rules over any transport)', () => {
     });
     const plain = await sourceOf(transport).source.open(CAMERA).catch((e: unknown) => e);
     expect((plain as BusyError).message).toBe('Camera busy or locked');
+  });
+
+  describe("a camera's own words reach its card through the poll", () => {
+    const FALLBACK = { ...CAMERA, id: `ptp-Nikon Z 6_2-${USB.key}` };
+    const ACCESS = 'AIM cannot open the camera: this system does not let your user use it. The one-time fix is in AIM\'s docs: deploy, "Cameras on Linux".';
+    const HOLDER = 'AIM cannot open the camera: darktable (pid 4321) is using it. Close that program and try again.';
+    const refusing = (): FakeTransport => {
+      const transport = new FakeTransport();
+      transport.identities.set(USB.key, () => {
+        throw new CameraAccessError(ACCESS);
+      });
+      return transport;
+    };
+
+    it('lists a USB camera the user may not use as busy, with the access sentence as its problem, not dropped', async () => {
+      const { source } = sourceOf(refusing());
+      expect(await source.poll()).toEqual([{ ...FALLBACK, busy: true, problem: ACCESS }]);
+    });
+
+    it('asks it again at every poll, like a busy USB camera, and logs it once until it answers or leaves', async () => {
+      const transport = refusing();
+      const clock: Clock = { now: 0 };
+      const { source, lines } = sourceOf(transport, {}, clock);
+      await source.poll();
+      clock.now = 1000;
+      expect(await source.poll()).toEqual([{ ...FALLBACK, busy: true, problem: ACCESS }]);
+      expect(transport.identified).toEqual([USB.key, USB.key]);
+      expect(lines).toHaveLength(1);
+      expect(lines[0]).toContain(ACCESS);
+      expect(lines[0]).toContain(USB.key);
+      // Answers: free, and a later refusal is a first one again.
+      transport.identities.set(USB.key, () => ({ serial: '6012345' }));
+      expect(await source.poll()).toEqual([CAMERA]);
+      expect(lines).toHaveLength(1);
+    });
+
+    it('logs again for the same port after it left and came back', async () => {
+      const transport = refusing();
+      const { source, lines } = sourceOf(transport);
+      await source.poll();
+      transport.ports = [];
+      await source.poll();
+      transport.ports = [USB];
+      await source.poll();
+      expect(lines).toHaveLength(2);
+    });
+
+    it('lists a camera whose busy answer names the holder as busy with the holder as its problem, and a plain busy one with none', async () => {
+      const transport = new FakeTransport();
+      transport.identities.set(USB.key, () => {
+        throw new BusyError(HOLDER);
+      });
+      expect(await sourceOf(transport).source.poll()).toEqual([{ ...FALLBACK, busy: true, problem: HOLDER }]);
+      transport.identities.set(USB.key, () => {
+        throw new BusyError();
+      });
+      const plain = await sourceOf(transport).source.poll();
+      expect(plain).toEqual([{ ...FALLBACK, busy: true }]);
+      expect(plain[0]).not.toHaveProperty('problem');
+    });
+
+    it('leaves a free camera and a network camera as they were: no problem on either', async () => {
+      const free = await sourceOf(new FakeTransport()).source.poll();
+      expect(free[0]).not.toHaveProperty('problem');
+      const net = new FakeTransport();
+      net.ports = [NET];
+      net.identities.set(NET.key, () => {
+        throw new CameraAccessError(ACCESS);
+      });
+      const listed = await sourceOf(net).source.poll();
+      expect(listed.map((d) => d.problem)).toEqual([undefined]);
+    });
   });
 
   it('gives the access refusal of a transport as it is when opening, with no "Cannot open the camera" in front of it', async () => {

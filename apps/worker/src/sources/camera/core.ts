@@ -3,7 +3,7 @@ import { windowsCannotHold } from '@aim/core/layout';
 import { isCameraPath } from '@aim/core/media';
 import { currentPlatform } from '@aim/core/platform';
 import type { Platform } from '@aim/core/platform';
-import { BusyError, CAMERA_UNREACHABLE_MESSAGE } from '@aim/core/plugins';
+import { BusyError, CAMERA_BUSY_MESSAGE, CAMERA_UNREACHABLE_MESSAGE } from '@aim/core/plugins';
 import type { DeviceInfo, Materialized, Source, SourceCapabilities, SourceFile, SourceSession } from '@aim/core/plugins';
 import { messageOf } from '../../errors.ts';
 import type { ManagerHooks } from '../hooks.ts';
@@ -209,6 +209,8 @@ export class CameraSource implements Source, ManagerHooks {
   private readonly openSessions = new Map<string, number>();
   /** The network cameras whose streak of failures was logged, so the next failure says nothing until one answers. */
   private readonly unreachable = new Set<string>();
+  /** The USB ports whose refusal (the user may not use the camera) was logged, so the next poll says nothing until the camera answers or leaves. */
+  private readonly refused = new Set<string>();
   /** The network port whose open sessions are all held by a card that only waits for the user: no job runs there. */
   private readonly idlePorts = new Set<string>();
   /** How long an idle network camera is left before it is asked again (`reprobe_s`). */
@@ -244,6 +246,7 @@ export class CameraSource implements Source, ManagerHooks {
     }
     // A streak that was logged ends with the port, so the next failure there is a first one again.
     for (const port of this.unreachable) if (!ports.has(port)) this.unreachable.delete(port);
+    for (const port of this.refused) if (!ports.has(port)) this.refused.delete(port);
     const devices = await Promise.all(cameras.map((c) => this.deviceOf(c.model, c.port)));
     return devices.filter((d) => d !== undefined);
   }
@@ -274,13 +277,15 @@ export class CameraSource implements Source, ManagerHooks {
     try {
       answer = await this.summary(port);
     } catch (e) {
+      // A USB camera the user may not use is listed held, with the sentence that says so, and asked again at every poll (the user may fix it meanwhile).
+      if (e instanceof CameraAccessError && !port.network) return this.refusedDevice(model, port, probe, e);
       // Unplugged meanwhile, or a camera fault; a network camera that is off or asleep.
       this.probeFailed(model, port, e);
       return this.silentDevice(model, port, probe);
     }
     this.failedProbes.delete(port.key);
     this.answered(port);
-    return answer.busy ? this.busyDevice(model, port, probe) : this.answeredDevice(model, port, answer);
+    return answer.busy ? this.busyDevice(model, port, probe, answer.message) : this.answeredDevice(model, port, answer);
   }
 
   /**
@@ -309,7 +314,7 @@ export class CameraSource implements Source, ManagerHooks {
    * A camera listed as busy or unreachable: the ID it was last known by, and for a network camera its address as the name; a USB
    * camera keeps the name it was last known by, else the model the transport's listing printed.
    */
-  private heldDevice(model: string, port: CameraPort, probe: Probe | undefined, state: { busy: true } | { unreachable: true }): DeviceInfo {
+  private heldDevice(model: string, port: CameraPort, probe: Probe | undefined, state: { busy: true; problem?: string } | { unreachable: true }): DeviceInfo {
     const label = port.network ? addressOf(port) : (probe?.label ?? cameraName(port, model, undefined));
     return { ...ptpDevice(this.kind, model, port.key, probe?.serial ?? null, this.instance, label), ...state };
   }
@@ -328,10 +333,11 @@ export class CameraSource implements Source, ManagerHooks {
    * A busy answer: a camera that was free and merely re-probed stays free; one not yet known is listed
    * busy; a network camera not yet known (or stale) is then not asked again until the busy ladder's next wait, as after a busy listing, where a USB one is asked on every poll.
    */
-  private busyDevice(model: string, port: CameraPort, probe: Probe | undefined): DeviceInfo {
+  private busyDevice(model: string, port: CameraPort, probe: Probe | undefined, message: string): DeviceInfo {
     if (probe === undefined || probe.stale) {
       if (port.network) this.listedBusy(model, port.key);
-      return this.heldDevice(model, port, probe, { busy: true });
+      // A busy answer with words of its own (the holder named) keeps them for the card; the default text is the card's own.
+      return this.heldDevice(model, port, probe, message === CAMERA_BUSY_MESSAGE ? { busy: true } : { busy: true, problem: message });
     }
     probe.at = this.now();
     return ptpDevice(this.kind, model, port.key, probe.serial, this.instance, probe.label);
@@ -356,8 +362,19 @@ export class CameraSource implements Source, ManagerHooks {
     }
   }
 
+  /** A USB camera whose `identify` was refused for the user: listed held with the sentence as its `problem`, logged once for the port. */
+  private refusedDevice(model: string, port: CameraPort, probe: Probe | undefined, error: CameraAccessError): DeviceInfo {
+    if (!this.refused.has(port.key)) {
+      this.refused.add(port.key);
+      const name = model === '' ? port.key : `${model} (${port.key})`;
+      this.log(`${this.kind}: ${name} cannot be used: ${error.message}`);
+    }
+    return this.heldDevice(model, port, probe, { busy: true, problem: error.message });
+  }
+
   /** The camera on `port` answered (busy or not): a logged streak of failures ends. */
   private answered(port: CameraPort): void {
+    this.refused.delete(port.key);
     if (this.unreachable.delete(port.key)) this.log(`${this.kind}: network camera ${addressOf(port)} answers again`);
   }
 

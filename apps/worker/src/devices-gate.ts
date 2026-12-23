@@ -28,16 +28,22 @@ export function duplicateWarning(device: Device, other: Device | undefined): str
   return owner !== undefined && owner.instance !== device.entry.instance ? `${DUPLICATE_ID_WARNING} (${owner.name})` : DUPLICATE_ID_WARNING;
 }
 
-/** What a camera a poll lists as busy or, over the network, unreachable shows; undefined for one free and answering. */
+/**
+ * What a camera a poll lists as busy or, over the network, unreachable shows; undefined for one free and answering. A busy camera that has words of its
+ * own (`problem`: the program that holds it, or that the user may not use it) shows those, else the default text.
+ */
 export function polledHold(info: DeviceInfo): string | undefined {
   if (info.unreachable === true) return CAMERA_UNREACHABLE_MESSAGE;
-  return info.busy === true ? CAMERA_BUSY_MESSAGE : undefined;
+  return info.busy === true ? (info.problem ?? CAMERA_BUSY_MESSAGE) : undefined;
 }
 
-/** Why a card could not be opened; a camera another program holds shows the spec's message. */
+/** Why a card could not be opened; a camera another program holds shows what the `BusyError` says (the default text unless the source named the holder). */
 export function openFailure(e: unknown): string {
-  return e instanceof BusyError ? CAMERA_BUSY_MESSAGE : messageOf(e);
+  return e instanceof BusyError ? e.message : messageOf(e);
 }
+
+/** Whether a failure to open means the camera is held: a poll that finds it free admits it again. */
+export const isHeld = (e: unknown): boolean => e instanceof BusyError;
 
 /** What the gate needs of the device manager. */
 export interface GateHost {
@@ -52,7 +58,8 @@ export interface GateHost {
   /** `stop()` was called: nothing is opened, started or enqueued after it. */
   isStopped(): boolean;
   emit(device: Device): void;
-  fail(device: Device, message: string): void;
+  /** `held`: the error is a camera another program holds (or that did not answer), so a poll that finds it free admits it again. */
+  fail(device: Device, message: string, held?: boolean): void;
   /** The card's one `source.open` at a time (a second caller joins the first). */
   open(device: Device, source: Source): Promise<SourceSession>;
   log(level: LogLevel, line: string): void;
@@ -180,7 +187,7 @@ export class AdmissionGate {
     // Another program holds the camera: it is not opened until a poll finds it free.
     const hold = polledHold(device.info);
     if (hold !== undefined) {
-      this.host.fail(device, hold);
+      this.host.fail(device, hold, true);
       return;
     }
     this.host.emit(device);
@@ -189,7 +196,7 @@ export class AdmissionGate {
     try {
       session = await this.host.open(device, source);
     } catch (e) {
-      if (this.stillGating(key, device)) this.host.fail(device, openFailure(e));
+      if (this.stillGating(key, device)) this.host.fail(device, openFailure(e), isHeld(e));
       return;
     }
     if (!this.stillGating(key, device)) return this.releaseDismissed(key, device);
@@ -202,7 +209,7 @@ export class AdmissionGate {
     } catch (e) {
       // A camera lists its files to answer; one that cannot is released, not left half-admitted.
       if (!this.stillGating(key, device)) return this.releaseDismissed(key, device);
-      this.host.fail(device, openFailure(e));
+      this.host.fail(device, openFailure(e), isHeld(e));
       await this.release(device);
       return;
     }

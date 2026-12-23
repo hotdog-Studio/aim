@@ -13,7 +13,7 @@ import { jobLogger } from './context.ts';
 import { deviceViews } from './device-views.ts';
 import { DropFolders } from './devices-drop.ts';
 import type { DropMemory } from './devices-drop.ts';
-import { AdmissionGate, PREVIOUS_JOB_MESSAGE, duplicateWarning, openFailure, polledHold } from './devices-gate.ts';
+import { AdmissionGate, PREVIOUS_JOB_MESSAGE, duplicateWarning, isHeld, openFailure, polledHold } from './devices-gate.ts';
 import { SessionOpener, keyOf } from './devices-session.ts';
 import { ConflictError, NotFoundError, messageOf } from './errors.ts';
 import { NO_KEEPERS } from './importer/landing.ts';
@@ -30,6 +30,8 @@ export interface Device {
   entry: SourceEntry;
   state: DeviceState;
   message?: string;
+  /** The `message` of the last error that was a camera another program holds, or that did not answer (set by `fail`): while the error still reads so, a poll that finds the camera free admits it again, whatever words the message has. */
+  holdMessage?: string;
   warning?: string;
   session?: SourceSession;
   jobId?: number;
@@ -190,7 +192,7 @@ interface Tick {
  * holds it: a poll that finds it free and answering admits it again.
  */
 function heldAside(device: Device): boolean {
-  const held = device.message === CAMERA_BUSY_MESSAGE || device.message === CAMERA_UNREACHABLE_MESSAGE;
+  const held = (device.message !== undefined && device.message === device.holdMessage) || device.message === CAMERA_BUSY_MESSAGE || device.message === CAMERA_UNREACHABLE_MESSAGE;
   return device.state === 'error' && held && device.jobId === undefined;
 }
 
@@ -201,7 +203,7 @@ function heldAside(device: Device): boolean {
  */
 function flaggedMessage(device: Device, info: DeviceInfo): string | undefined {
   if (info.unreachable === true) return CAMERA_UNREACHABLE_MESSAGE;
-  return info.busy === true && device.message === CAMERA_UNREACHABLE_MESSAGE ? CAMERA_BUSY_MESSAGE : undefined;
+  return info.busy === true && device.message === CAMERA_UNREACHABLE_MESSAGE ? polledHold(info) : undefined;
 }
 
 /** A finished job's card, read afresh (the state may have moved while a release awaited); an ejected card is a finished one. */
@@ -263,7 +265,7 @@ export class DeviceManager {
       sourceOf: (device) => device.entry.source,
       isStopped: () => this.stopped,
       emit: (device) => this.emitDevice(device),
-      fail: (device, message) => this.fail(device, message),
+      fail: (device, message, held) => this.fail(device, message, held),
       open: (device, source) => this.sessions.openOnce(device, source),
       log: (level, line) => this.log(level, line),
       drops: () => this.drops,
@@ -443,7 +445,7 @@ export class DeviceManager {
     }
     const message = flaggedMessage(device, info);
     if (message !== undefined && device.message !== message && this.idle(device)) {
-      this.fail(device, message);
+      this.fail(device, message, true);
       // A camera that waited with its session open and stopped answering lets the session go,
       // so the poll that finds it answering admits it afresh instead of leaving a session on a dead link.
       return device.session === undefined || message !== CAMERA_UNREACHABLE_MESSAGE
@@ -592,7 +594,7 @@ export class DeviceManager {
     // until it is admitted free; it is not opened meanwhile.
     const hold = polledHold(info);
     if (hold !== undefined) {
-      this.fail(device, hold);
+      this.fail(device, hold, true);
       return undefined;
     }
     return this.gate.admitLater(key, device, source, this.recordVolume(device));
@@ -646,9 +648,10 @@ export class DeviceManager {
     await Promise.all(drops.map(([key, device]) => this.handleRemoved(key, device)));
   }
 
-  private fail(device: Device, message: string): void {
+  private fail(device: Device, message: string, held = false): void {
     device.state = 'error';
     device.message = message;
+    device.holdMessage = held ? message : undefined;
     this.emitDevice(device);
   }
 
@@ -761,7 +764,7 @@ export class DeviceManager {
       return await this.sessions.openOnce(device, device.entry.source);
     } catch (e) {
       // A card pulled meanwhile is gone from the dashboard; it is not brought back as an error.
-      if (this.sessions.isConnected(device)) this.fail(device, openFailure(e));
+      if (this.sessions.isConnected(device)) this.fail(device, openFailure(e), isHeld(e));
       throw e;
     }
   }

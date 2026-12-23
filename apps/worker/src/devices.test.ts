@@ -1033,13 +1033,13 @@ describe('busy cameras', () => {
   const volumeIds = (): string[] => db.select({ id: volumes.id }).from(volumes).all().map((r) => r.id);
 
   /** A camera with a serial number, busy at first: listed by its fallback ID until it answers. */
-  function serialCamera() {
+  function serialCamera(problem?: string) {
     const src = {
       busy: true,
       kind: 'ptp' as const,
       poll: async (): Promise<DeviceInfo[]> => [
         src.busy
-          ? { id: FALLBACK_ID, sourceKind: 'ptp', sourceInstance: 'ptp', port: 'usb:001,004', model: 'Nikon Z 6_2', busy: true }
+          ? { id: FALLBACK_ID, sourceKind: 'ptp', sourceInstance: 'ptp', port: 'usb:001,004', model: 'Nikon Z 6_2', busy: true, ...(problem === undefined ? {} : { problem }) }
           : { id: ID, sourceKind: 'ptp', sourceInstance: 'ptp', port: 'usb:001,004', model: 'Nikon Z 6_2' },
       ],
       open: async (): Promise<SourceSession> => okSession(ID),
@@ -1075,15 +1075,16 @@ describe('busy cameras', () => {
     }
   });
 
-  /** A camera on one port: `busy` is what its poll reports, `openFails` what its open() throws. */
+  /** A camera on one port: `busy` is what its poll reports (with `problem` as its own words), `openFails` what its open() throws. */
   function camera() {
     const src = {
       busy: false,
+      problem: undefined as string | undefined,
       openFails: undefined as Error | undefined,
       opens: 0,
       kind: 'ptp' as const,
       poll: async (): Promise<DeviceInfo[]> => [
-        { id: ID, sourceKind: 'ptp', sourceInstance: 'ptp', port: 'usb:001,004', model: 'Nikon Z 6_2', ...(src.busy ? { busy: true } : {}) },
+        { id: ID, sourceKind: 'ptp', sourceInstance: 'ptp', port: 'usb:001,004', model: 'Nikon Z 6_2', ...(src.busy ? { busy: true, ...(src.problem === undefined ? {} : { problem: src.problem }) } : {}) },
       ],
       open: async (): Promise<SourceSession> => {
         src.opens++;
@@ -1123,9 +1124,51 @@ describe('busy cameras', () => {
     expect(notified.map((n) => n.name)).toEqual(['card.detected']);
   });
 
+  const HOLDER = 'AIM cannot open the camera: darktable (pid 4321) is using it. Close that program and try again.';
+
+  it("shows a camera polled busy with its own words as error with those words, and admits it once a poll finds it free", async () => {
+    const src = camera();
+    src.busy = true;
+    src.problem = HOLDER;
+    const dm = make([src]);
+    await dm.tick();
+    expect(dm.get(ID)).toMatchObject({ state: 'error', message: HOLDER });
+    expect(dm.list()[0]?.busy).toBe(true);
+    expect(src.opens).toBe(0);
+    src.busy = false;
+    src.problem = undefined;
+    await dm.tick();
+    expect(dm.get(ID)).toMatchObject({ state: 'importing', message: undefined });
+    expect(src.opens).toBe(1);
+  });
+
+  it('says the holder from a BusyError of open(), and opens again once the camera is free', async () => {
+    const src = camera();
+    src.openFails = new BusyError(HOLDER);
+    const dm = make([src]);
+    await dm.tick();
+    expect(dm.get(ID)).toMatchObject({ state: 'error', message: HOLDER });
+    src.openFails = undefined;
+    await dm.tick();
+    expect(dm.get(ID)?.state).toBe('importing');
+  });
+
+  it('refuses a manual import of a camera polled busy with its own words, saying them', async () => {
+    const worker = await startWorker({ sources: [serialCamera(HOLDER)] });
+    try {
+      await worker.waitFor((s) => s.devices.some((d) => d.id === FALLBACK_ID && d.state === 'error'), 15_000);
+      const res = await worker.post(`/devices/${encodeURIComponent(FALLBACK_ID)}/import`, {});
+      expect(res.status).toBe(409);
+      expect(await res.json()).toEqual({ error: HOLDER });
+      expect(worker.db.select().from(volumes).all()).toEqual([]);
+    } finally {
+      await worker.stop();
+    }
+  });
+
   it('maps a BusyError from open() to the same state and message, and opens again once the camera is free', async () => {
     const src = camera();
-    src.openFails = new BusyError('claimed by gvfs');
+    src.openFails = new BusyError();
     const dm = make([src]);
     await dm.tick();
     expect(dm.get(ID)).toMatchObject({ state: 'error', message: 'Camera busy or locked' });
