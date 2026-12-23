@@ -32,7 +32,7 @@ The repository is four packages in a pnpm workspace:
 | `@aim/core` | `packages/core` | Types, zod schemas, the SQLite schema and migrations, the layout engine; no side effects |
 | `@aim/worker` | `apps/worker` | The long-running process: finds cards, imports, exports, notifies; a loopback API on `127.0.0.1:8001` |
 | `@aim/web` | `apps/web` | The Next.js app: login, pages, the API the browser calls, a relay of the worker's event stream |
-| `@aim/desktop` | `apps/desktop` | The Electron shell of the Windows desktop app (Windows only for now): window, tray, installer; it starts the same worker and web |
+| `@aim/desktop` | `apps/desktop` | The Electron shell of the desktop apps (Windows and Linux): window, tray, installer on Windows, AppImage on Linux; it starts the same worker and web |
 
 `corepack pnpm dev` (`scripts/dev.mjs`) starts the worker and the web app together, with no hardware and no Docker. Each process runs from its own package
 folder, so do not give it relative paths: it sets three variables for you, unless you set them, all under `.aim/dev/` in the checkout (ignored by git):

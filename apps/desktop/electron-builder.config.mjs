@@ -26,7 +26,7 @@ export const UPDATER_CACHE_DIR = `${PRODUCT_NAME.toLowerCase()}-updater`;
 /** The publisher: a person (the exe's company name and the uninstall entry's publisher come from the app's package.json `author`), no company. */
 export const PUBLISHER = 'Thomas Southcott';
 // Electron's version (the installed package's own: a test compares them; the packager would otherwise read it from node_modules), its zips' names and their SHA-256 are pinned in
-// apps/desktop/packager-pins.mjs, which the build and the lane image's fetcher read too; they are exported from here as they always were.
+// apps/desktop/packager-pins.mjs, which the build reads too; they are exported from here as they always were.
 export { ELECTRON_CHECKSUMS, ELECTRON_VERSION, electronZipName };
 /** Electron's zip for Windows x64, and its SHA-256 in ELECTRON_CHECKSUMS. */
 export const ELECTRON_ZIP = electronZipName('win32', 'x64');

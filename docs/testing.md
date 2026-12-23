@@ -554,7 +554,7 @@ On Linux there are two sittings by hand, on the two kinds of machine no lane has
 
 ### Steam Deck, in Desktop mode
 
-SteamOS allows Chromium's sandbox, so it is on without any help, and the Deck's own card slot is a built-in slot that AIM treats with care. Use the Deck in Desktop mode (the Steam button, Power, **Switch to Desktop**), with its keyboard and a mouse, or over a remote desktop.
+SteamOS is expected to allow Chromium's sandbox, so it should be on without any help, and the Deck's own card slot is a built-in slot that AIM treats with care. Use the Deck in Desktop mode (the Steam button, Power, **Switch to Desktop**), with its keyboard and a mouse, or over a remote desktop.
 
 **Prepare.**
 
@@ -571,14 +571,13 @@ SteamOS allows Chromium's sandbox, so it is on without any help, and the Deck's 
 4. **The tray.** See: an AIM icon in the system tray at the bottom right. Close the window with its close box. See: the window goes away, the icon stays and a notification says "AIM is still running". Click the icon, choose **Open AIM**: the window comes back.
 5. **Second launch and Quit.** Start the AppImage from the terminal again. See: the first window comes up, and the second command ends by itself. Then choose **Quit AIM** in the tray menu. See: AIM stops and the icon goes; `pgrep -fa AIM` shows nothing of it.
 6. **Start at sign-in.** Start AIM, tick **Start when I sign in** in Settings, Desktop app, log out of the desktop session and in again. See: AIM is in the tray with no window (unless you ticked **Show the window at sign-in**).
-7. **Notifications.** Insert a card (step 8 does this). See: a notification names the card.
-8. **A USB card reader with two slots.** Plug in the reader with a card in each slot. See: both cards are offered. Import from one and, when it is done, press **Eject** on it. See: "Ejected — safe to remove" on that card, and the other slot's card is still there and still listed, still mounted. Built, not tried on hardware.
-9. **The Deck's own card slot.** Put a FAT or exFAT microSD card in the slot under the Deck. See: it is offered as a card. A microSD card formatted ext4 is **never** offered (the Deck's own slot is a built-in slot: AIM offers only FAT and exFAT cards there). Eject it when you have imported. Built, not tried on hardware.
-10. **A USB camera.** Plug in a USB stills camera set to PTP (or the camera's USB mode). See: it is offered, and an import from it runs. On the Deck whether your user may open the camera is still to learn: if AIM says something about a camera that is busy or that it may not open, copy the message ([Cameras on Linux](deploy.md#cameras-on-linux)) and what `ls -l /dev/bus/usb/<bus>/<device>` says. Built, not tried on hardware.
+7. **A USB card reader with two slots.** Plug in the reader with a card in each slot. See: both cards are offered. Import from one and, when it is done, press **Eject** on it. See: "Ejected — safe to remove" on that card, and the other slot's card is still there and still listed, still mounted.
+8. **Notifications.** Unplug the reader, then plug it in again with a card in a slot. See: a notification from the desktop names the card.
+9. **The Deck's own card slot.** Put a FAT or exFAT microSD card in the slot under the Deck. See: it is offered as a card. A microSD card formatted ext4 is **never** offered (the Deck's own slot is a built-in slot: AIM offers only FAT and exFAT cards there). Eject it when you have imported.
+10. **A USB camera.** Plug in a USB stills camera set to PTP (or the camera's USB mode). See: it is offered, and an import from it runs. On the Deck whether your user may open the camera is still to learn: if AIM says something about a camera that is busy or that it may not open, copy the message ([Cameras on Linux](deploy.md#cameras-on-linux)) and what `ls -l /dev/bus/usb/<bus>/<device>` says.
 11. **An update.** When a newer release than the one you are running exists, choose **Check for updates** in the tray (or Settings, Desktop app). See: "Downloading AIM <version>: n%", then "AIM <version> is ready." and a **Restart to update to AIM <version>** button; use it. See: AIM stops, starts again and shows the new version in Settings, Desktop app; the file in `~/Applications` now carries the new version in its name, and the menu entry runs the new file.
 12. **An update from the SD card.** Do step 11 again with the AppImage kept on the Deck's SD card (it is mounted under `/run/media`): copy the AppImage there and start it from there. See: either an update that works, or the line "AIM cannot update itself here: the folder of the AppImage is read-only." Note which one.
 
-Nobody has yet started the AppImage on a Steam Deck: every line of this sitting is built, not tried on hardware.
 
 ### An Ubuntu 22.04 machine
 
@@ -600,11 +599,10 @@ Ubuntu 22.04 is the oldest system the AppImage is built for, and it has no AppAr
 5. **Second launch and Quit.** Start it again while it runs. See: the first window shows itself, and no second AIM starts. Quit (the tray's **Quit AIM**, or `<file> --quit`). See: nothing of AIM left (`pgrep -fa AIM`).
 6. **Start at sign-in.** Tick **Start when I sign in**, sign out and in again. See: AIM starts with no window, and with a tray the icon is there.
 7. **Notifications.** Plug in a card. See: a notification from the desktop names it.
-8. **A USB card reader with two slots.** Plug in the reader with a card in each slot. See: both are offered. Import from one, press **Eject**. See: "Ejected — safe to remove", and the other slot's card stays listed and mounted. Built, not tried on hardware.
-9. **A USB camera.** Plug in the camera. See: it is offered and an import runs; if the desktop's own photo program grabbed it, AIM says so and asks the desktop to let go ([Cameras on Linux](deploy.md#cameras-on-linux)). Built, not tried on hardware.
+8. **A USB card reader with two slots.** Plug in the reader with a card in each slot. See: both are offered. Import from one, press **Eject**. See: "Ejected — safe to remove", and the other slot's card stays listed and mounted.
+9. **A USB camera.** Plug in the camera. See: it is offered and an import runs; if the desktop's own photo program grabbed it, AIM says so and asks the desktop to let go ([Cameras on Linux](deploy.md#cameras-on-linux)).
 10. **An update.** As step 11 of the Steam Deck sitting. See the same, and also that the menu entry and (if ticked) the start entry now name the new file: look at `~/.local/share/applications/io.github.hotdog-studio.aim.desktop`.
 
-Built, not tried on hardware: the card reader, the camera and the real tray of this sitting.
 
 ## The preflights
 
