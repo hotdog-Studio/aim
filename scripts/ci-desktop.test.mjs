@@ -18,6 +18,7 @@ import { once } from 'node:events';
 import { appImageFileName, updateFileName } from './appimage-build.mjs';
 import { APPIMAGE_ARCHES as BUILD_ARCHES } from './appimage-image.mjs';
 import { APPIMAGE_ARCHES } from './appimage-names.mjs';
+import { listFiles } from './list-files.mjs';
 import {
   APPIMAGE_FOLDER,
   appImageRecordFile,
@@ -146,6 +147,14 @@ describe('the names expected for a version', () => {
     assert.equal(NAMES.appImageArm64, 'AIM-1.19.3-linux-arm64.AppImage');
     assert.equal(artifactNames('1.20.0').installer, 'AIM-1.20.0-win-x64-setup.exe');
     assert.equal(artifactNames('1.20.0').appImageX64, 'AIM-1.20.0-linux-x86_64.AppImage');
+  });
+
+  it('spell the Windows update file once: no script but the names file writes latest.yml as a string, so the build, the install check and the release cannot name two files', () => {
+    const root = path.join(import.meta.dirname, '..');
+    const spelled = listFiles(root)
+      .filter((file) => /^scripts\/[^/]+\.mjs$/.test(file) && !file.endsWith('.test.mjs') && file !== 'scripts/appimage-names.mjs')
+      .filter((file) => /(['"])latest\.yml\1/.test(readFileSync(path.join(root, file), 'utf8')));
+    assert.deepEqual(spelled, []);
   });
 
   it('include the three update files: latest.yml for Windows, and the AppImage build\'s own names for the two Linux lanes', () => {

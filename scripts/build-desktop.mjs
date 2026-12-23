@@ -31,7 +31,7 @@ import process from 'node:process';
 import { pathToFileURL } from 'node:url';
 import { LINUX_ICON_SIZES, loadSharp, renderIcons } from './app-icons.mjs';
 import { ELECTRON_CHECKSUMS, ELECTRON_VERSION, electronZipName } from '../apps/desktop/packager-pins.mjs';
-import { appImageFileName, updateFileName } from './appimage-build.mjs';
+import { appImageFileName, updateFileName, WINDOWS_UPDATE_FILE } from './appimage-names.mjs';
 import { buildApp, findFetchedNode, findFetchedTools, findLinks, realRun, versionOf } from './build-app.mjs';
 import { FLOOR, checkPath } from './elf-needs.mjs';
 import { writeComponentsInclude } from './installer-components.mjs';
@@ -127,7 +127,7 @@ export function artifactNames(version, arch = BUILT.arch, platform = 'win32') {
     unpacked: 'win-unpacked',
     installer: `AIM-${version}-win-${arch}-setup.exe`,
     zip: `AIM-${version}-win-${arch}.zip`,
-    updateFile: 'latest.yml',
+    updateFile: WINDOWS_UPDATE_FILE,
   };
 }
 

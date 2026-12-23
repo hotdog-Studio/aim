@@ -43,7 +43,7 @@ import { setTimeout as pause } from 'node:timers/promises';
 import { Writable } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
 import { promisify } from 'node:util';
-import { APPIMAGE_ARCHES, appImageFileName, updateFileName } from './appimage-names.mjs';
+import { APPIMAGE_ARCHES, appImageFileName, updateFileName, WINDOWS_UPDATE_FILE } from './appimage-names.mjs';
 import { endInOrder, endWindowsProcess, fileExists, finishedFoldersOf, holderWords, leftoversOf, listWindowsProcesses, listWithFolders, outcomeLine, POWERSHELL, startedOf, unreadWords } from './ci-holders.mjs';
 import { stampVersion } from './ci-images.mjs';
 import { plain } from './plain-text.mjs';
@@ -90,7 +90,7 @@ export function artifactNames(version) {
   const zip = `AIM-${version}-win-x64.zip`;
   const appImageX64 = appImageFileName(version, 'x64');
   const appImageArm64 = appImageFileName(version, 'arm64');
-  const updateWindows = 'latest.yml';
+  const updateWindows = WINDOWS_UPDATE_FILE;
   const updateX64 = updateFileName('x64');
   const updateArm64 = updateFileName('arm64');
   const apps = [installer, zip, appImageX64, appImageArm64];

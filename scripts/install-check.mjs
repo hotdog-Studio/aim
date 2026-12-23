@@ -35,7 +35,7 @@ import { APP_ID, SERVER_BUILD_DIR } from '../apps/desktop/electron-builder.confi
 import { artifactNames, BUILD_FOLDER, endWindowsProcess, listWindowsProcesses, listWindowsWindows } from './ci-desktop.mjs';
 import { exiftoolVersionOf, installerComponents, RECORD_COMMENT, SHORTCUT_LINE } from './installer-components.mjs';
 import { loadManifest, MARKER } from './tools-manifest.mjs';
-import { nextPatch, serveUpdateFeed } from './update-feed.mjs';
+import { isReleaseVersion, nextPatch, serveUpdateFeed } from './update-feed.mjs';
 
 /** The start entry's value name (the application id, as Electron and the installer name it) and the two keys it lives under. */
 export const ENTRY_NAME = APP_ID;
@@ -242,14 +242,17 @@ if ($answer -lt 0) { [AimElevation]::Why }
 `;
 }
 
-/** The PowerShell that lists the markers of the optional tools in a zip (the entries named `.aim-tool.json`), one name a line: it reads the zip's directory only. `file` is a path; a quote in it is doubled. */
+/** The file the packager writes into the app's resources for the updater (`app-update.yml`): the zip carries it as the installer's app does, and the zip's updater needs it. */
+export const ZIP_UPDATE_ENTRY = 'resources/app-update.yml';
+
+/** The PowerShell that lists the markers of the optional tools in a zip (the entries named `.aim-tool.json`) and the updater's own file (`ZIP_UPDATE_ENTRY`), one name a line: it reads the zip's directory only. `file` is a path; a quote in it is doubled. */
 export function zipListScript(file) {
   const quoted = String(file).replaceAll("'", "''");
   return `$ErrorActionPreference = 'Stop'
 Add-Type -AssemblyName System.IO.Compression.FileSystem
 $zip = [System.IO.Compression.ZipFile]::OpenRead('${quoted}')
 try {
-  $zip.Entries | Where-Object { $_.FullName.EndsWith('/${MARKER}') } | ForEach-Object { $_.FullName }
+  $zip.Entries | Where-Object { $_.FullName.EndsWith('/${MARKER}') -or $_.FullName -eq '${ZIP_UPDATE_ENTRY}' } | ForEach-Object { $_.FullName }
 } finally {
   $zip.Dispose()
 }
@@ -486,7 +489,7 @@ const restOf = (fields, count) => fields.slice(count).join('\t');
  * A line is a kind and tab-separated fields; the last field of a line that ends in a text takes the rest of the line. Lines of a kind it does not know are ignored.
  */
 export function parseDriveResult(text) {
-  const result = { pid: undefined, pages: [], statics: { components: [], finish: [] }, buttons: [], tree: { before: [], after: [] }, descriptions: [], boxes: { before: [], after: [] }, how: [], pressed: [], closed: undefined, closedProc: undefined, error: undefined, dump: [], problems: [], treeInfo: [], notes: [], watching: undefined, shown: [] };
+  const result = { pid: undefined, pages: [], statics: { components: [], finish: [] }, buttons: [], tree: { before: [], after: [] }, descriptions: [], boxes: { before: [], after: [] }, how: [], pressed: [], closed: undefined, closedProc: undefined, error: undefined, dump: [], problems: [], treeInfo: [], notes: [], watching: undefined, unwatched: undefined, shown: [] };
   for (const line of String(text ?? '').split('\n')) {
     const fields = line.replace(/\r$/, '').split('\t');
     switch (fields[0]) {
@@ -540,6 +543,9 @@ export function parseDriveResult(text) {
         break;
       case 'watching':
         result.watching = restOf(fields, 1);
+        break;
+      case 'unwatched':
+        result.unwatched = restOf(fields, 1);
         break;
       case 'shown':
         result.shown.push({ exe: fields[1], className: fields[2], title: restOf(fields, 3) });
@@ -739,15 +745,16 @@ export function taskManagerOff(nowMs) {
 }
 
 /**
- * The installers the updater started, in `list`: a process of the installer's file name that runs from under the user's own app data (`local`: electron-updater keeps the installer it downloaded in a folder there) and is
+ * The installers the updater started, in `list` (`installer` is the lane's own, or '' when it is not known: any AIM installer's name then): a process of the installer's file name that runs from under the user's own app data (`local`: electron-updater keeps the installer it downloaded in a folder there) and is
  * not the lane's own copy of it. Compared as Windows does; a process whose path the system would not say is not one.
  */
 export function updaterInstallersIn(list, { installer, local }) {
   const name = path.win32.basename(installer).toLowerCase();
-  const own = comparable(installer);
+  const own = installer === '' ? undefined : comparable(installer);
   const inside = `${comparable(local)}\\`;
   return list.filter((process) => {
-    if ((process.name ?? '').toLowerCase() !== name || typeof process.path !== 'string') return false;
+    const named = installer === '' ? isInstallerName(process.name ?? '') : (process.name ?? '').toLowerCase() === name;
+    if (!named || typeof process.path !== 'string') return false;
     const where = comparable(process.path);
     return where !== own && where.startsWith(inside);
   });
@@ -761,10 +768,21 @@ export function watchArgs({ installer, resultFile, stopFile }) {
   return ['mode=watch', `exe=${watchedPrograms(installer).join(',')}`, `result=${resultFile}`, `stop=${stopFile}`, `seconds=${WATCH_SECONDS}`];
 }
 
-/** What is wrong with what the window watch saw: it must have run (a silent run is proved by what it saw, so a watch that never ran proves nothing), and no window of an installer showed. */
-export function installerWindowProblems({ watching, shown }) {
+/**
+ * What is wrong with what the window watch saw: it must have run, and lasted to the end of the update (a silent run is proved by what the watch saw, so a watch that never ran, or died half-way, proves nothing: its first line
+ * `watching`, its last line `unwatched` and a clean exit are all wanted), and no window of an installer showed. `ended` is how the watch's process ended (`{ exitCode, timedOut }`), undefined when it could not be waited for;
+ * `error` is the watch's own error line, when it wrote one.
+ */
+export function installerWindowProblems({ watching, unwatched, shown, ended, error }) {
   const problems = [];
   if (watching === undefined) problems.push('the window watch did not run (its result has no watching line), so it is not known whether an installer window showed');
+  else if (unwatched === undefined) {
+    const said = error === undefined ? '' : ` (the watch said: ${error})`;
+    problems.push(`the window watch stopped before the update ended: its result has no unwatched line, so it is not known whether an installer window showed after its last line${said}`);
+  }
+  if (ended === undefined) problems.push('the window watch was not waited for to its end, so its result is not known to be whole');
+  else if (ended.timedOut) problems.push('the window watch did not finish within its bound');
+  else if (ended.exitCode !== 0) problems.push(`the window watch exited ${ended.exitCode}`);
   for (const window of shown) problems.push(`an installer window showed: ${window.exe} (class ${window.className}, '${window.title}')`);
   return problems;
 }
@@ -922,6 +940,7 @@ export function makeContext(deps) {
     settingsBefore: undefined,
     lastDrive: undefined,
     recorded: [],
+    updaterFolders: new Set(),
     dumped: false,
     held: [],
     stopped: false,
@@ -1551,11 +1570,13 @@ async function shortcutStep(ctx, drive) {
 /** The path inside the zip of a tool's marker, as the packager's own zip and the build's putting back write it. */
 export const zipMarkerOf = (id) => `resources/aim/tools/${TOOLS_PLATFORM}/${id}/${MARKER}`;
 
-/** What is wrong with the zip's entries (`entries` the names of the markers it holds, or null when the zip is not there): every optional tool in `ids` has its marker in it. */
+/** What is wrong with the zip's entries (`entries` the names of the markers and of the updater's file it holds, or null when the zip is not there): every optional tool in `ids` has its marker in it, and the updater's file is there. */
 export function zipProblems(entries, ids, zipName = 'the zip') {
   if (entries === null || entries === undefined) return [`${zipName} is not there`];
   const held = new Set(entries.map((entry) => entry.replaceAll('\\', '/').toLowerCase()));
-  return ids.filter((id) => !held.has(zipMarkerOf(id).toLowerCase())).map((id) => `${zipName} does not hold ${zipMarkerOf(id)}: the tool ${id} was left out of the zip`);
+  const problems = ids.filter((id) => !held.has(zipMarkerOf(id).toLowerCase())).map((id) => `${zipName} does not hold ${zipMarkerOf(id)}: the tool ${id} was left out of the zip`);
+  if (!held.has(ZIP_UPDATE_ENTRY)) problems.push(`${zipName} does not hold ${ZIP_UPDATE_ENTRY}: the updater of a copy made from the zip has no feed to read`);
+  return problems;
 }
 
 /** Step 2b: the zip the build made holds every optional tool (the installer carries them as archives of their own; the zip is the whole app). */
@@ -1564,7 +1585,7 @@ async function zipStep(ctx) {
   if (deps.zipFile === undefined) return;
   const entries = await deps.zipEntries(deps.zipFile);
   const name = win32.basename(deps.zipFile);
-  judged(ctx, zipProblems(entries, ctx.optionalIds, name), `zip: ${name} holds the marker of each of the ${ctx.optionalIds.length} optional tools (${ctx.optionalIds.join(', ')})`);
+  judged(ctx, zipProblems(entries, ctx.optionalIds, name), `zip: ${name} holds the marker of each of the ${ctx.optionalIds.length} optional tools (${ctx.optionalIds.join(', ')}) and ${ZIP_UPDATE_ENTRY}`);
 }
 
 /** Step 3: a new install, driven, then everything it should have done. */
@@ -1604,11 +1625,11 @@ async function upgrade(ctx) {
 
 // ── the silent update ────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
 
-/** The update file the feed answers to: the installer's own platform, as the updater asks for it. */
-const UPDATE_FILE = 'latest.yml';
+/** The update file the feed answers to: the installer's own platform, as the updater asks for it (the name is the release's: `artifactNames`). */
+const updateFileOf = (ctx) => artifactNames(ctx.deps.version).updateWindows;
 
 /** AIM's shell log, where the updater's lines are (`aim: update: ...`). */
-const shellLogOf = (ctx) => win32.join(ctx.paths.data, ...APP_LOGS[1].parts);
+const shellLogOf = (ctx) => win32.join(ctx.paths.data, ...SHELL_LOG.parts);
 
 /** The text AIM's shell log has gained since `update.logOffset` (the log is kept across starts: only the lines of this one count). */
 async function shellLogSince(ctx, update) {
@@ -1616,10 +1637,11 @@ async function shellLogSince(ctx, update) {
   return bytes === undefined ? '' : bytes.subarray(update.logOffset).toString('utf8');
 }
 
-/** The processes of `list` that are the installer the updater started; says so in `update` the first time one is seen. */
+/** The processes of `list` that are the installer the updater started; says so in `update` the first time one is seen, and keeps the folder it runs from (the updater's cache folder) for the clean-up to remove. */
 function noteUpdaterInstaller(ctx, update, list) {
   const found = updaterInstallersIn(list, { installer: ctx.deps.installer, local: localAppData(ctx.deps.env) });
   if (found.length > 0) update.installerSeen = true;
+  for (const process of found) ctx.updaterFolders.add(win32.dirname(process.path));
   return found;
 }
 
@@ -1648,8 +1670,9 @@ async function choicesNow(ctx, known) {
 async function startFeed(ctx, update) {
   const { deps } = ctx;
   try {
-    const feed = await deps.feed({ file: deps.installer, version: deps.version, updateFileName: UPDATE_FILE });
-    ctx.say(`silentUpdate: the feed is up at ${feed.url}: it offers ${win32.basename(deps.installer)} as ${update.next} (the build is ${deps.version}) as ${UPDATE_FILE}`);
+    const updateFile = updateFileOf(ctx);
+    const feed = await deps.feed({ file: deps.installer, version: deps.version, updateFileName: updateFile });
+    ctx.say(`silentUpdate: the feed is up at ${feed.url}: it offers ${win32.basename(deps.installer)} as ${update.next} (the build is ${deps.version}) as ${updateFile}`);
     return feed;
   } catch (error) {
     throw new CheckFailure(`the update feed could not be started (${error.message})`);
@@ -1660,7 +1683,7 @@ async function startFeed(ctx, update) {
 async function startAim(ctx, feed) {
   const { deps, paths } = ctx;
   try {
-    await deps.start(paths.exe, ['--hidden'], { env: { AIM_UPDATE_FEED: feed.url, AIM_UPDATE_TEST_ACT: 'quit' } });
+    await deps.start(paths.exe, ['--hidden'], { env: { AIM_UPDATE_FEED: feed.url, AIM_UPDATE_TEST_ACT: 'quit' }, cwd: paths.program });
   } catch (error) {
     throw new CheckFailure(`AIM could not be started with the feed (${error.message})`);
   }
@@ -1683,7 +1706,12 @@ async function waitForUpdate(ctx, update) {
     noteUpdaterInstaller(ctx, update, list);
     return processesIn(list, ctx.paths.program).length === 0;
   });
-  if (!stopped) throw new CheckFailure(`AIM did not end by itself within ${BOUNDS.updateStop} s of saying its update is ready: ${processWords(await aimProcesses(ctx))} still run`);
+  if (!stopped) {
+    // the check's own AIM, with its update armed: ended now by its pid, not left to run until the uninstall step
+    const staying = await aimProcesses(ctx);
+    await endProcesses(ctx, 'silentUpdate', staying, 'the AIM that did not end by itself');
+    throw new CheckFailure(`AIM did not end by itself within ${BOUNDS.updateStop} s of saying its update is ready: ${processWords(staying)} still ran`);
+  }
   ctx.say(`silentUpdate: AIM ended by itself, ${sinceStart()} s after it started`);
   if (!update.installerSeen) {
     const appeared = await waitUntil(ctx, BOUNDS.updateAppear, 1, async () => noteUpdaterInstaller(ctx, update, await deps.processes.list()).length > 0);
@@ -1708,9 +1736,12 @@ async function endUpdate(ctx, update, { feed, watch, stopFile, resultFile }) {
     try {
       await deps.fs.write(stopFile, 'stop\n');
       const ran = await watch;
+      update.watchEnded = { exitCode: ran.exitCode, timedOut: ran.timedOut };
       if (ran.timedOut || ran.exitCode !== 0) ctx.say(`silentUpdate: the window watch ${quitWords(ran)}; ${ahkWords(ran)}`);
       const result = parseDriveResult((await deps.fs.read(resultFile))?.toString('utf8'));
       update.watching = result.watching;
+      update.unwatched = result.unwatched;
+      update.watchError = result.error;
       update.shown = result.shown;
     } catch (error) {
       ctx.say(`silentUpdate: the window watch could not be ended or read (${error.message})`);
@@ -1755,7 +1786,7 @@ async function installEvidence(ctx, update) {
 async function silentUpdate(ctx) {
   const { deps } = ctx;
   const drive = silentUpdateDrive(deps.expected.optional);
-  const update = { next: nextPatch(deps.version), installerSeen: false, installerEnded: false, watching: undefined, shown: [], aimAfter: [], started: undefined, logOffset: 0 };
+  const update = { next: nextPatch(deps.version), installerSeen: false, installerEnded: false, watching: undefined, unwatched: undefined, watchEnded: undefined, watchError: undefined, shown: [], aimAfter: [], started: undefined, logOffset: 0 };
   await inStep(ctx, 'silentUpdate: no other installer runs', () => noInstallerRuns(ctx, 'silentUpdate'));
   await inStep(ctx, 'silentUpdate: the drive', () => driveInstaller(ctx, drive));
   await inStep(ctx, 'silentUpdate: the files', () => filesStep(ctx, drive));
@@ -1773,7 +1804,7 @@ async function silentUpdate(ctx) {
     await inStep(ctx, 'silentUpdate: the desktop shortcut', () => judged(ctx, shortcutProblems(link, after.shortcut, true), `silentUpdate: the desktop shortcut is there (${link})`));
     await inStep(ctx, 'silentUpdate: the Run value and the approval', () => judged(ctx, keptStartEntryProblems(before, after), `silentUpdate: the Run value and the approval are as they were: Run ${valueWords(before.run)}, StartupApproved ${before.approved}`));
   }
-  await inStep(ctx, 'silentUpdate: no installer window', () => judged(ctx, installerWindowProblems(update), `silentUpdate: no installer window showed (the watch ran: ${update.watching})`));
+  await inStep(ctx, 'silentUpdate: no installer window', () => judged(ctx, installerWindowProblems({ ...update, ended: update.watchEnded, error: update.watchError }), `silentUpdate: no installer window showed (the watch ran to its end: ${update.watching})`));
   await inStep(ctx, 'silentUpdate: no AIM runs', () => judged(ctx, update.aimAfter.map((process) => `${process.name} pid ${process.pid} is running from the program folder after the update, nothing should have started it`), `silentUpdate: no AIM runs ${BOUNDS.updateSettle} s after the installer ended`));
   await inStep(ctx, 'silentUpdate: the installed version', async () => {
     const shown = (await installFacts(ctx)).userEntries[0]?.values.DisplayVersion;
@@ -1810,10 +1841,8 @@ export const LOG_TAIL_BYTES = 128 * 1024;
  * The logs the app keeps in `%LOCALAPPDATA%\AIM\logs`, with the words each line is prefixed by. `aim.log` is the server's (`paths.ts` `LOG_NAME`); `shell.log` is the shell's own (`shell-log.ts` `SHELL_LOG_NAME`), where
  * a start entry the system refused or a settings write that failed is logged. A test compares both names with the app's own source, so the two cannot drift.
  */
-export const APP_LOGS = Object.freeze([
-  { parts: ['logs', 'aim.log'], words: "AIM's log" },
-  { parts: ['logs', 'shell.log'], words: "AIM's shell log" },
-]);
+export const SHELL_LOG = Object.freeze({ parts: Object.freeze(['logs', 'shell.log']), words: "AIM's shell log" });
+export const APP_LOGS = Object.freeze([{ parts: ['logs', 'aim.log'], words: "AIM's log" }, SHELL_LOG]);
 
 /** The last `lines` lines of `text` (a partial first line is dropped when `cut` says the text starts mid-file), each cut to `chars` characters. */
 export function logTailOf(text, { lines = LOG_TAIL_LINES, chars = LOG_LINE_CHARS, cut = false } = {}) {
@@ -1869,8 +1898,19 @@ async function cleanup(ctx) {
     if (closing.timedOut || closing.exitCode !== 0) throw new Error(ahkEnded(closing));
   });
   await attempt('the installer\'s processes could not be ended', async () => {
-    const installers = (await deps.processes.list()).filter((process) => (deps.installer === '' ? isInstallerName(process.name ?? '') : (process.path ?? '').toLowerCase() === deps.installer.toLowerCase()));
+    const list = await deps.processes.list();
+    const installers = list.filter((process) => (deps.installer === '' ? isInstallerName(process.name ?? '') : (process.path ?? '').toLowerCase() === deps.installer.toLowerCase()));
     await endProcesses(ctx, 'cleanup', installers, 'the installer the check started');
+    // the installer the updater started runs from the updater's cache folder, not from the path of the check's own: found by its name and where it runs from
+    const updaters = updaterInstallersIn(list, { installer: deps.installer, local: localAppData(deps.env) });
+    for (const process of updaters) ctx.updaterFolders.add(win32.dirname(process.path));
+    await endProcesses(ctx, 'cleanup', updaters.filter((process) => !installers.includes(process)), 'the installer the updater started');
+  });
+  await attempt("the updater's cache folder could not be removed", async () => {
+    for (const folder of ctx.updaterFolders) {
+      await deps.fs.remove(folder); // NOSONAR S9382: each folder in turn
+      ctx.say(`cleanup: removed the updater's cache folder (${folder})`);
+    }
   });
   problems.push(...(await removeInstall(ctx, 'cleanup')));
   await sayLogTail(ctx);
@@ -1999,7 +2039,6 @@ const POWERSHELL = win32.join(SYSTEM, 'System32', 'WindowsPowerShell', 'v1.0', '
 export const AUTOHOTKEY = String.raw`C:\Program Files\AutoHotkey\v2\AutoHotkey64.exe`;
 export const AHK_SCRIPT = path.join(import.meta.dirname, 'install-check.ahk');
 const NOT_FOUND = /unable to find/i;
-const VERSION_FORM = /^\d+\.\d+\.\d+$/;
 /** What the Jenkinsfile's stage sets in AIM_INSTALL_CHECK: the check removes AIM from the PC it runs on, so it runs only where this says it is the lane. */
 export const LANE_MARK = 'lane';
 /** The state the check keeps in the workspace while it runs, for `--clean`. */
@@ -2139,8 +2178,8 @@ async function runProgram(file, args, { timeoutMs, execute = exec }) {
  * Starts a program and does not wait for it: detached, with the check's own environment and `env` on top of it, no output kept, its window as the program makes it. Answers `{ pid }` once it has started, or rejects with
  * why it could not. `spawnProgram` and `baseEnv` are for tests.
  */
-export function startProgram(file, args, { env, spawnProgram = spawn, baseEnv = process.env }) {
-  const child = spawnProgram(file, args, { env: { ...baseEnv, ...env }, detached: true, stdio: 'ignore', windowsHide: false });
+export function startProgram(file, args, { env, cwd, spawnProgram = spawn, baseEnv = process.env }) {
+  const child = spawnProgram(file, args, { cwd, env: { ...baseEnv, ...env }, detached: true, stdio: 'ignore', windowsHide: false });
   child.unref();
   return new Promise((resolve, reject) => {
     child.once('error', reject);
@@ -2248,7 +2287,7 @@ export function realDeps({ env, installer, zipFile, workDir, expected, root = RO
     },
     runAhk: (args, { timeoutMs }) => runProgram(AUTOHOTKEY, ahkArguments(args), { timeoutMs, execute }),
     feed: (request) => serveUpdateFeed(request),
-    start: (file, args, { env: added }) => startProgram(file, args, { env: added }),
+    start: (file, args, { env: added, cwd }) => startProgram(file, args, { env: added, cwd }),
     run: (file, args, { timeoutMs }) => runProgram(file, args, { timeoutMs, execute }),
     windows: () => listWindowsWindows(),
     state: {
@@ -2296,7 +2335,7 @@ export async function runCommand(env, io = {}) {
   if ((io.platform ?? process.platform) !== 'win32') return cannot("the install check runs only on the Windows build agent (this machine is not Windows)");
   if (io.clean === true) return cleanCommand(env, io, io.root ?? ROOT);
   if (!env.VERSION) return cannot('it needs VERSION (the release\'s number, as the lane\'s stamp step has it)');
-  if (!VERSION_FORM.test(env.VERSION)) return cannot(`VERSION '${env.VERSION}' is not MAJOR.MINOR.PATCH`);
+  if (!isReleaseVersion(env.VERSION)) return cannot(`VERSION '${env.VERSION}' is not MAJOR.MINOR.PATCH`);
   const root = io.root ?? ROOT;
   const exists = io.exists ?? ((file) => createFs().exists(file));
   const installer = path.win32.join(root, BUILD_FOLDER, artifactNames(env.VERSION).installer);

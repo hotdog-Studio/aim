@@ -17,6 +17,9 @@ const APP = path.join(ROOT, 'apps', 'desktop');
 const read = (...parts) => readFileSync(path.join(ROOT, ...parts), 'utf8');
 const json = (...parts) => JSON.parse(read(...parts));
 
+/** `text` without the forms of the organisation's GitHub name that name no holder: the application id, and (when `own`: the text is the configuration's own) the release's `owner` as the configuration writes it. */
+const withoutAllowed = (text, own, owner) => ['io.github.hotdog-studio.aim', ...(own ? [`"owner":"${owner}"`, `owner: '${owner}'`] : [])].reduce((rest, name) => rest.replaceAll(name, ''), text);
+
 const config = await import(pathToFileURL(path.join(APP, 'electron-builder.config.mjs')).href);
 const manifest = loadManifest();
 const sample = config.createConfig({ version: '1.19.3', serverDir: path.join(ROOT, 'dist', 'x-aim'), outputDir: path.join(ROOT, 'dist', 'x-out') });
@@ -69,10 +72,23 @@ describe('the identity', () => {
   });
 
   it('names no company anywhere (the organisation is a GitHub name, never a holder)', () => {
-    const texts = [JSON.stringify(sample), read('apps', 'desktop', 'package.json'), read('apps', 'desktop', 'build', 'installer.nsh'), read('apps', 'desktop', 'electron-builder.config.mjs')];
-    // The organisation's GitHub name stands in two places: the application id, and the owner of the release the updater reads. Neither names a holder.
-    const allowed = ['io.github.hotdog-studio.aim', `"owner":"${sample.publish.owner}"`, `owner: '${sample.publish.owner}'`];
-    for (const text of texts) assert.doesNotMatch(allowed.reduce((rest, name) => rest.replaceAll(name, ''), text), /hotdog[ .-]?studio|\bInc\b|\bLtd\b|\bLLC\b|\bGmbH\b/i);
+    // The organisation's GitHub name stands in two places: the application id (anywhere), and the owner of the release the updater reads (the configuration's own texts only). Neither names a holder.
+    const texts = [
+      [JSON.stringify(sample), true],
+      [read('apps', 'desktop', 'package.json'), false],
+      [read('apps', 'desktop', 'build', 'installer.nsh'), false],
+      [read('apps', 'desktop', 'electron-builder.config.mjs'), true],
+    ];
+    for (const [text, own] of texts) assert.doesNotMatch(withoutAllowed(text, own, sample.publish.owner), /hotdog[ .-]?studio|\bInc\b|\bLtd\b|\bLLC\b|\bGmbH\b/i);
+  });
+
+  it('allows the release\'s owner in the configuration\'s own text only: the same words in another file are a company named', () => {
+    const owner = sample.publish.owner;
+    for (const form of [`"owner":"${owner}"`, `owner: '${owner}'`]) {
+      assert.doesNotMatch(withoutAllowed(form, true, owner), /hotdog/i, `${form} in the configuration`);
+      assert.match(withoutAllowed(form, false, owner), /hotdog-studio/, `${form} anywhere else`);
+    }
+    assert.doesNotMatch(withoutAllowed('io.github.hotdog-studio.aim', false, owner), /hotdog/i, 'the application id is allowed anywhere');
   });
 
   it('puts the shell in the archive and the server folder beside it, as resources/aim', () => {

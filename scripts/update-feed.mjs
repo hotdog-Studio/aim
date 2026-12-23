@@ -21,6 +21,9 @@ import { pipeline } from 'node:stream/promises';
 /** A release version, three whole numbers: what the updater compares and the feed can raise by one patch. */
 const RELEASE_VERSION = /^(\d+)\.(\d+)\.(\d+)$/;
 
+/** Is `version` a release version, three whole numbers: one the feed can raise by a patch? */
+export const isReleaseVersion = (version) => RELEASE_VERSION.test(version);
+
 /** The version one patch above `version` (`1.20.4` gives `1.20.5`); a version that is not three whole numbers has none. */
 export function nextPatch(version) {
   const parts = RELEASE_VERSION.exec(version);
@@ -75,11 +78,13 @@ function updateFileText({ version, name, sha512, size, releasedAt }) {
 /**
  * Starts the feed over `file` (the installer the update installs) and resolves with `{ url, close() }`: `url` is the address to give AIM as `AIM_UPDATE_FEED` (`http://127.0.0.1:<port>`, no path),
  * `close()` ends the server and every open connection. `version` is the version the installer is: the running AIM's own. `updateFileName` is the file the updater asks for (`latest.yml` on Windows,
- * `latest-linux.yml` or `latest-linux-arm64.yml` on Linux). A file that is not there, or a `version` that is not three whole numbers, rejects before anything listens.
+ * `latest-linux.yml` or `latest-linux-arm64.yml` on Linux). A file that is not there, or a `version` that is not three whole numbers, rejects before anything listens. `streamOf` opens the file for a
+ * download (for tests). A download counts as sent only when the whole body was handed to the connection and the response ended; one the client cut off is not sent, and its file is let go at once.
  * @param {{ file: string, version: string, updateFileName: string }} o
+ * @param {(file: string) => import('node:stream').Readable} [streamOf]
  * @returns {Promise<{ url: string, close(): Promise<void> }>}
  */
-export async function serveUpdateFeed({ file, version, updateFileName }) {
+export async function serveUpdateFeed({ file, version, updateFileName }, streamOf = createReadStream) {
   const next = nextPatch(version);
   const name = path.basename(file);
   const { size, mtime } = await stat(file);
@@ -96,13 +101,18 @@ export async function serveUpdateFeed({ file, version, updateFileName }) {
       res.end(text);
     } else if (route === `/${name}`) {
       res.writeHead(200, { 'Content-Type': 'application/octet-stream', 'Content-Length': size });
-      // `finish` comes when the whole body has gone to the connection: a client that gave up half way does not count as having been served.
+      const source = streamOf(file);
+      // `finish` comes when the whole body has gone to the connection, `close` when the response is over whichever way: a client that gave up half way has no `finish`, does not count as having been served, and
+      // its read stream is destroyed (pipe leaves it open when the destination closes first).
+      let finished = false;
       res.on('finish', () => {
-        sentWhole = true;
+        finished = true;
       });
-      createReadStream(file)
-        .on('error', () => res.destroy())
-        .pipe(res);
+      res.on('close', () => {
+        if (finished) sentWhole = true;
+        else source.destroy();
+      });
+      source.on('error', () => res.destroy()).pipe(res);
     } else {
       res.writeHead(404, { 'Content-Type': 'text/plain; charset=utf-8' });
       res.end('not found\n');

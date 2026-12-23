@@ -65,6 +65,7 @@ import {
   driveProblems,
   elevationScript,
   APP_LOGS,
+  SHELL_LOG as APP_SHELL_LOG,
   LOG_LINE_CHARS,
   LOG_TAIL_BYTES,
   LOG_TAIL_LINES,
@@ -372,11 +373,13 @@ describe('what is judged of the desktop shortcut', () => {
   });
 });
 
+const ZIP_UPDATE_ENTRY = 'resources/app-update.yml';
+
 describe('what is judged of the zip', () => {
   const ids = ['ffmpeg', 'rclone', 'restic', 'dnglab', 'hugin'];
-  const all = ids.map((id) => zipMarkerOf(id));
+  const all = [...ids.map((id) => zipMarkerOf(id)), ZIP_UPDATE_ENTRY];
 
-  it('is nothing when the zip holds the marker of every optional tool (a name with backslashes or other capitals is the same name)', () => {
+  it('is nothing when the zip holds the marker of every optional tool and the updater\'s own file (a name with backslashes or other capitals is the same name)', () => {
     assert.deepEqual(zipProblems(all, ids, 'AIM.zip'), []);
     assert.deepEqual(zipProblems(all.map((name) => name.replaceAll('/', '\\').toUpperCase()), ids, 'AIM.zip'), []);
   });
@@ -387,6 +390,7 @@ describe('what is judged of the zip', () => {
       'AIM.zip does not hold resources/aim/tools/win32-x64/hugin/.aim-tool.json: the tool hugin was left out of the zip',
     ]);
     assert.deepEqual(zipProblems(null, ids, 'AIM.zip'), ['AIM.zip is not there']);
+    assert.deepEqual(zipProblems(all.filter((name) => name !== ZIP_UPDATE_ENTRY), ids, 'AIM.zip'), ['AIM.zip does not hold resources/app-update.yml: the updater of a copy made from the zip has no feed to read']);
     assert.equal(zipMarkerOf('ffmpeg'), 'resources/aim/tools/win32-x64/ffmpeg/.aim-tool.json');
   });
 
@@ -394,6 +398,7 @@ describe('what is judged of the zip', () => {
     const script = zipListScript(String.raw`C:\w\it's\AIM.zip`);
     assert.match(script, /OpenRead\('C:\\w\\it''s\\AIM\.zip'\)/);
     assert.match(script, /EndsWith\('\/\.aim-tool\.json'\)/);
+    assert.match(script, /-eq 'resources\/app-update\.yml'/, 'the updater\'s file is listed too');
     assert.match(script, /\$zip\.Dispose\(\)/);
     assert.doesNotMatch(script, /Extract|Expand-Archive|Invoke-Expression|iex\b/i);
   });
@@ -1050,16 +1055,28 @@ describe('the silent update: the window watch', () => {
   it('is read from the result: that it ran, and each window it saw (the program, the class, the title)', () => {
     const result = parseDriveResult(resultText(['watching', 'a.exe,b.exe'], ['shown', 'a.exe', '#32770', 'AIM Setup'], ['shown', 'b.exe', 'Static', ''], ['unwatched', 5]));
     assert.equal(result.watching, 'a.exe,b.exe');
+    assert.equal(result.unwatched, '5', 'the last line, that the watch lasted to its end');
+    assert.equal(parseDriveResult('').unwatched, undefined);
     assert.deepEqual(result.shown, [{ exe: 'a.exe', className: '#32770', title: 'AIM Setup' }, { exe: 'b.exe', className: 'Static', title: '' }]);
     assert.equal(parseDriveResult('').watching, undefined);
     assert.deepEqual(parseDriveResult('').shown, []);
   });
 
   it('is a failure when a window showed, and when it never ran (a silent run is proved by what the watch saw, so a watch that did not run proves nothing)', () => {
-    assert.deepEqual(installerWindowProblems({ watching: 'a.exe', shown: [] }), []);
-    assert.match(installerWindowProblems({ watching: 'a.exe', shown: [{ exe: 'AIM-1.19.18-win-x64-setup.exe', className: '#32770', title: 'AIM Setup' }] }).join('\n'), /an installer window showed: AIM-[\d.]+-[a-z0-9-]+-setup\.exe \(class #32770, 'AIM Setup'\)/);
-    assert.match(installerWindowProblems({ watching: undefined, shown: [] }).join('\n'), /the window watch did not run/);
-    assert.equal(installerWindowProblems({ watching: undefined, shown: [{ exe: 'x.exe', className: 'c', title: 't' }] }).length, 2);
+    const whole = { watching: 'a.exe', unwatched: '5', ended: { exitCode: 0, timedOut: false } };
+    assert.deepEqual(installerWindowProblems({ ...whole, shown: [] }), []);
+    assert.match(installerWindowProblems({ ...whole, shown: [{ exe: 'AIM-1.19.18-win-x64-setup.exe', className: '#32770', title: 'AIM Setup' }] }).join('\n'), /an installer window showed: AIM-[\d.]+-[a-z0-9-]+-setup\.exe \(class #32770, 'AIM Setup'\)/);
+    assert.match(installerWindowProblems({ ...whole, watching: undefined, unwatched: undefined, shown: [] }).join('\n'), /the window watch did not run/);
+    assert.equal(installerWindowProblems({ ...whole, watching: undefined, unwatched: undefined, shown: [{ exe: 'x.exe', className: 'c', title: 't' }] }).length, 2);
+  });
+
+  it('is a failure when the watch did not last to the end of the update: no last line (it died half-way), an exit that is not 0, or a bound it did not keep, each in its own words', () => {
+    const whole = { watching: 'a.exe', unwatched: '5', shown: [] };
+    assert.match(installerWindowProblems({ ...whole, unwatched: undefined, ended: { exitCode: 1, timedOut: false } }).join('\n'), /the window watch stopped before the update ended: its result has no unwatched line/);
+    assert.match(installerWindowProblems({ ...whole, ended: { exitCode: 1, timedOut: false } }).join('\n'), /the window watch exited 1/);
+    assert.match(installerWindowProblems({ ...whole, ended: { exitCode: null, timedOut: true } }).join('\n'), /the window watch did not finish within its bound/);
+    assert.match(installerWindowProblems({ ...whole, ended: undefined }).join('\n'), /the window watch was not waited for to its end/);
+    assert.match(installerWindowProblems({ ...whole, unwatched: undefined, error: 'a window could not be read', ended: { exitCode: 1, timedOut: false } }).join('\n'), /the watch said: a window could not be read/);
   });
 });
 
@@ -1114,9 +1131,9 @@ describe('the silent update: starting a program that is not waited for', () => {
   it('starts it detached, with the given environment on top of the check\'s own, no window of the check\'s and no wait, and answers its pid once it has started', async () => {
     const calls = [];
     const child = { pid: 321, unref: () => calls.push('unref'), once: (event, listener) => { if (event === 'spawn') Promise.resolve().then(listener); } };
-    const started = await startProgram(String.raw`C:\AIM\AIM.exe`, ['--hidden'], { env: { AIM_UPDATE_FEED: 'http://127.0.0.1:1' }, spawnProgram: (file, args, options) => { calls.push({ file, args, options }); return child; }, baseEnv: { PATH: 'x', AIM_UPDATE_FEED: 'old' } });
+    const started = await startProgram(String.raw`C:\AIM\AIM.exe`, ['--hidden'], { env: { AIM_UPDATE_FEED: 'http://127.0.0.1:1' }, cwd: String.raw`C:\AIM`, spawnProgram: (file, args, options) => { calls.push({ file, args, options }); return child; }, baseEnv: { PATH: 'x', AIM_UPDATE_FEED: 'old' } });
     assert.deepEqual(started, { pid: 321 });
-    assert.deepEqual(calls[0], { file: String.raw`C:\AIM\AIM.exe`, args: ['--hidden'], options: { env: { PATH: 'x', AIM_UPDATE_FEED: 'http://127.0.0.1:1' }, detached: true, stdio: 'ignore', windowsHide: false } });
+    assert.deepEqual(calls[0], { file: String.raw`C:\AIM\AIM.exe`, args: ['--hidden'], options: { cwd: String.raw`C:\AIM`, env: { PATH: 'x', AIM_UPDATE_FEED: 'http://127.0.0.1:1' }, detached: true, stdio: 'ignore', windowsHide: false } });
     assert.equal(calls[1], 'unref');
   });
 
@@ -1149,7 +1166,7 @@ const LINK = `${ROAMING}\\Microsoft\\Windows\\Start Menu\\Programs\\AIM.lnk`;
 const PROFILE = String.raw`C:\Users\ci-agent`;
 const DESKTOP_LINK = `${PROFILE}\\Desktop\\AIM.lnk`;
 const ZIP = String.raw`C:\ws\aim\dist\desktop\AIM-1.19.18-win-x64.zip`;
-const zipMarkers = (ids) => ids.map((id) => `resources/aim/tools/win32-x64/${id}/.aim-tool.json`);
+const zipMarkers = (ids) => [...ids.map((id) => `resources/aim/tools/win32-x64/${id}/.aim-tool.json`), ZIP_UPDATE_ENTRY];
 
 /** The installer's own process, the pid the drive's `started` line gives, as it runs on after its window closed. */
 const LINGERING = Object.freeze({ pid: 4242, name: 'AIM-1.19.18-win-x64-setup.exe', path: INSTALLER });
@@ -1168,6 +1185,8 @@ const DIR = Symbol('a folder');
 const SHELL_LOG = `${DATA}\\logs\\shell.log`;
 /** The installer the updater starts: the same file name as the lane's installer, from the updater's cache folder. */
 const UPDATER_INSTALLER = Object.freeze({ pid: 9100, name: 'AIM-1.19.18-win-x64-setup.exe', path: `${LOCAL}\\aim-updater\\pending\\AIM-1.19.18-win-x64-setup.exe` });
+/** The updater's cache folder, where the installer it downloaded is kept. */
+const UPDATER_PENDING = `${LOCAL}\\aim-updater\\pending`;
 /** The AIM the silent update starts: the shell and the server. */
 const AIM_UPDATING = Object.freeze([
   Object.freeze({ pid: 600, name: 'AIM.exe', path: `${PROGRAM}\\AIM.exe` }),
@@ -1357,8 +1376,8 @@ function makeWorld(options = {}) {
     world.approved = silent.resetsApproval ? '020000000000000000000000' : approved;
     if (silent.wrongVersion) world.uninstall[0].values.find((value) => value.name === 'DisplayVersion').data = '1.19.17';
   };
-  const startAim = (file, args, env) => {
-    world.started.push({ file, args, env });
+  const startAim = (file, args, env, cwd) => {
+    world.started.push({ file, args, env, cwd });
     if (silent.startFails) throw new Error('the program could not be started');
     world.processes.push(...AIM_UPDATING);
     if (silent.neverReady) return;
@@ -1371,6 +1390,7 @@ function makeWorld(options = {}) {
     if (silent.installerNeverStarts) return;
     world.at(7000, () => {
       if (!silent.installerUnseen) world.processes.push(UPDATER_INSTALLER);
+      world.put(UPDATER_INSTALLER.path, Buffer.alloc(10));
       if (silent.windowShown) world.shown.push([UPDATER_INSTALLER.name, '#32770', 'AIM Setup']);
     });
     world.at(7000 + (silent.installMs ?? 30_000), () => {
@@ -1441,12 +1461,18 @@ function makeWorld(options = {}) {
       },
     },
     processes: {
-      list: async () => [
+      list: async () => {
+        if (silent.listFailsOnce && !world.listFailed && world.processes.some((p) => p.pid === UPDATER_INSTALLER.pid)) {
+          world.listFailed = true;
+          throw new Error('the process list could not be read');
+        }
+        return [
         ...world.processes,
         ...(world.installerRunning ? [{ pid: 9000, name: 'AIM-1.19.18-win-x64-setup.exe', path: INSTALLER }] : []),
         ...(world.installerRunning && world.consent ? [{ pid: 9001, name: 'consent.exe', path: null }] : []),
         ...(world.stray === undefined ? [] : [world.stray]),
-      ],
+        ];
+      },
       end: async (pid) => {
         world.calls.push(`end ${pid}`);
         world.end(pid);
@@ -1461,9 +1487,10 @@ function makeWorld(options = {}) {
         await new Promise((resolve) => {
           world.watchDone = resolve;
         });
-        const lines = [...(silent.noWatch ? [] : [['watching', given.exe]]), ...world.shown.map((window) => ['shown', ...window]), ['unwatched', 3]];
+        const lines = [...(silent.noWatch ? [] : [['watching', given.exe]]), ...world.shown.map((window) => ['shown', ...window]), ...(silent.watchDies ? [['error', 'the watch died']] : [['unwatched', 3]])];
         world.put(given.result, Buffer.from(`${lines.map((line) => line.join('\t')).join('\n')}\n`));
-        return { exitCode: 0, timedOut: false, output: '' };
+        if (silent.watchDies) return { exitCode: 1, timedOut: false, output: '' };
+        return silent.watchTimesOut ? { exitCode: null, timedOut: true, output: '' } : { exitCode: 0, timedOut: false, output: '' };
       }
       if (options.timedOutOutput !== undefined && !args.some((arg) => arg.startsWith('mode='))) {
         world.installerRunning = true;
@@ -1520,7 +1547,7 @@ function makeWorld(options = {}) {
       return { url: feed.url, close: async () => { feed.closed = true; } };
     },
     start: async (file, args, request) => {
-      startAim(file, args, request.env);
+      startAim(file, args, request.env, request.cwd);
       return { pid: 600 };
     },
     state: {
@@ -1833,7 +1860,7 @@ describe('the whole check: the silent update', () => {
     assert.equal(code, 0, text);
     assert.deepEqual(world.feeds.map(({ file, version, updateFileName }) => ({ file, version, updateFileName })), [{ file: INSTALLER, version: '1.19.18', updateFileName: 'latest.yml' }]);
     assert.equal(world.started.length, 1);
-    assert.deepEqual(world.started[0], { file: `${PROGRAM}\\AIM.exe`, args: ['--hidden'], env: { AIM_UPDATE_FEED: 'http://127.0.0.1:5151', AIM_UPDATE_TEST_ACT: 'quit' } });
+    assert.deepEqual(world.started[0], { file: `${PROGRAM}\\AIM.exe`, args: ['--hidden'], env: { AIM_UPDATE_FEED: 'http://127.0.0.1:5151', AIM_UPDATE_TEST_ACT: 'quit' }, cwd: PROGRAM });
     assert.equal(world.feeds[0].closed, true, 'the feed is closed when the phase ends');
   });
 
@@ -1903,6 +1930,17 @@ describe('the whole check: the silent update', () => {
     assert.match(problemAt(text, 'silentUpdate: no installer window'), /the window watch did not run/);
   });
 
+  it('names a watch that died half-way (it wrote its first line and an error, no last line, and exited 1), and one that ran past its bound', async () => {
+    const died = await runWith({ watchDies: true });
+    assert.equal(died.code, 1);
+    const problem = problemAt(died.text, 'silentUpdate: no installer window');
+    assert.match(problem, /the window watch stopped before the update ended: its result has no unwatched line/);
+    assert.match(problem, /the window watch exited 1/);
+    assert.match(problem, /the watch said: the watch died/);
+    const late = await runWith({ watchTimesOut: true });
+    assert.match(problemAt(late.text, 'silentUpdate: no installer window'), /the window watch did not finish within its bound/);
+  });
+
   it('names an AIM that runs after the update (nothing starts it: there is no --force-run), once the settle time has gone by', async () => {
     const { code, text } = await runWith({ startsAim: true });
     assert.equal(code, 1);
@@ -1946,6 +1984,9 @@ describe('the whole check: the silent update', () => {
   it('names an AIM that did not end by itself within the bound, and an installer that never started or never ended', async () => {
     const stays = await runWith({ aimStays: true });
     assert.match(problemAt(stays.text, 'silentUpdate: the update'), /AIM did not end by itself within 120 s of saying its update is ready/);
+    const endedAt = stays.text.indexOf('silentUpdate: ended AIM.exe pid 600');
+    assert.ok(endedAt > 0 && endedAt < stays.text.indexOf('install check: uninstall:'), 'the AIM that stayed is ended by its pid at once, with its update armed, not left to the uninstall step');
+    assert.match(stays.text, /silentUpdate: ended node\.exe pid 601 \(the AIM that did not end by itself\)/);
     const never = await runWith({ installerNeverStarts: true });
     assert.match(problemAt(never.text, 'silentUpdate: the update'), /the installer was not started from the updater's cache folder within 60 s/);
     const hangs = await runWith({ installerNeverEnds: true });
@@ -1969,6 +2010,22 @@ describe('the whole check: the silent update', () => {
     assert.equal(await runInstallCheck(deps), 1);
     assert.equal(world.feeds.length, 0);
     assert.equal(world.started.length, 0);
+  });
+
+  it('ends the installer the updater started and removes its cache folder when the update\'s waits throw (a process list that fails is no CheckFailure), and says so', async () => {
+    const { world, code, text } = await runWith({ listFailsOnce: true, installerNeverEnds: true });
+    assert.equal(code, 1);
+    assert.match(text, /FAILED at step 'silentUpdate: the update': the process list could not be read/);
+    assert.deepEqual(world.processes.filter((process) => process.pid === UPDATER_INSTALLER.pid), [], text);
+    assert.match(text, /install check: cleanup: ended AIM-[\d.]+-[a-z0-9-]+-setup\.exe pid 9100 \(the installer the updater started\)/);
+    assert.ok(!world.files.has(lower(UPDATER_PENDING)), 'the updater\'s cache folder is gone');
+    assert.match(text, new RegExp(`install check: cleanup: removed the updater's cache folder \\(${UPDATER_PENDING.replaceAll('\\', '\\\\')}\\)`));
+  });
+
+  it('removes the updater\'s cache folder after a good run too (one installer of several hundred MB is left there by every update)', async () => {
+    const { world, code, text } = await runWith({});
+    assert.equal(code, 0, text);
+    assert.ok(!world.files.has(lower(UPDATER_PENDING)), text);
   });
 
   it('leaves the PC clean after the update, whatever it did: no program, no entry, no AIM, the watch ended', async () => {
@@ -2123,6 +2180,8 @@ describe("AIM's own logs, kept when something went wrong", () => {
         [folder, shellName],
       ],
     );
+    assert.deepEqual(APP_SHELL_LOG.parts, [folder, shellName], 'the shell log is named by its own constant, which the update phase reads the updater\'s lines from');
+    assert.equal(APP_LOGS[1], APP_SHELL_LOG);
     assert.match(source('main.ts'), /createShellLog\(path\.join\(path\.dirname\(plan\.paths\.logFile\), SHELL_LOG_NAME\)/, 'the shell log sits beside the server\'s log');
   });
 
@@ -2246,6 +2305,8 @@ describe('the command', () => {
       [{ VERSION: '1.19.18', ...LANE_ENV }, { platform: 'linux' }, /runs only on the Windows build agent/],
       [{ ...LANE_ENV }, {}, /needs VERSION/],
       [{ VERSION: 'one', ...LANE_ENV }, {}, /not MAJOR\.MINOR\.PATCH/],
+      [{ VERSION: '1.20.4-rc.1', ...LANE_ENV }, {}, /VERSION '1\.20\.4-rc\.1' is not MAJOR\.MINOR\.PATCH/],
+      [{ VERSION: '1.20', ...LANE_ENV }, {}, /VERSION '1\.20' is not MAJOR\.MINOR\.PATCH/],
       [{ VERSION: '1.19.18', ...LANE_ENV }, { exists: async (file) => !file.endsWith('setup.exe') }, /is not there \(corepack pnpm build:desktop makes it\)/],
       [{ VERSION: '1.19.18', ...LANE_ENV }, { exists: async (file) => !file.endsWith('AutoHotkey64.exe') }, /AutoHotkey64\.exe is not there/],
     ]) {
@@ -2337,6 +2398,16 @@ describe('the clean-up alone (--clean)', () => {
     assert.ok(!world.files.has(lower(PROGRAM)) && !world.files.has(lower(DATA)));
     assert.deepEqual([world.uninstall, world.run, world.approved, world.processes, world.stateData], [[], undefined, undefined, [], undefined]);
     assert.match(joined(world), /clean: a check was left unfinished/);
+  });
+
+  it('ends the installer the updater started and removes its cache folder, which the exact path of the check\'s own installer does not reach', async () => {
+    const { world, deps } = leftBehind();
+    world.processes.push(UPDATER_INSTALLER);
+    world.put(UPDATER_INSTALLER.path, Buffer.alloc(10));
+    assert.equal(await runClean(deps), 0, joined(world));
+    assert.deepEqual(world.processes, []);
+    assert.ok(!world.files.has(lower(UPDATER_PENDING)), joined(world));
+    assert.match(joined(world), /cleanup: ended AIM-[\d.]+-[a-z0-9-]+-setup\.exe pid 9100 \(the installer the updater started\)/);
   });
 
   it('removes only what the check made of a data folder that was there before it', async () => {

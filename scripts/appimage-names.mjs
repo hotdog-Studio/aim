@@ -1,4 +1,4 @@
-// The names of the Linux AppImage files: the one place that says what the packager calls them, read by the AppImage build (scripts/appimage-build.mjs) and by the release's
+// The names of the Linux AppImage files and of the Windows update file: the one place that says what the packager calls them, read by the AppImage build (scripts/appimage-build.mjs) and by the release's
 // bookkeeping (scripts/ci-desktop.mjs). It uses nothing but this file, so the Windows lane's script can name the AppImages without loading the build's Docker code.
 
 /** The architecture word of the AppImage's file name: the packager calls x64 `x86_64`. */
@@ -16,6 +16,9 @@ function fileArch(arch) {
 export function appImageFileName(version, arch) {
   return `AIM-${version}-linux-${fileArch(arch)}.AppImage`;
 }
+
+/** The update file the packager writes beside the Windows installer: the build, the install check and the release all take the name from here. */
+export const WINDOWS_UPDATE_FILE = 'latest.yml';
 
 /** The update file the packager writes beside the AppImage: `latest-linux.yml` for x64, `latest-linux-arm64.yml` for arm64. */
 export function updateFileName(arch) {

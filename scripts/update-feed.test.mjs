@@ -3,13 +3,14 @@
 import assert from 'node:assert/strict';
 import { Buffer } from 'node:buffer';
 import { createHash } from 'node:crypto';
-import { mkdtempSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
+import { createReadStream, mkdtempSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
 import net from 'node:net';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
+import { setTimeout as pause } from 'node:timers/promises';
 import { URL } from 'node:url';
 import { afterEach, beforeEach, describe, it } from 'node:test';
-import { nextPatch, serveUpdateFeed } from './update-feed.mjs';
+import { isReleaseVersion, nextPatch, serveUpdateFeed } from './update-feed.mjs';
 
 /** SHA-512 of the three bytes `abc`, from FIPS 180-4's own examples (hex), so the hash under test is not computed by the code that is tested. */
 const ABC_SHA512_HEX =
@@ -43,8 +44,8 @@ function installerWith(bytes) {
 }
 
 /** A feed for `version`, over the installer holding `abc`, closed after the test. */
-async function feedFor(version = '1.20.4', { updateFileName = 'latest.yml', bytes = 'abc' } = {}) {
-  const feed = await serveUpdateFeed({ file: installerWith(bytes), version, updateFileName });
+async function feedFor(version = '1.20.4', { updateFileName = 'latest.yml', bytes = 'abc', streamOf } = {}) {
+  const feed = await serveUpdateFeed({ file: installerWith(bytes), version, updateFileName }, streamOf);
   feeds.push(feed);
   return feed;
 }
@@ -111,7 +112,9 @@ describe('the next patch', () => {
   it('refuses a version that is not three whole numbers: a pre-release or a build tag has no next patch the updater would take', () => {
     for (const version of ['1.20', '1.20.4-beta.1', 'v1.20.4', '1.20.4+build', '', '1.2.x']) {
       assert.throws(() => nextPatch(version), /not a release version/, version);
+      assert.equal(isReleaseVersion(version), false, `${version}: the check refuses it at its start by the same rule`);
     }
+    assert.equal(isReleaseVersion('1.20.4'), true);
   });
 
   it('is what the feed advertises, so a build of 1.19.30 is offered 1.19.31', async () => {
@@ -159,6 +162,30 @@ describe('served once', () => {
     const again = await get(feed, `/${FILE_NAME}`);
     assert.equal(Buffer.from(await again.arrayBuffer()).toString(), 'abc');
     assert.ok((await (await get(feed, '/latest.yml')).text()).startsWith('version: 1.20.4\n'));
+  });
+
+  it('counts only a file sent whole: a download cut off half-way leaves the next patch advertised, and its stream is closed (no descriptor is kept per aborted request)', async () => {
+    const streams = [];
+    const streamOf = (file) => {
+      const stream = createReadStream(file, { highWaterMark: 64 * 1024 });
+      streams.push(stream);
+      return stream;
+    };
+    const feed = await feedFor('1.20.4', { bytes: Buffer.alloc(60_000_000, 9), streamOf });
+    const { port } = new URL(feed.url);
+    const socket = net.connect({ host: '127.0.0.1', port: Number(port) });
+    socket.on('error', () => undefined);
+    await new Promise((resolve) => socket.once('connect', resolve));
+    socket.write(`GET /${FILE_NAME} HTTP/1.1\r\nHost: x\r\n\r\n`);
+    await new Promise((resolve) => socket.once('data', resolve));
+    socket.destroy();
+    for (let waited = 0; waited < 5000 && !(streams[0]?.destroyed); waited += 20) await pause(20);
+    assert.equal(streams.length, 1, 'the feed opened the file for the request');
+    assert.equal(streams[0].destroyed, true, 'the read stream of the aborted request is closed');
+    assert.ok((await (await get(feed, '/latest.yml')).text()).startsWith('version: 1.20.5\n'), 'a cut-off download is not a file sent');
+    await (await get(feed, `/${FILE_NAME}`)).arrayBuffer();
+    assert.ok((await (await get(feed, '/latest.yml')).text()).startsWith('version: 1.20.4\n'), 'the whole file, once, is');
+    assert.equal(streams.every((stream) => stream.destroyed), true, 'the stream of a whole download ends too');
   });
 
   it('is not triggered by a request for anything else: the blockmap, the root, another name', async () => {
