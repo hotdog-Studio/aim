@@ -8,6 +8,7 @@ import { declared } from '../../test/helpers/entries.ts';
 import { Bus } from '../bus.ts';
 import { DeviceManager } from '../devices.ts';
 import { unmountRefusal } from './udisks.ts';
+import { EJECT_CHANGED_MESSAGE } from './volume-lister-win.ts';
 import { linuxLister } from './volume-lister-linux.ts';
 import { VOLUMES_CAPABILITIES, VolumesSource } from './volumes.ts';
 
@@ -150,6 +151,20 @@ describe('a reader with two cards mounted by the desktop, under the device manag
     expect(stateOf(dm, FIRST)).toBe('ejected');
   });
 
+  it('Unmount on the row of a card that was swapped for another in the node is refused as a changed card: the new card stays mounted and the old row is not ejected', async () => {
+    const dm = make();
+    await dm.tick();
+    const node = desktop.node('/dev/sdb1');
+    node.uuid = 'DEAD-BEEF';
+    node.label = 'OTHER';
+    node.mountpoints = ['/media/alice/OTHER'];
+    await dm.unmount(FIRST);
+    expect(dm.get(FIRST)).toMatchObject({ state: 'waiting', message: EJECT_CHANGED_MESSAGE });
+    expect(stateOf(dm, FIRST)).not.toBe('ejected');
+    expect(desktop.udisksCalls()).toEqual([]);
+    expect(node.mountpoints).toEqual(['/media/alice/OTHER']);
+  });
+
   it('a failed listing changes nothing: the rows stay, their sessions stay open, and nothing is mounted or unmounted', async () => {
     const dm = make();
     await dm.tick();
@@ -174,13 +189,13 @@ describe('a card nobody mounted, under the device manager', () => {
     expect(desktop.udisksCalls().map((c) => c.args)).toEqual([['mount', '--block-device', '/dev/sdb1', '--options', 'ro', '--no-user-interaction']]);
   });
 
-  it('Unmount releases the mount AIM made and then ejects: the card is ejected and unmounted once in effect, never powered off', async () => {
+  it('Unmount releases the mount AIM made and then ejects: the close unmounts it, the eject finds it not mounted and runs nothing, and nothing is powered off', async () => {
     const dm = make();
     await dm.tick();
     await dm.unmount(FIRST);
     expect(stateOf(dm, FIRST)).toBe('ejected');
     expect(desktop.node('/dev/sdb1').mountpoints).toEqual([null]);
-    expect(nodesAsked()).toEqual(['mount /dev/sdb1', 'unmount /dev/sdb1', 'unmount /dev/sdb1']);
+    expect(nodesAsked()).toEqual(['mount /dev/sdb1', 'unmount /dev/sdb1']);
     for (let i = 0; i < 4; i += 1) await dm.tick();
     // Listed again, unmounted, and not mounted again: no mount, import and eject loop.
     expect(nodesAsked().filter((call) => call.startsWith('mount'))).toEqual(['mount /dev/sdb1']);

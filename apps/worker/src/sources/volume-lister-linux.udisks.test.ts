@@ -1,6 +1,7 @@
 import { ALREADY, BUSY, DENIED, Desktop, MISSING, NOT_MOUNTED, NO_DAEMON, TIMEOUT, fixture } from '../../test/helpers/fake-desktop.ts';
-import { CANNOT_FIND_MESSAGE, CANNOT_READ_MESSAGE, DESKTOP_MOUNT_UNREADABLE_MESSAGE, mountRefusal, unmountRefusal } from './udisks.ts';
+import { CANNOT_FIND_MESSAGE, CANNOT_READ_MESSAGE, DESKTOP_MOUNT_UNREADABLE_MESSAGE, EJECT_NO_ANSWER_MESSAGE_LINUX, mountRefusal, unmountRefusal } from './udisks.ts';
 import { linuxLister } from './volume-lister-linux.ts';
+import { EJECT_CHANGED_MESSAGE } from './volume-lister-win.ts';
 import type { VolumeInfo, VolumeLister } from './volume-lister.ts';
 
 /**
@@ -242,6 +243,69 @@ describe('eject: unmount that one filesystem, never power anything off', () => {
     d.unmountAnswer = undefined;
     await lister.eject(volume.mount, volume);
     expect(d.verbs()).toEqual(['unmount', 'unmount']);
+  });
+
+  describe('the card in the node is checked again before anything is unmounted', () => {
+    it('a card swapped into the node and mounted by the desktop is not unmounted: the eject is refused as a changed card, and the new card stays mounted', async () => {
+      const d = desktopOf(unmountedCard());
+      const { lister, volume } = await mountedCard(d);
+      const node = d.node('/dev/sdb1');
+      node.uuid = 'DEAD-BEEF';
+      node.label = 'OTHER';
+      node.mountpoints = ['/media/alice/OTHER'];
+      expect(await lister.eject(volume.mount, volume)).toEqual({ ejected: false, reason: 'in_use', message: EJECT_CHANGED_MESSAGE });
+      expect(d.udisksCalls()).toEqual([]);
+      expect(node.mountpoints).toEqual(['/media/alice/OTHER']);
+    });
+
+    it('a card swapped into the node that nobody mounted is refused the same way', async () => {
+      const d = desktopOf(unmountedCard());
+      const { lister, volume } = await mountedCard(d);
+      const node = d.node('/dev/sdb1');
+      node.uuid = 'DEAD-BEEF';
+      node.mountpoints = [null];
+      expect(await lister.eject(volume.mount, volume)).toEqual({ ejected: false, reason: 'in_use', message: EJECT_CHANGED_MESSAGE });
+      expect(d.udisksCalls()).toEqual([]);
+    });
+
+    it('a listing that fails is refused with the words that say AIM could not check the slot, and nothing is unmounted', async () => {
+      const d = desktopOf(unmountedCard());
+      const { lister, volume } = await mountedCard(d);
+      d.lsblkFails = true;
+      expect(await lister.eject(volume.mount, volume)).toEqual({ ejected: false, reason: 'in_use', message: EJECT_NO_ANSWER_MESSAGE_LINUX });
+      expect(EJECT_NO_ANSWER_MESSAGE_LINUX).toBe('AIM could not check the card in this slot. Try again in a moment.');
+      expect(EJECT_NO_ANSWER_MESSAGE_LINUX).not.toMatch(/windows/i);
+      expect(d.udisksCalls()).toEqual([]);
+      expect(d.node('/dev/sdb1').mountpoints).toEqual(['/media/alice/CARD']);
+    });
+
+    it('a node that is gone from the listing is ejected, and nothing is run', async () => {
+      const d = desktopOf(unmountedCard());
+      const { lister, volume } = await mountedCard(d);
+      d.node('/dev/sdb').children = [];
+      expect(await lister.eject(volume.mount, volume)).toEqual({ ejected: true });
+      expect(d.udisksCalls()).toEqual([]);
+    });
+
+    it('the same card that is not mounted is ejected, and nothing is run', async () => {
+      const d = desktopOf(unmountedCard());
+      const { lister, volume } = await mountedCard(d);
+      d.node('/dev/sdb1').mountpoints = [null];
+      expect(await lister.eject(volume.mount, volume)).toEqual({ ejected: true });
+      expect(d.udisksCalls()).toEqual([]);
+    });
+
+    it('forgets the mount AIM made only when the eject goes ahead: a refused one leaves the record, so the close still undoes it', async () => {
+      const d = desktopOf(unmountedCard());
+      const lister = listerOver(d);
+      const volume = await sdb1(lister);
+      await lister.mount(volume);
+      d.lsblkFails = true;
+      expect((await lister.eject('/run/media/alice/CARD', volume)).ejected).toBe(false);
+      d.lsblkFails = false;
+      await lister.release(volume);
+      expect(d.verbs()).toEqual(['mount', 'unmount']);
+    });
   });
 
   it('ejecting one slot of a two-slot reader leaves the other mounted and listed', async () => {

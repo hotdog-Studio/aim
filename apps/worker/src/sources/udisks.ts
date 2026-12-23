@@ -126,6 +126,8 @@ export const CANNOT_READ_MESSAGE = 'AIM mounted this card but cannot read it whe
 export const DESKTOP_MOUNT_UNREADABLE_MESSAGE = 'The desktop has mounted this card where AIM cannot read it. Eject the card and plug it in again.';
 /** What an eject says of a volume with no device node to unmount. */
 export const CANNOT_FIND_MESSAGE = 'AIM cannot tell which card this is. Eject it in your file manager before removing it.';
+/** What an Eject says on Linux when the slot could not be looked at just before the unmount: nothing was unmounted. */
+export const EJECT_NO_ANSWER_MESSAGE_LINUX = 'AIM could not check the card in this slot. Try again in a moment.';
 /** What an Eject says on Linux when the lister has no way to eject (a lister without `eject`: none ships today). */
 export const EJECT_NOT_POSSIBLE_MESSAGE_LINUX = 'AIM cannot eject this card here. Eject it in your file manager before removing it.';
 /** What an Eject says when two cards answer to one id and neither can be told apart. */

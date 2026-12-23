@@ -12,8 +12,9 @@ import { devPathOf, hasMountField, mountsOf, parseLsblk, runLsblk, volumeIdFor }
 import type { BlockCandidate, MountColumn, Raw } from '../lsblk.ts';
 import { isWithinRoot } from '../root-compare.ts';
 import { MOUNTABLE_FSTYPES } from './block.ts';
-import { CANNOT_FIND_MESSAGE, CANNOT_READ_MESSAGE, DESKTOP_MOUNT_UNREADABLE_MESSAGE, mountRefusal, udisksMount, udisksUnmount, unmountRefusal } from './udisks.ts';
+import { CANNOT_FIND_MESSAGE, CANNOT_READ_MESSAGE, DESKTOP_MOUNT_UNREADABLE_MESSAGE, EJECT_NO_ANSWER_MESSAGE_LINUX, mountRefusal, udisksMount, udisksUnmount, unmountRefusal } from './udisks.ts';
 import type { VolumeInfo, VolumeLister, VolumeStanding } from './volume-lister.ts';
+import { EJECT_CHANGED_MESSAGE } from './volume-lister-win.ts';
 
 /** The folders of the running system: a disk with a node mounted at one of them, or below it, is the system's and never a card. */
 const SYSTEM_FOLDERS = ['/boot', '/usr', '/var', '/home'];
@@ -223,13 +224,26 @@ class LinuxLister implements Required<VolumeLister> {
   }
 
   /**
-   * Eject is an unmount of this one filesystem, whoever mounted it, and never a power-off: the other cards of a multi-slot reader stay. A node
-   * that is not mounted is ejected. It never rejects: a rejection would read as another system's wording.
+   * Eject is an unmount of this one filesystem, whoever mounted it, and never a power-off: the other cards of a multi-slot reader stay. The
+   * volume `listed` can be a poll old, so a fresh listing of the node is taken first and decides, as `confirm` does: if the listing fails nothing
+   * is unmounted and the answer says the slot could not be checked; a node that is gone from the listing, or that holds the same card not
+   * mounted, is already ejected and nothing is run; a node that holds another card is refused as a changed card and that card is never
+   * unmounted; only the same card, mounted, is unmounted. AIM forgets its own mount only when the eject goes ahead. It never rejects: a
+   * rejection would read as another system's wording.
    */
   async eject(_mount: string, listed?: VolumeInfo): Promise<EjectResult> {
     const node = listed?.devPath;
     if (node === undefined) return { ejected: false, reason: 'in_use', message: CANNOT_FIND_MESSAGE };
+    let now: VolumeInfo[];
+    try {
+      now = await this.list();
+    } catch {
+      return { ejected: false, reason: 'in_use', message: EJECT_NO_ANSWER_MESSAGE_LINUX };
+    }
+    const found = now.find((volume) => volume.devPath === node);
+    if (found !== undefined && found.id !== listed?.id) return { ejected: false, reason: 'in_use', message: EJECT_CHANGED_MESSAGE };
     this.madeByAim.delete(node);
+    if (found === undefined || found.mount === '') return { ejected: true };
     const outcome = await udisksUnmount(this.deps.run, node);
     return outcome.ok ? { ejected: true } : { ejected: false, reason: 'in_use', message: unmountRefusal(outcome) };
   }
