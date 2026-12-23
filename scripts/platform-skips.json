@@ -677,6 +677,12 @@
       "cases": 1
     },
     {
+      "file": "scripts/app-inspect.test.mjs",
+      "title": "reads the environment, the program and the user namespace of a child of this test, keeps the secret out of the answer, and finds the child under its program's folder (Linux only)",
+      "group": "posix-processes",
+      "cases": 1
+    },
+    {
       "file": "scripts/build-app.test.mjs",
       "title": "are cleared on everything under the folder, the execute bits and the other bits kept, a link left alone and nothing followed out of the folder",
       "group": "posix-fs",
