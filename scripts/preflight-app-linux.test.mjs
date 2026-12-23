@@ -13,7 +13,7 @@ import { SANDBOX_OFF_LINE, portTakenText } from '../apps/desktop/src/texts.ts';
 import { NO_TRAY_HOST_LINE, TRAY_HOST_ANSWERED_LINE } from '../apps/desktop/src/tray-host-linux.ts';
 import { BRIDGE_KEYS } from './app-checks.mjs';
 import { FAKE_PROGRAMS, LINUX_DROPPED } from './app-linux.mjs';
-import { LIMITS, NOT_BUILT_LINE, NO_APPIMAGE_LINE, SMOKE_DIR, USAGE_LINE, appEnv, appSupported, argumentsOf, main, processIo, runApp, runPaths } from './preflight-app.mjs';
+import { LIMITS, NOT_BUILT_LINE, NO_APPIMAGE_LINE, SMOKE_DIR, USAGE_LINE, appEnv, appSupported, argumentsOf, cardsCommand, main, processIo, runApp, runPaths } from './preflight-app.mjs';
 import { commandLineOf, listProcesses, programOf } from './preflight-native.mjs';
 
 const HOME = '/tmp/José Müller';
@@ -298,6 +298,7 @@ function fakeLinuxWorld(mode = { expectSandbox: 'on', firstStartOnly: false }, f
     sleep: (ms) => { clock += ms; return Promise.resolve(); },
     interrupted: () => false,
     pathProblems: () => fail.path ?? [],
+    makeCards: () => { calls.push('cards'); return Promise.resolve(fail.cards ?? { code: 0, text: 'Built: basic, second-camera\n' }); },
     prepare: () => { calls.push('prepare'); },
     setup: (name) => { const run = paths(name, { webPort: 8123 + runs.size * 2, workerPort: 8124 + runs.size * 2 }); runs.set(name, run); return run; },
     start: (run) => {
@@ -411,7 +412,7 @@ describe('runApp on Linux: the whole smoke with the sandbox on', () => {
     assert.ok(!calls.includes('build'));
     assert.ok(!calls.some((c) => c === 'read-only' || c === 'writable' || c.startsWith('start read-only')), 'no read-only run on Linux');
     assert.deepEqual(calls.filter((c) => !c.startsWith('end ') && c !== 'inspect'), [
-      'prepare',
+      'cards', 'prepare',
       'launch quit', 'launch quit hostile', 'start main', 'smoke', 'launch second', 'launch quit',
       'clip', 'start main', 'plug', 'kill 111', 'start main', 'unplug',
       'plug big', 'start quit', 'launch second', 'unplug big', 'start main', 'plug', 'kill 141', 'launch quit',
@@ -460,6 +461,20 @@ describe('runApp on Linux: the whole smoke with the sandbox on', () => {
     world.report = (run) => { const made = report(run); if (run.name === 'main' && made?.app) folders.add(made.app.execPath); return made; };
     assert.equal(await runApp(world), 0, logLines.join('\n'));
     assert.ok(folders.size >= 2, [...folders].join(', '));
+  });
+
+  it('makes the fixture cards before anything is copied or started, and says so', async () => {
+    const { world, calls, logLines } = fakeLinuxWorld();
+    assert.equal(await runApp(world), 0, logLines.join('\n'));
+    assert.ok(calls.indexOf('cards') < calls.indexOf('prepare'));
+    assert.ok(logLines.some((l) => l.startsWith('preflight:app: making the fixture cards')), logLines.join('\n'));
+  });
+
+  it('is red, before anything is started, when the cards could not be made, naming the command, its exit code and its last lines', async () => {
+    const { world, calls, logLines } = fakeLinuxWorld(undefined, { cards: { code: 1, text: 'exiftool: Perl must be installed\n' } });
+    assert.equal(await runApp(world), 1);
+    assert.match(failed(logLines), /^preflight:app: FAILED at the fixture cards:\n {2}- making the fixture cards \(node scripts\/make-fixture-cards\.mjs\): expected exit 0, observed exit 1; its last output lines: \["exiftool: Perl must be installed"\]/);
+    assert.ok(!calls.some((c) => c.startsWith('start') || c === 'prepare'), calls.join(', '));
   });
 
   it('is red, naming the program and its arguments, when a fake program of the PATH was started', async () => {
@@ -516,6 +531,12 @@ describe('runApp on Linux: the whole smoke with the sandbox on', () => {
 describe('runApp on Linux: the first start only, with the sandbox off', () => {
   const mode = { expectSandbox: 'off', firstStartOnly: true };
 
+  it('makes no card: nothing is plugged in a run that only starts once', async () => {
+    const { world, calls } = fakeLinuxWorld(mode);
+    await runApp(world);
+    assert.ok(!calls.includes('cards'));
+  });
+
   it('quits with none running, starts once to the window signed in, judges the sandbox and the tray, quits, and leaves nothing and no marker', async () => {
     const { world, calls, logLines } = fakeLinuxWorld(mode);
     assert.equal(await runApp(world), 0, logLines.join('\n'));
@@ -536,6 +557,17 @@ describe('runApp on Linux: the first start only, with the sandbox off', () => {
     const { world, logLines } = fakeLinuxWorld(mode, { markers: [{ program: 'exiftool', lines: ['exiftool -ver'] }] });
     assert.equal(await runApp(world), 1);
     assert.match(failed(logLines), /the program exiftool of the fakes folder was started by the app/);
+  });
+});
+
+describe('the command that makes the fixture cards', () => {
+  const root = '/w';
+
+  it('runs make-fixture-cards.mjs of the checkout with this Node, for every card, in the environment of the smoke without the variable that makes a worker a desktop one', () => {
+    const made = cardsCommand({ PATH: '/usr/bin', HOME: '/home/builder', AIM_DESKTOP: '1', AIM_BUNDLED_TOOLS_DIR: '/caches/tools/linux-x64' }, root);
+    assert.equal(made.file, process.execPath);
+    assert.deepEqual(made.args, [path.join(root, 'scripts', 'make-fixture-cards.mjs')]);
+    assert.deepEqual(made.env, { PATH: '/usr/bin', HOME: '/home/builder', AIM_BUNDLED_TOOLS_DIR: '/caches/tools/linux-x64' });
   });
 });
 

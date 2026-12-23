@@ -419,7 +419,7 @@ const KILL_GONE_MS = { win32: LIMITS.killGoneMs, linux: LIMITS.killGoneLinuxMs }
  * Linux (`platform` is 'linux'): there is no build and no read-only run. `mode` is `{ expectSandbox: 'on' | 'off', firstStartOnly }` and `arch` the machine's (`x64`, `arm64`). `start` and `launch` run the AppImage's runtime,
  * which extracts the app and starts the shell from the extracted folder: the shell is the runtime's child that runs the program `aim`, the app's folder is read from its `exe` link once it runs (`list()` gives every
  * process an `exe`, its program's real path), and what the run kills is the shell, never the runtime. `kill(pid)` is a SIGKILL, `inspect` reads /proc and the X server, `leftovers` finds the programs under the smoke's own folders,
- * `startStandin(run, main)` makes the stand-in from the main run's extracted Node, `manifest(run)` is the extracted folder's, and `markers()` the fake programs' markers (`[{ program, lines }]`).
+ * `makeCards()` makes the fixture cards the smoke plugs (`{ code, text }`), `startStandin(run, main)` makes the stand-in from the main run's extracted Node, `manifest(run)` is the extracted folder's, and `markers()` the fake programs' markers (`[{ program, lines }]`).
  */
 export async function runApp(deps) {
   const d = deps;
@@ -1272,7 +1272,7 @@ export async function runApp(deps) {
     // Whether Defender's real-time scan is on is said once, first: it is what the slow waits of the run are compared with (information only, never judged; it cannot fail).
     if (d.platform === 'win32') d.log(await defenderLine(() => d.defender()));
     // Linux builds nothing: it is given the AppImage (scripts/appimage-build.mjs makes it, and so no layout line of the build is read here).
-    await os.build({ d, demand });
+    await os.build({ d, demand, mode });
     const copyFrom = d.now();
     await d.prepare();
     copiedAt.at = d.now();
@@ -1377,11 +1377,19 @@ function pidAlive(pid) {
   }
 }
 
+/**
+ * The command that makes the fixture cards the smoke plugs (Linux): the checkout's own `scripts/make-fixture-cards.mjs` for every card, as the Windows run does, run by this Node in the smoke's environment without
+ * `AIM_DESKTOP` (the cards are written with ExifTool on the machine's own Perl, as a build or a test of the checkout does; a worker of a desktop only starts ExifTool on the app's own Perl).
+ */
+export function cardsCommand(env, root = ROOT) {
+  return { file: process.execPath, args: [path.join(root, 'scripts', 'make-fixture-cards.mjs')], env: Object.fromEntries(Object.entries(env).filter(([name]) => name !== 'AIM_DESKTOP')) };
+}
+
 /** Runs a program with its output both shown and kept: `{ code, text }` (the build's own lines are read by the stage, and the person watching still sees them). */
-function runAndTee(file, args) {
+function runAndTee(file, args, env = process.env) {
   return new Promise((resolve) => {
     const chunks = [];
-    const child = spawn(file, args, { cwd: ROOT, env: process.env, stdio: ['inherit', 'pipe', 'pipe'] });
+    const child = spawn(file, args, { cwd: ROOT, env, stdio: ['inherit', 'pipe', 'pipe'] });
     child.stdout.on('data', (chunk) => {
       chunks.push(chunk);
       process.stdout.write(chunk);
@@ -1937,6 +1945,10 @@ function linuxWorld({ env, options, linuxFiles, runEnv, apps, outFds, appDir, se
   return {
     mode: { expectSandbox: options.expectSandbox, firstStartOnly: options.firstStartOnly },
     arch: process.arch,
+    makeCards() {
+      const { file, args, env: cardsEnv } = cardsCommand(env);
+      return runAndTee(file, args, cardsEnv);
+    },
     pathProblems: () => fakesProblems({ pathValue: runEnv(apps.get(MAIN)).PATH, folder: linuxFiles.fakes }),
     prepare() {
       // What an earlier run left: its folders, and its logs.

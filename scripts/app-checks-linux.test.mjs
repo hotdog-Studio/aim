@@ -6,7 +6,7 @@ import { SMOKE_FORMAT, PROBE_KINDS } from '../apps/desktop/src/smoke.ts';
 import { SANDBOX_OFF_LINE } from '../apps/desktop/src/texts.ts';
 import { NO_TRAY_HOST_LINE, TRAY_HOST_ANSWERED_LINE } from '../apps/desktop/src/tray-host-linux.ts';
 import {
-  BRIDGE_KEYS, PROGRAM_NAME, appImageProblems, extractedFolderProblems, SANDBOX_OFF_SWITCHES, SYSTEM_PROGRAMS, appProblems, fuseProblems, isChromiumChild, isUnder, killedShellProblems, leftAfterKillProblems, manifestProblems, markerProblems, processProblems, reportProblems,
+  BRIDGE_KEYS, PROGRAM_NAME, appImageProblems, cardsProblems, extractedFolderProblems, SANDBOX_OFF_SWITCHES, SYSTEM_PROGRAMS, appProblems, fuseProblems, isChromiumChild, isUnder, killedShellProblems, leftAfterKillProblems, manifestProblems, markerProblems, processProblems, reportProblems,
   sandboxHelperProblems, sandboxProblems, sandboxRunProblems, sandboxSummary, splitSmokeOutput, toolProblems, trayProblems, unreadableLines, windowProblems,
 } from './app-checks.mjs';
 
@@ -100,6 +100,20 @@ describe('the folder the runtime extracted the app into', () => {
     for (const name of ['appimage_extracted_', 'appimage_extracted_xyz', 'appimage_extracted', 'AppImage_extracted_ab', `appimage_extracted_${HEX}.old`, 'aim']) {
       assert.equal(extractedFolderProblems({ appDir: `${TEMP}/${name}`, tmpdir: TEMP }).length, 1, name);
     }
+  });
+});
+
+describe('the fixture cards the smoke makes', () => {
+  it('has nothing to say of a made set (exit 0), whatever it printed', () => {
+    assert.deepEqual(cardsProblems({ code: 0, text: 'Built: basic, second-camera\n' }), []);
+  });
+
+  it('names the command, the exit code and the last lines it printed when it failed, or did not start', () => {
+    const text = ['a', 'b', 'c', 'd', 'e', '', 'perl: error one', 'ExifTool cannot start'].join('\n');
+    const problems = cardsProblems({ code: 1, text });
+    assert.equal(problems.length, 1);
+    assert.equal(problems[0], 'making the fixture cards (node scripts/make-fixture-cards.mjs): expected exit 0, observed exit 1; its last output lines: ["c","d","e","perl: error one","ExifTool cannot start"]');
+    assert.match(cardsProblems({ code: 1, text: '' })[0], /its last output lines: none printed$/);
   });
 });
 

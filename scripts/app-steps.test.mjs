@@ -78,6 +78,20 @@ describe('the Linux steps find the app by the real path of its programs, never b
     assert.equal(run.appDir, '/opt/AIM');
   });
 
+  it('makes the fixture cards first, and fails with the command\'s own words when they were not made; a run that only starts once makes none', async () => {
+    const said = [];
+    const asked = [];
+    const d = { log: (line) => said.push(line), makeCards: () => { asked.push('cards'); return Promise.resolve({ code: 0, text: 'Built: basic' }); } };
+    const demand = (step, problems) => { if (problems.length > 0) throw new Error(`${step}: ${problems.join('; ')}`); };
+    await LIN.build({ d, demand, mode: { firstStartOnly: true } });
+    assert.deepEqual(asked, []);
+    await LIN.build({ d, demand, mode: { firstStartOnly: false } });
+    assert.deepEqual(asked, ['cards']);
+    assert.equal(said.length, 2);
+    d.makeCards = () => Promise.resolve({ code: 2, text: 'no perl\n' });
+    await assert.rejects(LIN.build({ d, demand, mode: { firstStartOnly: false } }), /^Error: the fixture cards: making the fixture cards \(node scripts\/make-fixture-cards\.mjs\): expected exit 0, observed exit 2; its last output lines: \["no perl"\]$/);
+  });
+
   it('says what is left of a killed tree by name of program, the runtime among the things that must be gone, and nothing when nothing is', () => {
     assert.equal(LIN.treeLeft({ left: [], tree: TREE, killGoneMs: 30_000 }), undefined);
     assert.match(LIN.treeLeft({ left: [TREE[3]], tree: TREE, killGoneMs: 30_000 }), /^kill run: process 13 \(.*\/node\/bin\/node\) of the app is still running 30 s after the shell was killed: expected every process of the app gone, the AppImage runtime included$/);

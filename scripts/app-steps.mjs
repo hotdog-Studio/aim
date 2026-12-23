@@ -5,7 +5,7 @@
 // from the extracted folder, so the runtime is the process the smoke started, the shell is its child that runs the program `aim`, and every process is told by the real path of its program, which no process can
 // rename (a Node renames its own threads, and its title). The Linux functions are pure over the records `list()` gives (`pid`, `ppid`, `name`, `exe`).
 import { FAKE_PROGRAMS, appDirOfExe, appPlaces, shellOf } from './app-linux.mjs';
-import { PROGRAM_NAME, appImageProblems, buildProblems, extractedFolderProblems, fuseProblems, leftAfterKillProblems, manifestProblems, markerProblems, sandboxProblems, sandboxRunProblems, sandboxSummary, trayProblems } from './app-checks.mjs';
+import { PROGRAM_NAME, appImageProblems, buildProblems, cardsProblems, extractedFolderProblems, fuseProblems, leftAfterKillProblems, manifestProblems, markerProblems, sandboxProblems, sandboxRunProblems, sandboxSummary, trayProblems } from './app-checks.mjs';
 import { describeAll } from './preflight-native.mjs';
 
 const json = (value) => JSON.stringify(value);
@@ -107,7 +107,16 @@ const LINUX_STEPS = {
   /** What the run kills: the shell, never the runtime above it (the runtime must see its child killed and end by itself). */
   killTarget: (proc, tree) => shellOf(proc.pid, tree)?.pid,
   treeLeft: ({ left, killGoneMs }) => (left.length === 0 ? undefined : `kill run: ${leftAfterKillProblems({ left: left.map((p) => ({ pid: p.pid, name: p.exe ?? p.name })), seconds: killGoneMs / 1000 }).join('; ')}`),
-  build: () => Promise.resolve(),
+  /**
+   * The fixture cards the smoke plugs (`test/fixtures/cards` is generated and not in the checkout's archive) are made first, as the Windows run does when it builds, unless the run only starts the app once.
+   * They are test data written with the machine's own Perl (the build image's `perl-base`, with ExifTool's own modules): the app never reads them through its Perl.
+   */
+  build: async ({ d, demand, mode }) => {
+    if (mode.firstStartOnly) return;
+    d.log('preflight:app: making the fixture cards the smoke plugs (node scripts/make-fixture-cards.mjs, on the Perl of this machine: they are test data)');
+    demand('the fixture cards', cardsProblems(await d.makeCards()));
+    d.log('preflight:app: the fixture cards are made');
+  },
   fuses: () => Promise.resolve(),
   afterFirstStart: linuxAfterFirstStart,
   /** Every run ends with none of the fake programs of its PATH started. */

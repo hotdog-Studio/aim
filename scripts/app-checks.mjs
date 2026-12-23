@@ -854,6 +854,13 @@ export function buildProblems(text) {
   return BUILD_LAYOUT_LINE.test(text) ? [] : ['the build\'s output: expected the line "build-desktop: the layout is right (N files, the shell\'s archive, the tools, no link)", observed it missing'];
 }
 
+/** Linux: the problems of making the fixture cards (`node scripts/make-fixture-cards.mjs`): it must have exited 0; otherwise its exit code and the last lines it printed. */
+export function cardsProblems({ code, text }) {
+  if (code === 0) return [];
+  const lines = text.split(/\r?\n/).map((line) => line.trim()).filter((line) => line !== '');
+  return [`making the fixture cards (node scripts/make-fixture-cards.mjs): expected exit 0, observed exit ${code}; its last output lines: ${lines.length === 0 ? 'none printed' : json(lines.slice(-LAST_LINES))}`];
+}
+
 /** The problems of the attempts of the page to leave its origin: the shell lets at most `limit` links a minute through, and the attempts that ask to open one must fit in it. */
 export function budgetProblems(opens, limit) {
   return opens <= limit ? [] : [`the attempts to leave the origin: expected at most ${limit} that open a link (the shell's budget a minute), observed ${opens}: the last would be dropped silently`];
