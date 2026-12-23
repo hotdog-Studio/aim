@@ -428,10 +428,22 @@ const linuxLicenceText = (name, tool) => {
     : 'not carried in the app (the source has it)';
 };
 
+/** The row of the AppImage's own runtime (the start of every AppImage file), from what `--appimage-version` and `--appimage-help` print: one table row, in the notices' own style. */
+const APPIMAGE_RUNTIME_ROW = [
+  'AppImage runtime (type2, static; the start of each AppImage file)',
+  'dd6cebe (the same commit for x64 and arm64)',
+  'MIT; it contains musl libc, libfuse (LGPL 2.1), squashfuse, libzstd and zlib, each under its own licence',
+  "none among the app's files (the runtime is outside them): `--appimage-help` on the AppImage lists each part's licence with its link",
+  "the AppImage project, in electron-builder's toolset appimage 1.0.3",
+  'https://github.com/AppImage/type2-runtime/tree/dd6cebe',
+].reduce((row, cell) => `${row} ${cell} |`, '|');
+
 /**
- * The notices section for the Linux desktop app, as lines: what the AppImage carries besides the packages above. Electron (with Chromium), Node (AIM's own, from the x64 key,
+ * The notices section for the Linux desktop app, as lines: what the AppImage carries besides the packages above. Electron (with Chromium), the AppImage's own runtime, Node (AIM's own, from the x64 key,
  * which the arm64 key must agree with), ExifTool as the Linux app runs it, and every program the Linux build ships (the manifest's `ships: true`), each with its version,
- * licence, who built the binary, where its licence text lies in the app and where the source is. The AppImage's own runtime has no row. Facts only, no legal conclusion.
+ * licence, who built the binary, where its licence text lies in the app and where the source is. The runtime's row is what the runtime itself prints: `--appimage-version` gives the commit
+ * and `--appimage-help` lists the parts it contains with the licence of each; it is the same commit at the start of the x64 and of the arm64 AppImage, and it comes from the packager's `appimage` toolset
+ * (apps/desktop/electron-builder.config.mjs pins it). The runtime is not among the app's files, so it has no licence text there. Facts only, no legal conclusion.
  */
 export function linuxDesktopAppSection(manifest, electronVersion, exiftoolVersion = undefined) {
   const [x64, arm64] = LINUX_KEYS;
@@ -446,6 +458,7 @@ export function linuxDesktopAppSection(manifest, electronVersion, exiftoolVersio
   const shipped = agreedLinuxTools(manifest).filter(([, tool]) => tool.ships);
   const rows = [
     `| Electron, with Chromium | ${electronVersion} | ${ELECTRON_LICENCE}; Chromium and its dependencies carry others | \`LICENSE.electron.txt\` and \`LICENSES.chromium.html\`, beside \`aim\` | the Electron project | https://github.com/electron/electron/tree/v${electronVersion} |`,
+    APPIMAGE_RUNTIME_ROW,
     `| Node.js (AIM's own, the program that runs the server) | ${node.version} | ${node.licence}; its file also holds the licences of the dependencies Node bundles | \`resources/aim/node/LICENSE\` | ${builtOf(node)} | ${node.sourceUrl} |`,
     ...(exiftoolVersion === undefined ? [] : [exiftoolPerlRow(exiftoolVersion)]),
     ...shipped.map(([name, tool]) => `| ${name} (${tool.provides.join(', ')}) | ${tool.version} | ${tool.licence} | ${linuxLicenceText(name, tool)} | ${builtOf(tool)} | ${tool.sourceUrl} |`),

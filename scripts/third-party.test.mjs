@@ -607,8 +607,38 @@ describe("the Linux app's notices: the programs the Linux build fetches, and wha
       assert.match(cellOf((tools) => { tools.rclone.keepCopyright = true; }), /^each package's `usr\/share\/doc\/<package>\/copyright` in/);
     });
 
-    it('gives the AppImage\'s own runtime no row yet, and no row for a Windows runtime', () => {
-      for (const row of rowsIn(app)) assert.doesNotMatch(cellsOf(row)[0], /AppImage|runtime|Microsoft/i, row);
+    it('gives the AppImage\'s own runtime one row, with the facts its own --appimage-version and --appimage-help print, and no row for a Windows runtime', () => {
+      const rows = rowsIn(app).filter((row) => /AppImage|runtime/i.test(cellsOf(row)[0]));
+      assert.equal(rows.length, 1, 'one row, for the runtime that starts both AppImages');
+      assert.deepEqual(cellsOf(rows[0]), [
+        'AppImage runtime (type2, static; the start of each AppImage file)',
+        'dd6cebe (the same commit for x64 and arm64)',
+        'MIT; it contains musl libc, libfuse (LGPL 2.1), squashfuse, libzstd and zlib, each under its own licence',
+        "none among the app's files (the runtime is outside them): `--appimage-help` on the AppImage lists each part's licence with its link",
+        "the AppImage project, in electron-builder's toolset appimage 1.0.3",
+        'https://github.com/AppImage/type2-runtime/tree/dd6cebe',
+      ]);
+      for (const row of rowsIn(app)) assert.doesNotMatch(cellsOf(row)[0], /Microsoft/i, row);
+    });
+
+    it('names the toolset the packager is set to use for the runtime, so a change of the pin is a change of the row', () => {
+      const config = readFileSync(path.join(root, 'apps', 'desktop', 'electron-builder.config.mjs'), 'utf8');
+      assert.match(config, /toolsets: \{ appimage: '1\.0\.3' \}/);
+      const row = rowsIn(app).find((line) => line.startsWith('| AppImage runtime'));
+      assert.ok(row.includes('toolset appimage 1.0.3'), 'the row names the same toolset version as the packager\'s configuration');
+    });
+
+    it('puts the runtime row after the Electron row and before the programs the app\'s server folder carries, in the same table', () => {
+      const order = rowsIn(app).map((row) => cellsOf(row)[0]);
+      assert.ok(order[1].startsWith('Electron, with Chromium'), order[1]);
+      assert.ok(order[2].startsWith('AppImage runtime'), order[2]);
+      assert.ok(order[3].startsWith("Node.js (AIM's own"), order[3]);
+    });
+
+    it('is the same for both architectures: the row is in the one table the x64 and the arm64 app share, and no cell of the licence, builder and source names an architecture', () => {
+      const row = rowsIn(app).find((line) => line.startsWith('| AppImage runtime'));
+      assert.match(app.slice(0, app.indexOf(row)), /The table is the same for the x64 and the arm64 app/);
+      assert.doesNotMatch(cellsOf(row).slice(2).join(' '), /x64|arm64|x86_64|aarch64/);
     });
 
     it('is generated from the manifest, the desktop package and the lockfile, with no machine path, and left out of render() when none is given', () => {
