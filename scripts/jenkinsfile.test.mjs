@@ -4,8 +4,10 @@
 // beside the controller's tests, pushed after the quality gate and the tag; the Windows container image is gone): the stage order, what runs only for a build that makes it,
 // the timeouts, the engine check, cleanup by name, and that nothing about the controller's own amd64 build and push changed. Jenkins is not run here, so this reads the file's text; it also checks that every bracket, brace and quote of the Groovy
 // closes (no Groovy is installed on the developer machines or the Jenkins controller's test lanes). A comment or a string cannot satisfy a
-// check: the matched text is looked up in the code with comments blanked. `corepack pnpm test:scripts` runs it.
+// check: the matched text is looked up in the code with comments blanked. The script is split into functions so that each stays within Java's method size: the budget of each piece and the script
+// fields that carry the run's shared values between the functions are pinned here too. `corepack pnpm test:scripts` runs it.
 import assert from 'node:assert/strict';
+import { Buffer } from 'node:buffer';
 import { readFileSync } from 'node:fs';
 import path from 'node:path';
 import { describe, it } from 'node:test';
@@ -13,7 +15,7 @@ import { describe, it } from 'node:test';
 import { DESKTOP_FOLDER, RECORD_FILE, runCommand as runDesktopCommand } from './ci-desktop.mjs';
 import { PLATFORMS, imageTags } from './ci-images.mjs';
 import { CLEAN_MINUTES as CHECK_CLEAN_MINUTES, INSTALL_CHECK_MINUTES } from './install-check.mjs';
-import { groovyProblems, withoutComments } from './groovy-check.mjs';
+import { groovyProblems, segments, withoutComments } from './groovy-check.mjs';
 
 const ROOT = path.join(import.meta.dirname, '..');
 const raw = readFileSync(path.join(ROOT, 'Jenkinsfile'), 'utf8');
@@ -49,6 +51,122 @@ describe('the Jenkinsfile as Groovy', () => {
   });
 });
 
+/**
+ * Jenkins compiles the script's main block, and each top-level function, into ONE Java method, and a Java method cannot pass 64 KB of bytecode. Every closure written inside a block is part of that
+ * method too. The main block (with its lanes and stages written inside it) failed to compile at 38,091 bytes of code and compiled at 31,006, so each piece stays under 12,000: about two and a half
+ * times under what compiled. A lane or a group of stages that grows past it moves into a function of its own. Bytes of code are counted on the comment-free text: the non-blank lines, leading spaces stripped.
+ */
+const CODE_BUDGET_BYTES = 12_000;
+
+/** The bytes of code in `text`: its non-blank lines (a comment is blank in `code`), leading spaces stripped, joined by one newline each. */
+function codeBytes(text) {
+  const lines = text
+    .split('\n')
+    .map((line) => line.trimStart())
+    .filter((line) => line.trim() !== '');
+  return Buffer.byteLength(lines.join('\n'));
+}
+
+/** What Jenkins compiles to one Java method each: the main block (from `node {` to the end) and every top-level function (from its `def` line to the `}` that closes it in the first column), as `{ name, from, to, params }` (offsets in `code`). */
+function compiledPieces() {
+  const mainFrom = at('\nnode {') + 1;
+  const pieces = [{ name: 'the main block (node { ... })', from: mainFrom, to: code.length, params: [] }];
+  for (const found of code.matchAll(/^def (\w+)\(([^)]*)\) \{$/gm)) {
+    const close = code.indexOf('\n}\n', found.index);
+    assert.ok(close > found.index, `the function ${found[1]} never closes in the first column`);
+    const params = found[2].split(',').map((param) => param.trim().split(/\s+/).pop()).filter(Boolean);
+    pieces.push({ name: `def ${found[1]}`, from: found.index, to: close + 2, params });
+  }
+  return pieces;
+}
+
+describe('the Jenkinsfile stays within the size Java allows one method (each piece Jenkins compiles is under its budget)', () => {
+  it(`has the main block and every top-level function under ${CODE_BUDGET_BYTES} bytes of code, and names any piece that is over`, () => {
+    const over = compiledPieces()
+      .map((piece) => [piece.name, codeBytes(code.slice(piece.from, piece.to))])
+      .filter(([, bytes]) => bytes > CODE_BUDGET_BYTES);
+    assert.deepEqual(
+      over.map(([name, bytes]) => `${name}: ${bytes} bytes, over the ${CODE_BUDGET_BYTES} a piece may have; move part of it into a function of its own`),
+      [],
+    );
+  });
+
+  it('measures every top-level function there is, and each lane and the stage groups are among them (so the check above cannot pass by finding nothing)', () => {
+    const named = compiledPieces().map((piece) => piece.name);
+    assert.equal(named.length, 1 + code.split('\n').filter((line) => /^def \w+\(/.test(line)).length, 'every function at the first column is measured');
+    for (const lane of ['appImageStages', 'desktopStages', 'controllerStages', 'platformStages']) {
+      assert.ok(named.includes(`def ${lane}`), `${lane} is a function of its own`);
+    }
+    assert.ok(codeBytes('  a\n\n   \n    b\n') === 3, 'blank lines and leading spaces are not counted');
+  });
+});
+
+/** The code with comments AND strings blanked (newlines and offsets kept), except what a double-quoted string interpolates: the names a piece uses are looked up here. */
+const names = segments(raw)
+  .pieces.map((piece) => {
+    const text = raw.slice(piece.from, piece.to);
+    if (piece.kind === 'code') return text;
+    const blank = [...text].map((char) => (char === '\n' ? char : ' '));
+    if (piece.kind === 'string' && text.startsWith('"')) {
+      for (const hole of text.matchAll(/\$\{[^}]*\}/g)) [...hole[0]].forEach((char, i) => (blank[hole.index + i] = char));
+    }
+    return blank.join('');
+  })
+  .join('');
+/** The script fields: every `@Field def name` at the first column. */
+const FIELDS = [...code.matchAll(/^@Field def (\w+)/gm)].map((found) => found[1]);
+
+describe('the run\'s shared values are script fields: a function sees and assigns them, and no name is left to become a binding variable', () => {
+  it('declares each field once, with a literal first value that reads nothing of the build (a field is made before env and params exist)', () => {
+    assert.equal(new Set(FIELDS).size, FIELDS.length, 'one declaration each');
+    assert.ok(FIELDS.length >= 20, 'the flags and records the lanes and stages hand to each other are all here');
+    assert.match(code, /^import groovy\.transform\.Field$/m);
+    for (const found of code.matchAll(/^@Field def (\w+) = (.*)$/gm)) {
+      assert.match(found[2].trimEnd(), /^(?:\[\]|null|false|true|'[^']*')$/, `${found[1]} starts as a plain literal`);
+    }
+    assert.equal(code.split('\n').filter((line) => /^@Field /.test(line)).length, FIELDS.length, 'every @Field line is a declaration of the form checked above');
+  });
+
+  it('has no function declare a local of a field\'s name (an assignment to it would then stay in that function), and no field appear as a parameter but where a helper takes it on purpose', () => {
+    for (const piece of compiledPieces()) {
+      const body = names.slice(piece.from, piece.to).replace(/^[^\n]*/, '');
+      for (const field of FIELDS) {
+        assert.ok(!new RegExp(String.raw`\b(?:def|int|String)\s+${field}\b`).test(body), `${piece.name} declares a local ${field}`);
+      }
+    }
+    const takes = compiledPieces().filter((piece) => piece.params.some((param) => FIELDS.includes(param))).map((piece) => piece.name);
+    assert.deepEqual(takes, ['def releasingBranch', 'def agentEnv', 'def platformImageEnv', 'def cleanPlatformImages', 'def platformsWanted', 'def releasesNow'], 'the helpers that take a field\'s value as a parameter (their own copy, never assigned): the same six as before');
+  });
+
+  it('has every name a piece assigns declared in it (def, a parameter, a loop or catch variable) or a script field: an undeclared one would become a binding variable no other function sees', () => {
+    for (const piece of compiledPieces()) {
+      const body = names.slice(piece.from, piece.to);
+      const declared = new Set([
+        ...piece.params,
+        ...[...body.matchAll(/\bdef (\w+)/g)].map((found) => found[1]),
+        ...[...body.matchAll(/for \((?:int|def) (\w+)/g)].map((found) => found[1]),
+        ...[...body.matchAll(/catch \((\w+)\)/g)].map((found) => found[1]),
+      ]);
+      const assigned = [...body.matchAll(/(?<![\w.$])(\w+)\s*=(?![=~])/g)].map((found) => found[1]);
+      const loose = [...new Set(assigned)].filter((name) => !declared.has(name) && !FIELDS.includes(name));
+      assert.deepEqual(loose, [], `${piece.name} assigns a name that is no local, no parameter and no field`);
+    }
+    // the checker itself sees one: a made-up piece with an undeclared assignment is reported
+    assert.deepEqual([...'  later = 1\n  def known = 2\n'.matchAll(/(?<![\w.$])(\w+)\s*=(?![=~])/g)].map((found) => found[1]), ['later', 'known']);
+  });
+
+  it('runs the stage functions from the main block in the order they are defined in the file (the order tests below read the positions of the definitions), and nothing else is in the main block but the try, its catch and its finally', () => {
+    const main = compiledPieces()[0];
+    const body = code.slice(main.from, main.to);
+    const calls = [...body.slice(body.indexOf('try {'), body.indexOf('} catch (e) {')).matchAll(/^ {4}(\w+)\(\)$/gm)].map((found) => found[1]);
+    assert.deepEqual(calls, ['setUpRun', 'checkoutStage', 'versionStage', 'runStages', 'readyStages', 'releaseStage', 'archiveAndPushStages', 'githubImagesStage', 'githubReleaseStage', 'wikiStage', 'finishStages']);
+    const defined = calls.map((name) => at(`def ${name}() {`));
+    assert.deepEqual([...defined].sort((a, b) => a - b), defined, 'defined in the order they run');
+    assert.match(body, /^node \{ timestamps \{\n(?: *\n)* {2}try \{\n(?: {4}\w+\(\)\n)+ {2}\} catch \(e\) \{\n {4}currentBuild\.result = currentBuild\.result \?: 'FAILURE'\n {4}throw e\n {2}\} finally \{\n {4}cleanPlatformImages\(platformsBuilt, imageEnv\)\n {4}notifyNtfy\(\)\n {2}\}\n\} \}\n$/, 'the main block holds the calls, and no stage');
+    assert.ok(!/stage\(/.test(body), 'no stage is written in the main block');
+  });
+});
+
 describe('the controller\'s own amd64 release is untouched', () => {
   it('builds the image with the same docker.build line, no platform flag and no new build argument', () => {
     const line = code.split('\n').find((l) => l.includes('docker.build(env.APP_IMAGE'));
@@ -78,12 +196,12 @@ const ARM_APPIMAGE_BUILD_MINUTES = 90;
 const ARM_APPIMAGE_ANYWHERE_MINUTES = 40;
 const ARM_LANE_MINUTES = ARM_IMAGE_MINUTES + ARM_APPIMAGE_BUILD_MINUTES + ARM_APPIMAGE_ANYWHERE_MINUTES;
 
-/** The text of the platforms' build: the closure the top-level parallel runs beside the controller's stages (up to the parallel that runs it). */
-const platformText = code.slice(at('def platformStages = {'), at('def lanes = '));
-/** The controller's own stages: the closure run alone for a build with no platform images, and beside the platforms' build for the others. */
-const controllerText = code.slice(at('def controllerStages = {'), at('def platformStages = {'));
-/** The Windows app lane: the closure the top-level parallel runs as its third lane, up to the controller's own stages. */
-const desktopText = code.slice(at('def desktopStages = {'), at('def controllerStages = {'));
+/** The text of the platforms' build: the function the top-level parallel runs beside the controller's stages (up to the function that runs the parallel). */
+const platformText = code.slice(at('def platformStages() {'), at('def runStages() {'));
+/** The controller's own stages: the function run alone for a build with no platform images, and beside the platforms' build for the others. */
+const controllerText = code.slice(at('def controllerStages() {'), at('def platformStages() {'));
+/** The Windows app lane: the function the top-level parallel runs as its fourth lane, up to the controller's own stages. */
+const desktopText = code.slice(at('def desktopStages() {'), at('def controllerStages() {'));
 /** The arm64 agent's work inside the platforms' build (its one node block, up to the catch that keeps its failure). */
 const armText = platformText.slice(platformText.indexOf("onAgentSoon('linux-arm64'"), platformText.indexOf('} catch (e) {'));
 
@@ -101,9 +219,9 @@ describe('the platform image (on main or on request, beside the tests, pushed af
   it('the stage order: Version, then the controller\'s stages and the platforms\' build in parallel, then the join, Platform agents ready, Release, Push, Cleanup (build before tag, tag before push)', () => {
     const order = [
       at("stage('Version') {"),
-      at('def controllerStages = {'),
+      at('def controllerStages() {'),
       at("stage('SonarQube Quality Gate') {"),
-      at('def platformStages = {'),
+      at('def platformStages() {'),
       at('parallel lanes'),
       at("stage('Platform agents ready') {"),
       at("stage('Release') {"),
@@ -111,7 +229,7 @@ describe('the platform image (on main or on request, beside the tests, pushed af
       at("stage('Cleanup') {"),
     ];
     assert.deepEqual([...order].sort((a, b) => a - b), order);
-    assert.ok(at("stage('Install') {") > at('def controllerStages = {'), 'the controller\'s stages start with Install');
+    assert.ok(at("stage('Install') {") > at('def controllerStages() {'), 'the controller\'s stages start with Install');
   });
 
   it('is made by main, or by a branch build that asked (BUILD_PLATFORMS), never with the kill switch off: ONE definition, decided once in the Version stage', () => {
@@ -130,7 +248,7 @@ describe('the platform image (on main or on request, beside the tests, pushed af
 
   it('a build with no platform images runs the controller\'s stages alone: no agent is asked for, nothing is stashed, nothing is cleaned', () => {
     assert.match(code, /\} else \{\s+controllerStages\(\)\s+\}/);
-    assert.ok(!/node\(|onAgent|ci-images|linux-arm64|windows-x64|stash|unstash/.test(controllerText), 'the controller\'s closure knows nothing of the agents');
+    assert.ok(!/node\(|onAgent|ci-images|linux-arm64|windows-x64|stash|unstash/.test(controllerText), 'the controller\'s function knows nothing of the agents');
     const version = stageText('Version');
     assert.ok(version.indexOf('if (platformsNow) {') < version.indexOf("stash name: 'aim-ci-images'"), 'the stash is made only for a build with platform images');
     assert.match(version, /\} else if \(platformImages != 'off'\) \{\s+if \(releasingBranch\(version\)\) \{\s+currentBuild\.description = 'no platform images \(built on main, or on request: BUILD_PLATFORMS\); a release of this branch is the linux\/amd64 image only'/);
@@ -139,8 +257,8 @@ describe('the platform image (on main or on request, beside the tests, pushed af
   });
 
   it('are built IN PARALLEL with the controller\'s stages, from right after Version, one top-level parallel with failFast', () => {
-    assert.match(code, /if \(platformsNow\) \{[\s\S]*def lanes = \['controller': controllerStages, 'platforms': platformStages, 'appimage': appImageStages, 'desktop': desktopStages\]\s+lanes\.failFast = true\s+try \{\s+parallel lanes\s+\} catch \(e\) \{/);
-    assert.ok(at("stage('Version') {") < at('def controllerStages = {'));
+    assert.match(code, /if \(platformsNow\) \{[\s\S]*def lanes = \['controller': \{ controllerStages\(\) \}, 'platforms': \{ platformStages\(\) \}, 'appimage': \{ appImageStages\(\) \}, 'desktop': \{ desktopStages\(\) \}\]\s+lanes\.failFast = true\s+try \{\s+parallel lanes\s+\} catch \(e\) \{/);
+    assert.ok(at("stage('Version') {") < at('def controllerStages() {'));
     assert.ok(!/stage\('(Windows base|Build platform images)'\)/.test(code), 'no platform stage waits for the quality gate any more');
   });
 
@@ -640,15 +758,15 @@ describe('the Windows app lane (on main or on request, beside the tests, in one 
   });
 });
 
-/** The x64 AppImage lane: the closure the top-level parallel runs as its third lane (it sits after the Version stage, before the Windows app lane's closure). */
-const appImageText = code.slice(at('def appImageStages = {'), at('def desktopStages = {'));
+/** The x64 AppImage lane: the function the top-level parallel runs as its third lane (it sits after the Version stage, before the Windows app lane's function). */
+const appImageText = code.slice(at('def appImageStages() {'), at('def desktopStages() {'));
 /** What the build stage is given: 45 minutes, and the anywhere stage 15 (the wait for the controller's install counts against it); the analysis waits for both. */
 const APPIMAGE_BUILD_MINUTES = 45;
 const APPIMAGE_ANYWHERE_MINUTES = 15;
 /** The stage on the Linux desktop agent: 50 minutes for the lane (the wait for the agent, up to ten, counts against it), and inside it the checkout's 5, the install's 15 and the check's 15. */
 const DESKTOP_CHECK_LANE_MINUTES = 50;
 const DESKTOP_CHECK_BOUNDS = [['AppImage desktop: x64 checkout', 5], ['AppImage desktop: x64 install', 15], ['AppImage desktop: x64 check', 15]];
-/** The lane's closure up to the stage on the desktop agent: what runs on the node the build holds. */
+/** The lane's function up to the stage on the desktop agent: what runs on the node the build holds. */
 const nodeLaneText = appImageText.slice(0, appImageText.indexOf('def commit = scmVars.GIT_COMMIT'));
 /** The stage on the desktop agent: from the commit it checks out to the lane's catch. */
 const linuxDesktopText = appImageText.slice(appImageText.indexOf('def commit = scmVars.GIT_COMMIT'), appImageText.lastIndexOf('} catch (e) {'));
@@ -657,15 +775,15 @@ const anywhereNames = await import('./appimage-anywhere.mjs');
 const APPIMAGE_NAME = 'aim-appimage-x64-${env.BUILD_NUMBER}';
 
 describe('the x64 AppImage lane (on main or on request, beside the tests, never beside the code analysis)', () => {
-  it('is the third lane of the one parallel, before the Windows app lane\'s: the lanes map ends with appimage then desktop, and the closure is named in its definition and the map alone', () => {
-    assert.match(code, /def lanes = \['controller': controllerStages, 'platforms': platformStages, 'appimage': appImageStages, 'desktop': desktopStages\]/);
+  it('is the third lane of the one parallel, before the Windows app lane\'s: the lanes map ends with appimage then desktop, and the function is named in its definition and the map alone', () => {
+    assert.match(code, /def lanes = \['controller': \{ controllerStages\(\) \}, 'platforms': \{ platformStages\(\) \}, 'appimage': \{ appImageStages\(\) \}, 'desktop': \{ desktopStages\(\) \}\]/);
     assert.equal(code.split('appImageStages').length - 1, 2, 'its definition and the lanes map');
     assert.match(code, /if \(platformsNow\) \{[\s\S]*def lanes = /, 'only a build with platform work has the lane');
     assert.match(code, /\} else \{\s+controllerStages\(\)\s+\}/, 'a plain branch build runs the controller\'s stages alone');
   });
 
-  it('sits after the Version stage and before the Windows app lane\'s closure (a spot where no pinned slice moves), and the controller\'s slice still ends where the platforms\' begins', () => {
-    const order = [at("stage('Version') {"), at('def appImageStages = {'), at('def desktopStages = {'), at('def controllerStages = {'), at('def platformStages = {'), at('def lanes = ')];
+  it('sits after the Version stage and before the Windows app lane\'s function (a spot where no pinned slice moves), and the controller\'s slice still ends where the platforms\' begins', () => {
+    const order = [at("stage('Version') {"), at('def appImageStages() {'), at('def desktopStages() {'), at('def controllerStages() {'), at('def platformStages() {'), at('def lanes = ')];
     assert.deepEqual([...order].sort((a, b) => a - b), order);
   });
 
@@ -708,7 +826,7 @@ describe('the x64 AppImage lane (on main or on request, beside the tests, never 
     assert.ok(!/appImageRunning/.test(linuxDesktopText), 'the desktop stage neither sets nor reads the flag');
     assert.equal(code.split('appImageRunning = true').length - 1, 1);
     assert.equal(code.split('appImageRunning = false').length - 1, 2, 'its declaration and the finally');
-    assert.ok(code.indexOf('def appImageRunning = false') < code.indexOf('\n  try {\n    def app'), 'declared outside the try, with the lane\'s other flags');
+    assert.ok(code.indexOf('@Field def appImageRunning = false') < at('\nnode {'), 'a script field, made before the main block, with the lane\'s other flags');
     assert.equal(appImageText.split('appImageRunning').length - 1, 2, 'the lane sets it and clears it, and reads it nowhere');
     assert.ok(!code.includes('appImageBuilding'), 'the flag covers the lane, and its name says so');
   });
@@ -724,7 +842,7 @@ describe('the x64 AppImage lane (on main or on request, beside the tests, never 
     assert.ok(sonar.indexOf('waitUntil') < sonar.indexOf('sonar-scanner'));
   });
 
-  it('the controller\'s closure still names no agent, no stash and nothing of the Windows app, and knows of the AppImage only the two flags', () => {
+  it('the controller\'s function still names no agent, no stash and nothing of the Windows app, and knows of the AppImage only the two flags', () => {
     assert.ok(!/node\(|onAgent|ci-images|linux-arm64|windows-x64|stash|unstash/.test(controllerText));
     assert.ok(!/desktop/i.test(controllerText));
     assert.ok(!/appimage-build|appimage-anywhere|aim-appimage/.test(controllerText), 'no script or folder of the AppImage');
@@ -765,7 +883,7 @@ describe('the x64 AppImage lane (on main or on request, beside the tests, never 
     const { containerNames } = anywhereNames;
     assert.ok(containerNames('x64', 'abcd1234').volume.startsWith('aim-anywhere-x64-'), 'the script\'s own names start with the filter');
     const laneStart = raw.indexOf('// The x64 AppImage lane, run BESIDE');
-    const laneEnd = raw.indexOf('def appImageStages = {');
+    const laneEnd = raw.indexOf('def appImageStages() {');
     assert.ok(laneStart >= 0 && laneEnd > laneStart, 'both ends of the lane\'s comment are there');
     const laneComment = raw.slice(laneStart, laneEnd);
     assert.ok(laneComment.length > 0 && laneComment.includes('one executor') && laneComment.includes('aim-anywhere-x64-'), 'the comment block of this lane says why no other build\'s name can be there (the Windows lane\'s comment has the same words, and cannot stand for it)');
@@ -959,14 +1077,14 @@ describe('the whole pipeline has the time of every log line', () => {
 });
 
 describe('a build with no platform work has no trace of the Windows app (a plain branch build runs the controller\'s stages alone)', () => {
-  it('the lane is a third lane of the one parallel that exists only when platformsNow, and nothing else names the closure', () => {
+  it('the lane is a third lane of the one parallel that exists only when platformsNow, and nothing else names the function', () => {
     assert.equal(code.split('desktopStages').length - 1, 2, 'its definition and the lanes map');
-    assert.match(code, /if \(platformsNow\) \{[\s\S]*def lanes = \[[^\]]*'desktop': desktopStages\]/);
+    assert.match(code, /if \(platformsNow\) \{[\s\S]*def lanes = \[[^\]]*'desktop': \{ desktopStages\(\) \}\]/);
     assert.match(code, /\} else \{\s+controllerStages\(\)\s+\}/);
   });
 
   it('nothing of it is in the controller\'s stages, the Version stage\'s stashes or the Cleanup stage', () => {
-    assert.ok(!/desktop/i.test(controllerText), 'the controller\'s closure knows nothing of the Windows app');
+    assert.ok(!/desktop/i.test(controllerText), 'the controller\'s function knows nothing of the Windows app');
     assert.ok(!/aim-desktop/.test(stageText('Version')) && !/aim-desktop/.test(stageText('Cleanup')));
     assert.equal(code.split("stash name: 'aim-desktop'").length - 1, 1, 'one stash, made by the lane');
     assert.equal(code.split("unstash 'aim-desktop'").length - 1, 1, 'one unstash, on the controller');
@@ -1070,14 +1188,14 @@ describe('the two AppImages are recorded by their lanes, checked on the controll
     assert.equal(code.split("appImagesStashed << 'arm64'").length - 1, 1);
     assert.ok(appImageText.indexOf("onAgentSoon('linux-desktop'") < appImageText.indexOf("appImagesStashed << 'x64'"), 'x64 is noted after the check on the desktop agent');
     assert.ok(appImageText.indexOf("appImagesStashed << 'x64'") < appImageText.lastIndexOf('} catch (e) {'), 'inside the lane\'s try, so its failure is the lane\'s');
-    assert.match(appImageText, /\n {12}\}\n {12}appImagesStashed << 'x64'\n {8}\} catch \(e\) \{/, 'the last line of the lane\'s try, outside the agent block');
+    assert.match(appImageText, /\n {8}\}\n {8}appImagesStashed << 'x64'\n {4}\} catch \(e\) \{/, 'the last line of the lane\'s try, outside the agent block');
     assert.ok(armText.indexOf("stash name: 'aim-appimage-arm64'") < armText.indexOf("appImagesStashed << 'arm64'"), 'arm64 is noted after its stash');
     assert.ok(armText.indexOf("ARCH=arm64") < armText.indexOf("stash name: 'aim-appimage-arm64'"), 'the record is made before the stash');
   });
 
   it('keeps the two flags where the other lanes\' flags are, outside the try: the lanes\' list and the controller\'s list of what it checked', () => {
-    assert.match(raw, /\n {2}def appImagesStashed = \[\]\s+\/\/[^\n]*\n {2}def appImagesDone = \[\]\s+\/\/[^\n]*\n/);
-    assert.ok(code.indexOf('def appImagesStashed = []') < code.indexOf('\n  try {\n    def app'), 'declared outside the try, with the lane\'s other flags');
+    assert.match(raw, /\n@Field def appImagesStashed = \[\]\s+\/\/[^\n]*\n@Field def appImagesDone = \[\]\s+\/\/[^\n]*\n/);
+    assert.ok(code.indexOf('@Field def appImagesStashed = []') < at('\nnode {'), 'a script field, made before the main block, with the lane\'s other flags');
     assert.equal(code.split('appImagesDone = ').length - 1, 2, 'declared, then set by the one stage that checked');
     assert.ok(!/appImagesStashed|appImagesDone/.test(controllerText) && !/appImagesStashed|appImagesDone/.test(desktopText), 'the controller\'s tests and the Windows lane know nothing of them');
   });
@@ -1284,9 +1402,9 @@ describe('the GitHub images: a main release publishes its two images to ghcr.io 
     assert.match(images, /if \(ghcrNote != null\) \{\s+echo ghcrNote\s+currentBuild\.description = currentBuild\.description \? "\$\{currentBuild\.description\}; \$\{ghcrNote\}" : ghcrNote/);
   });
 
-  it('the image the release notes read starts empty and is declared with the other variables, outside the try', () => {
+  it('the image the release notes read starts empty and is declared with the other script fields, before the main block', () => {
     assert.match(code, /def ghcrImage = ''/);
-    assert.ok(code.indexOf("def ghcrImage = ''") < code.indexOf('\n  try {\n    def app'));
+    assert.ok(code.indexOf("@Field def ghcrImage = ''") < at('\nnode {'));
   });
 
   it('the header documents that the credential also publishes the images and needs write:packages, and the stage list names the stage in its place', () => {

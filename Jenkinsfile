@@ -95,6 +95,39 @@
 // rules (a red controller stage stops it, its own failure is thrown after the join) and, besides, never ends without cleaning its desktop; a release is tagged only when the controller has
 // the lane's files and has checked them (Windows app ready, then the Release gate).
 
+import groovy.transform.Field
+
+// The run's shared values. A top-level function cannot see a local of the main block, and cannot assign one, so each value that more than one function reads or sets is a script field
+// (@Field), under the name it always had. A field is made before the build's own variables (env, params) exist, so its first value is a plain literal and never reads them.
+// The main block's finally reads platformsBuilt (the platforms (arm64) whose images were started on an agent and not yet removed) and imageEnv (the environment the agent's scripts read);
+// released says whether the Release stage pushed the tag and the amd64 images.
+@Field def platformsBuilt = []
+@Field def imageEnv = []
+@Field def released = false
+@Field def platformsPushed = []           // the platforms (arm64) whose image the Push stage pushed: what the failure line of an incomplete release names
+@Field def platformImages = 'on'          // AIM_PLATFORM_IMAGES: on (required) or off (linux/amd64 only)
+@Field def platformImagesDone = []        // the platforms (arm64) whose image was built and passed its start check: the Release stage's gate reads it
+@Field def platformsNow = false           // Does this build make the platform image (main, or a branch build that asked)? Decided once, in the Version stage
+@Field def platformFailure = null         // the error that ended the platforms' build, thrown after the join so the controller's tests still finish and report
+@Field def desktopStashed = false         // the Windows app lane made, collected and stashed the installer and the zip, ran the tests, and left its desktop clean
+@Field def desktopDone = false            // the controller unstashed them and checked them against the lane's record, before the tag: what the Release gate reads
+@Field def desktopFailure = null          // the error that ended the Windows app lane, thrown after the join, like platformFailure
+@Field def appImageRunning = false        // the x64 AppImage lane is at work (its build container, then the check's containers): set before its build, cleared in a finally when the lane ends; read by the controller's SonarQube Analysis stage, which waits for it to clear
+@Field def dependenciesInstalled = false  // the controller's Install stage is done: set as its last step, read by the AppImage check, which needs the installed tree
+@Field def appImageFailure = null         // the error that ended the x64 AppImage lane, thrown after the join, like platformFailure
+@Field def appImagesStashed = []          // the architectures (x64, arm64) whose AppImage lane recorded its AppImage, stashed it and finished its last check: x64 after the desktop check, arm64 after its stash
+@Field def appImagesDone = []             // the architectures whose AppImage the controller unstashed and checked against its lane's record, before the tag: what the Release gate reads
+@Field def archiveFailure = null          // the error of the desktop apps' archive after the tag: kept so the arm64 push still runs, thrown by the Release verdict stage
+@Field def pushFailure = null             // the error of the arm64 image's push after the tag, kept the same way
+@Field def ghcrImage = ''                // ghcr.io/hotdog-studio/aim:<version> once the stage GitHub images published it: the release notes name the image only then
+@Field def pushNotPushed = []             // the platforms (arm64) the push did not push when it failed
+@Field def scmVars = null          // what `checkout scm` reports (GIT_COMMIT) — labels + tags below
+@Field def version = null          // the release's number, decided by the Version stage
+@Field def sonarVersion = null     // MAJOR.MINOR of the version, for the code analysis
+@Field def gitCred = null          // the checkout credential, reused to fetch and push tags
+@Field def target = null           // <registry>/hotdogstudio/aim: where the controller's amd64 images go
+@Field def e2eCompose = null       // the docker compose command of this executor's E2E stack
+
 // Push the build outcome to ntfy (topic `ci`). Missing credential → a log line,
 // never a failed build. Only failures/aborts and the first green after a
 // failure notify, so a healthy pipeline stays silent.
@@ -265,57 +298,21 @@ def releasesNow(scmVars, gitCred, String version) {
     return (currentBuild.result == null || currentBuild.result == 'SUCCESS') && scmVars?.GIT_COMMIT && gitCred && releasingBranch(version)
 }
 
-// one build at a time per branch: the Version/Release stages assume nobody else is minting the
-// same number (plan-versioning.md)
-properties([
-    disableConcurrentBuilds(),
-    parameters([booleanParam(name: 'BUILD_PLATFORMS', defaultValue: false,
-        description: 'Build the linux/arm64 image, the Windows app (installer and zip), the x64 Linux AppImage and the arm64 AppImage beside the tests, as main does (main always does). On a branch that does not release nothing of them is pushed or archived; a branch never moves a latest tag.')]),
-    // The installers are kept on the build page, and a build's artifacts are big. This sets the job's WHOLE build discarder (it replaces any the job had): the artifacts of the five newest builds are
-    // kept, and every build record is kept (no count and no age limit: the job has none today). The build that archives the Windows app is marked to be kept (keepLog, in the
-    // Archive desktop apps stage), which exempts it from this, so a release keeps its installers.
-    buildDiscarder(logRotator(numToKeepStr: '-1', daysToKeepStr: '-1', artifactNumToKeepStr: '5', artifactDaysToKeepStr: '-1')),
-])
-
-// `timestamps` gives every line of the build's log its time (the Timestamper plugin): this Jenkins answers no stage-timing request, so the minutes of each lane are read from the log.
-node { timestamps {
-  // Outside the try so the finally can see them: the platforms (arm64) whose images were started on an agent and not yet removed, the
-  // environment the agent's scripts read, and whether the Release stage pushed the tag and the amd64 images.
-  def platformsBuilt = []
-  def imageEnv = []
-  def released = false
-  def platformsPushed = []           // the platforms (arm64) whose image the Push stage pushed: what the failure line of an incomplete release names
-  def platformImages = 'on'          // AIM_PLATFORM_IMAGES: on (required) or off (linux/amd64 only)
-  def platformImagesDone = []        // the platforms (arm64) whose image was built and passed its start check: the Release stage's gate reads it
-  def platformsNow = false           // Does this build make the platform image (main, or a branch build that asked)? Decided once, in the Version stage
-  def platformFailure = null         // the error that ended the platforms' build, thrown after the join so the controller's tests still finish and report
-  def desktopStashed = false         // the Windows app lane made, collected and stashed the installer and the zip, ran the tests, and left its desktop clean
-  def desktopDone = false            // the controller unstashed them and checked them against the lane's record, before the tag: what the Release gate reads
-  def desktopFailure = null          // the error that ended the Windows app lane, thrown after the join, like platformFailure
-  def appImageRunning = false        // the x64 AppImage lane is at work (its build container, then the check's containers): set before its build, cleared in a finally when the lane ends; read by the controller's SonarQube Analysis stage, which waits for it to clear
-  def dependenciesInstalled = false  // the controller's Install stage is done: set as its last step, read by the AppImage check, which needs the installed tree
-  def appImageFailure = null         // the error that ended the x64 AppImage lane, thrown after the join, like platformFailure
-  def appImagesStashed = []          // the architectures (x64, arm64) whose AppImage lane recorded its AppImage, stashed it and finished its last check: x64 after the desktop check, arm64 after its stash
-  def appImagesDone = []             // the architectures whose AppImage the controller unstashed and checked against its lane's record, before the tag: what the Release gate reads
-  def archiveFailure = null          // the error of the desktop apps' archive after the tag: kept so the arm64 push still runs, thrown by the Release verdict stage
-  def pushFailure = null             // the error of the arm64 image's push after the tag, kept the same way
-  def ghcrImage = ''                // ghcr.io/hotdog-studio/aim:<version> once the stage GitHub images published it: the release notes name the image only then
-  def pushNotPushed = []             // the platforms (arm64) the push did not push when it failed
-  try {
-    def app
-    def scmVars   // what `checkout scm` reports (GIT_COMMIT) — labels + tags below
-
+// The settings every later stage reads from the environment, made before the checkout: the app image name, the registry and the controller's image name, the CI switch and the E2E stack's name.
+def setUpRun() {
     env.APP_IMAGE = env.AIM_APP_IMAGE ?: 'aim'
     def registry  = env.AIM_REGISTRY ?: '127.0.0.1:5000'
-    def target    = "${registry}/hotdogstudio/aim"
+    target = "${registry}/hotdogstudio/aim"
     env.CI = 'true'                      // vitest/cypress switch to junit + lcov reporters on CI (see vitest.config.ts)
     // The e2e stack's compose project, also its name on nginx_net (docker-compose.e2e.ci.yml), one
     // per executor: unique among the builds that can run at once on this Docker host, so two
     // branches' E2E stages never share a stack or answer for each other, and a stack an aborted
     // build left behind goes at the next E2E stage on its executor (`down` before `up`).
     env.AIM_E2E_ALIAS = "aim-e2e-${env.EXECUTOR_NUMBER}"
-    def e2eCompose = "docker compose -f docker-compose.e2e.yml -f docker-compose.e2e.ci.yml -p ${env.AIM_E2E_ALIAS}"
+    e2eCompose = "docker compose -f docker-compose.e2e.yml -f docker-compose.e2e.ci.yml -p ${env.AIM_E2E_ALIAS}"
+}
 
+def checkoutStage() {
     stage('Checkout') {
         // The report stage removes ./e2e, so it is here only when a build was aborted inside
         // 'Run E2E Tests': its root-owned files would fail deleteDir() on every later build, so hand
@@ -330,10 +327,9 @@ node { timestamps {
         deleteDir()                      // clean workspace, as usual
         scmVars = checkout scm
     }
+}
 
-    def version = null
-    def sonarVersion = null
-    def gitCred = null   // the checkout credential, reused to fetch and push tags
+def versionStage() {
     stage('Version') {
         // The kill switch first, so a wrong value fails the build before anything is built (scripts/ci-images.mjs mode exits 1 for it).
         platformImages = sh(returnStdout: true, script: 'node scripts/ci-images.mjs mode').trim()
@@ -381,651 +377,655 @@ node { timestamps {
             }
         }
     }
+}
 
-    // The x64 AppImage lane, run BESIDE the controller's stages when this build makes platform work (platformsNow) and by no other. It runs on the node this build already holds (no agent, no node block of its own, no install of its own:
-    // the controller's Install stage serves the one workspace), in two stages, and then one more stage on the Linux desktop agent (below).
-    //
-    // 'AppImage: x64' builds it: scripts/appimage-build.mjs makes the AppImage in a container of the build image under a 3 GB memory cap, runs the app's two smokes on it in containers of their own, and copies it out to aim-appimage.
-    // It needs nothing installed, so it starts right after Version. Its bound is 45 minutes: a warm build with both smokes took about 7 minutes where it was measured, this node shares its cores with the controller's tests, so that is
-    // tripled, and the first build on a node also makes the build image and fills the cache volumes, which takes about 20 minutes more. The stage's finally removes by name what the build left, each with `|| true` (the
-    // script removes its own containers first; this is for a build that was stopped in the middle of it); the cache volumes and the build image stay, they are what makes the next build short.
-    //
-    // 'AppImage anywhere: x64' checks the programs inside on six Linux images with scripts/appimage-anywhere.mjs and then stashes the AppImage's folder for the stage that tests it on a desktop; the stash is made only when the check
-    // passed. The check builds its own program with the worker's bundler, so it needs the installed tree: it waits (quietly, inside its own bound) for the flag the controller's Install stage sets as its last step. A failed install
-    // stops this lane through failFast. Its bound is 15 minutes, the wait for the install and the pulls of the six images (each pulled by its digest and only when it is not here) included: the check itself took 18 seconds on six images
-    // that were already here, the pulls of a first run and a slow install are what the rest is for. Its finally removes what an aborted or timed-out check may have left, which the script's own
-    // clean-up had no time to remove: its containers and its volume, found by the name the script gives them (aim-anywhere-x64-<id>), each command ending in `|| true`. This node has one executor, so no other build is running on it and
-    // only this build's names can exist there: the filter cannot remove another build's container or volume.
-    //
-    // 'AppImage desktop: x64' starts the stashed AppImage the way a person does, on the Linux desktop agent (label linux-desktop: a real signed-in desktop with a panel's tray, a notification service and no Docker), and checks
-    // what a person sees there (scripts/desktop-check-linux.mjs: eleven steps, each with its own bound, printing one line each). It asks for the agent through onAgentSoon: ten minutes to start there, 50 in all (the wait for the agent counts against the bound, so a full ten-minute
-    // wait still leaves the three bounds below and the clean-up: the outer timeout never cuts the check before the check's own bound speaks). It deletes the workspace, checks out the commit that was built (and fails when the checkout is another), runs the ONE install on that
-    // agent with no scripts (the check needs the installed tree for the app's own helpers; nothing is compiled or fetched), unstashes the AppImage and runs the check. The stage's own bounds are the checkout's 5 minutes, the
-    // install's 15 and the check's 15; the clean-up sits outside them. The stage's finally runs the script's --clean-up with its status read: the desktop is shared state, so a process or a mount left after a PASSING check fails the stage,
-    // and one left after a failed check is only said, never hiding the first failure. The check keeps its record of what it started in the SESSION's runtime folder, not in the workspace: when a build's agent dies mid-check, the next build's workspace delete
-    // does not hide it. That build's first step fails naming the leftovers (ending none), its clean-up ends them from the record, and the build after that starts clean. The stage runs after the flag below is cleared: the analysis never waits for another machine. All the bounds are provisional until a build measures them.
-    //
-    // The flag `appImageRunning` is true from before the build starts until the build and the check on this node have ended: after the check and its stash, and in a finally that also runs on a failure or an abort. The controller's SonarQube
-    // Analysis stage waits for it to clear, so neither the build container nor the check's containers ever run beside the scanner on this node. The two waits cannot hold each other (they cannot deadlock): the check waits
-    // for the install flag, which the controller's Install stage sets as its first stage's last step, long before its analysis stage starts waiting for this flag; the lane waits for nothing else of the controller.
-    //
-    // The lane CATCHES its own failure as the platforms' lane does: it is kept in `appImageFailure` and thrown after the join (a failed controller stage stops the lane through failFast, and its own failure does not stop the controller's
-    // tests); a red marker stage shows it in the stage view.
-    def appImageStages = {
+// The x64 AppImage lane, run BESIDE the controller's stages when this build makes platform work (platformsNow) and by no other. It runs on the node this build already holds (no agent, no node block of its own, no install of its own:
+// the controller's Install stage serves the one workspace), in two stages, and then one more stage on the Linux desktop agent (below).
+//
+// 'AppImage: x64' builds it: scripts/appimage-build.mjs makes the AppImage in a container of the build image under a 3 GB memory cap, runs the app's two smokes on it in containers of their own, and copies it out to aim-appimage.
+// It needs nothing installed, so it starts right after Version. Its bound is 45 minutes: a warm build with both smokes took about 7 minutes where it was measured, this node shares its cores with the controller's tests, so that is
+// tripled, and the first build on a node also makes the build image and fills the cache volumes, which takes about 20 minutes more. The stage's finally removes by name what the build left, each with `|| true` (the
+// script removes its own containers first; this is for a build that was stopped in the middle of it); the cache volumes and the build image stay, they are what makes the next build short.
+//
+// 'AppImage anywhere: x64' checks the programs inside on six Linux images with scripts/appimage-anywhere.mjs and then stashes the AppImage's folder for the stage that tests it on a desktop; the stash is made only when the check
+// passed. The check builds its own program with the worker's bundler, so it needs the installed tree: it waits (quietly, inside its own bound) for the flag the controller's Install stage sets as its last step. A failed install
+// stops this lane through failFast. Its bound is 15 minutes, the wait for the install and the pulls of the six images (each pulled by its digest and only when it is not here) included: the check itself took 18 seconds on six images
+// that were already here, the pulls of a first run and a slow install are what the rest is for. Its finally removes what an aborted or timed-out check may have left, which the script's own
+// clean-up had no time to remove: its containers and its volume, found by the name the script gives them (aim-anywhere-x64-<id>), each command ending in `|| true`. This node has one executor, so no other build is running on it and
+// only this build's names can exist there: the filter cannot remove another build's container or volume.
+//
+// 'AppImage desktop: x64' starts the stashed AppImage the way a person does, on the Linux desktop agent (label linux-desktop: a real signed-in desktop with a panel's tray, a notification service and no Docker), and checks
+// what a person sees there (scripts/desktop-check-linux.mjs: eleven steps, each with its own bound, printing one line each). It asks for the agent through onAgentSoon: ten minutes to start there, 50 in all (the wait for the agent counts against the bound, so a full ten-minute
+// wait still leaves the three bounds below and the clean-up: the outer timeout never cuts the check before the check's own bound speaks). It deletes the workspace, checks out the commit that was built (and fails when the checkout is another), runs the ONE install on that
+// agent with no scripts (the check needs the installed tree for the app's own helpers; nothing is compiled or fetched), unstashes the AppImage and runs the check. The stage's own bounds are the checkout's 5 minutes, the
+// install's 15 and the check's 15; the clean-up sits outside them. The stage's finally runs the script's --clean-up with its status read: the desktop is shared state, so a process or a mount left after a PASSING check fails the stage,
+// and one left after a failed check is only said, never hiding the first failure. The check keeps its record of what it started in the SESSION's runtime folder, not in the workspace: when a build's agent dies mid-check, the next build's workspace delete
+// does not hide it. That build's first step fails naming the leftovers (ending none), its clean-up ends them from the record, and the build after that starts clean. The stage runs after the flag below is cleared: the analysis never waits for another machine. All the bounds are provisional until a build measures them.
+//
+// The flag `appImageRunning` is true from before the build starts until the build and the check on this node have ended: after the check and its stash, and in a finally that also runs on a failure or an abort. The controller's SonarQube
+// Analysis stage waits for it to clear, so neither the build container nor the check's containers ever run beside the scanner on this node. The two waits cannot hold each other (they cannot deadlock): the check waits
+// for the install flag, which the controller's Install stage sets as its first stage's last step, long before its analysis stage starts waiting for this flag; the lane waits for nothing else of the controller.
+//
+// The lane CATCHES its own failure as the platforms' lane does: it is kept in `appImageFailure` and thrown after the join (a failed controller stage stops the lane through failFast, and its own failure does not stop the controller's
+// tests); a red marker stage shows it in the stage view.
+def appImageStages() {
+    try {
+        def name = "aim-appimage-x64-${env.BUILD_NUMBER}"
         try {
-            def name = "aim-appimage-x64-${env.BUILD_NUMBER}"
-            try {
-                appImageRunning = true
-                stage('AppImage: x64') {
-                    try {
-                        stageTimeout('AppImage: x64', 45) {
-                            sh "node scripts/appimage-build.mjs --arch x64 --version ${version} --out aim-appimage --memory 3g --name ${name}"
+            appImageRunning = true
+            stage('AppImage: x64') {
+                try {
+                    stageTimeout('AppImage: x64', 45) {
+                        sh "node scripts/appimage-build.mjs --arch x64 --version ${version} --out aim-appimage --memory 3g --name ${name}"
+                    }
+                } finally {
+                    sh "docker rm -f ${name}-smoke-on || true"
+                    sh "docker rm -f ${name}-smoke-off || true"
+                    sh "docker rm -f ${name}-copy || true"
+                    sh "docker image rm -f aim-appimage-smoke:${name} || true"
+                    sh "docker rm -f ${name} || true"
+                }
+            }
+            stage('AppImage anywhere: x64') {
+                try {
+                    stageTimeout('AppImage anywhere: x64', 15) {
+                        waitUntil(quiet: true) { dependenciesInstalled }
+                        sh 'node scripts/appimage-anywhere.mjs --appimage aim-appimage/*.AppImage --arch x64 --pull'
+                        withEnv(["VERSION=${version}", 'ARCH=x64']) {
+                            sh 'node scripts/ci-desktop.mjs record-appimage'
                         }
-                    } finally {
-                        sh "docker rm -f ${name}-smoke-on || true"
-                        sh "docker rm -f ${name}-smoke-off || true"
-                        sh "docker rm -f ${name}-copy || true"
-                        sh "docker image rm -f aim-appimage-smoke:${name} || true"
-                        sh "docker rm -f ${name} || true"
+                        stash name: 'aim-appimage-x64', includes: 'aim-appimage/*'
+                    }
+                } finally {
+                    sh 'docker ps -aq --filter name=aim-anywhere-x64- | xargs -r docker rm -f || true'
+                    sh 'docker volume ls -q --filter name=aim-anywhere-x64- | xargs -r docker volume rm -f || true'
+                }
+            }
+        } finally {
+            appImageRunning = false
+        }
+        // the stashed AppImage, started on a real signed-in Linux desktop: after the flag is cleared (the analysis never waits for another machine), inside the outer try (its failure is the lane's)
+        def commit = scmVars.GIT_COMMIT
+        onAgentSoon('linux-desktop', 10, 50) {
+            stage('AppImage desktop: x64') {
+                def checkStarted = false
+                def checkPassed = false
+                try {
+                    stageTimeout('AppImage desktop: x64 checkout', 5) {
+                        deleteDir()
+                        def got = checkout scm
+                        if (got.GIT_COMMIT != commit) {
+                            error "linux-desktop checked out ${got.GIT_COMMIT}, not the built commit ${commit}"
+                        }
+                    }
+                    stageTimeout('AppImage desktop: x64 install', 15) {
+                        withEnv(['COREPACK_ENABLE_DOWNLOAD_PROMPT=0', 'CI=true', 'CYPRESS_INSTALL_BINARY=0']) {
+                            sh 'corepack pnpm install --frozen-lockfile --ignore-scripts'
+                        }
+                    }
+                    unstash 'aim-appimage-x64'
+                    checkStarted = true
+                    stageTimeout('AppImage desktop: x64 check', 15) {
+                        sh 'node scripts/desktop-check-linux.mjs --appimage aim-appimage/*.AppImage'
+                    }
+                    checkPassed = true
+                } finally {
+                    if (checkStarted) {
+                        // the desktop is shared state: whatever the check started and did not end is ended by its record. A leftover after a passing check fails the stage; after a failed check it is only said, so the first failure stays the one that is shown
+                        def left = sh(returnStatus: true, script: 'node scripts/desktop-check-linux.mjs --clean-up')
+                        if (left != 0) {
+                            if (checkPassed) {
+                                error "the check passed but the clean-up exited ${left}: it ended something the check left on the desktop, or could not tell what is left (its lines above say which)"
+                            }
+                            echo "the clean-up after the failed check exited ${left}: it ended something the check left, or could not tell what is left (its lines above say which; the check's own failure is above too)"
+                        }
                     }
                 }
-                stage('AppImage anywhere: x64') {
-                    try {
-                        stageTimeout('AppImage anywhere: x64', 15) {
-                            waitUntil(quiet: true) { dependenciesInstalled }
-                            sh 'node scripts/appimage-anywhere.mjs --appimage aim-appimage/*.AppImage --arch x64 --pull'
-                            withEnv(["VERSION=${version}", 'ARCH=x64']) {
-                                sh 'node scripts/ci-desktop.mjs record-appimage'
+            }
+        }
+        appImagesStashed << 'x64'
+    } catch (e) {
+        echo "the x64 AppImage lane (built, checked on six images, started on the desktop): the lane ended early: ${e}"
+        appImageFailure = e
+        // show it in the stage view: this lane ends normally, so a red marker stage says it (buildResult 'SUCCESS' never changes the build result)
+        stage('x64 AppImage lane failed') {
+            catchError(buildResult: 'SUCCESS', stageResult: 'FAILURE') {
+                error "the x64 AppImage lane (built, checked on six images, started on the desktop) did not finish: ${e}"
+            }
+        }
+    }
+}
+
+// The Windows app lane, run BESIDE the controller's stages and the arm64 image when this build makes platform work (platformsNow) and by no other. ONE node block
+// on `windows-desktop` (the smoke needs the real desktop; one executor, 2 cores, 8 GB, so nothing else runs beside it there): the workspace and what `tools:fetch` put in it serve every step. It is
+// asked for through onAgentSoon, ten minutes to START there, then 513 for the work (the wait for the node and the gaps between the stages count against it): the steps' own bounds add up to 498, and with the ten minutes to wait for the node and five for the gaps, 498 + 10 + 5 = 513, the lane's total (an install, the tools' downloads, the Windows tests, the app's
+// smoke and the packager's build are each given what 2 cores need and no more), so a hung step is the one that is reported. Every step is its own stage and a step that fails
+// stops the lane: the stages after it never start, so the stage view does not show them at all. The app stages (the stamp, the smoke, the build, the collect of the two files) run first, right after tools:fetch, so the smoke is reached in minutes; the stamp is UNDONE (unstamp: the manifests go back to
+// what the checkout holds, byte for byte) before the four test stages, because scripts/workspace-packages.test.mjs requires every manifest to carry the root's 1.N.0: no test runs on a stamped
+// tree. The lane counts as done (desktopStashed) only after its LAST stage (the hand-over: the stash, made only when everything before it passed) and the clean-up, so a failure anywhere leaves the build exactly as any failed lane does:
+// the stash is read by one stage only (Windows app ready), which asks for desktopStashed.
+//
+// The lane ends normally with its failure kept in `desktopFailure` (thrown after the join, as the arm64 lane's is: a controller stage that fails stops it through failFast, and its own
+// failure does not stop the controller's tests). The LAST thing it does, whatever happened, is the clean-up of the shared desktop (scripts/ci-desktop.mjs clean): what is still running from this
+// workspace is reported by name and pid and ended, so the next build does not inherit it, and that is a failure of the lane: the lane fails and the build description says so.
+// "Whatever happened" does not cover the lane's own expiry: when onAgent's bound (the sum of the stage bounds is below it, so this is rare) is what ended the lane, Jenkins gives the body about a minute more and then
+// fails the block (a reading of the timeout step, not seen in a build), so a slow clean-up can be cut and the next build inherit the desktop.
+def desktopStages() {
+    try {
+        def commit = scmVars.GIT_COMMIT
+        onAgentSoon('windows-desktop', 10, 513) {
+            def leftover = null
+            // what the agent's pnpm needs to run unattended; VERSION and the rest of imageEnv are given only to the steps that make the artifacts, never to the tests
+            def laneEnv = ['COREPACK_ENABLE_DOWNLOAD_PROMPT=0', 'CI=true', 'CYPRESS_INSTALL_BINARY=0']
+            try {
+                withEnv(laneEnv) {
+                    stage('Windows app: free the workspace') {
+                        // Before the checkout deletes the workspace: whatever still holds it is ended by exact pid and what is in it is deleted (scripts/ci-holders.mjs, unstashed from the controller: the workspace may hold an older copy of the repository, or none).
+                        // A packaging step cut off by the end of its stage left the packager's 7za, run from the packager's cache, writing dist/desktop/*.zip, and the next build's checkout failed with "Unable to delete ... Tried 3 times".
+                        // A holder is ended with the processes it started, deepest first, each by its exact pid; what is held by a current folder is read from the process's own memory. It tries again for four minutes from its start (at least one more time after a first pass that failed) and never works longer than 13, and then fails naming what still holds the workspace. 15: the delete of the install's files (about a hundred thousand) takes minutes on this agent, the 13 minutes at most, and two over.
+                        // AIM_CI_GUARD=lane is the opt-in the script requires beside the JENKINS_URL and WORKSPACE Jenkins sets: it deletes the contents of the folder it runs in
+                        stageTimeout('Windows app: free the workspace', 15) {
+                            unstash 'aim-ci-guard'
+                            withEnv(['AIM_CI_GUARD=lane']) {
+                                bat 'node scripts/ci-holders.mjs free'
                             }
-                            stash name: 'aim-appimage-x64', includes: 'aim-appimage/*'
                         }
-                    } finally {
-                        sh 'docker ps -aq --filter name=aim-anywhere-x64- | xargs -r docker rm -f || true'
-                        sh 'docker volume ls -q --filter name=aim-anywhere-x64- | xargs -r docker volume rm -f || true'
+                    }
+                    stage('Windows app: checkout') {
+                        stageTimeout('Windows app: checkout', 10) {
+                            // the stage before this one emptied the workspace, but its own cmd.exe (the bat step's wrapper, which has the workspace as its current folder) may still be going out when this starts:
+                            // three tries, five seconds apart, then the failure is thrown as it always was. An abort or an expired bound is never retried (FlowInterruptedException)
+                            def deleted = false
+                            for (int attempt = 1; attempt <= 3 && !deleted; attempt++) {
+                                try {
+                                    deleteDir()
+                                    deleted = true
+                                } catch (deleteError) {
+                                    if (deleteError instanceof org.jenkinsci.plugins.workflow.steps.FlowInterruptedException || attempt == 3) {
+                                        throw deleteError
+                                    }
+                                    echo "the workspace could not be deleted yet (try ${attempt} of 3): ${deleteError}"
+                                    sleep time: 5, unit: 'SECONDS'
+                                }
+                            }
+                            def got = checkout scm
+                            if (got.GIT_COMMIT != commit) {
+                                error "windows-desktop checked out ${got.GIT_COMMIT}, not the built commit ${commit}"
+                            }
+                            // the crash dialogs already open on this shared desktop, so the clean-up does not charge an old one to this lane
+                            bat 'node scripts/ci-desktop.mjs baseline'
+                        }
+                    }
+                    stage('Windows app: install') {
+                        stageTimeout('Windows app: install', 20) {
+                            bat 'corepack pnpm install --frozen-lockfile'
+                        }
+                    }
+                    stage('Windows app: tools:fetch') {
+                        // the Windows tools and AIM's own Node: Jenkins may download them
+                        stageTimeout('Windows app: tools:fetch', 20) {
+                            bat 'corepack pnpm tools:fetch'
+                        }
+                    }
+                    withEnv(["VERSION=${version}"]) {
+                        stage('Windows app: version') {
+                            // VERSION is set around this step: the number the Version stage decided, put into every manifest so the web bundle, the app and the artifacts' names carry it
+                            stageTimeout('Windows app: version', 2) {
+                                bat 'node scripts/ci-desktop.mjs stamp'
+                            }
+                        }
+                        stage('Windows app: preflight:app') {
+                            // the app's smoke, on the real desktop: it builds the unpacked app itself and may fetch what the packager needs. 45: it takes 2.7 minutes on the development PC, and it passed in 19.7 minutes on this agent (2026-11-27)
+                            // (measured: about 2.5 times slower for sequential work, 8 to 10 times for parallel work), about seven starts of the app and the first fetch of Electron's zip and the builder's programs
+                            stageTimeout('Windows app: preflight:app', 45) {
+                                bat 'corepack pnpm preflight:app --fetch'
+                            }
+                        }
+                        stage('Windows app: build:desktop') {
+                            // 60: a 7z payload at -mx=9 and a zip at -mx=7 of about 1.1 GB in 11,000 files take about 6 minutes on the development PC; this agent has two slower cores and a virus scanner that reads every file, and the stage took about 37 minutes on it (2026-11-27), with the installer
+                            stageTimeout('Windows app: build:desktop', 60) {
+                                bat 'corepack pnpm build:desktop --fetch'
+                            }
+                        }
+                        stage('Windows app: install check') {
+                            // The installer just made is run on this desktop, its pages driven with AutoHotkey, what it did judged and everything removed again (scripts/install-check.mjs; a red check fails the build, so a release never carries an installer the check refused).
+                            // 103: the worst case of the script's own waits, from its one table of bounds (BOUNDS and PHASE_SECONDS in scripts/install-check.mjs): the removal of what an earlier check left 9 minutes, the /allusers refusal 5, a new install 33.4
+                            // (its 15 minute wait for the files, AIM's first start 3, its quit 2.5, two minutes for another AIM installer to end before it starts and two for its own process to end after its window closed), the upgrade 31.8 (a 20 minute wait: the old version's uninstaller runs first; two minutes for any other installer of AIM to end before it starts and two for its own process to end after), the uninstall 11 (two minutes for another AIM installer to end before it starts and two for its own copy to end after) and a clean-up that has to quit AIM and uninstall 11 (two window dumps of at most a minute each are in them): 101.2 minutes,
+                            // and a minute over, rounded up. The stage must outlast them, or its expiry would end the clean-up too (and then the first stage of the finally, install check clean, does it). The waits are estimates for two cores with a virus scanner reading
+                            // each of 11,000 files; the first platform build that runs this measures them. AIM_INSTALL_CHECK=lane is the opt-in the script requires beside the JENKINS_URL and NODE_NAME Jenkins sets: it uninstalls AIM and removes its data
+                            stageTimeout('Windows app: install check', 103) {
+                                withEnv(['AIM_INSTALL_CHECK=lane']) {
+                                    bat 'node scripts/install-check.mjs'
+                                }
+                            }
+                        }
+                        stage('Windows app: collect') {
+                            // the installer and the zip, alone, into aim-desktop/ with a record of their size and hash (the release's number is VERSION, set around this step); they are stashed by the last stage of the lane
+                            stageTimeout('Windows app: collect', 5) {
+                                bat 'node scripts/ci-desktop.mjs collect'
+                            }
+                        }
+                    }
+                    stage('Windows app: version back') {
+                        // the manifests the stamp wrote go back to what the checkout holds (it fails naming a manifest that still differs): the four test stages below run on the tree's own version, as they always did
+                        stageTimeout('Windows app: version back', 2) {
+                            bat 'node scripts/ci-desktop.mjs unstamp'
+                        }
+                    }
+                    stage('Windows app: test:scripts') {
+                        // 30: it took about 14.5 minutes when measured (a mostly sequential stage runs about 2.5 times slower on this agent than on the development PC), and has more tests since
+                        stageTimeout('Windows app: test:scripts', 30) {
+                            bat 'corepack pnpm test:scripts'
+                        }
+                    }
+                    stage('Windows app: test:ci:lane') {
+                        // without coverage (the controller's test:ci feeds SonarQube) and with two workers (the agent has 2 cores): the first full run with coverage and one worker used 40 minutes for 332 of about 388 files
+                        stageTimeout('Windows app: test:ci:lane', 75) {
+                            bat 'corepack pnpm test:ci:lane'
+                        }
+                    }
+                    stage('Windows app: preflight:native') {
+                        stageTimeout('Windows app: preflight:native', 20) {
+                            bat 'corepack pnpm preflight:native'
+                        }
+                    }
+                    stage('Windows app: preflight:lane:native') {
+                        stageTimeout('Windows app: preflight:lane:native', 30) {
+                            bat 'corepack pnpm preflight:lane:native'
+                        }
+                    }
+                    stage('Windows app: hand over') {
+                        // the stash alone, LAST: several hundred megabytes go to the controller only when every stage before it passed, and not while the controller may still be in its SonarQube analysis (its memory is shared with that server). What the controller unstashes, checks before the tag and archives after it
+                        // 45: the controller measured the link from this agent at 0.73 MB/s (a 100 MB stash took 136 s), so the 680 MB of the installer and the zip need about 15.5 minutes, and 15 ran out.
+                        // The stage says what it hands over before the stash and how long it took and at what rate after it, so every platform build measures the link. The two lines are printed by scripts/ci-desktop.mjs
+                        // (the record's sizes; the sandbox refuses a JSON parser, and the Groovy here is a clock and a subtraction), are information only, and a failure to print one never fails the hand-over:
+                        // each command asks for its exit status (no catch: a catch would also swallow an abort, or the bound expiring during the command) and a non-zero one is only echoed. The stash itself is in no catch; when it runs out of its bound the finally says how long it had run
+                        stageTimeout('Windows app: hand over', 45) {
+                            def sizeStatus = bat(returnStatus: true, script: 'node scripts/ci-desktop.mjs handover-size')
+                            if (sizeStatus != 0) {
+                                echo "hand over: the size line could not be printed (exit ${sizeStatus})"
+                            }
+                            def stashStarted = System.currentTimeMillis()
+                            def stashed = false
+                            try {
+                                stash name: 'aim-desktop', includes: 'aim-desktop/*,aim-desktop-record.json'
+                                stashed = true
+                            } finally {
+                                if (!stashed) {
+                                    echo "hand over: the stash ran ${System.currentTimeMillis() - stashStarted} ms and did not finish"
+                                }
+                            }
+                            def rateStatus = bat(returnStatus: true, script: "node scripts/ci-desktop.mjs handover-rate ${System.currentTimeMillis() - stashStarted}")
+                            if (rateStatus != 0) {
+                                echo "hand over: the rate line could not be printed (exit ${rateStatus})"
+                            }
+                        }
                     }
                 }
             } finally {
-                appImageRunning = false
-            }
-            // the stashed AppImage, started on a real signed-in Linux desktop: after the flag is cleared (the analysis never waits for another machine), inside the outer try (its failure is the lane's)
-            def commit = scmVars.GIT_COMMIT
-            onAgentSoon('linux-desktop', 10, 50) {
-                stage('AppImage desktop: x64') {
-                    def checkStarted = false
-                    def checkPassed = false
-                    try {
-                        stageTimeout('AppImage desktop: x64 checkout', 5) {
-                            deleteDir()
-                            def got = checkout scm
-                            if (got.GIT_COMMIT != commit) {
-                                error "linux-desktop checked out ${got.GIT_COMMIT}, not the built commit ${commit}"
-                            }
-                        }
-                        stageTimeout('AppImage desktop: x64 install', 15) {
-                            withEnv(['COREPACK_ENABLE_DOWNLOAD_PROMPT=0', 'CI=true', 'CYPRESS_INSTALL_BINARY=0']) {
-                                sh 'corepack pnpm install --frozen-lockfile --ignore-scripts'
-                            }
-                        }
-                        unstash 'aim-appimage-x64'
-                        checkStarted = true
-                        stageTimeout('AppImage desktop: x64 check', 15) {
-                            sh 'node scripts/desktop-check-linux.mjs --appimage aim-appimage/*.AppImage'
-                        }
-                        checkPassed = true
-                    } finally {
-                        if (checkStarted) {
-                            // the desktop is shared state: whatever the check started and did not end is ended by its record. A leftover after a passing check fails the stage; after a failed check it is only said, so the first failure stays the one that is shown
-                            def left = sh(returnStatus: true, script: 'node scripts/desktop-check-linux.mjs --clean-up')
-                            if (left != 0) {
-                                if (checkPassed) {
-                                    error "the check passed but the clean-up exited ${left}: it ended something the check left on the desktop, or could not tell what is left (its lines above say which)"
-                                }
-                                echo "the clean-up after the failed check exited ${left}: it ended something the check left, or could not tell what is left (its lines above say which; the check's own failure is above too)"
-                            }
-                        }
-                    }
-                }
-            }
-            appImagesStashed << 'x64'
-        } catch (e) {
-            echo "the x64 AppImage lane (built, checked on six images, started on the desktop): the lane ended early: ${e}"
-            appImageFailure = e
-            // show it in the stage view: this lane ends normally, so a red marker stage says it (buildResult 'SUCCESS' never changes the build result)
-            stage('x64 AppImage lane failed') {
-                catchError(buildResult: 'SUCCESS', stageResult: 'FAILURE') {
-                    error "the x64 AppImage lane (built, checked on six images, started on the desktop) did not finish: ${e}"
-                }
-            }
-        }
-    }
-
-    // The Windows app lane, run BESIDE the controller's stages and the arm64 image when this build makes platform work (platformsNow) and by no other. ONE node block
-    // on `windows-desktop` (the smoke needs the real desktop; one executor, 2 cores, 8 GB, so nothing else runs beside it there): the workspace and what `tools:fetch` put in it serve every step. It is
-    // asked for through onAgentSoon, ten minutes to START there, then 513 for the work (the wait for the node and the gaps between the stages count against it): the steps' own bounds add up to 498, and with the ten minutes to wait for the node and five for the gaps, 498 + 10 + 5 = 513, the lane's total (an install, the tools' downloads, the Windows tests, the app's
-    // smoke and the packager's build are each given what 2 cores need and no more), so a hung step is the one that is reported. Every step is its own stage and a step that fails
-    // stops the lane: the stages after it never start, so the stage view does not show them at all. The app stages (the stamp, the smoke, the build, the collect of the two files) run first, right after tools:fetch, so the smoke is reached in minutes; the stamp is UNDONE (unstamp: the manifests go back to
-    // what the checkout holds, byte for byte) before the four test stages, because scripts/workspace-packages.test.mjs requires every manifest to carry the root's 1.N.0: no test runs on a stamped
-    // tree. The lane counts as done (desktopStashed) only after its LAST stage (the hand-over: the stash, made only when everything before it passed) and the clean-up, so a failure anywhere leaves the build exactly as any failed lane does:
-    // the stash is read by one stage only (Windows app ready), which asks for desktopStashed.
-    //
-    // The lane ends normally with its failure kept in `desktopFailure` (thrown after the join, as the arm64 lane's is: a controller stage that fails stops it through failFast, and its own
-    // failure does not stop the controller's tests). The LAST thing it does, whatever happened, is the clean-up of the shared desktop (scripts/ci-desktop.mjs clean): what is still running from this
-    // workspace is reported by name and pid and ended, so the next build does not inherit it, and that is a failure of the lane: the lane fails and the build description says so.
-    // "Whatever happened" does not cover the lane's own expiry: when onAgent's bound (the sum of the stage bounds is below it, so this is rare) is what ended the lane, Jenkins gives the body about a minute more and then
-    // fails the block (a reading of the timeout step, not seen in a build), so a slow clean-up can be cut and the next build inherit the desktop.
-    def desktopStages = {
-        try {
-            def commit = scmVars.GIT_COMMIT
-            onAgentSoon('windows-desktop', 10, 513) {
-                def leftover = null
-                // what the agent's pnpm needs to run unattended; VERSION and the rest of imageEnv are given only to the steps that make the artifacts, never to the tests
-                def laneEnv = ['COREPACK_ENABLE_DOWNLOAD_PROMPT=0', 'CI=true', 'CYPRESS_INSTALL_BINARY=0']
                 try {
-                    withEnv(laneEnv) {
-                        stage('Windows app: free the workspace') {
-                            // Before the checkout deletes the workspace: whatever still holds it is ended by exact pid and what is in it is deleted (scripts/ci-holders.mjs, unstashed from the controller: the workspace may hold an older copy of the repository, or none).
-                            // A packaging step cut off by the end of its stage left the packager's 7za, run from the packager's cache, writing dist/desktop/*.zip, and the next build's checkout failed with "Unable to delete ... Tried 3 times".
-                            // A holder is ended with the processes it started, deepest first, each by its exact pid; what is held by a current folder is read from the process's own memory. It tries again for four minutes from its start (at least one more time after a first pass that failed) and never works longer than 13, and then fails naming what still holds the workspace. 15: the delete of the install's files (about a hundred thousand) takes minutes on this agent, the 13 minutes at most, and two over.
-                            // AIM_CI_GUARD=lane is the opt-in the script requires beside the JENKINS_URL and WORKSPACE Jenkins sets: it deletes the contents of the folder it runs in
-                            stageTimeout('Windows app: free the workspace', 15) {
-                                unstash 'aim-ci-guard'
-                                withEnv(['AIM_CI_GUARD=lane']) {
-                                    bat 'node scripts/ci-holders.mjs free'
-                                }
-                            }
-                        }
-                        stage('Windows app: checkout') {
-                            stageTimeout('Windows app: checkout', 10) {
-                                // the stage before this one emptied the workspace, but its own cmd.exe (the bat step's wrapper, which has the workspace as its current folder) may still be going out when this starts:
-                                // three tries, five seconds apart, then the failure is thrown as it always was. An abort or an expired bound is never retried (FlowInterruptedException)
-                                def deleted = false
-                                for (int attempt = 1; attempt <= 3 && !deleted; attempt++) {
-                                    try {
-                                        deleteDir()
-                                        deleted = true
-                                    } catch (deleteError) {
-                                        if (deleteError instanceof org.jenkinsci.plugins.workflow.steps.FlowInterruptedException || attempt == 3) {
-                                            throw deleteError
-                                        }
-                                        echo "the workspace could not be deleted yet (try ${attempt} of 3): ${deleteError}"
-                                        sleep time: 5, unit: 'SECONDS'
+                    stage('Windows app: install check clean') {
+                        // It runs FIRST in the finally, so a leftover AIM's windows are gone before ci-desktop judges the desktop, and in its own try, so that a failure of the clean-up that follows can never skip it and a failure of this one never skips that. A stage that ended before its own clean-up (its expiry, an abort, a killed node) leaves AIM, which "Run AIM" started through the shell, and its install, Run entry and data folder: this ends them (scripts/install-check.mjs --clean,
+                        // from the state the check kept; nothing to do when none is there). 11: the closing of the windows and the removal of an install, 10 minutes of waits, and a minute over
+                        stageTimeout('Windows app: install check clean', 11) {
+                            if (fileExists('scripts/install-check.mjs')) {
+                                withEnv(['AIM_INSTALL_CHECK=lane']) {
+                                    def cleanStatus = bat(returnStatus: true, script: 'node scripts/install-check.mjs --clean')
+                                    if (cleanStatus != 0) {
+                                        leftover = "the Windows app's install check left AIM, its install, its start entry or its data folder on the shared desktop's user (exit ${cleanStatus}); the console says what could not be removed. That is a failure of the lane"
+                                        currentBuild.description = leftover
                                     }
-                                }
-                                def got = checkout scm
-                                if (got.GIT_COMMIT != commit) {
-                                    error "windows-desktop checked out ${got.GIT_COMMIT}, not the built commit ${commit}"
-                                }
-                                // the crash dialogs already open on this shared desktop, so the clean-up does not charge an old one to this lane
-                                bat 'node scripts/ci-desktop.mjs baseline'
-                            }
-                        }
-                        stage('Windows app: install') {
-                            stageTimeout('Windows app: install', 20) {
-                                bat 'corepack pnpm install --frozen-lockfile'
-                            }
-                        }
-                        stage('Windows app: tools:fetch') {
-                            // the Windows tools and AIM's own Node: Jenkins may download them
-                            stageTimeout('Windows app: tools:fetch', 20) {
-                                bat 'corepack pnpm tools:fetch'
-                            }
-                        }
-                        withEnv(["VERSION=${version}"]) {
-                            stage('Windows app: version') {
-                                // VERSION is set around this step: the number the Version stage decided, put into every manifest so the web bundle, the app and the artifacts' names carry it
-                                stageTimeout('Windows app: version', 2) {
-                                    bat 'node scripts/ci-desktop.mjs stamp'
-                                }
-                            }
-                            stage('Windows app: preflight:app') {
-                                // the app's smoke, on the real desktop: it builds the unpacked app itself and may fetch what the packager needs. 45: it takes 2.7 minutes on the development PC, and it passed in 19.7 minutes on this agent (2026-11-27)
-                                // (measured: about 2.5 times slower for sequential work, 8 to 10 times for parallel work), about seven starts of the app and the first fetch of Electron's zip and the builder's programs
-                                stageTimeout('Windows app: preflight:app', 45) {
-                                    bat 'corepack pnpm preflight:app --fetch'
-                                }
-                            }
-                            stage('Windows app: build:desktop') {
-                                // 60: a 7z payload at -mx=9 and a zip at -mx=7 of about 1.1 GB in 11,000 files take about 6 minutes on the development PC; this agent has two slower cores and a virus scanner that reads every file, and the stage took about 37 minutes on it (2026-11-27), with the installer
-                                stageTimeout('Windows app: build:desktop', 60) {
-                                    bat 'corepack pnpm build:desktop --fetch'
-                                }
-                            }
-                            stage('Windows app: install check') {
-                                // The installer just made is run on this desktop, its pages driven with AutoHotkey, what it did judged and everything removed again (scripts/install-check.mjs; a red check fails the build, so a release never carries an installer the check refused).
-                                // 103: the worst case of the script's own waits, from its one table of bounds (BOUNDS and PHASE_SECONDS in scripts/install-check.mjs): the removal of what an earlier check left 9 minutes, the /allusers refusal 5, a new install 33.4
-                                // (its 15 minute wait for the files, AIM's first start 3, its quit 2.5, two minutes for another AIM installer to end before it starts and two for its own process to end after its window closed), the upgrade 31.8 (a 20 minute wait: the old version's uninstaller runs first; two minutes for any other installer of AIM to end before it starts and two for its own process to end after), the uninstall 11 (two minutes for another AIM installer to end before it starts and two for its own copy to end after) and a clean-up that has to quit AIM and uninstall 11 (two window dumps of at most a minute each are in them): 101.2 minutes,
-                                // and a minute over, rounded up. The stage must outlast them, or its expiry would end the clean-up too (and then the first stage of the finally, install check clean, does it). The waits are estimates for two cores with a virus scanner reading
-                                // each of 11,000 files; the first platform build that runs this measures them. AIM_INSTALL_CHECK=lane is the opt-in the script requires beside the JENKINS_URL and NODE_NAME Jenkins sets: it uninstalls AIM and removes its data
-                                stageTimeout('Windows app: install check', 103) {
-                                    withEnv(['AIM_INSTALL_CHECK=lane']) {
-                                        bat 'node scripts/install-check.mjs'
-                                    }
-                                }
-                            }
-                            stage('Windows app: collect') {
-                                // the installer and the zip, alone, into aim-desktop/ with a record of their size and hash (the release's number is VERSION, set around this step); they are stashed by the last stage of the lane
-                                stageTimeout('Windows app: collect', 5) {
-                                    bat 'node scripts/ci-desktop.mjs collect'
-                                }
-                            }
-                        }
-                        stage('Windows app: version back') {
-                            // the manifests the stamp wrote go back to what the checkout holds (it fails naming a manifest that still differs): the four test stages below run on the tree's own version, as they always did
-                            stageTimeout('Windows app: version back', 2) {
-                                bat 'node scripts/ci-desktop.mjs unstamp'
-                            }
-                        }
-                        stage('Windows app: test:scripts') {
-                            // 30: it took about 14.5 minutes when measured (a mostly sequential stage runs about 2.5 times slower on this agent than on the development PC), and has more tests since
-                            stageTimeout('Windows app: test:scripts', 30) {
-                                bat 'corepack pnpm test:scripts'
-                            }
-                        }
-                        stage('Windows app: test:ci:lane') {
-                            // without coverage (the controller's test:ci feeds SonarQube) and with two workers (the agent has 2 cores): the first full run with coverage and one worker used 40 minutes for 332 of about 388 files
-                            stageTimeout('Windows app: test:ci:lane', 75) {
-                                bat 'corepack pnpm test:ci:lane'
-                            }
-                        }
-                        stage('Windows app: preflight:native') {
-                            stageTimeout('Windows app: preflight:native', 20) {
-                                bat 'corepack pnpm preflight:native'
-                            }
-                        }
-                        stage('Windows app: preflight:lane:native') {
-                            stageTimeout('Windows app: preflight:lane:native', 30) {
-                                bat 'corepack pnpm preflight:lane:native'
-                            }
-                        }
-                        stage('Windows app: hand over') {
-                            // the stash alone, LAST: several hundred megabytes go to the controller only when every stage before it passed, and not while the controller may still be in its SonarQube analysis (its memory is shared with that server). What the controller unstashes, checks before the tag and archives after it
-                            // 45: the controller measured the link from this agent at 0.73 MB/s (a 100 MB stash took 136 s), so the 680 MB of the installer and the zip need about 15.5 minutes, and 15 ran out.
-                            // The stage says what it hands over before the stash and how long it took and at what rate after it, so every platform build measures the link. The two lines are printed by scripts/ci-desktop.mjs
-                            // (the record's sizes; the sandbox refuses a JSON parser, and the Groovy here is a clock and a subtraction), are information only, and a failure to print one never fails the hand-over:
-                            // each command asks for its exit status (no catch: a catch would also swallow an abort, or the bound expiring during the command) and a non-zero one is only echoed. The stash itself is in no catch; when it runs out of its bound the finally says how long it had run
-                            stageTimeout('Windows app: hand over', 45) {
-                                def sizeStatus = bat(returnStatus: true, script: 'node scripts/ci-desktop.mjs handover-size')
-                                if (sizeStatus != 0) {
-                                    echo "hand over: the size line could not be printed (exit ${sizeStatus})"
-                                }
-                                def stashStarted = System.currentTimeMillis()
-                                def stashed = false
-                                try {
-                                    stash name: 'aim-desktop', includes: 'aim-desktop/*,aim-desktop-record.json'
-                                    stashed = true
-                                } finally {
-                                    if (!stashed) {
-                                        echo "hand over: the stash ran ${System.currentTimeMillis() - stashStarted} ms and did not finish"
-                                    }
-                                }
-                                def rateStatus = bat(returnStatus: true, script: "node scripts/ci-desktop.mjs handover-rate ${System.currentTimeMillis() - stashStarted}")
-                                if (rateStatus != 0) {
-                                    echo "hand over: the rate line could not be printed (exit ${rateStatus})"
-                                }
-                            }
-                        }
-                    }
-                } finally {
-                    try {
-                        stage('Windows app: install check clean') {
-                            // It runs FIRST in the finally, so a leftover AIM's windows are gone before ci-desktop judges the desktop, and in its own try, so that a failure of the clean-up that follows can never skip it and a failure of this one never skips that. A stage that ended before its own clean-up (its expiry, an abort, a killed node) leaves AIM, which "Run AIM" started through the shell, and its install, Run entry and data folder: this ends them (scripts/install-check.mjs --clean,
-                            // from the state the check kept; nothing to do when none is there). 11: the closing of the windows and the removal of an install, 10 minutes of waits, and a minute over
-                            stageTimeout('Windows app: install check clean', 11) {
-                                if (fileExists('scripts/install-check.mjs')) {
-                                    withEnv(['AIM_INSTALL_CHECK=lane']) {
-                                        def cleanStatus = bat(returnStatus: true, script: 'node scripts/install-check.mjs --clean')
-                                        if (cleanStatus != 0) {
-                                            leftover = "the Windows app's install check left AIM, its install, its start entry or its data folder on the shared desktop's user (exit ${cleanStatus}); the console says what could not be removed. That is a failure of the lane"
-                                            currentBuild.description = leftover
-                                        }
-                                    }
-                                } else {
-                                    echo 'nothing was checked out on the Windows agent, so no install check can have left anything'
-                                }
-                            }
-                        }
-                    } catch (cleanError) {
-                        leftover = "the Windows app's install check clean-up itself failed (${cleanError}): AIM, its install, its start entry or its data folder may still be on the shared desktop's user. That is a failure of the lane"
-                        currentBuild.description = leftover
-                    }
-                    stage('Windows app: leave the desktop clean') {
-                        stageTimeout('Windows app: leave the desktop clean', 5) {
-                            if (fileExists('scripts/ci-desktop.mjs')) {
-                                def status = bat(returnStatus: true, script: 'node scripts/ci-desktop.mjs clean')
-                                if (status == 1) {
-                                    leftover = "the Windows app left the shared desktop dirty: a process of the built app was still running (ended by the clean-up, or it could not be ended), or a system dialog (Windows' firewall question, 'Windows Security') came up that was not there when the lane began (left as it is: its answer is the owner's); the console names it. That is a failure of the lane"
-                                    currentBuild.description = leftover
-                                } else if (status != 0) {
-                                    leftover = "the Windows agent's clean-up could not tell whether the shared desktop is clean (exit ${status}: it could not run or could not read the process list or the window list); see the console. This is not a finding about the smoke"
-                                    currentBuild.description = leftover
                                 }
                             } else {
-                                echo 'nothing was checked out on the Windows agent, so nothing of this workspace can be running'
+                                echo 'nothing was checked out on the Windows agent, so no install check can have left anything'
                             }
                         }
                     }
+                } catch (cleanError) {
+                    leftover = "the Windows app's install check clean-up itself failed (${cleanError}): AIM, its install, its start entry or its data folder may still be on the shared desktop's user. That is a failure of the lane"
+                    currentBuild.description = leftover
                 }
-                if (leftover != null) {
-                    error leftover
+                stage('Windows app: leave the desktop clean') {
+                    stageTimeout('Windows app: leave the desktop clean', 5) {
+                        if (fileExists('scripts/ci-desktop.mjs')) {
+                            def status = bat(returnStatus: true, script: 'node scripts/ci-desktop.mjs clean')
+                            if (status == 1) {
+                                leftover = "the Windows app left the shared desktop dirty: a process of the built app was still running (ended by the clean-up, or it could not be ended), or a system dialog (Windows' firewall question, 'Windows Security') came up that was not there when the lane began (left as it is: its answer is the owner's); the console names it. That is a failure of the lane"
+                                currentBuild.description = leftover
+                            } else if (status != 0) {
+                                leftover = "the Windows agent's clean-up could not tell whether the shared desktop is clean (exit ${status}: it could not run or could not read the process list or the window list); see the console. This is not a finding about the smoke"
+                                currentBuild.description = leftover
+                            }
+                        } else {
+                            echo 'nothing was checked out on the Windows agent, so nothing of this workspace can be running'
+                        }
+                    }
                 }
-                desktopStashed = true
             }
-        } catch (e) {
-            echo "the Windows app: the build ended early: ${e}"
-            desktopFailure = e
-            // show it in the stage view: this lane ends normally, so a red marker stage says it (buildResult 'SUCCESS' never changes the build result)
-            stage('Windows app failed') {
-                catchError(buildResult: 'SUCCESS', stageResult: 'FAILURE') {
-                    error "the Windows app did not get built: ${e}"
-                }
+            if (leftover != null) {
+                error leftover
+            }
+            desktopStashed = true
+        }
+    } catch (e) {
+        echo "the Windows app: the build ended early: ${e}"
+        desktopFailure = e
+        // show it in the stage view: this lane ends normally, so a red marker stage says it (buildResult 'SUCCESS' never changes the build result)
+        stage('Windows app failed') {
+            catchError(buildResult: 'SUCCESS', stageResult: 'FAILURE') {
+                error "the Windows app did not get built: ${e}"
             }
         }
     }
+}
 
-    // The controller's own stages, from Install to the quality gate: run alone for a build with no platform images, and beside the platforms' build for one that has them (below).
-    def controllerStages = {
-        stage('Install') {
-            // pnpm via corepack, pinned by the `packageManager` field in package.json.
-            // --frozen-lockfile: reproducible, matches the Dockerfile's deps stage.
-            sh 'corepack enable && corepack prepare --activate'
-            sh 'pnpm install --frozen-lockfile'
-            sh 'pnpm --filter @aim/web exec cypress install'   // idempotent; fails loudly if the download is blocked
-            dependenciesInstalled = true   // the last step: the x64 AppImage's check, beside this lane, waits for it
+// The controller's own stages, from Install to the quality gate: run alone for a build with no platform images, and beside the platforms' build for one that has them (below).
+def controllerStages() {
+    def app
+    stage('Install') {
+        // pnpm via corepack, pinned by the `packageManager` field in package.json.
+        // --frozen-lockfile: reproducible, matches the Dockerfile's deps stage.
+        sh 'corepack enable && corepack prepare --activate'
+        sh 'pnpm install --frozen-lockfile'
+        sh 'pnpm --filter @aim/web exec cypress install'   // idempotent; fails loudly if the download is blocked
+        dependenciesInstalled = true   // the last step: the x64 AppImage's check, beside this lane, waits for it
+    }
+
+    stage('Lint') {
+        // `pnpm lint:report` = ESLint (started through node with a 4096 MB heap bound) -f json -o results/eslint/eslint-report.json
+        // (ingested by SonarQube via sonar.eslint.reportPaths). Warnings pass
+        // through to Sonar; errors stop the build before the slower stages.
+        runGated('pnpm lint:report')
+        archiveArtifacts artifacts: 'results/eslint/eslint-report.json', allowEmptyArchive: true
+        stopIfFailed('Lint')
+    }
+
+    stage('Typecheck') {
+        sh 'pnpm typecheck'
+    }
+
+    stage('Run Unit & Integration Tests') {
+        // The scripts' node:test specs (start.mjs, the container's supervisor), as in preflight.
+        runGated('pnpm test:scripts')
+        // One Vitest workspace (core, worker, web). `pnpm test:ci` writes
+        // results/vitest/test-results.xml (junit) and coverage/lcov.info (v8).
+        runGated('pnpm test:ci')
+    }
+
+    stage('Report Unit & Integration Tests') {
+        junit testResults: 'results/vitest/test-results.xml', skipPublishingChecks: true
+        archiveArtifacts artifacts: 'coverage/lcov.info', allowEmptyArchive: true
+        stopIfFailed('Unit/integration tests')
+    }
+
+    stage('Run Real-Tool Tests') {
+        // The suites that run against real binaries (scripts/lane-suites.mjs: rclone, restic, ascmhl-debug, dnglab, ffmpeg, libheif,
+        // Hugin, enfuse, enblend and the real immich CLI against a fake Immich server) skip themselves where a binary is missing, so the
+        // unit stage above runs them skipped. This stage runs them in a cached lane image built from the repo's Dockerfile pins
+        // (aim-lane-test:<hash of the lane Dockerfile + lockfile>; the first build downloads the tools, later builds find it) as the
+        // unprivileged node user, and FAILS, never skips: scripts/assert-lane-tools.mjs asks every tool for its pinned version before a
+        // suite starts, and scripts/junit-skips.mjs --lane fails the run when a suite skipped a case it should have run. The
+        // tree goes in over stdin and the report comes back on its stdout (the container runs with --rm), so no bind mount needs a host path on this DooD agent and no stopped container waits for another build's prune.
+        // The stage binds no loop device, so it takes no loop lock. The lane runs TWO passes in the one container: the first on the image's own tools, found on PATH,
+        // the second on the tools tools:fetch put into the image (/opt/aim-tools/linux-<arch>: the floor check, the resolver asked with PATH empty, the same suites on the fetched copies),
+        // each with its own report (published by the next stage). The image is built once per hash and kept: its build fetches the manifest's Linux tools (about 300 MB, 110 requests), so
+        // the first build after a change to the manifest or to a script of the fetch is the long one; the 60 minutes cover it with both passes (an estimate, not a measurement: the first real build says).
+        timeout(time: 60, unit: 'MINUTES') {
+            runGated('node scripts/preflight-lane.mjs')
         }
+    }
 
-        stage('Lint') {
-            // `pnpm lint:report` = ESLint (started through node with a 4096 MB heap bound) -f json -o results/eslint/eslint-report.json
-            // (ingested by SonarQube via sonar.eslint.reportPaths). Warnings pass
-            // through to Sonar; errors stop the build before the slower stages.
-            runGated('pnpm lint:report')
-            archiveArtifacts artifacts: 'results/eslint/eslint-report.json', allowEmptyArchive: true
-            stopIfFailed('Lint')
-        }
+    stage('Report Real-Tool Tests') {
+        junit testResults: 'results/vitest-lane/test-results.xml,results/vitest-lane-bundled/test-results.xml', skipPublishingChecks: true, allowEmptyResults: true
+        stopIfFailed('Real-tool tests')
+    }
 
-        stage('Typecheck') {
-            sh 'pnpm typecheck'
-        }
-
-        stage('Run Unit & Integration Tests') {
-            // The scripts' node:test specs (start.mjs, the container's supervisor), as in preflight.
-            runGated('pnpm test:scripts')
-            // One Vitest workspace (core, worker, web). `pnpm test:ci` writes
-            // results/vitest/test-results.xml (junit) and coverage/lcov.info (v8).
-            runGated('pnpm test:ci')
-        }
-
-        stage('Report Unit & Integration Tests') {
-            junit testResults: 'results/vitest/test-results.xml', skipPublishingChecks: true
-            archiveArtifacts artifacts: 'coverage/lcov.info', allowEmptyArchive: true
-            stopIfFailed('Unit/integration tests')
-        }
-
-        stage('Run Real-Tool Tests') {
-            // The suites that run against real binaries (scripts/lane-suites.mjs: rclone, restic, ascmhl-debug, dnglab, ffmpeg, libheif,
-            // Hugin, enfuse, enblend and the real immich CLI against a fake Immich server) skip themselves where a binary is missing, so the
-            // unit stage above runs them skipped. This stage runs them in a cached lane image built from the repo's Dockerfile pins
-            // (aim-lane-test:<hash of the lane Dockerfile + lockfile>; the first build downloads the tools, later builds find it) as the
-            // unprivileged node user, and FAILS, never skips: scripts/assert-lane-tools.mjs asks every tool for its pinned version before a
-            // suite starts, and scripts/junit-skips.mjs --lane fails the run when a suite skipped a case it should have run. The
-            // tree goes in over stdin and the report comes back on its stdout (the container runs with --rm), so no bind mount needs a host path on this DooD agent and no stopped container waits for another build's prune.
-            // The stage binds no loop device, so it takes no loop lock. The lane runs TWO passes in the one container: the first on the image's own tools, found on PATH,
-            // the second on the tools tools:fetch put into the image (/opt/aim-tools/linux-<arch>: the floor check, the resolver asked with PATH empty, the same suites on the fetched copies),
-            // each with its own report (published by the next stage). The image is built once per hash and kept: its build fetches the manifest's Linux tools (about 300 MB, 110 requests), so
-            // the first build after a change to the manifest or to a script of the fetch is the long one; the 60 minutes cover it with both passes (an estimate, not a measurement: the first real build says).
-            timeout(time: 60, unit: 'MINUTES') {
-                runGated('node scripts/preflight-lane.mjs')
+    stage('Run Loop Tests') {
+        // The Linux loop-image suite (apps/worker/src/sources/block.loop.test.ts): exFAT, FAT32
+        // and NTFS images through the worker's real lsblk → blkid → mount -o ro path, as root in a
+        // privileged throwaway container (scripts/preflight-loop.mjs, as `corepack pnpm
+        // preflight:loop` locally). This agent is a DooD container, so sudo here would give neither
+        // CAP_SYS_ADMIN nor /dev/loop-control. The owner turns it on with the global AIM_ALLOW_LOOP.
+        //
+        // A skipped loop stage on a releasing branch makes the build UNSTABLE (and the Release stage then pushes nothing): a host
+        // that dropped the global, or a kernel that lost a driver, must not read as a green build. The same for a case the suite
+        // skipped itself (HFS+ without mkfs.hfsplus or a driver), read from its JUnit report.
+        def loopSkipped = null    // why the loop suite did not cover everything, or null
+        if (env.AIM_ALLOW_LOOP == '1') {
+            // AIM_LOOP_SKIP is a developer machine's opt-out for a kernel without a driver, never CI's:
+            // cleared here, and the script refuses it on CI anyway. The suite attaches loop devices, so it holds the loop host
+            // lock (scripts/with-loop-lock.sh: a flock on a file under JENKINS_HOME, shared with Jenkinsfile.nightly's loop lane).
+            withEnv(['AIM_LOOP_SKIP=']) {
+                runGated('sh scripts/with-loop-lock.sh node scripts/preflight-loop.mjs')
             }
+            junit testResults: 'results/vitest-loop/test-results.xml', skipPublishingChecks: true, allowEmptyResults: true
+            stopIfFailed('Loop tests')
+            // The suite passed, so its report must be there: a missing one fails this step (exit 2) and so the stage.
+            def skippedCases = sh(returnStdout: true, script: 'node scripts/junit-skips.mjs results/vitest-loop/test-results.xml').trim()
+            if (skippedCases) {
+                def lines = skippedCases.readLines()
+                loopSkipped = "${lines.size()} case(s) skipped by the suite itself, such as ${lines[0]}"
+            }
+        } else {
+            loopSkipped = 'AIM_ALLOW_LOOP is not 1 (the host needs to allow privileged containers)'
         }
-
-        stage('Report Real-Tool Tests') {
-            junit testResults: 'results/vitest-lane/test-results.xml,results/vitest-lane-bundled/test-results.xml', skipPublishingChecks: true, allowEmptyResults: true
-            stopIfFailed('Real-tool tests')
-        }
-
-        stage('Run Loop Tests') {
-            // The Linux loop-image suite (apps/worker/src/sources/block.loop.test.ts): exFAT, FAT32
-            // and NTFS images through the worker's real lsblk → blkid → mount -o ro path, as root in a
-            // privileged throwaway container (scripts/preflight-loop.mjs, as `corepack pnpm
-            // preflight:loop` locally). This agent is a DooD container, so sudo here would give neither
-            // CAP_SYS_ADMIN nor /dev/loop-control. The owner turns it on with the global AIM_ALLOW_LOOP.
-            //
-            // A skipped loop stage on a releasing branch makes the build UNSTABLE (and the Release stage then pushes nothing): a host
-            // that dropped the global, or a kernel that lost a driver, must not read as a green build. The same for a case the suite
-            // skipped itself (HFS+ without mkfs.hfsplus or a driver), read from its JUnit report.
-            def loopSkipped = null    // why the loop suite did not cover everything, or null
-            if (env.AIM_ALLOW_LOOP == '1') {
-                // AIM_LOOP_SKIP is a developer machine's opt-out for a kernel without a driver, never CI's:
-                // cleared here, and the script refuses it on CI anyway. The suite attaches loop devices, so it holds the loop host
-                // lock (scripts/with-loop-lock.sh: a flock on a file under JENKINS_HOME, shared with Jenkinsfile.nightly's loop lane).
-                withEnv(['AIM_LOOP_SKIP=']) {
-                    runGated('sh scripts/with-loop-lock.sh node scripts/preflight-loop.mjs')
-                }
-                junit testResults: 'results/vitest-loop/test-results.xml', skipPublishingChecks: true, allowEmptyResults: true
-                stopIfFailed('Loop tests')
-                // The suite passed, so its report must be there: a missing one fails this step (exit 2) and so the stage.
-                def skippedCases = sh(returnStdout: true, script: 'node scripts/junit-skips.mjs results/vitest-loop/test-results.xml').trim()
-                if (skippedCases) {
-                    def lines = skippedCases.readLines()
-                    loopSkipped = "${lines.size()} case(s) skipped by the suite itself, such as ${lines[0]}"
-                }
+        if (loopSkipped != null) {
+            if (releasingBranch(version)) {
+                unstable("loop tests skipped: ${loopSkipped}")
             } else {
-                loopSkipped = 'AIM_ALLOW_LOOP is not 1 (the host needs to allow privileged containers)'
-            }
-            if (loopSkipped != null) {
-                if (releasingBranch(version)) {
-                    unstable("loop tests skipped: ${loopSkipped}")
-                } else {
-                    echo "loop tests skipped: ${loopSkipped} (this branch does not release, so the build stays as it is)"
-                }
-            }
-        }
-
-        stage('Build image') {
-            // APP_VERSION reaches the worker (plain env), NEXT_PUBLIC_APP_VERSION the web bundle
-            // (footer, /api/health) — both build args, see docs/versioning.md
-            app = docker.build(env.APP_IMAGE, "--build-arg APP_VERSION=${version} --build-arg NEXT_PUBLIC_APP_VERSION=${version} --label org.opencontainers.image.revision=${scmVars?.GIT_COMMIT ?: 'unknown'} --label org.opencontainers.image.version=${version} --label org.opencontainers.image.source=https://github.com/hotdog-Studio/aim .")
-        }
-
-        stage('Run Component Tests') {
-            // Cypress component tests mount the client components against the Next
-            // dev server; no worker, no image. Single lane: this node is the shared
-            // i5-6500 that cannot run concurrent instrumented Next dev servers.
-            runGated('pnpm --filter @aim/web cypress:component')
-        }
-
-        stage('Report Component Tests') {
-            junit testResults: 'results/cypress-component/*.xml', skipPublishingChecks: true, allowEmptyResults: true
-            archiveArtifacts artifacts: 'apps/web/cypress/screenshots/**/*.png', allowEmptyArchive: true
-            stopIfFailed('Component tests')
-        }
-
-        stage('Run E2E Tests') {
-            // The built image, started with fake devices and the fixture cards
-            // (docker-compose.e2e.yml): scripts/smoke.mjs imports a card over HTTP,
-            // then, on a fresh stack, Cypress drives it through the browser.
-            // Sequential, one stack at a time, same reasoning as the other E2E lanes.
-            //
-            // The agent is a container with the host's Docker socket (DooD): compose bind sources
-            // must be HOST paths (AIM_E2E_ROOT from scripts/ci-host-path.sh), and a port published
-            // on the host's loopback is out of the agent's reach, so docker-compose.e2e.ci.yml joins
-            // the stack to the agent's `nginx_net` and the smoke and Cypress dial it by this executor's
-            // alias there. A build (2026-10-30) failed on exactly this: healthy stack, ECONNREFUSED.
-            env.AIM_E2E_ROOT = sh(returnStdout: true, script: 'bash scripts/ci-host-path.sh').trim()
-            echo "e2e bind sources under ${env.AIM_E2E_ROOT}, stack ${env.AIM_E2E_ALIAS}"
-            def stackUrl = "http://${env.AIM_E2E_ALIAS}:8000"
-            // The stack mounts test/fixtures/cards: made here rather than left to the Vitest
-            // worker project's globalSetup (a no-op when they exist).
-            sh 'node scripts/make-fixture-cards.mjs'
-            sh "${e2eCompose} down -v --remove-orphans || true"
-            // The stack's /drop (flow 9; read-write here for the After import lane case, read-only by default in
-            // production), which the Cypress tasks write as this user: made
-            // here, before `up`, since Docker would make a missing bind source owned by root.
-            sh 'mkdir -p e2e/drop'
-            runGated("${e2eCompose} up -d --wait")
-            withEnv(["SMOKE_URL=${stackUrl}", "SMOKE_IMAGE=${env.APP_IMAGE}"]) {
-                runGated('node scripts/smoke.mjs')
-            }
-            // Before the reset below takes it away (archived by the Report stage).
-            sh "${e2eCompose} logs --no-color > results/e2e-smoke-stack.log 2>&1 || true"
-            // The smoke left its user in ./e2e/config (/setup then answers 409, so no spec could
-            // log in to reset) and its card in ./e2e/fake: Cypress gets a fresh stack. Emptied
-            // through the image after `down`, as the Report stage does: the files are root-owned.
-            sh "${e2eCompose} down -v --remove-orphans || true"
-            runGated('docker run --rm --pull never --entrypoint rm -v "$AIM_E2E_ROOT/e2e:/e2e" "$APP_IMAGE" -rf /e2e/config /e2e/fake')
-            sh 'mkdir -p e2e/drop'
-            runGated("${e2eCompose} up -d --wait")
-            withEnv(["CYPRESS_BASE_URL=${stackUrl}"]) {
-                runGated('pnpm --filter @aim/web cypress:e2e')
-            }
-        }
-
-        stage('Report E2E Tests') {
-            junit testResults: 'results/cypress-e2e/*.xml', skipPublishingChecks: true, allowEmptyResults: true
-            archiveArtifacts artifacts: 'apps/web/cypress/screenshots/**/*.png', allowEmptyArchive: true
-            sh "${e2eCompose} logs --no-color > results/e2e-stack.log 2>&1 || true"
-            archiveArtifacts artifacts: 'results/e2e-*.log', allowEmptyArchive: true
-            sh "${e2eCompose} down -v --remove-orphans || true"
-            // The container ran as root, so what it wrote to ./e2e is root-owned and the next
-            // checkout's deleteDir() could not remove it: hand it back to this user, after `down`
-            // so nothing writes there any more, then remove it (the stack logs are archived above,
-            // the exported tree's listing below), so an ./e2e at the next checkout means an aborted
-            // build. The image is already here; nothing to pull. The bind source is the HOST path
-            // (AIM_E2E_ROOT, set in 'Run E2E Tests').
-            sh 'docker run --rm --pull never --entrypoint chown -v "${AIM_E2E_ROOT:-$PWD}/e2e:/e2e" "$APP_IMAGE" -R "$(id -u):$(id -g)" /e2e || true'
-            sh 'ls -lR e2e/import > results/e2e-import.txt 2>&1 || true'
-            archiveArtifacts artifacts: 'results/e2e-import.txt', allowEmptyArchive: true
-            sh 'rm -rf e2e'
-            stopIfFailed('E2E tests')
-        }
-
-        stage('SonarQube Analysis') {
-            // Never beside the x64 AppImage lane: this node also runs the analysis server, and the build container's (or the check's) memory next to the scanner's has no room. The lane sets the flag before its build and clears
-            // it in a finally when it ends. Only a build that has the lane (platformsNow) waits: any other build goes straight to the scan, exactly as before. The wait has the lane's own bound, the two stages' together (45 + 15 = 60 minutes: it cannot outlast the lane it waits for)
-            // and counts nothing of the scan. It cannot deadlock with the lane's wait for the install: that flag is set by the Install stage, the first of this closure.
-            if (platformsNow) {
-                def waitStarted = System.currentTimeMillis()
-                stageTimeout('SonarQube Analysis: wait for the AppImage lane', 60) {
-                    waitUntil(quiet: true) { !appImageRunning }
-                }
-                echo "SonarQube Analysis waited ${System.currentTimeMillis() - waitStarted} ms for the AppImage lane to end"
-            }
-            def scannerHome = tool 'SonarScanner'
-            def keyArg = env.AIM_SONAR_PROJECT_KEY ? "-Dsonar.projectKey=${env.AIM_SONAR_PROJECT_KEY}" : ''
-            withSonarQubeEnv() {
-                // MAJOR.MINOR: overrides sonar.projectVersion in sonar-project.properties (that line is the fallback for a hand-run scan)
-                sh "${scannerHome}/bin/sonar-scanner ${keyArg} -Dsonar.projectVersion=${sonarVersion}"
-            }
-        }
-
-        stage('SonarQube Quality Gate') {
-            // Needs the SonarQube webhook pointing at http://<jenkins-host>/sonarqube-webhook/
-            // or this waits until the timeout and the build ends ABORTED.
-            timeout(time: 2, unit: 'MINUTES') {
-                def qg = waitForQualityGate()
-                if (qg.status != 'OK') {
-                    error "Quality gate failed: ${qg.status}"
-                }
+                echo "loop tests skipped: ${loopSkipped} (this branch does not release, so the build stays as it is)"
             }
         }
     }
 
-    // The platform image's build, run BESIDE the controller's stages above when this build makes it (platformsNow) and by no other. The arm64 image is built and
-    // started on `linux-arm64`; nothing is pushed here, and the image stays on its agent until the Push stage, after the quality gate and the tag. No test lane runs on an agent.
-    // A check container left by an earlier aborted build is swept at the start of the agent's work. The agent is asked for through onAgentSoon: ten minutes to START the work
-    // there (offline, or busy with another build: a `main` build and a branch build that asked for the platform image queue for the same executor, and the second fails here after
-    // ten minutes, saying which agent did not answer), then the bound on the work itself (the wait for the node counts against it).
-    //
-    // The same agent then makes the arm64 AppImage, in two stages after the image. 'AppImage: arm64' sweeps what an earlier build left behind when it died with the agent (its containers and smoke images, and its check's containers and volume, by name filter: the board's disk is small),
-    // trims Docker's build cache to its most recently used 3 GB (the board's one disk holds the system, Docker's data and the workspace together, and the build needs 10 to 12 GB at its peak: the trim is the only prune an agent runs, and it removes no image, container or volume),
-    // then builds it with scripts/appimage-build.mjs under a 2500 MB cap, starting it headless (the first start only) and failing at once with one line when the workspace's disk has less than 10 GB free (--min-free). The 3 GB and the 10 GB are provisional like the bounds. 'AppImage anywhere: arm64' installs the tree once with no scripts (the check's host side needs it), checks the programs on three
-    // arm64 images, and stashes the AppImage's folder only after the check passed. The lane's bound is the sum of its three: the image's 120 minutes, 90 for the build (the x64 build's 45, doubled for a board two to three times slower whose first run also
-    // makes the arm64 build image and fills its caches) and 40 for the check (the install, the pulls of three images, the check, and a stash of about 400 MB over the agent's link). All three are provisional: nothing has been measured on the board yet, and
-    // the branch build that first runs them measures them, after which the bounds are set to the measured time plus a third. The build image and the cache volumes stay on the agent: they are what makes the next build short. The lane has no catch of its own
-    // inside: the two AppImage stages end in a finally that removes what they made by name (the image stage is cleaned by the catch below and cleanPlatformImages), and that one catch keeps the failure.
-    //
-    // It CATCHES its own failure and ends normally, with the error kept in `platformFailure`: the top-level parallel's failFast then stops the platform build when a CONTROLLER stage
-    // fails, but a failed platform build does not stop the controller's tests (the build is thrown red after the join, before the Release stage). Either way what the agent made is
-    // removed right here by name (scripts/ci-images.mjs clean: the check container first, then the images, never a prune), for the platforms still listed as built.
-    def platformStages = {
-        try {
-            def commit = scmVars.GIT_COMMIT
-            onAgentSoon('linux-arm64', 10, 250) {
-                stage('Image: linux-arm64') {
-                    platformsBuilt << 'arm64'
-                    deleteDir()
-                    def got = checkout scm
-                    if (got.GIT_COMMIT != commit) {
-                        error "linux-arm64 checked out ${got.GIT_COMMIT}, not the built commit ${commit}"
-                    }
-                    withEnv(imageEnv) {
-                        // the Dockerfile builds everything inside the image, with the amd64 build's arguments and no memory cap (do not start a release during a print)
-                        sh 'node scripts/ci-images.mjs engine arm64'
-                        sh 'node scripts/ci-images.mjs sweep arm64'
-                        sh 'node scripts/ci-images.mjs build arm64'
-                        sh 'node scripts/ci-images.mjs check arm64'
-                        platformImagesDone << 'arm64'
-                    }
+    stage('Build image') {
+        // APP_VERSION reaches the worker (plain env), NEXT_PUBLIC_APP_VERSION the web bundle
+        // (footer, /api/health) — both build args, see docs/versioning.md
+        app = docker.build(env.APP_IMAGE, "--build-arg APP_VERSION=${version} --build-arg NEXT_PUBLIC_APP_VERSION=${version} --label org.opencontainers.image.revision=${scmVars?.GIT_COMMIT ?: 'unknown'} --label org.opencontainers.image.version=${version} --label org.opencontainers.image.source=https://github.com/hotdog-Studio/aim .")
+    }
+
+    stage('Run Component Tests') {
+        // Cypress component tests mount the client components against the Next
+        // dev server; no worker, no image. Single lane: this node is the shared
+        // i5-6500 that cannot run concurrent instrumented Next dev servers.
+        runGated('pnpm --filter @aim/web cypress:component')
+    }
+
+    stage('Report Component Tests') {
+        junit testResults: 'results/cypress-component/*.xml', skipPublishingChecks: true, allowEmptyResults: true
+        archiveArtifacts artifacts: 'apps/web/cypress/screenshots/**/*.png', allowEmptyArchive: true
+        stopIfFailed('Component tests')
+    }
+
+    stage('Run E2E Tests') {
+        // The built image, started with fake devices and the fixture cards
+        // (docker-compose.e2e.yml): scripts/smoke.mjs imports a card over HTTP,
+        // then, on a fresh stack, Cypress drives it through the browser.
+        // Sequential, one stack at a time, same reasoning as the other E2E lanes.
+        //
+        // The agent is a container with the host's Docker socket (DooD): compose bind sources
+        // must be HOST paths (AIM_E2E_ROOT from scripts/ci-host-path.sh), and a port published
+        // on the host's loopback is out of the agent's reach, so docker-compose.e2e.ci.yml joins
+        // the stack to the agent's `nginx_net` and the smoke and Cypress dial it by this executor's
+        // alias there. A build (2026-10-30) failed on exactly this: healthy stack, ECONNREFUSED.
+        env.AIM_E2E_ROOT = sh(returnStdout: true, script: 'bash scripts/ci-host-path.sh').trim()
+        echo "e2e bind sources under ${env.AIM_E2E_ROOT}, stack ${env.AIM_E2E_ALIAS}"
+        def stackUrl = "http://${env.AIM_E2E_ALIAS}:8000"
+        // The stack mounts test/fixtures/cards: made here rather than left to the Vitest
+        // worker project's globalSetup (a no-op when they exist).
+        sh 'node scripts/make-fixture-cards.mjs'
+        sh "${e2eCompose} down -v --remove-orphans || true"
+        // The stack's /drop (flow 9; read-write here for the After import lane case, read-only by default in
+        // production), which the Cypress tasks write as this user: made
+        // here, before `up`, since Docker would make a missing bind source owned by root.
+        sh 'mkdir -p e2e/drop'
+        runGated("${e2eCompose} up -d --wait")
+        withEnv(["SMOKE_URL=${stackUrl}", "SMOKE_IMAGE=${env.APP_IMAGE}"]) {
+            runGated('node scripts/smoke.mjs')
+        }
+        // Before the reset below takes it away (archived by the Report stage).
+        sh "${e2eCompose} logs --no-color > results/e2e-smoke-stack.log 2>&1 || true"
+        // The smoke left its user in ./e2e/config (/setup then answers 409, so no spec could
+        // log in to reset) and its card in ./e2e/fake: Cypress gets a fresh stack. Emptied
+        // through the image after `down`, as the Report stage does: the files are root-owned.
+        sh "${e2eCompose} down -v --remove-orphans || true"
+        runGated('docker run --rm --pull never --entrypoint rm -v "$AIM_E2E_ROOT/e2e:/e2e" "$APP_IMAGE" -rf /e2e/config /e2e/fake')
+        sh 'mkdir -p e2e/drop'
+        runGated("${e2eCompose} up -d --wait")
+        withEnv(["CYPRESS_BASE_URL=${stackUrl}"]) {
+            runGated('pnpm --filter @aim/web cypress:e2e')
+        }
+    }
+
+    stage('Report E2E Tests') {
+        junit testResults: 'results/cypress-e2e/*.xml', skipPublishingChecks: true, allowEmptyResults: true
+        archiveArtifacts artifacts: 'apps/web/cypress/screenshots/**/*.png', allowEmptyArchive: true
+        sh "${e2eCompose} logs --no-color > results/e2e-stack.log 2>&1 || true"
+        archiveArtifacts artifacts: 'results/e2e-*.log', allowEmptyArchive: true
+        sh "${e2eCompose} down -v --remove-orphans || true"
+        // The container ran as root, so what it wrote to ./e2e is root-owned and the next
+        // checkout's deleteDir() could not remove it: hand it back to this user, after `down`
+        // so nothing writes there any more, then remove it (the stack logs are archived above,
+        // the exported tree's listing below), so an ./e2e at the next checkout means an aborted
+        // build. The image is already here; nothing to pull. The bind source is the HOST path
+        // (AIM_E2E_ROOT, set in 'Run E2E Tests').
+        sh 'docker run --rm --pull never --entrypoint chown -v "${AIM_E2E_ROOT:-$PWD}/e2e:/e2e" "$APP_IMAGE" -R "$(id -u):$(id -g)" /e2e || true'
+        sh 'ls -lR e2e/import > results/e2e-import.txt 2>&1 || true'
+        archiveArtifacts artifacts: 'results/e2e-import.txt', allowEmptyArchive: true
+        sh 'rm -rf e2e'
+        stopIfFailed('E2E tests')
+    }
+
+    stage('SonarQube Analysis') {
+        // Never beside the x64 AppImage lane: this node also runs the analysis server, and the build container's (or the check's) memory next to the scanner's has no room. The lane sets the flag before its build and clears
+        // it in a finally when it ends. Only a build that has the lane (platformsNow) waits: any other build goes straight to the scan, exactly as before. The wait has the lane's own bound, the two stages' together (45 + 15 = 60 minutes: it cannot outlast the lane it waits for)
+        // and counts nothing of the scan. It cannot deadlock with the lane's wait for the install: that flag is set by the Install stage, the first of this function.
+        if (platformsNow) {
+            def waitStarted = System.currentTimeMillis()
+            stageTimeout('SonarQube Analysis: wait for the AppImage lane', 60) {
+                waitUntil(quiet: true) { !appImageRunning }
+            }
+            echo "SonarQube Analysis waited ${System.currentTimeMillis() - waitStarted} ms for the AppImage lane to end"
+        }
+        def scannerHome = tool 'SonarScanner'
+        def keyArg = env.AIM_SONAR_PROJECT_KEY ? "-Dsonar.projectKey=${env.AIM_SONAR_PROJECT_KEY}" : ''
+        withSonarQubeEnv() {
+            // MAJOR.MINOR: overrides sonar.projectVersion in sonar-project.properties (that line is the fallback for a hand-run scan)
+            sh "${scannerHome}/bin/sonar-scanner ${keyArg} -Dsonar.projectVersion=${sonarVersion}"
+        }
+    }
+
+    stage('SonarQube Quality Gate') {
+        // Needs the SonarQube webhook pointing at http://<jenkins-host>/sonarqube-webhook/
+        // or this waits until the timeout and the build ends ABORTED.
+        timeout(time: 2, unit: 'MINUTES') {
+            def qg = waitForQualityGate()
+            if (qg.status != 'OK') {
+                error "Quality gate failed: ${qg.status}"
+            }
+        }
+    }
+}
+
+// The platform image's build, run BESIDE the controller's stages above when this build makes it (platformsNow) and by no other. The arm64 image is built and
+// started on `linux-arm64`; nothing is pushed here, and the image stays on its agent until the Push stage, after the quality gate and the tag. No test lane runs on an agent.
+// A check container left by an earlier aborted build is swept at the start of the agent's work. The agent is asked for through onAgentSoon: ten minutes to START the work
+// there (offline, or busy with another build: a `main` build and a branch build that asked for the platform image queue for the same executor, and the second fails here after
+// ten minutes, saying which agent did not answer), then the bound on the work itself (the wait for the node counts against it).
+//
+// The same agent then makes the arm64 AppImage, in two stages after the image. 'AppImage: arm64' sweeps what an earlier build left behind when it died with the agent (its containers and smoke images, and its check's containers and volume, by name filter: the board's disk is small),
+// trims Docker's build cache to its most recently used 3 GB (the board's one disk holds the system, Docker's data and the workspace together, and the build needs 10 to 12 GB at its peak: the trim is the only prune an agent runs, and it removes no image, container or volume),
+// then builds it with scripts/appimage-build.mjs under a 2500 MB cap, starting it headless (the first start only) and failing at once with one line when the workspace's disk has less than 10 GB free (--min-free). The 3 GB and the 10 GB are provisional like the bounds. 'AppImage anywhere: arm64' installs the tree once with no scripts (the check's host side needs it), checks the programs on three
+// arm64 images, and stashes the AppImage's folder only after the check passed. The lane's bound is the sum of its three: the image's 120 minutes, 90 for the build (the x64 build's 45, doubled for a board two to three times slower whose first run also
+// makes the arm64 build image and fills its caches) and 40 for the check (the install, the pulls of three images, the check, and a stash of about 400 MB over the agent's link). All three are provisional: nothing has been measured on the board yet, and
+// the branch build that first runs them measures them, after which the bounds are set to the measured time plus a third. The build image and the cache volumes stay on the agent: they are what makes the next build short. The lane has no catch of its own
+// inside: the two AppImage stages end in a finally that removes what they made by name (the image stage is cleaned by the catch below and cleanPlatformImages), and that one catch keeps the failure.
+//
+// It CATCHES its own failure and ends normally, with the error kept in `platformFailure`: the top-level parallel's failFast then stops the platform build when a CONTROLLER stage
+// fails, but a failed platform build does not stop the controller's tests (the build is thrown red after the join, before the Release stage). Either way what the agent made is
+// removed right here by name (scripts/ci-images.mjs clean: the check container first, then the images, never a prune), for the platforms still listed as built.
+def platformStages() {
+    try {
+        def commit = scmVars.GIT_COMMIT
+        onAgentSoon('linux-arm64', 10, 250) {
+            stage('Image: linux-arm64') {
+                platformsBuilt << 'arm64'
+                deleteDir()
+                def got = checkout scm
+                if (got.GIT_COMMIT != commit) {
+                    error "linux-arm64 checked out ${got.GIT_COMMIT}, not the built commit ${commit}"
                 }
-                stage('AppImage: arm64') {
-                    def name = "aim-appimage-arm64-${env.BUILD_NUMBER}"
-                    // what an earlier build left when it died with the agent: its containers, then its smoke images
-                    sh 'docker ps -aq --filter name=aim-appimage-arm64- | xargs -r docker rm -f || true'
-                    sh 'docker image ls -q --filter "reference=aim-appimage-smoke:aim-appimage-arm64-*" | xargs -r docker image rm -f || true'
-                    // and what an earlier build's check left: its containers, then its volume
+                withEnv(imageEnv) {
+                    // the Dockerfile builds everything inside the image, with the amd64 build's arguments and no memory cap (do not start a release during a print)
+                    sh 'node scripts/ci-images.mjs engine arm64'
+                    sh 'node scripts/ci-images.mjs sweep arm64'
+                    sh 'node scripts/ci-images.mjs build arm64'
+                    sh 'node scripts/ci-images.mjs check arm64'
+                    platformImagesDone << 'arm64'
+                }
+            }
+            stage('AppImage: arm64') {
+                def name = "aim-appimage-arm64-${env.BUILD_NUMBER}"
+                // what an earlier build left when it died with the agent: its containers, then its smoke images
+                sh 'docker ps -aq --filter name=aim-appimage-arm64- | xargs -r docker rm -f || true'
+                sh 'docker image ls -q --filter "reference=aim-appimage-smoke:aim-appimage-arm64-*" | xargs -r docker image rm -f || true'
+                // and what an earlier build's check left: its containers, then its volume
+                sh 'docker ps -aq --filter name=aim-anywhere-arm64- | xargs -r docker rm -f || true'
+                sh 'docker volume ls -q --filter name=aim-anywhere-arm64- | xargs -r docker volume rm -f || true'
+                // the board's one disk holds the system, Docker's data and this workspace: trim the build cache (only it) to its most recently used 3 GB, which are the layers the image stage just used. No `|| true`: a trim that cannot run is seen at once
+                sh 'docker builder prune -f --max-used-space 3GB'
+                try {
+                    stageTimeout('AppImage: arm64', 90) {
+                        sh "node scripts/appimage-build.mjs --arch arm64 --version ${version} --out aim-appimage --memory 2500m --name ${name} --headless-start --min-free 10g"
+                    }
+                } finally {
+                    sh "docker rm -f ${name}-smoke-off || true"
+                    sh "docker rm -f ${name}-copy || true"
+                    sh "docker image rm -f aim-appimage-smoke:${name} || true"
+                    sh "docker rm -f ${name} || true"
+                }
+            }
+            stage('AppImage anywhere: arm64') {
+                try {
+                    stageTimeout('AppImage anywhere: arm64', 40) {
+                        withEnv(imageEnv) {
+                            // the one install on this agent: no scripts, so nothing is compiled and no program is fetched
+                            sh 'corepack pnpm install --frozen-lockfile --ignore-scripts'
+                            sh 'node scripts/appimage-anywhere.mjs --appimage aim-appimage/*.AppImage --arch arm64 --pull'
+                        }
+                        withEnv(["VERSION=${version}", 'ARCH=arm64']) {
+                            sh 'node scripts/ci-desktop.mjs record-appimage'
+                        }
+                        stash name: 'aim-appimage-arm64', includes: 'aim-appimage/*'
+                        appImagesStashed << 'arm64'
+                    }
+                } finally {
                     sh 'docker ps -aq --filter name=aim-anywhere-arm64- | xargs -r docker rm -f || true'
                     sh 'docker volume ls -q --filter name=aim-anywhere-arm64- | xargs -r docker volume rm -f || true'
-                    // the board's one disk holds the system, Docker's data and this workspace: trim the build cache (only it) to its most recently used 3 GB, which are the layers the image stage just used. No `|| true`: a trim that cannot run is seen at once
-                    sh 'docker builder prune -f --max-used-space 3GB'
-                    try {
-                        stageTimeout('AppImage: arm64', 90) {
-                            sh "node scripts/appimage-build.mjs --arch arm64 --version ${version} --out aim-appimage --memory 2500m --name ${name} --headless-start --min-free 10g"
-                        }
-                    } finally {
-                        sh "docker rm -f ${name}-smoke-off || true"
-                        sh "docker rm -f ${name}-copy || true"
-                        sh "docker image rm -f aim-appimage-smoke:${name} || true"
-                        sh "docker rm -f ${name} || true"
-                    }
-                }
-                stage('AppImage anywhere: arm64') {
-                    try {
-                        stageTimeout('AppImage anywhere: arm64', 40) {
-                            withEnv(imageEnv) {
-                                // the one install on this agent: no scripts, so nothing is compiled and no program is fetched
-                                sh 'corepack pnpm install --frozen-lockfile --ignore-scripts'
-                                sh 'node scripts/appimage-anywhere.mjs --appimage aim-appimage/*.AppImage --arch arm64 --pull'
-                            }
-                            withEnv(["VERSION=${version}", 'ARCH=arm64']) {
-                                sh 'node scripts/ci-desktop.mjs record-appimage'
-                            }
-                            stash name: 'aim-appimage-arm64', includes: 'aim-appimage/*'
-                            appImagesStashed << 'arm64'
-                        }
-                    } finally {
-                        sh 'docker ps -aq --filter name=aim-anywhere-arm64- | xargs -r docker rm -f || true'
-                        sh 'docker volume ls -q --filter name=aim-anywhere-arm64- | xargs -r docker volume rm -f || true'
-                    }
-                }
-            }
-        } catch (e) {
-            echo "the arm64 lane (its image, then its AppImage): the build ended early: ${e}"
-            platformFailure = e
-            // an aborted or failed agent step never ran its own cleanup: remove its check container and images now, from here
-            cleanPlatformImages(platformsBuilt, imageEnv)
-            // show it in the stage view: this lane ends normally (the failure is thrown after the join), so a red marker stage says it. buildResult 'SUCCESS' never changes the build
-            // result (a result is only ever made worse); the marker's own `error` is caught here, never thrown, so the failure semantics stay as they are.
-            stage('arm64 lane failed') {
-                catchError(buildResult: 'SUCCESS', stageResult: 'FAILURE') {
-                    error "the arm64 lane (its image, then its AppImage) did not get built: ${e}"
                 }
             }
         }
+    } catch (e) {
+        echo "the arm64 lane (its image, then its AppImage): the build ended early: ${e}"
+        platformFailure = e
+        // an aborted or failed agent step never ran its own cleanup: remove its check container and images now, from here
+        cleanPlatformImages(platformsBuilt, imageEnv)
+        // show it in the stage view: this lane ends normally (the failure is thrown after the join), so a red marker stage says it. buildResult 'SUCCESS' never changes the build
+        // result (a result is only ever made worse); the marker's own `error` is caught here, never thrown, so the failure semantics stay as they are.
+        stage('arm64 lane failed') {
+            catchError(buildResult: 'SUCCESS', stageResult: 'FAILURE') {
+                error "the arm64 lane (its image, then its AppImage) did not get built: ${e}"
+            }
+        }
     }
+}
 
+// The platform work beside the controller's stages, or the controller's stages alone: the one top-level parallel, one lane per function above.
+def runStages() {
     if (platformsNow) {
         // The platform images are made beside the tests, from right after the Version stage: the build of `main`, or one that asked. failFast: a failed controller stage stops them (and
         // `parallel` throws that failure); their own failure is carried in `platformFailure` and thrown after the join, so the tests' reports still publish.
-        def lanes = ['controller': controllerStages, 'platforms': platformStages, 'appimage': appImageStages, 'desktop': desktopStages]
+        def lanes = ['controller': { controllerStages() }, 'platforms': { platformStages() }, 'appimage': { appImageStages() }, 'desktop': { desktopStages() }]
         lanes.failFast = true
         try {
             parallel lanes
@@ -1049,7 +1049,10 @@ node { timestamps {
     } else {
         controllerStages()
     }
+}
 
+// The three looks before the tag, in order: the arm64 agent, the Windows app's files, the two AppImages.
+def readyStages() {
     stage('Platform agents ready') {
         // The last look before a version is consumed. The image was built up to two hours ago and is PUSHED only after the git tag
         // exists; an agent that went away in between (a build agent can be a small shared machine) would leave a tagged release without its image. So the agent is
@@ -1108,12 +1111,14 @@ node { timestamps {
             echo 'no AppImages to check before the tag (this build made none, or it does not release)'
         }
     }
+}
 
-    // No deploy stage: AIM needs real USB devices (/dev, privileged), so it is not
-    // deployed from this controller. A green build of `main` or of the current sprint's
-    // `sprint-<N>/<name>` branch IS the release: the git tag first, then the image into the
-    // registry; the box with the card reader pulls
-    // <registry>/hotdogstudio/aim:<version> (docs/deploy.md).
+// No deploy stage: AIM needs real USB devices (/dev, privileged), so it is not
+// deployed from this controller. A green build of `main` or of the current sprint's
+// `sprint-<N>/<name>` branch IS the release: the git tag first, then the image into the
+// registry; the box with the card reader pulls
+// <registry>/hotdogstudio/aim:<version> (docs/deploy.md).
+def releaseStage() {
     stage('Release') {
         // Which branches release, and what they push, is scripts/ci-release.mjs's decision (tested under
         // test:scripts): --check exits 0 for main and the current sprint's sprint-<N>/<name>, 3 for any
@@ -1157,7 +1162,10 @@ node { timestamps {
             }
         }
     }
+}
 
+// The two deliveries after the tag, independent of each other: the desktop apps' archive and the arm64 image's push.
+def archiveAndPushStages() {
     stage('Archive desktop apps') {
         // After the quality gate and the git tag, on the controller (the installers are kept on the Jenkins build page until GitHub releases exist): the four files of the release (the Windows installer and zip, which their lane delivered, and the two
         // Linux AppImages, which the stage AppImages ready gathered beside them), with a SHA256SUMS file made from the bytes that are here, are archived under aim-desktop/ ("Build Artifacts" of the build). Nothing is archived for a build that did not release. The build that
@@ -1228,7 +1236,9 @@ node { timestamps {
             cleanPlatformImages(platformsBuilt, imageEnv)
         }
     }
+}
 
+def githubImagesStage() {
     stage('GitHub images') {
         // The images, public: a release of main also publishes its two images as ghcr.io/hotdog-studio/aim:<version> and :latest, each one tag for linux/amd64 and linux/arm64 (scripts/ci-ghcr.mjs says all of it; this
         // stage only calls it). `main` ONLY, and only for a build that released with the platform work: a sprint branch never publishes there, and the private registry keeps everything it has today. It runs after the
@@ -1309,7 +1319,9 @@ node { timestamps {
             currentBuild.description = currentBuild.description ? "${currentBuild.description}; ${ghcrNote}" : ghcrNote
         }
     }
+}
 
+def githubReleaseStage() {
     stage('GitHub release') {
         // The public notice of a release of main: the GitHub release "AIM <version>" of the tag, with the hand-written notes of the minor (docs/release-notes/1.<minor>.md), the download
         // table, the commits since the previous release, and the installer, the zip, the two AppImages and SHA256SUMS attached (scripts/github-release.mjs says all of it; this stage only calls it). `main` ONLY: a sprint branch's
@@ -1367,7 +1379,9 @@ node { timestamps {
             currentBuild.description = currentBuild.description ? "${currentBuild.description}; ${githubNote}" : githubNote
         }
     }
+}
 
+def wikiStage() {
     stage('Wiki') {
         // The GitHub wiki is generated from docs/ (scripts/wiki.mjs; docs/versioning.md, "The wiki"): on a release of `main` it is rebuilt and pushed, with the credential of the stage above.
         // Like that stage it is a notice, not the release: a missing or refused credential SKIPS it with a line in the console and the build stays green; another failure makes the build UNSTABLE.
@@ -1413,7 +1427,10 @@ node { timestamps {
             currentBuild.description = currentBuild.description ? "${currentBuild.description}; ${wikiNote}" : wikiNote
         }
     }
+}
 
+// What the pipeline says last: the verdict on the two deliveries, then the clean-up.
+def finishStages() {
     stage('Release verdict') {
         // After the tag, the release has two deliveries that do not depend on each other: the desktop apps' archive (the Windows installer and zip and the two AppImages) and the arm64 image's push. Each was attempted whatever happened to the other;
         // what did not arrive is said HERE, once, with the repair, in the console and in the build description, and the build then fails. A push that finished and failed after it (the agent lost
@@ -1462,6 +1479,36 @@ node { timestamps {
             patterns: [[pattern: '.gitignore', type: 'INCLUDE'],
                        [pattern: '.propsfile', type: 'EXCLUDE']])
     }
+}
+
+// one build at a time per branch: the Version/Release stages assume nobody else is minting the
+// same number (plan-versioning.md)
+properties([
+    disableConcurrentBuilds(),
+    parameters([booleanParam(name: 'BUILD_PLATFORMS', defaultValue: false,
+        description: 'Build the linux/arm64 image, the Windows app (installer and zip), the x64 Linux AppImage and the arm64 AppImage beside the tests, as main does (main always does). On a branch that does not release nothing of them is pushed or archived; a branch never moves a latest tag.')]),
+    // The installers are kept on the build page, and a build's artifacts are big. This sets the job's WHOLE build discarder (it replaces any the job had): the artifacts of the five newest builds are
+    // kept, and every build record is kept (no count and no age limit: the job has none today). The build that archives the Windows app is marked to be kept (keepLog, in the
+    // Archive desktop apps stage), which exempts it from this, so a release keeps its installers.
+    buildDiscarder(logRotator(numToKeepStr: '-1', daysToKeepStr: '-1', artifactNumToKeepStr: '5', artifactDaysToKeepStr: '-1')),
+])
+
+// `timestamps` gives every line of the build's log its time (the Timestamper plugin): this Jenkins answers no stage-timing request, so the minutes of each lane are read from the log.
+node { timestamps {
+  // Each lane and each group of stages is a function of its own (above), so that the script stays within Java's method size: Jenkins compiles this block, and each function, into one Java method.
+  // scripts/jenkinsfile.test.mjs pins the budget for each piece.
+  try {
+    setUpRun()
+    checkoutStage()
+    versionStage()
+    runStages()
+    readyStages()
+    releaseStage()
+    archiveAndPushStages()
+    githubImagesStage()
+    githubReleaseStage()
+    wikiStage()
+    finishStages()
   } catch (e) {
     currentBuild.result = currentBuild.result ?: 'FAILURE'
     throw e
