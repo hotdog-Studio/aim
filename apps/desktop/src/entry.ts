@@ -10,7 +10,8 @@
 // A launch an update makes. The updater installs the new AIM after the old one has stopped, and the new one may start while the old process is still ending: with
 // `AIM_UPDATE_RESTART_PID` set (the old process's id) the launch waits for that process to be gone (`RESTART_WAIT_MS` at most), then removes the variable so the
 // server never inherits it. The updater's AppImage install on a quit runs the new AppImage once, with `APPIMAGE_EXIT_AFTER_INSTALL=true`, and waits for it to end: that
-// launch has nothing to do and ends at once, so no second AIM starts while the first waits.
+// launch has nothing to do and ends at once, so no second AIM starts while the first waits. The Windows installer starts the new AIM with `--updated` after an update: it is a normal
+// start, and the log says who started it.
 import type { BootPlan, LaunchMode } from './boot.ts';
 import { isQuitRequest } from './quit-request.ts';
 
@@ -110,11 +111,22 @@ async function waitForOldAim(pid: number, deps: EntryDeps): Promise<void> {
   }
 }
 
+/** The argument the installer adds when it starts AIM after an update. */
+const UPDATED_ARGUMENT = '--updated';
+
+/** Whether the command line holds exactly `--updated` as an option: the program's own name and what follows a `--` (data) are not read. */
+function startedAfterUpdate(argv: readonly string[]): boolean {
+  const args = argv.slice(1);
+  const end = args.indexOf('--');
+  return (end === -1 ? args : args.slice(0, end)).includes(UPDATED_ARGUMENT);
+}
+
 export function enter(deps: EntryDeps): void {
   if (deps.env[EXIT_AFTER_INSTALL] === 'true') {
     attempt(() => deps.exit(0));
     return;
   }
+  if (startedAfterUpdate(deps.argv)) attempt(() => deps.note('aim: update: started by the installer after an update'));
   const value = deps.env[RESTART_PID_VARIABLE];
   if (value === undefined) {
     begin(deps);

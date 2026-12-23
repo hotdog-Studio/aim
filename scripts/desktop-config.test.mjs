@@ -70,8 +70,9 @@ describe('the identity', () => {
 
   it('names no company anywhere (the organisation is a GitHub name, never a holder)', () => {
     const texts = [JSON.stringify(sample), read('apps', 'desktop', 'package.json'), read('apps', 'desktop', 'build', 'installer.nsh'), read('apps', 'desktop', 'electron-builder.config.mjs')];
-    // The one name that holds the organisation's GitHub name is the application id: it names no holder.
-    for (const text of texts) assert.doesNotMatch(text.replaceAll('io.github.hotdog-studio.aim', ''), /hotdog[ .-]?studio|\bInc\b|\bLtd\b|\bLLC\b|\bGmbH\b/i);
+    // The organisation's GitHub name stands in two places: the application id, and the owner of the release the updater reads. Neither names a holder.
+    const allowed = ['io.github.hotdog-studio.aim', `"owner":"${sample.publish.owner}"`, `owner: '${sample.publish.owner}'`];
+    for (const text of texts) assert.doesNotMatch(allowed.reduce((rest, name) => rest.replaceAll(name, ''), text), /hotdog[ .-]?studio|\bInc\b|\bLtd\b|\bLLC\b|\bGmbH\b/i);
   });
 
   it('puts the shell in the archive and the server folder beside it, as resources/aim', () => {
@@ -165,10 +166,10 @@ describe('the form of the installer and the zip', () => {
     assert.equal(sample.win.artifactName, 'AIM-${version}-win-${arch}.${ext}');
   });
 
-  it('has no auto-update parts: no differential package, no blockmap, no elevation helper', () => {
+  it('feeds the updater from the GitHub release, with no differential package, no blockmap and no elevation helper', () => {
     assert.equal(sample.nsis.differentialPackage, false);
     assert.equal(sample.nsis.packElevateHelper, false);
-    assert.equal(sample.publish, null, 'no app-update.yml is written into the app');
+    assert.deepEqual(sample.publish, { provider: 'github', owner: 'hotdog-studio', repo: 'aim' }, 'the packager writes app-update.yml into the app and latest.yml beside the installer');
   });
 
   it('uses the installer script of build/installer.nsh, which exists in the packager\'s build resources folder', () => {
@@ -390,12 +391,13 @@ describe('the Linux configuration: an AppImage on the static runtime', () => {
     assert.deepEqual(config.serverFilter(['ffmpeg'], 'linux-arm64'), ['**/*', '!tools/linux-arm64/ffmpeg{,/**/*}'], 'the filter takes the key of the platform it is for');
   });
 
-  it('shares what the two platforms share: the identity, the archive, the fuses, the pinned Electron with every hash, and nothing published', () => {
+  it('shares what the two platforms share: the identity, the archive, the fuses, the pinned Electron with every hash, and the same release to read updates from', () => {
     for (const key of ['appId', 'productName', 'copyright', 'electronVersion', 'asar', 'asarUnpack', 'files', 'electronFuses', 'directories']) {
       assert.deepEqual(linux[key], key === 'directories' ? { ...sample.directories, output: path.join(ROOT, 'dist', 'x-out') } : sample[key], key);
     }
     assert.deepEqual(linux.electronDownload, { checksums: config.ELECTRON_CHECKSUMS });
-    assert.equal(linux.publish, null);
+    assert.deepEqual(linux.publish, sample.publish);
+    assert.deepEqual(linux.publish, { provider: 'github', owner: 'hotdog-studio', repo: 'aim' });
     assert.equal(linux.beforeBuild(), false);
     assert.deepEqual(linux.extraResources.slice(1, 3).map((r) => r.to), ['THIRD-PARTY-NOTICES.md', 'LICENSE.txt']);
   });

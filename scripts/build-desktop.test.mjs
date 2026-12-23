@@ -10,7 +10,7 @@ import path from 'node:path';
 import process from 'node:process';
 import { pathToFileURL } from 'node:url';
 import { afterEach, beforeEach, describe, it } from 'node:test';
-import { appImageFileName } from './appimage-build.mjs';
+import { appImageFileName, updateFileName } from './appimage-build.mjs';
 import { buildProblems } from './app-checks.mjs';
 import { stampVersion } from './ci-images.mjs';
 import {
@@ -169,15 +169,17 @@ describe('the file names of a stamped version', () => {
 
   it('are AIM-<version>-win-x64-setup.exe and AIM-<version>-win-x64.zip, in the unpacked folder win-unpacked', () => {
     assert.equal(stamped, VERSION);
-    assert.deepEqual(artifactNames(stamped), { unpacked: 'win-unpacked', installer: 'AIM-1.19.3-win-x64-setup.exe', zip: 'AIM-1.19.3-win-x64.zip' });
+    assert.deepEqual(artifactNames(stamped), { unpacked: 'win-unpacked', installer: 'AIM-1.19.3-win-x64-setup.exe', zip: 'AIM-1.19.3-win-x64.zip', updateFile: 'latest.yml' });
   });
 
   it('are, on Linux, the unpacked folder of the architecture and the AppImage, named by the one rule the container build copies out by', () => {
-    assert.deepEqual(artifactNames('1.20.3', 'x64', 'linux'), { unpacked: 'linux-unpacked', appImage: 'AIM-1.20.3-linux-x86_64.AppImage' });
-    assert.deepEqual(artifactNames('1.20.3', 'arm64', 'linux'), { unpacked: 'linux-arm64-unpacked', appImage: 'AIM-1.20.3-linux-arm64.AppImage' });
+    assert.deepEqual(artifactNames('1.20.3', 'x64', 'linux'), { unpacked: 'linux-unpacked', appImage: 'AIM-1.20.3-linux-x86_64.AppImage', updateFile: 'latest-linux.yml' });
+    assert.deepEqual(artifactNames('1.20.3', 'arm64', 'linux'), { unpacked: 'linux-arm64-unpacked', appImage: 'AIM-1.20.3-linux-arm64.AppImage', updateFile: 'latest-linux-arm64.yml' });
     assert.equal(artifactNames('1.20.3', 'x64', 'linux').appImage, appImageFileName('1.20.3', 'x64'));
     assert.equal(artifactNames('1.20.3', 'arm64', 'linux').appImage, appImageFileName('1.20.3', 'arm64'));
-    assert.deepEqual(artifactNames('1.20.3', 'x64', 'win32'), { unpacked: 'win-unpacked', installer: 'AIM-1.20.3-win-x64-setup.exe', zip: 'AIM-1.20.3-win-x64.zip' });
+    assert.equal(artifactNames('1.20.3', 'x64', 'linux').updateFile, updateFileName('x64'));
+    assert.equal(artifactNames('1.20.3', 'arm64', 'linux').updateFile, updateFileName('arm64'));
+    assert.deepEqual(artifactNames('1.20.3', 'x64', 'win32'), { unpacked: 'win-unpacked', installer: 'AIM-1.20.3-win-x64-setup.exe', zip: 'AIM-1.20.3-win-x64.zip', updateFile: 'latest.yml' });
   });
 
   it('are what the packager\'s name patterns make of them', async () => {
@@ -325,12 +327,16 @@ describe('the archive reader', () => {
 });
 
 describe('the outputs of a full build', () => {
-  it('are the installer and the zip, each a non-empty file', () => {
-    assert.deepEqual(checkOutputs(dir, VERSION), ['AIM-1.19.3-win-x64-setup.exe was not made', 'AIM-1.19.3-win-x64.zip was not made']);
+  it('are the installer, the zip and the update file the updater reads, each a non-empty file', () => {
+    assert.deepEqual(checkOutputs(dir, VERSION), ['AIM-1.19.3-win-x64-setup.exe was not made', 'AIM-1.19.3-win-x64.zip was not made', 'latest.yml was not made']);
     put(path.join(dir, 'AIM-1.19.3-win-x64-setup.exe'), 'exe');
     writeFileSync(path.join(dir, 'AIM-1.19.3-win-x64.zip'), '');
-    assert.deepEqual(checkOutputs(dir, VERSION), ['AIM-1.19.3-win-x64.zip is empty or not a file']);
+    assert.deepEqual(checkOutputs(dir, VERSION), ['AIM-1.19.3-win-x64.zip is empty or not a file', 'latest.yml was not made']);
     writeFileSync(path.join(dir, 'AIM-1.19.3-win-x64.zip'), 'zip');
+    assert.deepEqual(checkOutputs(dir, VERSION), ['latest.yml was not made']);
+    writeFileSync(path.join(dir, 'latest.yml'), '');
+    assert.deepEqual(checkOutputs(dir, VERSION), ['latest.yml is empty or not a file']);
+    writeFileSync(path.join(dir, 'latest.yml'), 'version: 1.19.3\n');
     assert.deepEqual(checkOutputs(dir, VERSION), []);
   });
 });
@@ -364,7 +370,7 @@ describe('the output folder', () => {
 
 describe('the build', () => {
   /** A stand-in repo with a package.json and a fake packager that makes an unpacked app (and the two outputs) when its command line is run. */
-  function world({ makeFails = false, break: breakIt, outputs = true, tools = true } = {}) {
+  function world({ makeFails = false, break: breakIt, outputs = true, updateFile = true, tools = true } = {}) {
     const root = path.join(dir, 'repo');
     put(path.join(root, 'package.json'), JSON.stringify({ name: 'aim', version: VERSION }));
     put(path.join(root, 'dist', 'desktop', 'stale-from-an-older-build.txt'));
@@ -382,6 +388,7 @@ describe('the build', () => {
         if (outputs) {
           put(path.join(root, 'dist', 'desktop', `AIM-${VERSION}-win-x64-setup.exe`), 'installer');
           put(path.join(root, 'dist', 'desktop', `AIM-${VERSION}-win-x64.zip`), 'zip');
+          if (updateFile) put(path.join(root, 'dist', 'desktop', 'latest.yml'), `version: ${VERSION}\n`);
         }
       }
       return 0;
@@ -447,6 +454,7 @@ describe('the build', () => {
     assert.equal(made.version, VERSION);
     assert.equal(made.installer, path.join(root, 'dist', 'desktop', 'AIM-1.19.3-win-x64-setup.exe'));
     assert.equal(made.zip, path.join(root, 'dist', 'desktop', 'AIM-1.19.3-win-x64.zip'));
+    assert.equal(made.updateFile, path.join(root, 'dist', 'desktop', 'latest.yml'));
     assert.ok(lines.some((l) => /the layout is right/.test(l)));
   });
 
@@ -543,6 +551,20 @@ describe('the build', () => {
   it('fails the build when the installer or the zip was not made', async () => {
     const { input } = world({ outputs: false });
     await assert.rejects(buildDesktop({ ...input, options: { dirOnly: false, target: 'win', arch: 'x64' } }), (error) => error.message.includes('AIM-1.19.3-win-x64-setup.exe was not made'));
+  });
+
+  it('fails the build, naming it, when the packager wrote no update file beside the installer', async () => {
+    const { input } = world({ updateFile: false });
+    await assert.rejects(buildDesktop({ ...input, options: { dirOnly: false, target: 'win', arch: 'x64' } }), (error) => error.message.includes('latest.yml was not made') && !error.message.includes('setup.exe'));
+  });
+
+  it('logs the update file with the installer and the zip, and a --dir build makes and checks none', async () => {
+    const full = world();
+    await buildDesktop({ ...full.input, options: { dirOnly: false, target: 'win', arch: 'x64' } });
+    assert.ok(full.lines.some((l) => l.startsWith(`build-desktop: ${path.join(full.root, 'dist', 'desktop', 'latest.yml')} (`)), full.lines.join('\n'));
+    const dirOnly = world({ outputs: false });
+    const made = await buildDesktop({ ...dirOnly.input, options: { dirOnly: true, target: 'win', arch: 'x64' } });
+    assert.equal(made.updateFile, undefined);
   });
 
   it('stops before the icons, the shell and the server folder when Node or the tools cannot be found, naming each problem', async () => {
@@ -876,13 +898,15 @@ describe('the packager\'s command for Linux', () => {
 });
 
 describe('the outputs of a full Linux build', () => {
-  it('are the AppImage, a non-empty file, named by the rule of the container build', () => {
-    assert.deepEqual(checkOutputs(dir, '1.20.3', { arch: 'x64', platform: 'linux' }), ['AIM-1.20.3-linux-x86_64.AppImage was not made']);
+  it('are the AppImage and the update file beside it, each a non-empty file, named by the rule of the container build', () => {
+    assert.deepEqual(checkOutputs(dir, '1.20.3', { arch: 'x64', platform: 'linux' }), ['AIM-1.20.3-linux-x86_64.AppImage was not made', 'latest-linux.yml was not made']);
     writeFileSync(path.join(dir, 'AIM-1.20.3-linux-x86_64.AppImage'), '');
-    assert.deepEqual(checkOutputs(dir, '1.20.3', { arch: 'x64', platform: 'linux' }), ['AIM-1.20.3-linux-x86_64.AppImage is empty or not a file']);
+    assert.deepEqual(checkOutputs(dir, '1.20.3', { arch: 'x64', platform: 'linux' }), ['AIM-1.20.3-linux-x86_64.AppImage is empty or not a file', 'latest-linux.yml was not made']);
     writeFileSync(path.join(dir, 'AIM-1.20.3-linux-x86_64.AppImage'), 'image');
+    assert.deepEqual(checkOutputs(dir, '1.20.3', { arch: 'x64', platform: 'linux' }), ['latest-linux.yml was not made']);
+    writeFileSync(path.join(dir, 'latest-linux.yml'), 'version: 1.20.3\n');
     assert.deepEqual(checkOutputs(dir, '1.20.3', { arch: 'x64', platform: 'linux' }), []);
-    assert.deepEqual(checkOutputs(dir, '1.20.3', { arch: 'arm64', platform: 'linux' }), ['AIM-1.20.3-linux-arm64.AppImage was not made']);
+    assert.deepEqual(checkOutputs(dir, '1.20.3', { arch: 'arm64', platform: 'linux' }), ['AIM-1.20.3-linux-arm64.AppImage was not made', 'latest-linux-arm64.yml was not made']);
   });
 });
 
@@ -939,7 +963,7 @@ describe('the Linux build', () => {
   const optionsFor = (arch, extra = {}) => ({ dirOnly: false, target: 'linux', arch, fetch: false, ...extra });
 
   /** A stand-in repo and a fake packager: the first run (--linux dir) makes the unpacked app, the second (--prepackaged) the AppImage. */
-  function linuxWorld({ arch = 'x64', break: breakIt, appImage = true, fails } = {}) {
+  function linuxWorld({ arch = 'x64', break: breakIt, appImage = true, updateFile = true, fails } = {}) {
     const root = path.join(dir, 'repo');
     put(path.join(root, 'package.json'), JSON.stringify({ name: 'aim', version: VERSION_LINUX }));
     put(path.join(root, 'dist', 'desktop', 'stale-from-an-older-build.txt'));
@@ -953,6 +977,7 @@ describe('the Linux build', () => {
       if (argv.includes('--prepackaged')) {
         steps.push('appimage');
         if (appImage) put(path.join(root, 'dist', 'desktop', appImageFileName(VERSION_LINUX, arch)), 'image');
+        if (updateFile) put(path.join(root, 'dist', 'desktop', updateFileName(arch)), `version: ${VERSION_LINUX}\n`);
         return 0;
       }
       steps.push('unpacked');
@@ -1005,6 +1030,7 @@ describe('the Linux build', () => {
     assert.equal(made.version, VERSION_LINUX);
     assert.equal(made.unpacked, unpacked);
     assert.equal(made.appImage, path.join(root, 'dist', 'desktop', 'AIM-1.20.3-linux-x86_64.AppImage'));
+    assert.equal(made.updateFile, path.join(root, 'dist', 'desktop', 'latest-linux.yml'));
   });
 
   it('hands both packager runs a generated module as the configuration, not the real file (whose default export is the Windows configuration)', async () => {
@@ -1050,6 +1076,7 @@ describe('the Linux build', () => {
     assert.deepEqual(calls[1].argv.slice(5), ['dir', '--arm64', '--publish', 'never']);
     assert.deepEqual(calls[2].argv.slice(5), [path.join(root, 'dist', 'desktop', 'linux-arm64-unpacked'), '--linux', 'AppImage', '--arm64', '--publish', 'never']);
     assert.equal(made.appImage, path.join(root, 'dist', 'desktop', 'AIM-1.20.3-linux-arm64.AppImage'));
+    assert.equal(made.updateFile, path.join(root, 'dist', 'desktop', 'latest-linux-arm64.yml'));
   });
 
   it('with --dir stops at the unpacked app, checked: no AppImage is made or asked for', async () => {
@@ -1091,6 +1118,11 @@ describe('the Linux build', () => {
   it('fails when the AppImage was not made', async () => {
     const { input } = linuxWorld({ appImage: false });
     await assert.rejects(buildDesktop({ ...input, options: optionsFor('x64') }), (error) => error.message.includes('AIM-1.20.3-linux-x86_64.AppImage was not made'));
+  });
+
+  it('fails when the packager wrote no update file beside the AppImage, naming it and only it', async () => {
+    const { input } = linuxWorld({ updateFile: false });
+    await assert.rejects(buildDesktop({ ...input, options: optionsFor('x64') }), (error) => error.message.includes('latest-linux.yml was not made') && !error.message.includes('AppImage was not made'));
   });
 
   it('fails when either packager run exits non-zero, saying which', async () => {

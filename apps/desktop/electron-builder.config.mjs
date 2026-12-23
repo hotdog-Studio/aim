@@ -117,7 +117,7 @@ function windowsBlocks() {
       createDesktopShortcut: false,
       // Uninstalling removes the app and leaves the user's data (the settings, the database, the log in %LOCALAPPDATA%\AIM). With --delete-app-data the packager's uninstaller also removes %APPDATA%\AIM (Roaming), where AIM keeps nothing; AIM's own data stays either way.
       deleteAppDataOnUninstall: false,
-      // No auto-update in this release: no blockmap, no differential package, and no elevation helper beside the program (it exists for per-machine installs).
+      // The update is the whole installer: no blockmap, no differential package, and no elevation helper beside the program (it exists for per-machine installs).
       differentialPackage: false,
       packElevateHelper: false,
       // The orderly stop in place of the packager's forced one; `build/installer.nsh`, found in the build resources folder.
@@ -194,8 +194,9 @@ export function createConfig({ version = releaseVersion(), serverDir = SERVER_BU
       { from: path.join(APP, 'build', 'icons', 'icon-unread.png'), to: 'icons/icon-unread.png' },
     ],
     electronFuses: { ...FUSES },
-    // No update server: the packager writes no `app-update.yml` into the app (it would otherwise guess one from the repository) and nothing is published.
-    publish: null,
+    // Where the app reads its updates: the GitHub release. With this set the packager writes `app-update.yml` into the app and the update file (`latest.yml`, `latest-linux.yml`,
+    // `latest-linux-arm64.yml`) beside the installer or the AppImage. `--publish never` on every packager run still uploads nothing: the release is made by the release scripts.
+    publish: { provider: 'github', owner: 'hotdog-studio', repo: 'aim' },
     ...(linux ? linuxBlocks(arch) : windowsBlocks()),
   };
 }

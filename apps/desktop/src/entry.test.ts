@@ -571,3 +571,39 @@ describe('the launch an update makes after the old AIM stopped', () => {
     expect(t.deps.makePlan).toHaveBeenCalledTimes(1);
   });
 });
+
+describe('the launch the installer makes after an update (--updated)', () => {
+  const UPDATED_NOTE = 'aim: update: started by the installer after an update';
+  const updatedArgv = (...rest: string[]): string[] => [String.raw`C:\AIM\AIM.exe`, ...rest];
+
+  it('is a normal start, and says in the log that the installer started it after an update', () => {
+    const t = setup({ input: { ...WIN, argv: updatedArgv('--updated') } });
+    enter(t.deps);
+    expect(t.events).toEqual([`folder:${WIN_WINDOW_FOLDER}`, 'setPath:userData', 'runShell']);
+    expect(t.notes).toEqual([UPDATED_NOTE]);
+    expect(t.deps.exit).not.toHaveBeenCalled();
+  });
+
+  it('says nothing without the flag, and nothing for text that only holds it or follows a --', () => {
+    for (const argv of [updatedArgv(), updatedArgv('--hidden'), updatedArgv('--updated-by-hand'), updatedArgv('--', '--updated'), updatedArgv('updated')]) {
+      const t = setup({ input: { ...WIN, argv } });
+      enter(t.deps);
+      expect(t.notes, argv.join(' ')).toEqual([]);
+    }
+  });
+
+  it('reads the flag among the other arguments, and its line comes before the update\'s wait lines', async () => {
+    const t = setup({ input: { ...WIN, argv: updatedArgv('--hidden', '--updated') }, env: { AIM_UPDATE_RESTART_PID: '4242' }, aliveUntil: 400 });
+    enter(t.deps);
+    await t.settle();
+    expect(t.notes).toEqual([UPDATED_NOTE, expect.stringMatching(/^aim: update: waiting for the old AIM \(process 4242\)/), expect.stringMatching(/^aim: update: the old AIM is gone after 400 ms/)]);
+    expect(t.events.at(-1)).toBe('runShell');
+  });
+
+  it('is said before the plan is made, so a plan that fails is still told', () => {
+    const t = setup({ input: { ...WIN, argv: updatedArgv('--updated') }, plan: () => ({ ok: false, mode: 'run', message: 'no home folder' }) });
+    enter(t.deps);
+    expect(t.notes).toEqual([UPDATED_NOTE]);
+    expect(t.events).toEqual(['box:no home folder', 'exit:1']);
+  });
+});

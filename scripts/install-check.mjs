@@ -11,13 +11,17 @@
 //   new install the installer driven page by page: the components page (ten lines with their words, a description for each, the Desktop shortcut line unticked, dnglab unticked and the Desktop shortcut ticked by the drive), the Finish page (Run AIM kept, Start when I
 //               sign in ticked); the installer's own process is waited for to end (an installer that finds another running quits at once, without a page); then the files (the unticked tool has no folder), the left-out record's bytes, the desktop shortcut, the start entry, per-user (no elevation), the uninstall entry's estimated size, AIM's first start and its quit
 //   upgrade     the same installer again (before each installer run, new install, upgrade and uninstall, no other AIM installer runs: it is waited for): dnglab starts unticked and is ticked, the Desktop shortcut starts ticked (the shortcut is there) and stays ticked, Start when I sign in starts ticked and is unticked with Run AIM; the files, the record, the desktop shortcut (still there: an update keeps it), the start entry
+//   silentUpdate  a driven install of the same installer over the current one with ffmpeg left out, the Desktop shortcut and Start when I sign in ticked and Run AIM unticked; the start entry is then switched off in Task Manager's way;
+//               AIM is started with a loopback feed (scripts/update-feed.mjs) that offers the installer the lane built as the next patch, and the test switch that quits it once the update is ready; AIM quits and installs, silently;
+//               a window watch (scripts/install-check.ahk, mode=watch) runs from before AIM starts until the installer ends; then the record still leaves the tool out and its folder is absent, the shortcut is there, the Run value
+//               and the approval are byte for byte as they were, no installer window ever showed, AIM was not started again, the uninstall entry says the build's version, and the install ran (the installer was seen and ended, AIM's log says it installed, the record was written again)
 //   uninstall   `Uninstall AIM.exe /S`: the program folder, the uninstall entry, the desktop shortcut and the start entry are gone, and the copy of the uninstaller NSIS runs from the temp folder has ended
 //   always      (a finally) windows closed, what the check started ended, what is left of the install, the start entry and the data folder it made removed
 //
 // The facts it reads (the registry's text, the files, the processes, what the AutoHotkey script saw) come in as parameters, so scripts/install-check.test.mjs drives every judgement and
 // the whole run with fakes; `main` wires the real ones. What only the lane can show is in the task's report.
 import { Buffer } from 'node:buffer';
-import { execFile } from 'node:child_process';
+import { execFile, spawn } from 'node:child_process';
 import console from 'node:console';
 import { realpathSync } from 'node:fs';
 import { mkdtemp, open, readdir, readFile, rename, rm, stat, writeFile } from 'node:fs/promises';
@@ -31,6 +35,7 @@ import { APP_ID, SERVER_BUILD_DIR } from '../apps/desktop/electron-builder.confi
 import { artifactNames, BUILD_FOLDER, endWindowsProcess, listWindowsProcesses, listWindowsWindows } from './ci-desktop.mjs';
 import { exiftoolVersionOf, installerComponents, RECORD_COMMENT, SHORTCUT_LINE } from './installer-components.mjs';
 import { loadManifest, MARKER } from './tools-manifest.mjs';
+import { nextPatch, serveUpdateFeed } from './update-feed.mjs';
 
 /** The start entry's value name (the application id, as Electron and the installer name it) and the two keys it lives under. */
 export const ENTRY_NAME = APP_ID;
@@ -384,7 +389,7 @@ export function estimatedSizeProblems(value, bytes) {
 // ── the drive: scripts/install-check.ahk clicks through the installer's pages and writes what it read; this is the plan it is given and the judging of its result ──────────────────────
 
 /** The kinds of line the drive script writes (scripts/install-check.test.mjs compares this list with the script's own `Out` calls). */
-export const DRIVE_LINE_KINDS = ['started', 'page', 'static', 'button', 'tree', 'desc', 'how', 'pressed', 'box', 'closed', 'closedproc', 'close', 'error', 'dump', 'problem', 'treeinfo', 'note'];
+export const DRIVE_LINE_KINDS = ['started', 'page', 'static', 'button', 'tree', 'desc', 'how', 'pressed', 'box', 'closed', 'closedproc', 'close', 'error', 'dump', 'problem', 'treeinfo', 'note', 'watching', 'shown', 'unwatched'];
 
 /**
  * The two driven runs of the installer. `treeBefore`: the optional lines (the Desktop shortcut's id is 'desktop') that are unticked when the components page opens; `changes`: the lines the drive changes and to
@@ -421,7 +426,35 @@ export const DRIVES = {
     startEntry: 'off',
     aimRuns: false,
   },
+  // The set-up of the silent update: the install over the upgrade's, which left every tool in, the shortcut there and the start entry off. ffmpeg is unticked (the record names it and its folder goes), the
+  // Desktop shortcut line is ticked (it opens ticked, the shortcut is there) and kept, Start when I sign in is ticked, Run AIM is left unticked so that nothing runs.
+  silentUpdate: {
+    kind: 'silentUpdate',
+    treeBefore: [],
+    changes: [
+      { id: 'ffmpeg', line: 'ffmpeg', ticked: false },
+      { id: 'desktop', line: SHORTCUT_LINE.label, ticked: true },
+    ],
+    treeAfter: ['ffmpeg'],
+    finishBefore: { run: true, signin: false },
+    finishAfter: { run: false, signin: true },
+    leftOut: ['ffmpeg'],
+    shortcut: true,
+    startEntry: 'on',
+    aimRuns: false,
+  },
 };
+
+/**
+ * The plan of the silent update's set-up for the optional tools of this build (`optional`: `{ id, label }`): `DRIVES.silentUpdate` when ffmpeg is one of them, else the same plan leaving out the first optional tool that
+ * is not dnglab (the upgrade has just put dnglab back, and the plan needs a tool that is in). The line is found by its words, which are the tool's label.
+ */
+export function silentUpdateDrive(optional) {
+  const tool = optional.find((one) => one.id === 'ffmpeg') ?? optional.find((one) => one.id !== 'dnglab');
+  if (tool === undefined) throw new Error('the build has no optional tool to leave out for the silent update (every optional tool is dnglab, or there is none)');
+  if (tool.id === DRIVES.silentUpdate.leftOut[0]) return DRIVES.silentUpdate;
+  return { ...DRIVES.silentUpdate, changes: [{ id: tool.id, line: tool.label, ticked: false }, DRIVES.silentUpdate.changes[1]], treeAfter: [tool.id], leftOut: [tool.id] };
+}
 
 const onOff = (flag) => (flag ? 'on' : 'off');
 
@@ -453,7 +486,7 @@ const restOf = (fields, count) => fields.slice(count).join('\t');
  * A line is a kind and tab-separated fields; the last field of a line that ends in a text takes the rest of the line. Lines of a kind it does not know are ignored.
  */
 export function parseDriveResult(text) {
-  const result = { pid: undefined, pages: [], statics: { components: [], finish: [] }, buttons: [], tree: { before: [], after: [] }, descriptions: [], boxes: { before: [], after: [] }, how: [], pressed: [], closed: undefined, closedProc: undefined, error: undefined, dump: [], problems: [], treeInfo: [], notes: [] };
+  const result = { pid: undefined, pages: [], statics: { components: [], finish: [] }, buttons: [], tree: { before: [], after: [] }, descriptions: [], boxes: { before: [], after: [] }, how: [], pressed: [], closed: undefined, closedProc: undefined, error: undefined, dump: [], problems: [], treeInfo: [], notes: [], watching: undefined, shown: [] };
   for (const line of String(text ?? '').split('\n')) {
     const fields = line.replace(/\r$/, '').split('\t');
     switch (fields[0]) {
@@ -504,6 +537,12 @@ export function parseDriveResult(text) {
         break;
       case 'note':
         result.notes.push(restOf(fields, 1));
+        break;
+      case 'watching':
+        result.watching = restOf(fields, 1);
+        break;
+      case 'shown':
+        result.shown.push({ exe: fields[1], className: fields[2], title: restOf(fields, 3) });
         break;
       default:
         break;
@@ -684,6 +723,91 @@ export function installersIn(list, { uninstaller, temp, program }) {
 /** The Start menu link the installer makes (`AIM.lnk` in the user's Programs folder), or undefined without %APPDATA%. */
 const startMenuLinkOf = (env) => (given(env.APPDATA) === undefined ? undefined : path.win32.join(env.APPDATA, 'Microsoft', 'Windows', 'Start Menu', 'Programs', 'AIM.lnk'));
 
+// ── the silent update: what is read of it and how it is judged ───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+
+/** The days from 1601 to 1970 in milliseconds: a FILETIME counts 100 ns steps from 1601. */
+const FILETIME_EPOCH_MS = 11_644_473_600_000n;
+
+/**
+ * What Task Manager writes to `StartupApproved\Run` when a person switches a start entry off: twelve bytes, `03 00 00 00` and the time as a FILETIME (eight bytes, little endian), as the hexadecimal text `reg add` takes
+ * (capitals, as `reg query` prints it). An even first byte is "enabled", an odd one "disabled".
+ */
+export function taskManagerOff(nowMs) {
+  const time = Buffer.alloc(8);
+  time.writeBigUInt64LE((BigInt(Math.trunc(nowMs)) + FILETIME_EPOCH_MS) * 10_000n);
+  return `03000000${time.toString('hex').toUpperCase()}`;
+}
+
+/**
+ * The installers the updater started, in `list`: a process of the installer's file name that runs from under the user's own app data (`local`: electron-updater keeps the installer it downloaded in a folder there) and is
+ * not the lane's own copy of it. Compared as Windows does; a process whose path the system would not say is not one.
+ */
+export function updaterInstallersIn(list, { installer, local }) {
+  const name = path.win32.basename(installer).toLowerCase();
+  const own = comparable(installer);
+  const inside = `${comparable(local)}\\`;
+  return list.filter((process) => {
+    if ((process.name ?? '').toLowerCase() !== name || typeof process.path !== 'string') return false;
+    const where = comparable(process.path);
+    return where !== own && where.startsWith(inside);
+  });
+}
+
+/** The programs the window watch looks at: the installer by its file name, the copy of the old uninstaller the installer runs (`old-uninstaller.exe`), NSIS's own copy of an uninstaller (`Au_.exe`) and `Uninstall AIM.exe` itself. */
+export const watchedPrograms = (installer) => [path.win32.basename(installer), 'old-uninstaller.exe', 'Au_.exe', 'Uninstall AIM.exe'];
+
+/** The script's arguments for the window watch: its mode, the programs, the result file, the file whose presence ends it and its own bound. */
+export function watchArgs({ installer, resultFile, stopFile }) {
+  return ['mode=watch', `exe=${watchedPrograms(installer).join(',')}`, `result=${resultFile}`, `stop=${stopFile}`, `seconds=${WATCH_SECONDS}`];
+}
+
+/** What is wrong with what the window watch saw: it must have run (a silent run is proved by what it saw, so a watch that never ran proves nothing), and no window of an installer showed. */
+export function installerWindowProblems({ watching, shown }) {
+  const problems = [];
+  if (watching === undefined) problems.push('the window watch did not run (its result has no watching line), so it is not known whether an installer window showed');
+  for (const window of shown) problems.push(`an installer window showed: ${window.exe} (class ${window.className}, '${window.title}')`);
+  return problems;
+}
+
+/** A value of the registry in a sentence: the text in quotes, or that it is not there. */
+const valueWords = (value) => (value === undefined ? 'not there' : `\`${value}\``);
+
+/** What is wrong with the record and the tools' folders after the update: the record's bytes for the tools left out (`leftOut`), and each of `ids` there or not by it. */
+function keptRecordProblems(after, { leftOut, ids }) {
+  return [...recordProblems(after.record, leftOut), ...toolFolderProblems(after.present, leftOut, ids)];
+}
+
+/** What is wrong with the Run value and the approval after the update: each must be byte for byte as it was (the approval without regard to the case of the hexadecimal). */
+function keptStartEntryProblems(before, after) {
+  const problems = [];
+  if (before.run !== after.run) problems.push(`the Run value ${ENTRY_NAME} changed: it was ${valueWords(before.run)}, it is ${valueWords(after.run)}`);
+  if ((before.approved ?? '').toLowerCase() !== (after.approved ?? '').toLowerCase()) problems.push(`the StartupApproved value ${ENTRY_NAME} changed: it was ${before.approved ?? 'not there'}, it is ${after.approved ?? 'not there'}`);
+  return problems;
+}
+
+/**
+ * What is wrong with the choices after the update (`before` and `after` are `{ record, present, shortcut, run, approved }`: the record's bytes, the ids whose folder is there, whether the desktop shortcut is there, the Run value's
+ * data and the approval's): the record still leaves `leftOut` out and its folder is absent, the shortcut (`link`) is there, the Run value and the approval are as they were.
+ */
+export function keptChoicesProblems(before, after, { leftOut, ids, link }) {
+  return [...keptRecordProblems(after, { leftOut, ids }), ...shortcutProblems(link, after.shortcut, true), ...keptStartEntryProblems(before, after)];
+}
+
+/**
+ * That the install ran, as one failure naming what could not be shown: every unchanged fact above would also hold if nothing had been installed. `installerSeen` and `installerEnded`: the updater's installer was seen
+ * running and then gone; `installingSaid`: AIM's log says it is installing `next`; `recordWrittenAt` and `since`: the time the record was written (undefined: it is not there) and the time the update began, in milliseconds
+ * (every install writes the record again; the files' own times are the archive's, and prove nothing).
+ */
+export function installRanProblems({ installerSeen, installerEnded, installingSaid, recordWrittenAt, since, next }) {
+  const reasons = [];
+  if (!installerSeen) reasons.push("the installer was never seen running from the updater's cache folder");
+  else if (!installerEnded) reasons.push(`the installer was still running at the bound of ${BOUNDS.updateInstall} s`);
+  if (!installingSaid) reasons.push(`AIM's shell log has no 'aim: update: installing ${next}' line`);
+  if (recordWrittenAt === undefined) reasons.push(`${RECORD_NAME} is not there`);
+  else if (recordWrittenAt <= since) reasons.push(`${RECORD_NAME} was not written after the update began`);
+  return reasons.length === 0 ? [] : [`the install did not run: ${reasons.join('; ')}`];
+}
+
 // ── the bounds: what each wait may take, and the stage's bound they must fit in ──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
 
 /**
@@ -692,6 +816,9 @@ const startMenuLinkOf = (env) => (given(env.APPDATA) === undefined ? undefined :
  * brief's own bound). `reads` is the allowance for the registry, file and process-list calls of one phase (each of them is bounded by its own timeout, a minute or two, and takes milliseconds when it works);
  * `tail` the last list of the processes and the elevation read after a watched run (each bounded by a minute). `installerEnd` is how long an installer's own process may outlive its window, or another installer
  * may run before the upgrade starts, or the uninstaller's own copy may run: each is waited for at most this long, and a process of the check's still there at the bound is a problem and is ended.
+ * The silent update's waits, each from the one before: `updateReady` is how long AIM, started with the feed, may take to check, download the installer (the feed is on this computer) and say its update is ready; `updateStop` how
+ * long it may take to stop by itself after that; `updateAppear` how long the installer it starts may take to appear; `updateInstall` how long that silent install may take (the same work as the driven upgrade, which has
+ * the same bound); `updateSettle` how long nothing may start AIM again; `watchStop` how long the window watch may take to end once told.
  */
 export const BOUNDS = Object.freeze({
   refusal: 120,
@@ -714,7 +841,16 @@ export const BOUNDS = Object.freeze({
   reads: 60,
   watchEvery: 15,
   poll: 5,
+  updateReady: 300,
+  updateStop: 120,
+  updateAppear: 60,
+  updateInstall: 1200,
+  updateSettle: 20,
+  watchStop: 30,
 });
+
+/** The window watch's own bound, in seconds: every wait of the update, and its stop. It ends by itself at this bound when nothing stops it. */
+export const WATCH_SECONDS = BOUNDS.updateReady + BOUNDS.updateStop + BOUNDS.updateAppear + BOUNDS.updateInstall + BOUNDS.updateSettle + BOUNDS.watchStop;
 
 /** The most one drive of the installer takes: the script waits for the components page (by its controls), then for the tree's lines to come, then for the install and the Finish page, then for the window to close; plus slack. */
 export const driveSeconds = (installWait) => BOUNDS.pageWait + installWait + BOUNDS.controlWait + BOUNDS.closeWait + BOUNDS.driveSlack;
@@ -723,7 +859,7 @@ export const driveSeconds = (installWait) => BOUNDS.pageWait + installWait + BOU
 const REMOVE_SECONDS = BOUNDS.quit + BOUNDS.cleanupUninstall + BOUNDS.reads;
 
 /**
- * The worst case of each phase, from the table above: every wait of it taken to its bound. The installer's windows are dumped once per drive (a problem of the steps after the first drive, then the stop or the problem after the second): two dumps, one in `newInstall` and one in `cleanup`.
+ * The worst case of each phase, from the table above: every wait of it taken to its bound. The installer's windows are dumped once per drive (a problem of the steps after the first drive, then the stop or the problem after the second): the dumps are counted in `newInstall`, `silentUpdate` and `cleanup`.
  * Each drive is followed by one wait for its installer's process to end (`installerEnd`); the new install, the upgrade and the uninstall are each also preceded by one wait for any other AIM installer to end, and the uninstall followed by one for the uninstaller's own copy.
  */
 export const PHASE_SECONDS = Object.freeze({
@@ -731,6 +867,9 @@ export const PHASE_SECONDS = Object.freeze({
   refusal: BOUNDS.refusal + BOUNDS.tail + BOUNDS.reads,
   newInstall: BOUNDS.installerEnd + driveSeconds(BOUNDS.newInstall) + BOUNDS.installerEnd + BOUNDS.tail + BOUNDS.appear + BOUNDS.firstStart + BOUNDS.quit + BOUNDS.quitSettle + BOUNDS.dump + BOUNDS.reads,
   upgrade: BOUNDS.installerEnd + driveSeconds(BOUNDS.upgradeInstall) + BOUNDS.installerEnd + BOUNDS.tail + BOUNDS.poll + BOUNDS.reads,
+  // another installer to end first, the set-up drive and the end of its installer, the three reads of the set-up (the files, the start entry, the choices recorded), the update's five waits, the watch's stop, the reads that judge it and one dump
+  silentUpdate:
+    BOUNDS.installerEnd + driveSeconds(BOUNDS.upgradeInstall) + BOUNDS.installerEnd + BOUNDS.tail + 3 * BOUNDS.reads + BOUNDS.updateReady + BOUNDS.updateStop + BOUNDS.updateAppear + BOUNDS.updateInstall + BOUNDS.updateSettle + BOUNDS.watchStop + BOUNDS.reads + BOUNDS.dump,
   uninstall: BOUNDS.installerEnd + BOUNDS.uninstall + BOUNDS.installerEnd + BOUNDS.reads,
   cleanup: BOUNDS.close + REMOVE_SECONDS + BOUNDS.dump + BOUNDS.reads,
 });
@@ -1020,8 +1159,8 @@ async function refusal(ctx) {
   judged(ctx, refusalProblems({ exitCode: run.exitCode, timedOut: run.timedOut, consentSeen: facts.consentSeen, elevation: facts.elevation, installed }), `refusal: /allusers /S exited ${run.exitCode}${refusalObserved(facts)}`, Fatal);
 }
 
-/** What the log calls a drive: `new install` or `upgrade`. */
-const labelOf = (drive) => (drive.kind === 'new' ? 'new install' : 'upgrade');
+/** What the log calls a drive: `new install`, `upgrade` or `silentUpdate` (the set-up of the silent update). */
+const labelOf = (drive) => ({ new: 'new install', upgrade: 'upgrade', silentUpdate: 'silentUpdate' })[drive.kind];
 /** How a run of a program ended, in words: `exited 0` or `did not finish`. */
 const quitWords = (run) => (run.timedOut ? 'did not finish' : `exited ${run.exitCode}`);
 const boxesWords = (boxes) => boxes.map((box) => `'${box.text}' ${tickedWord(box.checked)}`).join(', ');
@@ -1405,7 +1544,7 @@ export function shortcutProblems(link, exists, want) {
 async function shortcutStep(ctx, drive) {
   const link = await desktopLinkOf(ctx);
   const exists = link !== undefined && (await ctx.deps.fs.exists(link));
-  const words = drive.kind === 'new' ? 'the Desktop shortcut line was ticked, so the shortcut is there' : 'the shortcut the earlier install made is still there: an update keeps it';
+  const words = drive.kind === 'upgrade' ? 'the shortcut the earlier install made is still there: an update keeps it' : 'the Desktop shortcut line was ticked, so the shortcut is there';
   judged(ctx, shortcutProblems(link, exists, drive.shortcut), `${labelOf(drive)}: ${words} (${link})`);
 }
 
@@ -1463,7 +1602,190 @@ async function upgrade(ctx) {
   });
 }
 
-/** Step 5: the uninstaller, silently: the program folder, the uninstall entry and the start entry are gone. */
+// ── the silent update ────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+
+/** The update file the feed answers to: the installer's own platform, as the updater asks for it. */
+const UPDATE_FILE = 'latest.yml';
+
+/** AIM's shell log, where the updater's lines are (`aim: update: ...`). */
+const shellLogOf = (ctx) => win32.join(ctx.paths.data, ...APP_LOGS[1].parts);
+
+/** The text AIM's shell log has gained since `update.logOffset` (the log is kept across starts: only the lines of this one count). */
+async function shellLogSince(ctx, update) {
+  const bytes = await ctx.deps.fs.read(shellLogOf(ctx));
+  return bytes === undefined ? '' : bytes.subarray(update.logOffset).toString('utf8');
+}
+
+/** The processes of `list` that are the installer the updater started; says so in `update` the first time one is seen. */
+function noteUpdaterInstaller(ctx, update, list) {
+  const found = updaterInstallersIn(list, { installer: ctx.deps.installer, local: localAppData(ctx.deps.env) });
+  if (found.length > 0) update.installerSeen = true;
+  return found;
+}
+
+/** The set-up is done: the Run value is on, and the approval is switched off the way Task Manager does. Answers what the update must keep. */
+async function switchOffStartEntry(ctx) {
+  const { deps } = ctx;
+  const hex = taskManagerOff(deps.now());
+  await deps.registry.setBinary(APPROVED_KEY, ENTRY_NAME, hex);
+  const entry = await startEntryOf(ctx);
+  const problems = [];
+  if ((entry.approved ?? '').toLowerCase() !== hex.toLowerCase()) problems.push(`the StartupApproved value ${ENTRY_NAME} reads ${entry.approved ?? 'nothing'} after it was set to ${hex}`);
+  if (entry.run === undefined) problems.push(`the Run value ${ENTRY_NAME} is not there`);
+  judged(ctx, problems, `silentUpdate: the start entry is switched off as Task Manager does: StartupApproved ${hex} (Run \`${entry.run}\`)`);
+  return choicesNow(ctx, entry);
+}
+
+/** What the update must keep, as it is now: the record's bytes, the tools' folders, whether the shortcut is there, the Run value and the approval. */
+async function choicesNow(ctx, known) {
+  const { deps, paths } = ctx;
+  const entry = known ?? (await startEntryOf(ctx));
+  const link = await desktopLinkOf(ctx);
+  return { record: await deps.fs.read(paths.record), present: await presentTools(ctx), shortcut: link !== undefined && (await deps.fs.exists(link)), run: entry.run, approved: entry.approved };
+}
+
+/** Starts the feed over the installer the lane built; a failure is the update's, said in its words. */
+async function startFeed(ctx, update) {
+  const { deps } = ctx;
+  try {
+    const feed = await deps.feed({ file: deps.installer, version: deps.version, updateFileName: UPDATE_FILE });
+    ctx.say(`silentUpdate: the feed is up at ${feed.url}: it offers ${win32.basename(deps.installer)} as ${update.next} (the build is ${deps.version}) as ${UPDATE_FILE}`);
+    return feed;
+  } catch (error) {
+    throw new CheckFailure(`the update feed could not be started (${error.message})`);
+  }
+}
+
+/** Starts AIM, hidden, with the feed and the test switch that quits it as soon as the update is ready, and does not wait for it; a failure is the update's, said in its words. */
+async function startAim(ctx, feed) {
+  const { deps, paths } = ctx;
+  try {
+    await deps.start(paths.exe, ['--hidden'], { env: { AIM_UPDATE_FEED: feed.url, AIM_UPDATE_TEST_ACT: 'quit' } });
+  } catch (error) {
+    throw new CheckFailure(`AIM could not be started with the feed (${error.message})`);
+  }
+}
+
+/**
+ * The waits of the update, one after the other, each within its bound (`BOUNDS`), each said when it is over: AIM says its update is ready (a line of the shell log newer than this start), AIM ends by itself (it quits as the
+ * person would, and installs on that quit), the installer it starts appears (it may have been seen while AIM was ending) and ends, and nothing starts AIM again over a settle time. The first wait that fails ends the update
+ * with a failure that says which; what could be seen is kept in `update`.
+ */
+async function waitForUpdate(ctx, update) {
+  const { deps } = ctx;
+  const sinceStart = () => secondsSince(deps, update.started);
+  const readyLine = `aim: update: ${update.next} is ready`;
+  const ready = await waitUntil(ctx, BOUNDS.updateReady, 2, async () => (await shellLogSince(ctx, update)).includes(readyLine));
+  if (!ready) throw new CheckFailure(`AIM never said '${update.next} is ready' in its shell log within ${BOUNDS.updateReady} s of starting with the feed`);
+  ctx.say(`silentUpdate: ${readyLine} (in the shell log, ${sinceStart()} s after AIM started)`);
+  const stopped = await waitUntil(ctx, BOUNDS.updateStop, 1, async () => {
+    const list = await deps.processes.list();
+    noteUpdaterInstaller(ctx, update, list);
+    return processesIn(list, ctx.paths.program).length === 0;
+  });
+  if (!stopped) throw new CheckFailure(`AIM did not end by itself within ${BOUNDS.updateStop} s of saying its update is ready: ${processWords(await aimProcesses(ctx))} still run`);
+  ctx.say(`silentUpdate: AIM ended by itself, ${sinceStart()} s after it started`);
+  if (!update.installerSeen) {
+    const appeared = await waitUntil(ctx, BOUNDS.updateAppear, 1, async () => noteUpdaterInstaller(ctx, update, await deps.processes.list()).length > 0);
+    if (!appeared) throw new CheckFailure(`the installer was not started from the updater's cache folder within ${BOUNDS.updateAppear} s of AIM's end`);
+  }
+  ctx.say("silentUpdate: the installer started from the updater's cache folder");
+  const installing = deps.now();
+  update.installerEnded = await waitUntil(ctx, BOUNDS.updateInstall, BOUNDS.poll, async () => noteUpdaterInstaller(ctx, update, await deps.processes.list()).length === 0);
+  if (!update.installerEnded) {
+    await endProcesses(ctx, 'silentUpdate', noteUpdaterInstaller(ctx, update, await deps.processes.list()), 'the installer the updater started, still running at the bound');
+    throw new CheckFailure(`the installer was still running ${BOUNDS.updateInstall} s after it started`);
+  }
+  ctx.say(`silentUpdate: the installer ended, ${secondsSince(deps, installing)} s after it was first looked for`);
+  await deps.sleep(BOUNDS.updateSettle * 1000);
+  update.aimAfter = await aimProcesses(ctx);
+}
+
+/** Ends what the update started and reads what the watch saw: the watch is told to stop and waited for, the feed is closed. Nothing here throws: the update's own failure is the one to report. */
+async function endUpdate(ctx, update, { feed, watch, stopFile, resultFile }) {
+  const { deps } = ctx;
+  if (watch !== undefined) {
+    try {
+      await deps.fs.write(stopFile, 'stop\n');
+      const ran = await watch;
+      if (ran.timedOut || ran.exitCode !== 0) ctx.say(`silentUpdate: the window watch ${quitWords(ran)}; ${ahkWords(ran)}`);
+      const result = parseDriveResult((await deps.fs.read(resultFile))?.toString('utf8'));
+      update.watching = result.watching;
+      update.shown = result.shown;
+    } catch (error) {
+      ctx.say(`silentUpdate: the window watch could not be ended or read (${error.message})`);
+    }
+  }
+  try {
+    await feed?.close();
+  } catch (error) {
+    ctx.say(`silentUpdate: the feed could not be closed (${error.message})`);
+  }
+}
+
+/** The update itself: the window watch first, then the feed and AIM; the watch and the feed are ended however it goes. */
+async function runUpdate(ctx, update) {
+  const { deps } = ctx;
+  const stopFile = win32.join(deps.workDir, 'install-check-watch-stop.txt');
+  const resultFile = win32.join(deps.workDir, 'install-check-watch.txt');
+  update.logOffset = ((await deps.fs.read(shellLogOf(ctx)))?.length) ?? 0;
+  await deps.fs.remove(stopFile);
+  await deps.fs.remove(resultFile);
+  let feed;
+  let watch;
+  try {
+    feed = await startFeed(ctx, update);
+    // the watch runs before AIM starts, and is not waited for until the update is over
+    watch = deps.runAhk(watchArgs({ installer: deps.installer, resultFile, stopFile }), { timeoutMs: (WATCH_SECONDS + BOUNDS.close) * 1000 }).catch((error) => ({ exitCode: null, timedOut: false, output: String(error?.message ?? error) }));
+    update.started = deps.now();
+    await startAim(ctx, feed);
+    await waitForUpdate(ctx, update);
+  } finally {
+    await endUpdate(ctx, update, { feed, watch, stopFile, resultFile });
+  }
+}
+
+/** The facts the install-ran judgement needs that are read now: AIM's log, and the time the record was written. */
+async function installEvidence(ctx, update) {
+  const text = await shellLogSince(ctx, update);
+  return { installingSaid: text.includes(`aim: update: installing ${update.next}`), recordWrittenAt: await ctx.deps.fs.modified(ctx.paths.record) };
+}
+
+/** Step 5: the silent update. See the header: the set-up, the update, then what must be as it was and proof that it ran. */
+async function silentUpdate(ctx) {
+  const { deps } = ctx;
+  const drive = silentUpdateDrive(deps.expected.optional);
+  const update = { next: nextPatch(deps.version), installerSeen: false, installerEnded: false, watching: undefined, shown: [], aimAfter: [], started: undefined, logOffset: 0 };
+  await inStep(ctx, 'silentUpdate: no other installer runs', () => noInstallerRuns(ctx, 'silentUpdate'));
+  await inStep(ctx, 'silentUpdate: the drive', () => driveInstaller(ctx, drive));
+  await inStep(ctx, 'silentUpdate: the files', () => filesStep(ctx, drive));
+  await inStep(ctx, 'silentUpdate: the record', () => recordStep(ctx, drive));
+  await inStep(ctx, 'silentUpdate: the desktop shortcut', () => shortcutStep(ctx, drive));
+  await inStep(ctx, 'silentUpdate: the start entry', () => startEntryStep(ctx, drive));
+  const before = await inStep(ctx, 'silentUpdate: the start entry switched off', () => switchOffStartEntry(ctx));
+  if (before === undefined) throw new Fatal('the silent update was not started: the choices it must keep could not be recorded');
+  await inStep(ctx, 'silentUpdate: the update', () => runUpdate(ctx, update));
+  const link = await desktopLinkOf(ctx);
+  const around = { leftOut: drive.leftOut, ids: ctx.optionalIds, link };
+  const after = await inStep(ctx, 'silentUpdate: the choices after the update', () => choicesNow(ctx));
+  if (after !== undefined) {
+    await inStep(ctx, "silentUpdate: the record and the tools' folders", () => judged(ctx, keptRecordProblems(after, around), `silentUpdate: the record and the tools' folders are as they were (${drive.leftOut.join(', ')} left out)`));
+    await inStep(ctx, 'silentUpdate: the desktop shortcut', () => judged(ctx, shortcutProblems(link, after.shortcut, true), `silentUpdate: the desktop shortcut is there (${link})`));
+    await inStep(ctx, 'silentUpdate: the Run value and the approval', () => judged(ctx, keptStartEntryProblems(before, after), `silentUpdate: the Run value and the approval are as they were: Run ${valueWords(before.run)}, StartupApproved ${before.approved}`));
+  }
+  await inStep(ctx, 'silentUpdate: no installer window', () => judged(ctx, installerWindowProblems(update), `silentUpdate: no installer window showed (the watch ran: ${update.watching})`));
+  await inStep(ctx, 'silentUpdate: no AIM runs', () => judged(ctx, update.aimAfter.map((process) => `${process.name} pid ${process.pid} is running from the program folder after the update, nothing should have started it`), `silentUpdate: no AIM runs ${BOUNDS.updateSettle} s after the installer ended`));
+  await inStep(ctx, 'silentUpdate: the installed version', async () => {
+    const shown = (await installFacts(ctx)).userEntries[0]?.values.DisplayVersion;
+    judged(ctx, shown === deps.version ? [] : [`the uninstall entry's DisplayVersion is ${shown ?? 'not there'}, not ${deps.version}`], `silentUpdate: DisplayVersion is ${deps.version}`);
+  });
+  await inStep(ctx, 'silentUpdate: the install ran', async () => {
+    const evidence = await installEvidence(ctx, update);
+    judged(ctx, installRanProblems({ ...update, ...evidence, since: update.started }), `silentUpdate: the install ran: the installer was seen and ended, the shell log says installing ${update.next}, ${RECORD_NAME} was written again`);
+  });
+}
+
+/** Step 6: the uninstaller, silently: the program folder, the uninstall entry and the start entry are gone. */
 async function uninstall(ctx) {
   const { deps, paths } = ctx;
   const until = deps.now() + BOUNDS.uninstall * 1000;
@@ -1634,6 +1956,7 @@ export async function runInstallCheck(deps) {
     await inStep(ctx, 'zip', () => zipStep(ctx));
     await newInstall(ctx);
     await upgrade(ctx);
+    await silentUpdate(ctx);
     await inStep(ctx, 'uninstall: no other installer runs', () => noInstallerRuns(ctx, 'uninstall'));
     await inStep(ctx, 'uninstall', () => uninstall(ctx));
   } catch (error) {
@@ -1700,6 +2023,11 @@ export function createRegistry(run = captured) {
       const answer = await run(REG, ['query', key, ...(recursive ? ['/s'] : [])]);
       return answer.code === 0 ? parseRegQuery(answer.stdout) : [];
     },
+    /** Sets a REG_BINARY value from its hexadecimal text, without asking. */
+    async setBinary(key, name, hex) {
+      const answer = await run(REG, ['add', key, '/v', name, '/t', 'REG_BINARY', '/d', hex, '/f']);
+      if (answer.code !== 0) throw new Error(answer.stderr.trim());
+    },
     async deleteValue(key, name) {
       const answer = await run(REG, ['delete', key, '/v', name, '/f']);
       if (answer.code !== 0 && !NOT_FOUND.test(answer.stderr)) throw new Error(answer.stderr.trim());
@@ -1721,7 +2049,7 @@ async function bytesUnder(folder) {
   return sum;
 }
 
-/** The files the check looks at: `exists`, `read` (undefined when it is not there), `list` (the names in a folder, null when it is not there), `remove` (a file or a folder, with a few tries: a virus scanner may hold a file) and `sizeOf` (the bytes under a folder). */
+/** The files the check looks at: `exists`, `read` (undefined when it is not there), `write`, `modified` (the time of the last write), `list` (the names in a folder, null when it is not there), `remove` (a file or a folder, with a few tries: a virus scanner may hold a file) and `sizeOf` (the bytes under a folder). */
 export function createFs() {
   const missing = (error) => error?.code === 'ENOENT' || error?.code === 'ENOTDIR';
   return {
@@ -1736,6 +2064,19 @@ export function createFs() {
         if (missing(error)) return undefined;
         throw error;
       });
+    },
+    async write(file, text) {
+      await writeFile(file, text);
+    },
+    /** When the file was last written, in milliseconds, or undefined when it is not there. */
+    modified(file) {
+      return stat(file).then(
+        (stats) => stats.mtimeMs,
+        (error) => {
+          if (missing(error)) return undefined;
+          throw error;
+        },
+      );
     },
     /** The last `maxBytes` bytes of a file and whether the file was longer (so the first line of them may be partial), or undefined when it is not there: only that much is read. */
     async readTail(file, maxBytes) {
@@ -1792,6 +2133,19 @@ async function runProgram(file, args, { timeoutMs, execute = exec }) {
     if (error.killed === true || (error.signal !== undefined && error.signal !== null)) return { exitCode: null, timedOut: true, output: saidBy(error) };
     return { exitCode: typeof error.code === 'number' ? error.code : null, timedOut: false, output: saidBy(error) };
   }
+}
+
+/**
+ * Starts a program and does not wait for it: detached, with the check's own environment and `env` on top of it, no output kept, its window as the program makes it. Answers `{ pid }` once it has started, or rejects with
+ * why it could not. `spawnProgram` and `baseEnv` are for tests.
+ */
+export function startProgram(file, args, { env, spawnProgram = spawn, baseEnv = process.env }) {
+  const child = spawnProgram(file, args, { env: { ...baseEnv, ...env }, detached: true, stdio: 'ignore', windowsHide: false });
+  child.unref();
+  return new Promise((resolve, reject) => {
+    child.once('error', reject);
+    child.once('spawn', () => resolve({ pid: child.pid }));
+  });
 }
 
 /** How much of AutoHotkey's own message a failure line carries. */
@@ -1860,6 +2214,8 @@ export function realDeps({ env, installer, zipFile, workDir, expected, root = RO
   return {
     env,
     tempFolder: longTempFolder(env, realpath, log),
+    // the build's version: the feed offers the installer as the next patch of it, and the uninstall entry must say it after the update
+    version: given(env.VERSION),
     installer,
     zipFile,
     // the names of the tools' markers inside the zip, or null when there is no zip (one read of its directory, bounded by 30 seconds, within the phase's allowance for reads)
@@ -1891,6 +2247,8 @@ export function realDeps({ env, installer, zipFile, workDir, expected, root = RO
       },
     },
     runAhk: (args, { timeoutMs }) => runProgram(AUTOHOTKEY, ahkArguments(args), { timeoutMs, execute }),
+    feed: (request) => serveUpdateFeed(request),
+    start: (file, args, { env: added }) => startProgram(file, args, { env: added }),
     run: (file, args, { timeoutMs }) => runProgram(file, args, { timeoutMs, execute }),
     windows: () => listWindowsWindows(),
     state: {

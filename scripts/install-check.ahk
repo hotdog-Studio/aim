@@ -6,6 +6,7 @@
 ;   mode=drive (the default)  installer=<setup exe> exe=<its file name> result=<file> pageWait=<s> installWait=<s> [untick=<line>] [tick=<line>] run=on|off signin=on|off
 ;   mode=close                exe=<its file name> result=<file>      closes every window of that program (the check's clean-up)
 ;   mode=dump                 exe=<names, comma separated> result=<file>   writes every window of those programs with every control's text and state (for a failure that is not the drive's own)
+;   mode=watch                exe=<names, comma separated> result=<file> stop=<file> seconds=<n>   writes each window that shows, of those programs, once (a silent install shows none), until the stop file is there or the seconds have passed
 ;
 ; The installer's pages (apps/desktop/build/installer.nsh). The window's title is the same on every page ("AIM Setup "), so a page is told by its controls, never by its title:
 ;   components  a SysTreeView32 and the static text "Choose what AIM installs" (ten lines in the tree, a description box)
@@ -88,6 +89,30 @@ CloseWindows() {
         try Out("close`t" Flat(title))
     }
     Sleep(2000)
+}
+
+; The windows of the programs named in `exe` (names separated by commas), watched until the `stop` file exists or `seconds` have passed: every top-level window that SHOWS is written once, with its program,
+; its class and its title (a window that is hidden is not seen: DetectHiddenWindows is off, and a silent installer's is hidden). It says first that it runs, and last that it ended, so that a watch that never ran is not
+; taken for a watch that saw nothing. It reads and writes nothing else: no window is pressed, closed or hidden.
+Watch() {
+    stopFile := Opts.Get("stop", "")
+    limit := A_TickCount + Number(Opts.Get("seconds", "60")) * 1000
+    seen := Map()
+    Out("watching`t" ExeName)
+    while (A_TickCount < limit && !(stopFile != "" && FileExist(stopFile))) {
+        for name in StrSplit(ExeName, ",") {
+            try {
+                for hwnd in WinGetList("ahk_exe " name) {
+                    if (seen.Has(hwnd))
+                        continue
+                    seen[hwnd] := true
+                    try Out("shown`t" name "`t" WinGetClass("ahk_id " hwnd) "`t" Flat(WinGetTitle("ahk_id " hwnd)))
+                }
+            }
+        }
+        Sleep(200)
+    }
+    Out("unwatched`t" Round((A_TickCount - StartTick) / 1000, 1))
 }
 
 Drive() {
@@ -734,6 +759,8 @@ try {
         CloseWindows()
     else if (mode = "dump")
         Dump()
+    else if (mode = "watch")
+        Watch()
     else
         Drive()
 } catch Error as e {
