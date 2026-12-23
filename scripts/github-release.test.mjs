@@ -28,13 +28,20 @@ const VERSION = '1.19.26';
 const TAG = 'v1.19.26';
 const INSTALLER = `AIM-${VERSION}-win-x64-setup.exe`;
 const ZIP = `AIM-${VERSION}-win-x64.zip`;
+const APPIMAGE_X64 = `AIM-${VERSION}-linux-x86_64.AppImage`;
+const APPIMAGE_ARM64 = `AIM-${VERSION}-linux-arm64.AppImage`;
 const TOKEN = 'ghp_thisIsAFakeTokenForTheTests0123456789';
 
 const installerBytes = Buffer.from('installer bytes');
 const zipBytes = Buffer.from('zip bytes, a few more of them');
+const x64Bytes = Buffer.from('x64 appimage bytes');
+const arm64Bytes = Buffer.from('arm64 appimage bytes, again a few more');
+/** The four files of a release, in the order the release lists them. */
 const FILES = [
   { name: INSTALLER, bytes: installerBytes.length, sha256: sha256Of(installerBytes) },
   { name: ZIP, bytes: zipBytes.length, sha256: sha256Of(zipBytes) },
+  { name: APPIMAGE_X64, bytes: x64Bytes.length, sha256: sha256Of(x64Bytes) },
+  { name: APPIMAGE_ARM64, bytes: arm64Bytes.length, sha256: sha256Of(arm64Bytes) },
 ];
 
 describe('the release notes of the version the repository is at', () => {
@@ -92,10 +99,18 @@ describe('the download table', () => {
     const table = fileTable({ repository: REPO, tag: TAG, files: FILES });
     const lines = table.split('\n');
     assert.equal(lines[0], '| File | Size | SHA-256 |');
-    assert.equal(lines.length, 4);
+    assert.equal(lines.length, 6, 'the header, its rule and the four files');
     assert.ok(lines[2].includes(`[${INSTALLER}](https://github.com/${REPO}/releases/download/${TAG}/${INSTALLER})`));
     assert.ok(lines[2].includes(`\`${FILES[0].sha256}\``));
     assert.ok(lines[3].includes('0.0 MB'));
+  });
+
+  it('has a row for each AppImage, linked to the file attached under its own name, in the order of the release\'s files', () => {
+    const table = fileTable({ repository: REPO, tag: TAG, files: FILES });
+    const lines = table.split('\n');
+    assert.ok(lines[4].startsWith(`| [${APPIMAGE_X64}](https://github.com/${REPO}/releases/download/${TAG}/${APPIMAGE_X64}) | `));
+    assert.ok(lines[5].startsWith(`| [${APPIMAGE_ARM64}](https://github.com/${REPO}/releases/download/${TAG}/${APPIMAGE_ARM64}) | `));
+    assert.ok(lines[4].includes(`\`${FILES[2].sha256}\``) && lines[5].includes(`\`${FILES[3].sha256}\``));
   });
 });
 
@@ -145,6 +160,21 @@ describe('the body', () => {
     };
     const order = [at('## AIM 1.19'), at('## Download'), at('## Install and upgrade'), at('## Changes'), at('<details>'), at('</details>')];
     assert.deepEqual([...order].sort((a, b) => a - b), order);
+  });
+
+  it('tells how to install on Windows and then on Linux, the Linux bullet exactly as the release prints it for this version', () => {
+    const body = bodyOf();
+    const windows = `- **Windows:** run \`${INSTALLER}\`. It installs for your account only, with no administrator prompt, and a newer installer upgrades AIM in place: it asks a running AIM to quit and waits for the file being copied. Your settings and catalogue stay. The zip is the same app as a folder: unzip it anywhere you can write and run \`AIM.exe\`.`;
+    const linux = `- **Linux (x64 or arm64):** download \`AIM-${VERSION}-linux-x86_64.AppImage\` (or \`-linux-arm64\`), make it executable (\`chmod +x\`) and run it. It runs on Ubuntu 22.04 or newer, or any Linux at least as new.`;
+    assert.ok(body.includes(`${windows}\n\n${linux}\n\n- **Docker (Linux):**`), 'the Linux bullet follows the Windows one and comes before the Docker line');
+    const withImage = bodyOf({ image: IMAGE_REF });
+    assert.ok(withImage.includes(`${windows}\n\n${linux}\n\n## Docker`), 'with the published image, the Linux bullet is the last of the list');
+    assert.equal(body.split('chmod +x').length - 1, 1, 'said once');
+  });
+
+  it('names the version in the Linux bullet from the version given, not from a file list', () => {
+    const body = bodyOf({ version: '1.20.4', files: FILES.map((file) => ({ ...file, name: file.name.replace(VERSION, '1.20.4') })) });
+    assert.ok(body.includes('download `AIM-1.20.4-linux-x86_64.AppImage` (or `-linux-arm64`)'));
   });
 
   it('says the installer is unsigned and how to get past SmartScreen, and how to verify with SHA256SUMS', () => {
@@ -258,12 +288,12 @@ function fakeGitHub({ releases = [], tagRelease = null, repo = { permissions: { 
   return { fetch, calls, state };
 }
 
-/** The files of a workspace: the notes, the two artifacts and, unless `sums` is false or a text, SHA256SUMS. */
-function fakeDisk({ sums = true, notes = '## AIM 1.19\n\nHand-written.\n' } = {}) {
+/** The files of a workspace: the notes, the four artifacts (`without` names some that are not there; `empty` names some that are empty) and, unless `sums` is false or a text, SHA256SUMS. */
+function fakeDisk({ sums = true, notes = '## AIM 1.19\n\nHand-written.\n', without = [], empty = [] } = {}) {
+  const artifacts = [[INSTALLER, installerBytes], [ZIP, zipBytes], [APPIMAGE_X64, x64Bytes], [APPIMAGE_ARM64, arm64Bytes]];
   const files = new Map([
     [path.join('.', 'docs', 'release-notes', '1.19.md'), Buffer.from(notes)],
-    [path.join('.', 'aim-desktop', INSTALLER), installerBytes],
-    [path.join('.', 'aim-desktop', ZIP), zipBytes],
+    ...artifacts.filter(([name]) => !without.includes(name)).map(([name, bytes]) => [path.join('.', 'aim-desktop', name), empty.includes(name) ? Buffer.alloc(0) : bytes]),
   ]);
   if (sums !== false) files.set(path.join('.', 'aim-desktop', 'SHA256SUMS'), Buffer.from(typeof sums === 'string' ? sums : checksumsText(FILES)));
   return async (file) => {
@@ -283,7 +313,16 @@ const fakeGit = ({ have = true, log = 'aaaaaaa\tfeat(app): one\nbbbbbbb\tfix(app
   return { git, calls };
 };
 
-const run = async ({ env = {}, gh = fakeGitHub(), git = fakeGit(), disk = fakeDisk() } = {}) => {
+/** A clock that has moved `step` milliseconds at each reading, so a test can say how long an upload took. */
+const steppedClock = (step) => {
+  let at = 0;
+  return () => {
+    at += step;
+    return at;
+  };
+};
+
+const run = async ({ env = {}, gh = fakeGitHub(), git = fakeGit(), disk = fakeDisk(), now = steppedClock(2500) } = {}) => {
   const lines = [];
   const code = await publish({
     env: { VERSION, GITHUB_TOKEN: TOKEN, BRANCH_NAME: 'main', ...env },
@@ -291,6 +330,7 @@ const run = async ({ env = {}, gh = fakeGitHub(), git = fakeGit(), disk = fakeDi
     fetch: gh.fetch,
     git: git.git,
     readFile: disk,
+    now,
     log: (line) => lines.push(line),
   });
   return { code, lines, gh, git };
@@ -311,18 +351,40 @@ describe('publish: a new release', () => {
     assert.ok(lines.some((line) => line.startsWith('GitHub release published: https://github.com/')));
   });
 
-  it('attaches the installer, the zip and SHA256SUMS, with the bytes of the files, from the uploads host', async () => {
+  it('attaches the installer, the zip, the two AppImages and then SHA256SUMS, with the bytes of the files, from the uploads host', async () => {
     const { gh } = await run();
-    assert.deepEqual(gh.state.uploads.map((u) => u.name), [INSTALLER, ZIP, 'SHA256SUMS']);
+    assert.deepEqual(gh.state.uploads.map((u) => u.name), [INSTALLER, ZIP, APPIMAGE_X64, APPIMAGE_ARM64, 'SHA256SUMS']);
     assert.ok(gh.state.uploads.every((u) => u.host === 'uploads.github.com'));
     assert.ok(gh.state.uploads[0].bytes.equals(installerBytes));
-    assert.equal(gh.state.uploads[2].bytes.toString(), checksumsText(FILES));
+    assert.ok(gh.state.uploads[2].bytes.equals(x64Bytes) && gh.state.uploads[3].bytes.equals(arm64Bytes));
+    assert.equal(gh.state.uploads[4].bytes.toString(), checksumsText(FILES));
+    assert.ok(checksumsText(FILES).includes(`  ${APPIMAGE_ARM64}\n`) && checksumsText(FILES).includes(`  ${APPIMAGE_X64}\n`), 'SHA256SUMS lists both AppImages');
+  });
+
+  it('puts the four files in the body\'s table with their own sizes and hashes', async () => {
+    const { gh } = await run();
+    const body = gh.state.created.body;
+    for (const file of FILES) assert.ok(body.includes(`| [${file.name}](https://github.com/${REPO}/releases/download/${TAG}/${file.name}) | 0.0 MB | \`${file.sha256}\` |`), file.name);
+  });
+
+  it('says for each attachment its name, its size in MB and the seconds its upload took, one line each, in the order of the uploads', async () => {
+    const { lines } = await run({ now: steppedClock(2500) });
+    const attached = lines.filter((line) => line.startsWith('attached '));
+    assert.deepEqual(attached, [INSTALLER, ZIP, APPIMAGE_X64, APPIMAGE_ARM64, 'SHA256SUMS'].map((name) => `attached ${name} (0.0 MB in 2.5 s)`));
+  });
+
+  it('measures the seconds of each file by itself: a file whose upload took no time says 0.0 s', async () => {
+    const readings = [0, 41_200, 41_200, 41_200, 41_200, 100_000, 100_000, 100_000, 100_000, 100_000];
+    const now = () => readings.shift() ?? 100_000;
+    const { lines } = await run({ now });
+    assert.ok(lines.includes(`attached ${INSTALLER} (0.0 MB in 41.2 s)`), lines.join('\n'));
+    assert.ok(lines.includes(`attached ${ZIP} (0.0 MB in 0.0 s)`));
   });
 
   it('makes SHA256SUMS from the bytes when the archive step did not leave one', async () => {
     const { code, gh } = await run({ disk: fakeDisk({ sums: false }) });
     assert.equal(code, 0);
-    assert.equal(gh.state.uploads[2].bytes.toString(), checksumsText(FILES));
+    assert.equal(gh.state.uploads[4].bytes.toString(), checksumsText(FILES));
   });
 
   it('lists the commits since the previous release\'s tag, merges left out, and falls back to v1.18.6 when GitHub has no release', async () => {
@@ -375,7 +437,7 @@ describe('publish: the Docker section is made only when the images were publishe
 });
 
 describe('publish: a rebuild of a tag that has a release', () => {
-  const existing = { id: 5, html_url: 'https://github.com/x/y', assets: [{ name: INSTALLER, id: 11 }, { name: 'SHA256SUMS', id: 12 }, { name: 'notes.txt', id: 13 }] };
+  const existing = { id: 5, html_url: 'https://github.com/x/y', assets: [{ name: INSTALLER, id: 11 }, { name: 'SHA256SUMS', id: 12 }, { name: 'notes.txt', id: 13 }, { name: APPIMAGE_ARM64, id: 14 }] };
 
   it('replaces the body and un-drafts it (no second release), deletes the files of the same names first and uploads the new ones', async () => {
     const gh = fakeGitHub({ tagRelease: existing });
@@ -384,8 +446,8 @@ describe('publish: a rebuild of a tag that has a release', () => {
     assert.equal(gh.state.created, null, 'no second release');
     assert.equal(gh.state.patched.draft, false);
     assert.equal(gh.state.patched.name, `AIM ${VERSION}`);
-    assert.deepEqual(gh.state.deleted, ['11', '12'], 'only the names it uploads again');
-    assert.deepEqual(gh.state.uploads.map((u) => u.name), [INSTALLER, ZIP, 'SHA256SUMS']);
+    assert.deepEqual(gh.state.deleted.toSorted(), ['11', '12', '14'], 'only the names it uploads again, the AppImages\' among them');
+    assert.deepEqual(gh.state.uploads.map((u) => u.name), [INSTALLER, ZIP, APPIMAGE_X64, APPIMAGE_ARM64, 'SHA256SUMS']);
     const keys = gh.calls.map((c) => c.key);
     const firstUpload = keys.findIndex((key) => key.startsWith('POST') && key.endsWith('/assets'));
     assert.ok(keys.indexOf(`DELETE /repos/${REPO}/releases/assets/11`) < firstUpload, 'the old installer is deleted before a new file goes up');
@@ -456,6 +518,30 @@ describe('publish: failed', () => {
     const { code, lines } = await run({ gh: fakeGitHub({ fail: { [`GET /repos/${REPO}/releases`]: 500 } }) });
     assert.equal(code, 1);
     assert.match(lines.join('\n'), /FAILED: GitHub GET .*\/releases answered 500/);
+  });
+
+  it('a missing AppImage fails before anything is written to GitHub, whichever of the two is missing, and so does an empty one', async () => {
+    for (const disk of [fakeDisk({ without: [APPIMAGE_X64] }), fakeDisk({ without: [APPIMAGE_ARM64] }), fakeDisk({ without: [APPIMAGE_X64, APPIMAGE_ARM64] }), fakeDisk({ empty: [APPIMAGE_ARM64] })]) {
+      const gh = fakeGitHub();
+      const { code, lines } = await run({ gh, disk });
+      assert.equal(code, 1);
+      assert.match(lines.join('\n'), /GitHub release FAILED: /);
+      assert.equal(gh.calls.length, 0, 'GitHub was not called');
+    }
+    const empty = await run({ disk: fakeDisk({ empty: [APPIMAGE_X64] }) });
+    assert.ok(empty.lines.includes(`GitHub release FAILED: ${APPIMAGE_X64} is empty`), empty.lines.join('\n'));
+  });
+
+  it('a SHA256SUMS that lists the Windows pair alone, or has a wrong sum for an AppImage, fails before anything is written, and says it is about the four files', async () => {
+    const old = checksumsText(FILES.slice(0, 2));
+    const wrong = checksumsText(FILES).replace(FILES[2].sha256, FILES[3].sha256);
+    for (const sums of [old, wrong]) {
+      const gh = fakeGitHub();
+      const { code, lines } = await run({ gh, disk: fakeDisk({ sums }) });
+      assert.equal(code, 1);
+      assert.match(lines.join('\n'), /SHA256SUMS does not match the four files in aim-desktop/);
+      assert.equal(gh.calls.length, 0);
+    }
   });
 
   it('a missing installer, an empty notes file or a SHA256SUMS that disagrees with the files fails before anything is written to GitHub', async () => {

@@ -12,6 +12,7 @@ import {
   checkEngine,
   containerName,
   containerPattern,
+  appImagesMode,
   checkImagePlatform,
   cleanImages,
   desktopAppMode,
@@ -976,5 +977,80 @@ describe('the Release stage\'s gate for the Windows app (no tag unless the lane 
     assert.equal(await gate({ desktopMode: 'maybe' }), 1);
     assert.match(said.at(-1), /DESKTOP_APP is 'maybe'/);
     assert.equal(await runCommand(['gate'], {}, { log, run, gateMode: 'on', doneValue: '', desktopMode: 'on', desktopDone: 'yes' }), 1, 'the app does not stand in for the image');
+  });
+});
+
+describe('the Release stage\'s gate for the Linux AppImages (no tag unless both lanes delivered theirs)', () => {
+  const on = (done) => ({ mode: 'on', done });
+
+  it('lets the tag through with both AppImages delivered, in either order, and refuses with one or none, naming what is missing', () => {
+    assert.deepEqual(releaseGate({ mode: 'on', done: ['arm64'], appImages: on(['x64', 'arm64']) }), { ok: true });
+    assert.deepEqual(releaseGate({ mode: 'on', done: ['arm64'], appImages: on(['arm64', 'x64']) }), { ok: true });
+    const none = releaseGate({ mode: 'on', done: ['arm64'], appImages: on([]) });
+    assert.equal(none.ok, false);
+    assert.equal(none.message, 'the Linux AppImages (x64 and arm64, from their two lanes) were not both delivered for this release (APPIMAGES is on; missing: x64 and arm64): not tagging, no version is consumed');
+    assert.match(releaseGate({ mode: 'on', done: ['arm64'], appImages: on(['x64']) }).message, /missing: arm64\): not tagging/);
+    assert.match(releaseGate({ mode: 'on', done: ['arm64'], appImages: on(['arm64']) }).message, /missing: x64\): not tagging/);
+  });
+
+  it('asks nothing when it is off (a build with no platform work), or from a caller that does not pass it, whatever was delivered', () => {
+    for (const done of [[], ['x64'], ['x64', 'arm64']]) assert.deepEqual(releaseGate({ mode: 'off', done: [], appImages: { mode: 'off', done } }), { ok: true });
+    assert.deepEqual(releaseGate({ mode: 'on', done: ['arm64'] }), { ok: true });
+  });
+
+  it('an architecture the gate has never heard of does not stand in for one it asks for, and one it has never heard of is not asked for', () => {
+    assert.equal(releaseGate({ mode: 'on', done: ['arm64'], appImages: on(['x64', 'ia32']) }).ok, false);
+    assert.deepEqual(releaseGate({ mode: 'on', done: ['arm64'], appImages: on(['x64', 'arm64', 'ia32']) }), { ok: true });
+  });
+
+  it('the AppImages\' text names neither the image nor the Windows app, and theirs is not named by the others\' refusals', () => {
+    const only = releaseGate({ mode: 'on', done: ['arm64'], desktop: { mode: 'on', done: true }, appImages: on(['x64']) });
+    assert.doesNotMatch(only.message, /Windows app|linux\/arm64 \(/);
+    assert.doesNotMatch(releaseGate({ mode: 'on', done: [], desktop: { mode: 'on', done: false }, appImages: on(['x64', 'arm64']) }).message, /AppImages/);
+  });
+
+  it('joins the refusals with the image\'s and the Windows app\'s, in that order, when all three are missing', () => {
+    const all = releaseGate({ mode: 'on', done: [], desktop: { mode: 'on', done: false }, appImages: on([]) });
+    assert.equal(all.ok, false);
+    const parts = all.message.split('; ');
+    assert.equal(parts.length, 4, 'three refusals, the AppImages\' own text holding one "; "');
+    assert.match(all.message, /linux\/arm64 .* image was not built.*Windows app .* was not delivered.*Linux AppImages .* were not both delivered/);
+  });
+
+  it('is asked for by APPIMAGES, unset, empty or off meaning no, and anything else refused', () => {
+    assert.equal(appImagesMode(undefined), 'off');
+    assert.equal(appImagesMode(''), 'off');
+    assert.equal(appImagesMode('off'), 'off');
+    assert.equal(appImagesMode('on'), 'on');
+    for (const v of ['ON', 'yes', '1', ' on', 'x64']) assert.throws(() => appImagesMode(v), new RegExp(`APPIMAGES is '${v}': it must be unset, 'on' \\(both AppImages required\\) or 'off'`));
+  });
+
+  it('the gate command reads APPIMAGES and APPIMAGES_DONE: exit 1 with one arch or none, 0 with both, 0 when off, 1 for an invalid switch; the image and app rules are as they were', async () => {
+    const said = [];
+    const log = (l) => said.push(l);
+    const run = fakeDocker().run;
+    const gate = (extra) => runCommand(['gate'], {}, { log, run, gateMode: 'on', doneValue: 'arm64', desktopMode: 'on', desktopDone: 'yes', ...extra });
+    assert.equal(await gate({ appImagesMode: 'on', appImagesDone: '' }), 1);
+    assert.match(said.at(-1), /ci-images: gate failed: the Linux AppImages \(x64 and arm64, from their two lanes\) were not both delivered .*missing: x64 and arm64/);
+    assert.equal(await gate({ appImagesMode: 'on', appImagesDone: 'x64' }), 1);
+    assert.match(said.at(-1), /missing: arm64\)/);
+    assert.equal(await gate({ appImagesMode: 'on', appImagesDone: 'arm64' }), 1);
+    assert.match(said.at(-1), /missing: x64\)/);
+    assert.equal(await gate({ appImagesMode: 'on', appImagesDone: 'x64,arm64' }), 0);
+    assert.equal(said.at(-1), 'the Linux AppImages: both delivered and checked, nothing stops the tag');
+    assert.equal(await gate({ appImagesMode: 'on', appImagesDone: 'arm64,x64' }), 0);
+    assert.equal(await gate({ appImagesMode: 'off', appImagesDone: '' }), 0);
+    assert.equal(await gate({ appImagesMode: undefined, appImagesDone: undefined }), 0, 'unset: no AppImage is asked for');
+    assert.equal(await gate({ appImagesMode: 'maybe' }), 1);
+    assert.match(said.at(-1), /APPIMAGES is 'maybe'/);
+    assert.equal(await gate({ appImagesMode: 'on', appImagesDone: 'x64,arm64', desktopDone: '' }), 1, 'the AppImages do not stand in for the Windows app');
+    assert.equal(await gate({ appImagesMode: 'on', appImagesDone: 'x64,arm64', doneValue: '' }), 1, 'nor for the image');
+  });
+
+  it('says nothing of the AppImages when they are off', async () => {
+    const said = [];
+    const run = fakeDocker().run;
+    assert.equal(await runCommand(['gate'], {}, { log: (l) => said.push(l), run, gateMode: 'on', doneValue: 'arm64', desktopMode: 'on', desktopDone: 'yes', appImagesMode: 'off' }), 0);
+    assert.ok(!said.some((line) => /AppImage/.test(line)));
   });
 });

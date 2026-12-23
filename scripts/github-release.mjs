@@ -2,9 +2,10 @@
 //
 //   VERSION=1.19.26 GITHUB_TOKEN=... node scripts/github-release.mjs
 //
-// After the git tag v<VERSION> is pushed and the Windows app's folder (aim-desktop/) is on the controller, this publishes the release "AIM <VERSION>" of that tag:
+// After the git tag v<VERSION> is pushed and the release folder (aim-desktop/: the Windows installer and zip and the two Linux AppImages, x64 and arm64) is on the controller, this publishes the release "AIM <VERSION>" of that tag:
 // a body made of the hand-written "what's new" for the minor (docs/release-notes/1.<minor>.md), a download table with each file's size and SHA-256, the install and upgrade
-// notes, a link to CHANGELOG.md at the tag and the commits since the previous release in a collapsed list, with the installer, the zip and SHA256SUMS attached. A release
+// notes, a link to CHANGELOG.md at the tag and the commits since the previous release in a collapsed list, with the four files and SHA256SUMS attached, in that order. Each attachment says its size and how long its upload took
+// (the first main release with the AppImages measures the one bound the Jenkinsfile puts around this script). A release
 // that exists (a rebuild of the tag) is found by its tag: its body is replaced and the files of the same names are replaced, so running it again is safe.
 //
 // Environment: VERSION (what scripts/ci-version.sh printed), GITHUB_TOKEN (a token that may write the repository's releases; read here and never printed), GITHUB_REPOSITORY
@@ -13,7 +14,7 @@
 // Exit codes: 0 published; 1 failed (the files, the notes or GitHub's answer are wrong: nothing was taken back); 2 a bad command line or VERSION; 3 SKIPPED, with the reason on stdout:
 // no token, or GitHub refused it (401, 403 or 404 before the release was written), or the branch is not main. A refusal after the release was created or updated (a file's upload, say) is a failure (1): a release may exist without its files. A skip is not a failure: the tag, the images and the archive are the release, this is its notice.
 //
-// The pure functions (`notesPath`, `fileTable`, `commitLines`, `buildBody`, `sha256Of`, `checksumsText`) are tested without any network; `publish` takes `fetch`, `git`, `readFile` and `log`
+// The pure functions (`notesPath`, `fileTable`, `commitLines`, `buildBody`, `sha256Of`, `checksumsText`) are tested without any network; `publish` takes `fetch`, `git`, `readFile`, `now` and `log`
 // as parameters, so scripts/github-release.test.mjs drives it with fakes: the real GitHub API is never called by a test.
 import { Buffer } from 'node:buffer';
 import { createHash } from 'node:crypto';
@@ -108,7 +109,7 @@ function dockerSection({ image, blob }) {
 export function buildBody({ repository, version, previousTag, whatsNew, files, commits, image }) {
   const tag = `v${version}`;
   const blob = `https://github.com/${repository}/blob/${tag}`;
-  const installer = artifactNames(version).installer;
+  const { installer, appImageX64 } = artifactNames(version);
   const head = [
     whatsNew.trim(),
     [
@@ -119,6 +120,7 @@ export function buildBody({ repository, version, previousTag, whatsNew, files, c
     [
       '## Install and upgrade',
       `- **Windows:** run \`${installer}\`. It installs for your account only, with no administrator prompt, and a newer installer upgrades AIM in place: it asks a running AIM to quit and waits for the file being copied. Your settings and catalogue stay. The zip is the same app as a folder: unzip it anywhere you can write and run \`AIM.exe\`.`,
+      `- **Linux (x64 or arm64):** download \`${appImageX64}\` (or \`-linux-arm64\`), make it executable (\`chmod +x\`) and run it. It runs on Ubuntu 22.04 or newer, or any Linux at least as new.`,
       ...(image ? [] : [`- **Docker (Linux):** no prebuilt image is published: build and run it from a clone at this tag, see [docs/deploy.md](${blob}/docs/deploy.md) (the section "Upgrading" has what each version changes) and [docs/operations.md](${blob}/docs/operations.md) for running AIM.`]),
     ].join('\n\n'),
     ...(image ? [dockerSection({ image, blob })] : []),
@@ -171,7 +173,7 @@ export function previousReleaseTag(releases, tag) {
   return releases.find((release) => !release.draft && release.tag_name !== tag)?.tag_name ?? null;
 }
 
-// The files of the Windows app, read from the folder: the installer and the zip with their hashes, and SHA256SUMS (the file the archive made, or the text made here when it is not there).
+// The four files of the release, read from the folder: the installer, the zip and the two AppImages with their hashes, and SHA256SUMS (the file the archive made, or the text made here when it is not there).
 async function readFiles({ folder, version, readFile }) {
   const names = artifactNames(version);
   const contents = await Promise.all(names.all.map(async (name) => Buffer.from(await readFile(path.join(folder, name)))));
@@ -187,7 +189,7 @@ async function readFiles({ folder, version, readFile }) {
   } catch {
     // not there (the archive step did not run): the same text, made from the bytes read above
   }
-  if (sums !== expected) throw new Error(`${SUMS_FILE} does not match the installer and the zip in ${folder}`);
+  if (sums !== expected) throw new Error(`${SUMS_FILE} does not match the four files in ${folder}`);
   return { files, sums: Buffer.from(sums) };
 }
 
@@ -241,23 +243,24 @@ async function writeRelease({ send, api, tag, fields, log }) {
   return updated;
 }
 
-// Attaches the files in order; a file of the same name that is already there is deleted just before its replacement goes up.
-async function attachFiles({ send, api, repository, release, files, log }) {
+// Attaches the files in order; a file of the same name that is already there is deleted just before its replacement goes up. Each upload says its size and how long it took (`now` is a clock in milliseconds).
+async function attachFiles({ send, api, repository, release, files, now, log }) {
   const attached = new Map((release.assets ?? []).map((asset) => [asset.name, asset.id]));
   const upload = `https://uploads.github.com/repos/${repository}/releases/${release.id}/assets`;
   for (const file of files) {
     const old = attached.get(file.name);
     if (old !== undefined) await send(`${api}/releases/assets/${old}`, { method: 'DELETE' }); // NOSONAR S9382: the old file goes just before its replacement, one file at a time
+    const started = now();
     await send(`${upload}?name=${encodeURIComponent(file.name)}`, { method: 'POST', body: file.content, type: 'application/octet-stream' }); // NOSONAR S9382: in order, one upload at a time
-    log(`attached ${file.name}`);
+    log(`attached ${file.name} (${megabytes(file.content.length)} in ${((now() - started) / 1000).toFixed(1)} s)`);
   }
 }
 
 /**
  * Publishes the release of v<VERSION>. Returns the exit code (0, 1, 2 or 3) and says what happened through `log`.
- * `readFile(path)` returns bytes, `git(args)` the output of a git command, `fetch` is `globalThis.fetch`'s shape.
+ * `readFile(path)` returns bytes, `git(args)` the output of a git command, `fetch` is `globalThis.fetch`'s shape, `now()` the clock in milliseconds.
  */
-export async function publish({ env, root = '.', fetch, git, readFile, log }) {
+export async function publish({ env, root = '.', fetch, git, readFile, now = Date.now, log }) {
   const stopped = precheck(env, log);
   if (stopped !== null) return stopped;
   const version = env.VERSION;
@@ -285,7 +288,7 @@ export async function publish({ env, root = '.', fetch, git, readFile, log }) {
     const fields = { tag_name: tag, name: `AIM ${version}`, body, draft: false, prerelease: false };
     const release = await writeRelease({ send, api, tag, fields, log });
     written = true;
-    await attachFiles({ send, api, repository, release, files: [...files.map(({ name, content }) => ({ name, content })), { name: SUMS_FILE, content: sums }], log });
+    await attachFiles({ send, api, repository, release, files: [...files.map(({ name, content }) => ({ name, content })), { name: SUMS_FILE, content: sums }], now, log });
     const where = release.html_url ?? `https://github.com/${repository}/releases/tag/${tag}`;
     log(`GitHub release published: ${where}`);
     return EXIT_PUBLISHED;

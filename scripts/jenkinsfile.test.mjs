@@ -1,6 +1,6 @@
 // Pins the shape of the Jenkinsfile's platform work: the x64 Linux AppImage lane (built on the node the build holds, its programs checked on six images, stashed, and never beside the code
 // analysis), the Windows app lane (the installer and the zip made on the windows-desktop agent, checked before the tag,
-// archived after it) and the two-images release (the arm64 image, built on the build agent: only on main or on request,
+// archived after it), the two AppImages' hand-over (each lane records its file, the controller checks both before the tag and the four files are archived and attached to the GitHub release) and the two-images release (the arm64 image, built on the build agent: only on main or on request,
 // beside the controller's tests, pushed after the quality gate and the tag; the Windows container image is gone): the stage order, what runs only for a build that makes it,
 // the timeouts, the engine check, cleanup by name, and that nothing about the controller's own amd64 build and push changed. Jenkins is not run here, so this reads the file's text; it also checks that every bracket, brace and quote of the Groovy
 // closes (no Groovy is installed on the developer machines or the Jenkins controller's test lanes). A comment or a string cannot satisfy a
@@ -10,7 +10,7 @@ import { readFileSync } from 'node:fs';
 import path from 'node:path';
 import { describe, it } from 'node:test';
 
-import { DESKTOP_FOLDER, RECORD_FILE } from './ci-desktop.mjs';
+import { DESKTOP_FOLDER, RECORD_FILE, runCommand as runDesktopCommand } from './ci-desktop.mjs';
 import { PLATFORMS, imageTags } from './ci-images.mjs';
 import { CLEAN_MINUTES as CHECK_CLEAN_MINUTES, INSTALL_CHECK_MINUTES } from './install-check.mjs';
 import { groovyProblems, withoutComments } from './groovy-check.mjs';
@@ -778,6 +778,8 @@ describe('the x64 AppImage lane (on main or on request, beside the tests, never 
     assert.equal(code.split('appimage-anywhere.mjs').length - 1, 2, 'one per architecture: the x64 stage\'s and the arm64 stage\'s');
     assert.equal(appImageText.split('appimage-anywhere.mjs').length - 1, 1, 'the x64 lane\'s own');
     assert.ok(anywhere.indexOf('appimage-anywhere.mjs') < anywhere.indexOf("stash name: 'aim-appimage-x64'"), 'after the check');
+    assert.match(anywhere, /--pull'\s+withEnv\(\["VERSION=\$\{version\}", 'ARCH=x64'\]\) \{\s+sh 'node scripts\/ci-desktop\.mjs record-appimage'\s+\}\s+stash name: 'aim-appimage-x64'/, 'the lane records its AppImage after the check and right before the stash, which carries the record');
+    assert.equal(code.split('ci-desktop.mjs record-appimage').length - 1, 2, 'one record step per AppImage lane');
     assert.match(anywhere, /stash name: 'aim-appimage-x64', includes: 'aim-appimage\/\*'\s+\}\s+\} finally \{/, 'inside the stage\'s bound, the last thing it does before the clean-up');
     assert.equal(code.split("stash name: 'aim-appimage-x64'").length - 1, 1);
     assert.ok(!/returnStatus|catch|catchError/.test(anywhere), 'a red check fails the stage');
@@ -815,7 +817,8 @@ describe('the x64 AppImage lane (on main or on request, beside the tests, never 
     assert.match(stage, /stageTimeout\('AppImage desktop: x64 install', 15\) \{\s+withEnv\(\['COREPACK_ENABLE_DOWNLOAD_PROMPT=0', 'CI=true', 'CYPRESS_INSTALL_BINARY=0'\]\) \{\s+sh 'corepack pnpm install --frozen-lockfile --ignore-scripts'\s+\}\s+\}/);
     assert.equal(stage.split('corepack pnpm install').length - 1, 1, 'the one install on this agent');
     assert.match(stage, /unstash 'aim-appimage-x64'\s+checkStarted = true\s+stageTimeout\('AppImage desktop: x64 check', 15\) \{\s+sh 'node scripts\/desktop-check-linux\.mjs --appimage aim-appimage\/\*\.AppImage'\s+\}\s+checkPassed = true/);
-    assert.equal(code.split("unstash 'aim-appimage-x64'").length - 1, 1, 'the stash of the anywhere stage is unstashed here and nowhere else');
+    assert.equal(code.split("unstash 'aim-appimage-x64'").length - 1, 2, 'the stash of the anywhere stage is unstashed twice: here, to be started, and by the controller\'s AppImages ready stage, to be checked against its record');
+    assert.equal(appImageText.split("unstash 'aim-appimage-x64'").length - 1, 1, 'the lane\'s own text holds the one on the desktop agent');
     assert.equal(code.split('desktop-check-linux.mjs').length - 1, 2, 'the check and its clean-up, nothing else');
   });
 
@@ -912,7 +915,7 @@ describe('the arm64 AppImage (built on the arm64 agent after its image, the firs
 
   it('installs once with no scripts, then checks the programs on the three arm64 images pulling them, then stashes the AppImage folder: all inside the stage\'s bound, the stash only after the check passed', () => {
     const anywhere = stageText('AppImage anywhere: arm64');
-    assert.match(anywhere, /^stage\('AppImage anywhere: arm64'\) \{\s+try \{\s+stageTimeout\('AppImage anywhere: arm64', 40\) \{\s+withEnv\(imageEnv\) \{\s+sh 'corepack pnpm install --frozen-lockfile --ignore-scripts'\s+sh 'node scripts\/appimage-anywhere\.mjs --appimage aim-appimage\/\*\.AppImage --arch arm64 --pull'\s+\}\s+stash name: 'aim-appimage-arm64', includes: 'aim-appimage\/\*'\s+\}\s+\} finally \{/);
+    assert.match(anywhere, /^stage\('AppImage anywhere: arm64'\) \{\s+try \{\s+stageTimeout\('AppImage anywhere: arm64', 40\) \{\s+withEnv\(imageEnv\) \{\s+sh 'corepack pnpm install --frozen-lockfile --ignore-scripts'\s+sh 'node scripts\/appimage-anywhere\.mjs --appimage aim-appimage\/\*\.AppImage --arch arm64 --pull'\s+\}\s+withEnv\(\["VERSION=\$\{version\}", 'ARCH=arm64'\]\) \{\s+sh 'node scripts\/ci-desktop\.mjs record-appimage'\s+\}\s+stash name: 'aim-appimage-arm64', includes: 'aim-appimage\/\*'\s+appImagesStashed << 'arm64'\s+\}\s+\} finally \{/);
     assert.equal(code.split("stash name: 'aim-appimage-arm64'").length - 1, 1);
     assert.ok(!/waitUntil|dependenciesInstalled/.test(armText), 'the board\'s lane waits for no flag of the controller: it installs its own tree');
   });
@@ -971,14 +974,16 @@ describe('a build with no platform work has no trace of the Windows app (a plain
 
   it('its stages after the join and the gate\'s switch are all on platformsNow: they do nothing for a build without it', () => {
     assert.match(stageText('Windows app ready'), /if \(platformsNow && desktopStashed && /);
-    assert.match(stageText('Archive Windows app'), /if \(released && platformsNow\) \{/);
+    assert.match(stageText('Archive desktop apps'), /if \(released && platformsNow\) \{/);
     assert.match(stageText('Release'), /"DESKTOP_APP=\$\{platformsNow \? 'on' : 'off'\}"/);
+    assert.match(stageText('AppImages ready'), /if \(platformsNow && /);
+    assert.match(stageText('Release'), /"APPIMAGES=\$\{platformsNow \? 'on' : 'off'\}"/);
   });
 });
 
 describe('the Windows app is handed over, checked before the tag, archived after it with its sums', () => {
-  it('the stages run in this order: Platform agents ready, Windows app ready, Release, Archive Windows app, Push platform images, Cleanup', () => {
-    const order = [at("stage('Platform agents ready') {"), at("stage('Windows app ready') {"), at("stage('Release') {"), at("stage('Archive Windows app') {"), at("stage('Push platform images') {"), at("stage('Cleanup') {")];
+  it('the stages run in this order: Platform agents ready, Windows app ready, AppImages ready, Release, Archive desktop apps, Push platform images, Cleanup', () => {
+    const order = [at("stage('Platform agents ready') {"), at("stage('Windows app ready') {"), at("stage('AppImages ready') {"), at("stage('Release') {"), at("stage('Archive desktop apps') {"), at("stage('Push platform images') {"), at("stage('Cleanup') {")];
     assert.deepEqual([...order].sort((a, b) => a - b), order);
   });
 
@@ -991,31 +996,33 @@ describe('the Windows app is handed over, checked before the tag, archived after
 
   it('the Release stage\'s gate refuses a release whose lane did not deliver: DESKTOP_APP on for a build with platform work, DESKTOP_APP_DONE only from the verified record, both read by scripts/ci-images.mjs gate', () => {
     const release = stageText('Release');
-    assert.match(release, /withEnv\(\["DESKTOP_APP=\$\{platformsNow \? 'on' : 'off'\}", "DESKTOP_APP_DONE=\$\{desktopDone \? 'yes' : ''\}"\]\) \{\s+def gateMode = platformsNow \? 'on' : 'off'/);
+    assert.match(release, /withEnv\(\["DESKTOP_APP=\$\{platformsNow \? 'on' : 'off'\}", "DESKTOP_APP_DONE=\$\{desktopDone \? 'yes' : ''\}", "APPIMAGES=\$\{platformsNow \? 'on' : 'off'\}", "APPIMAGES_DONE=\$\{appImagesDone\.join\(','\)\}"\]\) \{\s+def gateMode = platformsNow \? 'on' : 'off'/);
     assert.ok(release.indexOf('DESKTOP_APP_DONE') < release.indexOf("sh 'node scripts/ci-images.mjs gate'"));
     assert.ok(release.indexOf("sh 'node scripts/ci-images.mjs gate'") < release.indexOf("sh 'node scripts/ci-release.mjs'\n"), 'and the gate runs before the tag');
     const images = readFileSync(path.join(ROOT, 'scripts', 'ci-images.mjs'), 'utf8');
     assert.ok(/process\.env\.DESKTOP_APP\b/.test(images) && /process\.env\.DESKTOP_APP_DONE\b/.test(images), 'the names the Jenkinsfile sets are the names the gate reads');
+    assert.ok(/process\.env\.APPIMAGES\b/.test(images) && /process\.env\.APPIMAGES_DONE\b/.test(images), 'and the AppImages\' two');
   });
 
-  it('archives the two files and SHA256SUMS on the build page after the tag: `sums` first, then archiveArtifacts of the lane\'s folder, and an empty archive is a failure', () => {
-    const archive = stageText('Archive Windows app');
+  it('archives the four files and SHA256SUMS on the build page after the tag: `sums` first, then archiveArtifacts of the release folder, and an empty archive is a failure', () => {
+    const archive = stageText('Archive desktop apps');
     assert.match(archive, /sh 'node scripts\/ci-desktop\.mjs sums'\s+\}\s+archiveArtifacts artifacts: 'aim-desktop\/\*', allowEmptyArchive: false/);
-    assert.ok(at("stage('Archive Windows app') {") > at("sh 'node scripts/ci-release.mjs'"), 'after the tag is up');
+    assert.ok(at("stage('Archive desktop apps') {") > at("sh 'node scripts/ci-release.mjs'"), 'after the tag is up');
     assert.match(archive, /withEnv\(\["VERSION=\$\{version\}"\]\)/);
   });
 
   it('the archive and the arm64 push are independent: a failed archive is kept and the push still runs, a failed push is kept and the verdict still says the archive too', () => {
-    const archive = stageText('Archive Windows app');
-    assert.match(archive, /\} catch \(e\) \{\s+archiveFailure = e\s+echo "the Windows installer, the zip and SHA256SUMS were NOT archived \(\$\{e\}\)/);
+    const archive = stageText('Archive desktop apps');
+    assert.match(archive, /\} catch \(e\) \{\s+archiveFailure = e\s+echo "the Windows installer, the zip, the two Linux AppImages and SHA256SUMS were NOT archived \(\$\{e\}\)/);
     assert.ok(!/throw|error /.test(archive), 'the archive stage ends normally: the push is attempted whatever happened');
-    assert.ok(at("stage('Archive Windows app') {") < at("stage('Push platform images') {") && at("stage('Push platform images') {") < at("stage('Release verdict') {") && at("stage('Release verdict') {") < at("stage('Cleanup') {"));
+    assert.ok(at("stage('Archive desktop apps') {") < at("stage('Push platform images') {") && at("stage('Push platform images') {") < at("stage('Release verdict') {") && at("stage('Release verdict') {") < at("stage('Cleanup') {"));
   });
 
   it('says ONE RELEASE vN IS INCOMPLETE text in the console and the build description, listing everything missing with the repair, and throws at the end: the archive alone, the push alone, both', () => {
     const verdict = stageText('Release verdict');
     assert.equal(code.split('IS INCOMPLETE').length - 1, 1, 'one text, in one place');
-    assert.match(verdict, /if \(archiveFailure != null\) \{\s+lacking << [^\n]+\n\s+missing << "the Windows installer, the zip and SHA256SUMS were NOT archived \(\$\{archiveFailure\}\)"\s+repairs << 'makes the Windows app again and archives it'/);
+    assert.match(verdict, /if \(archiveFailure != null\) \{\s+lacking << [^\n]+\n\s+missing << "the Windows installer, the zip, the two Linux AppImages and SHA256SUMS were NOT archived \(\$\{archiveFailure\}\)"\s+repairs << 'makes the desktop apps again and archives them'/);
+    assert.match(verdict, /lacking << 'the desktop apps \(installer, zip, both AppImages, SHA256SUMS\) NOT archived'/);
     assert.match(verdict, /if \(pushFailure != null && !pushNotPushed\.isEmpty\(\)\) \{\s+lacking << [^\n]+\n\s+missing << "the \$\{pushNotPushed\.join\(' and '\)\} image was NOT pushed \(\$\{pushFailure\}\)"\s+repairs << 'builds the platform image again and pushes it'/);
     assert.match(verdict, /echo "RELEASE v\$\{version\} IS INCOMPLETE: the git tag and the linux\/amd64 image exist; \$\{missing\.join\('; and '\)\}\. To repair: \$\{repair\}\."\s+currentBuild\.description = "v\$\{version\} tagged, \$\{lacking\.join\(' and '\)\}: \$\{repair\}"/);
     assert.match(verdict, /def repair = "run this build again on the SAME commit \(\$\{again\}\): it finds v\$\{version\} on HEAD, treats it as a rebuild, \$\{repairs\.join\(' and '\)\}"/);
@@ -1028,7 +1035,7 @@ describe('the Windows app is handed over, checked before the tag, archived after
   });
 
   it('marks the build that archived the Windows app to be kept, after the archive succeeded and only there: a plain build is never marked', () => {
-    const archive = stageText('Archive Windows app');
+    const archive = stageText('Archive desktop apps');
     assert.equal(code.split('keepLog').length - 1, 1, 'one place');
     assert.ok(archive.indexOf("archiveArtifacts artifacts: 'aim-desktop/*'") < archive.indexOf('currentBuild.keepLog = true'), 'after the archive');
     assert.ok(archive.indexOf('if (released && platformsNow) {') < archive.indexOf('currentBuild.keepLog = true'), 'only for a build that released with the platform work');
@@ -1038,7 +1045,7 @@ describe('the Windows app is handed over, checked before the tag, archived after
   it('stashes and unstashes the folder and the record by the names scripts/ci-desktop.mjs makes them under', () => {
     const recordFile = RECORD_FILE.replaceAll('.', String.raw`\.`);
     assert.match(code, new RegExp(`stash name: 'aim-desktop', includes: '${DESKTOP_FOLDER}/\\*,${recordFile}'`));
-    assert.match(stageText('Archive Windows app'), new RegExp(`artifacts: '${DESKTOP_FOLDER}/\\*'`));
+    assert.match(stageText('Archive desktop apps'), new RegExp(`artifacts: '${DESKTOP_FOLDER}/\\*'`));
     assert.ok(!/AIM-|win-x64/.test(code), 'the artifact names live in scripts/ci-desktop.mjs alone');
   });
 
@@ -1052,6 +1059,77 @@ describe('the Windows app is handed over, checked before the tag, archived after
     const version = stageText('Version');
     assert.match(version, /echo "the Windows app: \$\{why\}; [^"]*"/);
     assert.match(version, /echo 'AIM_PLATFORM_IMAGES=off: THIS BUILD HAS NO ARM64 IMAGE AND NO WINDOWS APP\./);
+  });
+});
+
+describe('the two AppImages are recorded by their lanes, checked on the controller before the tag, archived with the Windows app and attached to the GitHub release', () => {
+  const ready = stageText('AppImages ready');
+
+  it('has each lane record its own AppImage with VERSION and its ARCH, right before its stash, and note the lane as stashed only after the last thing it does (x64 after the desktop check, arm64 after the stash)', () => {
+    assert.equal(code.split("appImagesStashed << 'x64'").length - 1, 1);
+    assert.equal(code.split("appImagesStashed << 'arm64'").length - 1, 1);
+    assert.ok(appImageText.indexOf("onAgentSoon('linux-desktop'") < appImageText.indexOf("appImagesStashed << 'x64'"), 'x64 is noted after the check on the desktop agent');
+    assert.ok(appImageText.indexOf("appImagesStashed << 'x64'") < appImageText.lastIndexOf('} catch (e) {'), 'inside the lane\'s try, so its failure is the lane\'s');
+    assert.match(appImageText, /\n {12}\}\n {12}appImagesStashed << 'x64'\n {8}\} catch \(e\) \{/, 'the last line of the lane\'s try, outside the agent block');
+    assert.ok(armText.indexOf("stash name: 'aim-appimage-arm64'") < armText.indexOf("appImagesStashed << 'arm64'"), 'arm64 is noted after its stash');
+    assert.ok(armText.indexOf("ARCH=arm64") < armText.indexOf("stash name: 'aim-appimage-arm64'"), 'the record is made before the stash');
+  });
+
+  it('keeps the two flags where the other lanes\' flags are, outside the try: the lanes\' list and the controller\'s list of what it checked', () => {
+    assert.match(raw, /\n {2}def appImagesStashed = \[\]\s+\/\/[^\n]*\n {2}def appImagesDone = \[\]\s+\/\/[^\n]*\n/);
+    assert.ok(code.indexOf('def appImagesStashed = []') < code.indexOf('\n  try {\n    def app'), 'declared outside the try, with the lane\'s other flags');
+    assert.equal(code.split('appImagesDone = ').length - 1, 2, 'declared, then set by the one stage that checked');
+    assert.ok(!/appImagesStashed|appImagesDone/.test(controllerText) && !/appImagesStashed|appImagesDone/.test(desktopText), 'the controller\'s tests and the Windows lane know nothing of them');
+  });
+
+  it('is a controller stage right after Windows app ready and before the tag: no agent, no parallel, one bound', () => {
+    const order = [at("stage('Windows app ready') {"), at("stage('AppImages ready') {"), at("stage('Release') {")];
+    assert.deepEqual([...order].sort((a, b) => a - b), order);
+    assert.ok(at('throw appImageFailure') < at("stage('AppImages ready') {"), 'a failed lane ends the build before that stage');
+    assert.ok(!/node\(|onAgent|parallel|label/.test(ready), 'the controller\'s own stage');
+    assert.match(ready, /stageTimeout\('AppImages ready', 20\) \{/);
+  });
+
+  it('runs only for a build that makes platform work, whose two lanes both noted their AppImage, that is green so far and on a releasing branch: any other build moves no file', () => {
+    assert.match(ready, /^stage\('AppImages ready'\) \{\s+(?:\/\/[^\n]*\n\s+)*if \(platformsNow && appImagesStashed\.contains\('x64'\) && appImagesStashed\.contains\('arm64'\) && \(currentBuild\.result == null \|\| currentBuild\.result == 'SUCCESS'\) && releasingBranch\(version\)\) \{/);
+    assert.match(ready, /\} else \{\s+echo '[^']*'\s+\}\s*\}$/);
+  });
+
+  it('unstashes both AppImage stashes, has the script check each against its lane\'s record and gather both into the release folder, and only then says both are done', () => {
+    inOrder(ready, ["unstash 'aim-appimage-x64'", "unstash 'aim-appimage-arm64'", 'withEnv(["VERSION=${version}"]) {', "sh 'node scripts/ci-desktop.mjs collect-appimages'", "appImagesDone = ['x64', 'arm64']"]);
+    assert.equal(code.split("unstash 'aim-appimage-arm64'").length - 1, 1, 'the arm64 stash is unstashed here and nowhere else');
+    assert.equal(code.split('collect-appimages').length - 1, 1);
+    assert.equal(code.split("appImagesDone = ['x64', 'arm64']").length - 1, 1);
+    assert.match(ready, /sh 'node scripts\/ci-desktop\.mjs collect-appimages'\s+\}\s+appImagesDone = \['x64', 'arm64'\]/);
+  });
+
+  it('gives the Release gate APPIMAGES and APPIMAGES_DONE from those two: the gate asks for both architectures, and the stage says nothing of any agent', () => {
+    const release = stageText('Release');
+    assert.ok(release.indexOf('APPIMAGES_DONE') < release.indexOf("sh 'node scripts/ci-images.mjs gate'"));
+    assert.ok(at("stage('AppImages ready') {") < at('APPIMAGES_DONE'));
+    assert.ok(!/arm64|-win|windows/.test(release.replace(/released/g, '')), 'the Release stage still knows nothing of the agents');
+  });
+
+  it('names the same commands the script knows: every ci-desktop command of the Jenkinsfile is one it answers', async () => {
+    const used = [...new Set([...code.matchAll(/ci-desktop\.mjs ([a-z-]+)/g)].map((m) => m[1]))];
+    assert.ok(used.includes('record-appimage') && used.includes('collect-appimages'));
+    for (const command of used.filter((name) => ['collect', 'verify', 'sums', 'stamp', 'record-appimage', 'collect-appimages'].includes(name))) {
+      const said = [];
+      assert.equal(await runDesktopCommand([command], {}, { log: (line) => said.push(line) }), 2, command);
+      assert.match(said.join('\n'), /needs VERSION/, command);
+    }
+  });
+
+  it('archives the folder with all four files and the sums as before, and says in the verdict and the stage list that the archive holds the four', () => {
+    assert.match(stageText('Archive desktop apps'), new RegExp(`artifacts: '${DESKTOP_FOLDER}/\\*'`));
+    assert.ok(!raw.includes('Archive Windows app'), 'the stage has its new name everywhere, comments too');
+    assert.match(raw, /→ Archive desktop apps \(the four files and SHA256SUMS, on the build page\)/);
+    assert.match(raw, /→ AppImages ready \(both AppImages checked against their lanes' records\)/);
+  });
+
+  it('keeps the AppImage stashes out of the Windows stash and the Windows record out of theirs: three stashes, three folders and records, none in another\'s', () => {
+    assert.match(code, /stash name: 'aim-desktop', includes: 'aim-desktop\/\*,aim-desktop-record\.json'/);
+    assert.equal([...code.matchAll(/stash name: 'aim-appimage-(?:x64|arm64)', includes: 'aim-appimage\/\*'/g)].length, 2);
   });
 });
 
@@ -1069,15 +1147,16 @@ describe('the GitHub release of a main build: a stage after the archive and the 
   const github = stageText('GitHub release');
 
   it('runs after the archive and the platform push and before the verdict: the release names only what is there', () => {
-    const order = [at("stage('Archive Windows app') {"), at("stage('Push platform images') {"), at("stage('GitHub release') {"), at("stage('Release verdict') {"), at("stage('Cleanup') {")];
+    const order = [at("stage('Archive desktop apps') {"), at("stage('Push platform images') {"), at("stage('GitHub release') {"), at("stage('Release verdict') {"), at("stage('Cleanup') {")];
     assert.deepEqual([...order].sort((a, b) => a - b), order);
   });
 
-  it('is for main only, and only for a build that released with the Windows app: any other build says so and calls nothing', () => {
+  it('is for main only, and only for a build that released with the desktop apps: any other build says so and calls nothing', () => {
     assert.match(github, /if \(released && platformsNow && env\.BRANCH_NAME == 'main'\) \{/);
     assert.equal(code.split('github-release.mjs').length - 1, 1, 'one call of the script, in this stage');
-    assert.ok(github.includes("'timeout 1800 node scripts/github-release.mjs'"));
-    assert.match(github, /\} else \{\s+echo 'no GitHub release \(only a build of main that released with the Windows app makes one\)'/);
+    assert.ok(github.includes("'timeout 4200 node scripts/github-release.mjs'"), 'the upload of about 1.5 GB: the bound of 651 MB (1800 s) scaled by the bytes');
+    assert.ok(!github.includes('timeout 1800'));
+    assert.match(github, /\} else \{\s+echo 'no GitHub release \(only a build of main that released with the desktop apps makes one\)'/);
   });
 
   it('does not run when the archive or the push failed (the verdict says what is missing; a rebuild of the commit makes the release)', () => {
@@ -1108,7 +1187,7 @@ describe('the GitHub release of a main build: a stage after the archive and the 
   it('passes the token to the script only as the environment variable of withCredentials: a single-quoted command, never an echo or an interpolation of it', () => {
     assert.ok(!/\$\{?GITHUB_TOKEN/.test(github), 'the token is not interpolated into any string');
     assert.ok(!/echo[^\n]*GITHUB_TOKEN/.test(github));
-    assert.match(github, /sh\(returnStatus: true, script: 'timeout 1800 node scripts\/github-release\.mjs'\)/);
+    assert.match(github, /sh\(returnStatus: true, script: 'timeout 4200 node scripts\/github-release\.mjs'\)/);
     assert.ok(github.includes('withEnv(["VERSION=${version}", "GHCR_IMAGE=${ghcrImage}"])'), 'the release notes get the image only when the stage before published it');
   });
 

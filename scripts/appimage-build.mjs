@@ -36,6 +36,7 @@ import path from 'node:path';
 import process from 'node:process';
 import { pathToFileURL } from 'node:url';
 import { APPIMAGE_ARCHES, CACHE_DIRS, ensureAppImageImage, exitCodeOf } from './appimage-image.mjs';
+import { appImageFileName, updateFileName } from './appimage-names.mjs';
 import { removeOnSignal } from './lane-run.mjs';
 import { runner } from './run.mjs';
 
@@ -73,20 +74,8 @@ const SMOKE_LOGS = path.posix.join(CONTAINER_SRC, 'dist', 'desktop-smoke-logs');
 export const smokeImageTag = (name) => `aim-appimage-smoke:${name}`;
 export const smokeName = (name, mode) => `${name}-smoke-${mode}`;
 
-/** The architecture word of the AppImage's file name: the packager calls x64 `x86_64`. */
-const FILE_ARCH = { x64: 'x86_64', arm64: 'arm64' };
-
-/** The file name of the AppImage of `version` for `arch`: the one rule the copy-out and the packager's `artifactNames` share. */
-export function appImageFileName(version, arch) {
-  if (FILE_ARCH[arch] === undefined) throw new Error(`'${arch}' is not an architecture the AppImage is built for (${APPIMAGE_ARCHES.join(' or ')})`);
-  return `AIM-${version}-linux-${FILE_ARCH[arch]}.AppImage`;
-}
-
-/** The update file the packager writes beside the AppImage: `latest-linux.yml` for x64, `latest-linux-arm64.yml` for arm64. */
-export function updateFileName(arch) {
-  if (FILE_ARCH[arch] === undefined) throw new Error(`'${arch}' is not an architecture the AppImage is built for (${APPIMAGE_ARCHES.join(' or ')})`);
-  return arch === 'x64' ? 'latest-linux.yml' : `latest-linux-${arch}.yml`;
-}
+// The AppImage's file names are scripts/appimage-names.mjs's (the release's bookkeeping reads them too); this file keeps exporting them for its own callers.
+export { appImageFileName, updateFileName };
 
 /**
  * The steps the container runs, in order: `{ name, command }`. There is no step of `build:app` of its own: `build:desktop` makes its own server folder (`dist/desktop-aim`, with AIM's own Node and

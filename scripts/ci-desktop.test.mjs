@@ -1,5 +1,5 @@
-// Tests for scripts/ci-desktop.mjs, the Windows lane's side of a release: the names expected for a version, the lane's folder and
-// its record, the sums file, the version stamp and the clean-up's decision of what counts as a leftover. The files are made in throwaway folders and
+// Tests for scripts/ci-desktop.mjs, the desktop apps' side of a release: the four names expected for a version, the Windows lane's folder and
+// its record, each AppImage lane's record and the controller's collection of both AppImages, the sums file, the version stamp and the clean-up's decision of what counts as a leftover. The files are made in throwaway folders and
 // the process list and the process killer are fakes; nothing here needs Windows or Jenkins. `corepack pnpm test:scripts` runs it.
 import assert from 'node:assert/strict';
 import { Buffer } from 'node:buffer';
@@ -13,7 +13,12 @@ import process from 'node:process';
 import { afterEach, beforeEach, describe, it } from 'node:test';
 import { once } from 'node:events';
 
+import { appImageFileName, updateFileName } from './appimage-build.mjs';
+import { APPIMAGE_ARCHES as BUILD_ARCHES } from './appimage-image.mjs';
+import { APPIMAGE_ARCHES } from './appimage-names.mjs';
 import {
+  APPIMAGE_FOLDER,
+  appImageRecordFile,
   artifactNames,
   BASELINE_FILE,
   BUILD_FOLDER,
@@ -50,11 +55,40 @@ const HASH_B = 'b'.repeat(64);
 const escaped = (name) => name.replaceAll('.', String.raw`\.`);
 
 describe('the names expected for a version', () => {
-  it('are the installer and the zip of build:desktop, with the stamped version in both', () => {
+  it('are the installer and the zip of build:desktop and the two AppImages, with the stamped version in each', () => {
     assert.equal(NAMES.installer, 'AIM-1.19.3-win-x64-setup.exe');
     assert.equal(NAMES.zip, 'AIM-1.19.3-win-x64.zip');
-    assert.deepEqual(NAMES.all, [NAMES.installer, NAMES.zip]);
+    assert.equal(NAMES.appImageX64, 'AIM-1.19.3-linux-x86_64.AppImage');
+    assert.equal(NAMES.appImageArm64, 'AIM-1.19.3-linux-arm64.AppImage');
     assert.equal(artifactNames('1.20.0').installer, 'AIM-1.20.0-win-x64-setup.exe');
+    assert.equal(artifactNames('1.20.0').appImageX64, 'AIM-1.20.0-linux-x86_64.AppImage');
+  });
+
+  it('come in two sets and one list: the Windows pair, the AppImage pair, and all four in that order', () => {
+    assert.deepEqual(NAMES.windows, [NAMES.installer, NAMES.zip]);
+    assert.deepEqual(NAMES.appImages, [NAMES.appImageX64, NAMES.appImageArm64]);
+    assert.deepEqual(NAMES.all, [NAMES.installer, NAMES.zip, NAMES.appImageX64, NAMES.appImageArm64]);
+    assert.equal(new Set(NAMES.all).size, 4);
+  });
+
+  it('are the names the AppImage build gives its two files: one definition', () => {
+    assert.equal(NAMES.appImageX64, appImageFileName(VERSION, 'x64'));
+    assert.equal(NAMES.appImageArm64, appImageFileName(VERSION, 'arm64'));
+  });
+
+  it('are made for the architectures the build is made for, and nowhere else', () => {
+    assert.deepEqual(APPIMAGE_ARCHES, BUILD_ARCHES);
+  });
+
+  it('keep the update files out of the release: they are not among the four names', () => {
+    for (const arch of ['x64', 'arm64']) assert.ok(!NAMES.all.includes(updateFileName(arch)), arch);
+  });
+
+  it('name each AppImage lane\'s record by its architecture, so the two never meet in one folder', () => {
+    assert.equal(APPIMAGE_FOLDER, 'aim-appimage');
+    assert.equal(appImageRecordFile('x64'), 'aim-appimage-x64-record.json');
+    assert.equal(appImageRecordFile('arm64'), 'aim-appimage-arm64-record.json');
+    assert.throws(() => appImageRecordFile('ia32'), /ia32/);
   });
 
   it('refuse a version that is not MAJOR.MINOR.PATCH', () => {
@@ -70,58 +104,107 @@ describe('the lane\'s folder holds exactly the two files, and neither is empty',
     { name: NAMES.zip, bytes: 200 },
   ];
 
+  const problems = (files) => folderProblems({ version: VERSION, files, names: NAMES.windows });
+
   it('accepts the two files in any order', () => {
-    assert.deepEqual(folderProblems({ version: VERSION, files: two }), []);
-    assert.deepEqual(folderProblems({ version: VERSION, files: [...two].reverse() }), []);
+    assert.deepEqual(problems(two), []);
+    assert.deepEqual(problems([...two].reverse()), []);
   });
 
   it('names a file that is missing', () => {
-    assert.deepEqual(folderProblems({ version: VERSION, files: [two[0]] }), [`${NAMES.zip} is missing`]);
-    assert.equal(folderProblems({ version: VERSION, files: [] }).length, 2);
+    assert.deepEqual(problems([two[0]]), [`${NAMES.zip} is missing`]);
+    assert.equal(problems([]).length, 2);
   });
 
   it('names a file that is empty, or whose size is not a number', () => {
-    assert.deepEqual(folderProblems({ version: VERSION, files: [{ name: NAMES.installer, bytes: 0 }, two[1]] }), [`${NAMES.installer} is empty`]);
-    assert.equal(folderProblems({ version: VERSION, files: [{ name: NAMES.installer, bytes: Number.NaN }, two[1]] }).length, 1);
-    assert.equal(folderProblems({ version: VERSION, files: [{ name: NAMES.installer }, two[1]] }).length, 1);
-    assert.equal(folderProblems({ version: VERSION, files: [{ name: NAMES.installer, bytes: -5 }, two[1]] }).length, 1);
+    assert.deepEqual(problems([{ name: NAMES.installer, bytes: 0 }, two[1]]), [`${NAMES.installer} is empty`]);
+    assert.equal(problems([{ name: NAMES.installer, bytes: Number.NaN }, two[1]]).length, 1);
+    assert.equal(problems([{ name: NAMES.installer }, two[1]]).length, 1);
+    assert.equal(problems([{ name: NAMES.installer, bytes: -5 }, two[1]]).length, 1);
   });
 
   it('names a file that is not one of the two, and a file of another version', () => {
     const other = artifactNames('1.19.2');
-    assert.deepEqual(folderProblems({ version: VERSION, files: [...two, { name: 'builder-debug.yml', bytes: 3 }] }), ['builder-debug.yml is not one of the two files of this release']);
-    const old = folderProblems({ version: VERSION, files: [{ name: other.installer, bytes: 1 }, { name: other.zip, bytes: 1 }] });
+    assert.deepEqual(problems([...two, { name: 'builder-debug.yml', bytes: 3 }]), ['builder-debug.yml is not one of the two files of this release']);
+    const old = problems([{ name: other.installer, bytes: 1 }, { name: other.zip, bytes: 1 }]);
     assert.equal(old.length, 4, 'both expected names missing, both found names unexpected');
+  });
+
+  it('refuses an AppImage in the Windows lane\'s folder: that lane delivers its own two files', () => {
+    assert.deepEqual(problems([...two, { name: NAMES.appImageX64, bytes: 5 }]), [`${NAMES.appImageX64} is not one of the two files of this release`]);
+  });
+});
+
+describe('the release folder holds exactly the four files, and none is empty', () => {
+  const four = [
+    { name: NAMES.installer, bytes: 100 },
+    { name: NAMES.zip, bytes: 200 },
+    { name: NAMES.appImageX64, bytes: 300 },
+    { name: NAMES.appImageArm64, bytes: 400 },
+  ];
+
+  it('is the default: the four files in any order are right', () => {
+    assert.deepEqual(folderProblems({ version: VERSION, files: four }), []);
+    assert.deepEqual(folderProblems({ version: VERSION, files: [...four].reverse() }), []);
+  });
+
+  it('names an AppImage that is missing, and says nothing of the files that are there', () => {
+    assert.deepEqual(folderProblems({ version: VERSION, files: four.slice(0, 3) }), [`${NAMES.appImageArm64} is missing`]);
+    assert.deepEqual(folderProblems({ version: VERSION, files: [four[0], four[1], four[3]] }), [`${NAMES.appImageX64} is missing`]);
+    assert.equal(folderProblems({ version: VERSION, files: four.slice(0, 2) }).length, 2, 'the Windows pair alone lacks both AppImages');
+    assert.equal(folderProblems({ version: VERSION, files: [] }).length, 4);
+  });
+
+  it('names an AppImage that is empty', () => {
+    assert.deepEqual(folderProblems({ version: VERSION, files: [...four.slice(0, 3), { name: NAMES.appImageArm64, bytes: 0 }] }), [`${NAMES.appImageArm64} is empty`]);
+  });
+
+  it('names a fifth file, an update file among them', () => {
+    assert.deepEqual(folderProblems({ version: VERSION, files: [...four, { name: 'builder-debug.yml', bytes: 3 }] }), ['builder-debug.yml is not one of the four files of this release']);
+    assert.deepEqual(folderProblems({ version: VERSION, files: [...four, { name: updateFileName('x64'), bytes: 3 }] }), [`${updateFileName('x64')} is not one of the four files of this release`]);
+  });
+
+  it('names an AppImage of another version as one that is missing and one that is not wanted', () => {
+    const other = artifactNames('1.19.2');
+    const problems = folderProblems({ version: VERSION, files: [...four.slice(0, 3), { name: other.appImageArm64, bytes: 4 }] });
+    assert.deepEqual(problems, [`${NAMES.appImageArm64} is missing`, `${other.appImageArm64} is not one of the four files of this release`]);
   });
 });
 
 describe('the sums file', () => {
+  const HASH_C = 'c'.repeat(64);
+  const HASH_D = 'd'.repeat(64);
   const entries = [
     { name: NAMES.zip, sha256: HASH_B },
+    { name: NAMES.appImageArm64, sha256: HASH_D },
     { name: NAMES.installer, sha256: HASH_A },
+    { name: NAMES.appImageX64, sha256: HASH_C },
   ];
+  const good = sumsText(entries);
 
-  it('is `<sha256>  <name>` (two spaces), sorted by name, LF, ending in one LF', () => {
-    const text = sumsText(entries);
-    assert.equal(text, `${HASH_A}  ${NAMES.installer}\n${HASH_B}  ${NAMES.zip}\n`);
-    assert.ok(!text.includes('\r'));
-    assert.equal(sumsText([...entries].reverse()), text, 'the order of the input does not matter');
+  it('is `<sha256>  <name>` (two spaces), sorted by name, LF, ending in one LF, with a line for each of the four files', () => {
+    assert.equal(good, `${HASH_D}  ${NAMES.appImageArm64}\n${HASH_C}  ${NAMES.appImageX64}\n${HASH_A}  ${NAMES.installer}\n${HASH_B}  ${NAMES.zip}\n`);
+    assert.ok(!good.includes('\r'));
+    assert.equal(sumsText([...entries].reverse()), good, 'the order of the input does not matter');
   });
 
   it('names every artifact once, and nothing else', () => {
-    assert.deepEqual(sumsProblems(sumsText(entries), NAMES.all), []);
-    assert.equal(sumsProblems(`${HASH_A}  ${NAMES.installer}\n`, NAMES.all).length, 1);
-    assert.match(sumsProblems(`${HASH_A}  ${NAMES.installer}\n`, NAMES.all)[0], /does not name AIM-.*\.zip/);
-    assert.match(sumsProblems(`${sumsText(entries)}${HASH_A}  extra.bin\n`, NAMES.all).join('\n'), /extra\.bin/);
+    assert.deepEqual(sumsProblems(good, NAMES.all), []);
+    const withoutArm = good.split('\n').filter((line) => !line.endsWith(NAMES.appImageArm64)).join('\n');
+    assert.deepEqual(sumsProblems(withoutArm, NAMES.all), [`the sums file does not name ${NAMES.appImageArm64}`]);
+    assert.equal(sumsProblems(`${HASH_A}  ${NAMES.installer}\n`, NAMES.all).length, 3);
+    assert.match(sumsProblems(`${HASH_A}  ${NAMES.installer}\n`, NAMES.all).join('\n'), /does not name AIM-.*\.zip/);
+    assert.match(sumsProblems(`${good}${HASH_A}  extra.bin\n`, NAMES.all).join('\n'), /extra\.bin/);
   });
 
-  it('is refused when it is CRLF, unsorted, repeats a name, has a short hash or a single space', () => {
-    assert.notDeepEqual(sumsProblems(sumsText(entries).replaceAll('\n', '\r\n'), NAMES.all), []);
-    assert.notDeepEqual(sumsProblems(`${HASH_B}  ${NAMES.zip}\n${HASH_A}  ${NAMES.installer}\n`, NAMES.all), []);
-    assert.notDeepEqual(sumsProblems(`${sumsText(entries)}${HASH_A}  ${NAMES.installer}\n`, NAMES.all), []);
-    assert.notDeepEqual(sumsProblems(`abc  ${NAMES.installer}\n${HASH_B}  ${NAMES.zip}\n`, NAMES.all), []);
-    assert.notDeepEqual(sumsProblems(`${HASH_A} ${NAMES.installer}\n${HASH_B}  ${NAMES.zip}\n`, NAMES.all), []);
-    assert.notDeepEqual(sumsProblems(sumsText(entries).trimEnd(), NAMES.all), [], 'no final LF');
+  it('is refused when it is CRLF, unsorted, repeats a name, has a short hash or a single space, each judged on a text that is otherwise right', () => {
+    const lines = good.split('\n').filter(Boolean);
+    assert.notDeepEqual(sumsProblems(good.replaceAll('\n', '\r\n'), NAMES.all), []);
+    assert.notDeepEqual(sumsProblems(`${[...lines].reverse().join('\n')}\n`, NAMES.all), [], 'unsorted');
+    assert.notDeepEqual(sumsProblems(`${good}${HASH_A}  ${NAMES.installer}\n`, NAMES.all), [], 'a name twice');
+    assert.notDeepEqual(sumsProblems(good.replace(HASH_A, 'abc'), NAMES.all), [], 'a short hash');
+    assert.notDeepEqual(sumsProblems(good.replace(`${HASH_A}  `, `${HASH_A} `), NAMES.all), [], 'a single space');
+    assert.notDeepEqual(sumsProblems(good.trimEnd(), NAMES.all), [], 'no final LF');
   });
 
   it('handles a name with a space in it (the form is `<sha256>  <name>`, the name is the rest of the line)', () => {
@@ -161,13 +244,22 @@ describe('the record the lane writes and the gate reads', () => {
 
   it('agrees with the files found: version, names, sizes and hashes', () => {
     const record = { version: VERSION, files };
-    assert.deepEqual(deliveryProblems({ version: VERSION, found: files, record }), []);
-    assert.match(deliveryProblems({ version: '1.19.4', found: files, record }).join('\n'), /record is for 1\.19\.3, not 1\.19\.4/);
+    const names = NAMES.windows;
+    assert.deepEqual(deliveryProblems({ version: VERSION, found: files, record, names }), []);
+    assert.match(deliveryProblems({ version: '1.19.4', found: files, record, names }).join('\n'), /record is for 1\.19\.3, not 1\.19\.4/);
     const flipped = [files[0], { ...files[1], sha256: HASH_A }];
-    assert.match(deliveryProblems({ version: VERSION, found: flipped, record }).join('\n'), new RegExp(`${escaped(NAMES.zip)}: the record says sha256 b`));
+    assert.match(deliveryProblems({ version: VERSION, found: flipped, record, names }).join('\n'), new RegExp(`${escaped(NAMES.zip)}: the record says sha256 b`));
     const shorter = [files[0], { ...files[1], bytes: 19 }];
-    assert.match(deliveryProblems({ version: VERSION, found: shorter, record }).join('\n'), /record says 20 bytes, the file has 19/);
-    assert.match(deliveryProblems({ version: VERSION, found: [files[0]], record }).join('\n'), /zip is missing/);
+    assert.match(deliveryProblems({ version: VERSION, found: shorter, record, names }).join('\n'), /record says 20 bytes, the file has 19/);
+    assert.match(deliveryProblems({ version: VERSION, found: [files[0]], record, names }).join('\n'), /zip is missing/);
+  });
+
+  it('judges the four files of a release by default: a record of the Windows pair alone does not cover them', () => {
+    const record = { version: VERSION, files };
+    const found = [...files, { name: NAMES.appImageX64, bytes: 3, sha256: HASH_A }, { name: NAMES.appImageArm64, bytes: 4, sha256: HASH_B }];
+    assert.deepEqual(deliveryProblems({ version: VERSION, found, record }), [`${NAMES.appImageX64} is not in the record`, `${NAMES.appImageArm64} is not in the record`]);
+    const all = { version: VERSION, files: found };
+    assert.deepEqual(deliveryProblems({ version: VERSION, found, record: all }), []);
   });
 });
 
@@ -628,37 +720,277 @@ describe('verify: the controller checks what came back from the agent before the
     assert.equal(code, 1);
     assert.match(text, /notes\.txt is not one of the two files/);
   });
+
+  it('judges the Windows lane\'s two files and no more: an AppImage that is there before its stage ran is not one of them', async () => {
+    await delivered();
+    await writeFile(path.join(root, DESKTOP_FOLDER, NAMES.appImageX64), 'x');
+    const { code, text } = await run(['verify']);
+    assert.equal(code, 1);
+    assert.match(text, new RegExp(`${escaped(NAMES.appImageX64)} is not one of the two files`));
+  });
 });
 
-describe('sums: the SHA256SUMS file the release archives beside the two files', () => {
-  it('names every artifact with the hash of the bytes in the folder now, and checks what it wrote', async () => {
+/** What the two AppImage lanes leave in aim-appimage/ (the AppImage and the packager's update file, as appimage-build.mjs copies them out): one folder for both arches, since both stashes unstash into it. */
+async function fakeAppImages({ arches = ['x64', 'arm64'], version = VERSION, bytes = (arch) => `${arch} appimage bytes` } = {}) {
+  const dir = path.join(root, APPIMAGE_FOLDER);
+  await mkdir(dir, { recursive: true });
+  for (const arch of arches) {
+    await writeFile(path.join(dir, appImageFileName(version, arch)), bytes(arch));
+    await writeFile(path.join(dir, updateFileName(arch)), `update file of ${arch}`);
+  }
+}
+
+const recordAppImage = (arch, env = {}) => run(['record-appimage'], { ARCH: arch, ...env });
+
+describe('record-appimage: an AppImage lane records its file right before its stash', () => {
+  it('writes aim-appimage/aim-appimage-<arch>-record.json for that arch\'s AppImage alone, with its real size and hash', async () => {
+    await fakeAppImages({ arches: ['x64'] });
+    const { code, text } = await recordAppImage('x64');
+    assert.equal(code, 0, text);
+    const record = parseRecord(await readFile(path.join(root, APPIMAGE_FOLDER, appImageRecordFile('x64')), 'utf8'));
+    assert.deepEqual(record, { version: VERSION, files: [{ name: NAMES.appImageX64, bytes: 'x64 appimage bytes'.length, sha256: sha('x64 appimage bytes') }] });
+    assert.match(text, new RegExp(`${escaped(NAMES.appImageX64)}.*sha256 ${sha('x64 appimage bytes')}`));
+  });
+
+  it('names the arm64 file for arm64, and the two records sit side by side in one folder without touching each other', async () => {
+    await fakeAppImages();
+    assert.equal((await recordAppImage('x64')).code, 0);
+    assert.equal((await recordAppImage('arm64')).code, 0);
+    const held = (await readdir(path.join(root, APPIMAGE_FOLDER))).toSorted();
+    assert.deepEqual(held, [NAMES.appImageArm64, NAMES.appImageX64, appImageRecordFile('arm64'), appImageRecordFile('x64'), updateFileName('arm64'), updateFileName('x64')].toSorted());
+    const arm = parseRecord(await readFile(path.join(root, APPIMAGE_FOLDER, appImageRecordFile('arm64')), 'utf8'));
+    assert.deepEqual(arm.files.map((f) => f.name), [NAMES.appImageArm64]);
+    const x64 = parseRecord(await readFile(path.join(root, APPIMAGE_FOLDER, appImageRecordFile('x64')), 'utf8'));
+    assert.deepEqual(x64.files.map((f) => f.name), [NAMES.appImageX64]);
+  });
+
+  it('is written again when it is already there', async () => {
+    await fakeAppImages({ arches: ['x64'] });
+    await recordAppImage('x64');
+    await writeFile(path.join(root, APPIMAGE_FOLDER, NAMES.appImageX64), 'changed bytes');
+    assert.equal((await recordAppImage('x64')).code, 0);
+    const record = parseRecord(await readFile(path.join(root, APPIMAGE_FOLDER, appImageRecordFile('x64')), 'utf8'));
+    assert.equal(record.files[0].sha256, sha('changed bytes'));
+  });
+
+  it('fails when this arch\'s AppImage is not there, naming the file and what the folder holds, and writes no record', async () => {
+    await fakeAppImages({ arches: ['arm64'] });
+    const { code, text } = await recordAppImage('x64');
+    assert.equal(code, 1, 'the other arch\'s file is not this one');
+    assert.match(text, new RegExp(`${escaped(NAMES.appImageX64)} is missing`));
+    assert.match(text, new RegExp(`aim-appimage holds: .*${escaped(NAMES.appImageArm64)}`));
+    assert.ok(!(await readdir(path.join(root, APPIMAGE_FOLDER))).includes(appImageRecordFile('x64')));
+  });
+
+  it('fails when the folder is not there at all', async () => {
+    const { code, text } = await recordAppImage('arm64');
+    assert.equal(code, 1);
+    assert.match(text, new RegExp(`${escaped(NAMES.appImageArm64)} is missing`));
+    assert.match(text, /aim-appimage holds: nothing/);
+  });
+
+  it('fails on an empty AppImage and on one of another version', async () => {
+    await fakeAppImages({ arches: ['x64'], bytes: () => '' });
+    const empty = await recordAppImage('x64');
+    assert.equal(empty.code, 1);
+    assert.match(empty.text, new RegExp(`${escaped(NAMES.appImageX64)} is empty`));
+    await rm(path.join(root, APPIMAGE_FOLDER), { recursive: true });
+    await fakeAppImages({ arches: ['x64'], version: '1.19.2' });
+    const old = await recordAppImage('x64');
+    assert.equal(old.code, 1, 'the AppImage must carry the version the Version stage decided');
+    assert.match(old.text, new RegExp(`${escaped(NAMES.appImageX64)} is missing`));
+  });
+
+  it('needs ARCH, x64 or arm64, and VERSION: exit 2 and no record', async () => {
+    await fakeAppImages();
+    for (const arch of [undefined, '', 'ia32', 'X64', 'x86_64']) {
+      const { code, text } = await recordAppImage(arch);
+      assert.equal(code, 2, String(arch));
+      assert.match(text, /record-appimage needs ARCH \(x64 or arm64\)/, String(arch));
+    }
+    const noVersion = await recordAppImage('x64', { VERSION: '' });
+    assert.equal(noVersion.code, 2);
+    assert.match(noVersion.text, /needs VERSION/);
+    assert.ok(!(await readdir(path.join(root, APPIMAGE_FOLDER))).some((name) => name.endsWith('-record.json')));
+  });
+});
+
+describe('collect-appimages: the controller checks both AppImages against their lanes\' records and gathers them into the release folder', () => {
+  /** What the two stashes give the controller: both AppImages with their records (and the update files, which are not part of the release). */
+  async function stashed(options) {
+    await fakeAppImages(options);
+    for (const arch of options?.arches ?? ['x64', 'arm64']) assert.equal((await recordAppImage(arch)).code, 0);
+  }
+
+  it('copies the two AppImages, and nothing else of aim-appimage, into aim-desktop beside the Windows files, and prints each with its size and hash', async () => {
+    await fakeBuild();
+    assert.equal((await run(['collect'])).code, 0);
+    await stashed();
+    const { code, text } = await run(['collect-appimages']);
+    assert.equal(code, 0, text);
+    assert.deepEqual((await readdir(path.join(root, DESKTOP_FOLDER))).toSorted(), NAMES.all.toSorted());
+    for (const arch of ['x64', 'arm64']) {
+      const name = appImageFileName(VERSION, arch);
+      assert.equal(await readFile(path.join(root, DESKTOP_FOLDER, name), 'utf8'), `${arch} appimage bytes`);
+      const hash = sha(`${arch} appimage bytes`);
+      assert.match(text, new RegExp(`${escaped(name)}.*sha256 ${hash}`));
+    }
+    assert.equal(await readFile(path.join(root, DESKTOP_FOLDER, NAMES.zip), 'utf8'), 'zip bytes', 'the Windows files stay as they were');
+  });
+
+  it('leaves the update files and the records where they are: they are not copied', async () => {
+    await stashed();
+    assert.equal((await run(['collect-appimages'])).code, 0);
+    const held = await readdir(path.join(root, DESKTOP_FOLDER));
+    assert.deepEqual(held.toSorted(), NAMES.appImages.toSorted());
+    assert.ok(!held.some((name) => name.endsWith('.yml') || name.endsWith('-record.json')));
+  });
+
+  it('is written again over an earlier copy, and the folder then passes sums and the release\'s own check of its four files', async () => {
     await fakeBuild();
     await run(['collect']);
+    await stashed();
+    assert.equal((await run(['collect-appimages'])).code, 0);
+    assert.equal((await run(['collect-appimages'])).code, 0);
+    const { code, text } = await run(['sums']);
+    assert.equal(code, 0, text);
+  });
+
+  it('fails naming the lane whose record is not here: the lane did not deliver', async () => {
+    await stashed({ arches: ['x64'] });
+    await fakeAppImages({ arches: ['arm64'] });
+    const { code, text } = await run(['collect-appimages']);
+    assert.equal(code, 1);
+    assert.match(text, /the arm64 AppImage lane's record aim-appimage\/aim-appimage-arm64-record\.json is not here: the lane did not deliver/);
+    assert.ok(!text.includes('x64 AppImage lane'), 'the lane that delivered is not blamed');
+    assert.ok(!(await readdir(path.join(root, DESKTOP_FOLDER)).catch(() => [])).includes(NAMES.appImageX64), 'nothing is copied when one lane failed');
+  });
+
+  it('names both lanes when neither delivered', async () => {
+    const { code, text } = await run(['collect-appimages']);
+    assert.equal(code, 1);
+    assert.match(text, /the x64 AppImage lane's record .* is not here/);
+    assert.match(text, /the arm64 AppImage lane's record .* is not here/);
+  });
+
+  it('fails when an AppImage has another size than its record says, with both sizes', async () => {
+    await stashed();
+    await writeFile(path.join(root, APPIMAGE_FOLDER, NAMES.appImageArm64), 'arm64 appimage bytes plus');
+    const { code, text } = await run(['collect-appimages']);
+    assert.equal(code, 1);
+    assert.match(text, new RegExp(`${escaped(NAMES.appImageArm64)}: the record says ${'arm64 appimage bytes'.length} bytes, the file has ${'arm64 appimage bytes plus'.length}`));
+  });
+
+  it('fails when an AppImage has the size of its record and other bytes, with both hashes: a wrong sum', async () => {
+    await stashed();
+    await writeFile(path.join(root, APPIMAGE_FOLDER, NAMES.appImageX64), 'x64 appimage bytez');
+    const { code, text } = await run(['collect-appimages']);
+    assert.equal(code, 1);
+    assert.match(text, new RegExp(`${escaped(NAMES.appImageX64)}: the record says sha256 ${sha('x64 appimage bytes')}, the file has ${sha('x64 appimage bytez')}`));
+    assert.ok(!(await readdir(path.join(root, DESKTOP_FOLDER)).catch(() => [])).includes(NAMES.appImageArm64), 'nothing is copied when one file is wrong');
+  });
+
+  it('fails when an AppImage is gone but its record is there, and when a record is for another version', async () => {
+    await stashed();
+    await rm(path.join(root, APPIMAGE_FOLDER, NAMES.appImageX64));
+    const gone = await run(['collect-appimages']);
+    assert.equal(gone.code, 1);
+    assert.match(gone.text, new RegExp(`${escaped(NAMES.appImageX64)} is missing`));
+    const other = await run(['collect-appimages'], { VERSION: '1.19.4' });
+    assert.equal(other.code, 1);
+    assert.match(other.text, /the record is for 1\.19\.3, not 1\.19\.4/);
+  });
+
+  it('fails when a record names a file that is not that lane\'s AppImage, or more than one file', async () => {
+    await stashed();
+    const recordFile = path.join(root, APPIMAGE_FOLDER, appImageRecordFile('x64'));
+    await writeFile(recordFile, recordText({ version: VERSION, files: [{ name: NAMES.appImageX64, bytes: 18, sha256: sha('x64 appimage bytes') }, { name: 'extra.bin', bytes: 1, sha256: HASH_A }] }));
+    const two = await run(['collect-appimages']);
+    assert.equal(two.code, 1);
+    assert.match(two.text, /the x64 AppImage lane's record names 2 files, not the one AppImage/);
+    await writeFile(recordFile, 'not json');
+    const garbage = await run(['collect-appimages']);
+    assert.equal(garbage.code, 1);
+    assert.match(garbage.text, /x64 AppImage lane's record .*is not valid JSON/);
+  });
+
+  it('fails when an AppImage lane\'s record is the other arch\'s', async () => {
+    await stashed();
+    const mine = path.join(root, APPIMAGE_FOLDER, appImageRecordFile('x64'));
+    await writeFile(mine, await readFile(path.join(root, APPIMAGE_FOLDER, appImageRecordFile('arm64')), 'utf8'));
+    const { code, text } = await run(['collect-appimages']);
+    assert.equal(code, 1);
+    assert.match(text, new RegExp(`${escaped(NAMES.appImageX64)} is not in the record`));
+  });
+
+  it('needs VERSION and no ARCH', async () => {
+    const { code, text } = await run(['collect-appimages'], { VERSION: '' });
+    assert.equal(code, 2);
+    assert.match(text, /needs VERSION/);
+    await stashed();
+    assert.equal((await run(['collect-appimages'], { ARCH: 'ia32' })).code, 0, 'the arch is the record step\'s, not this one\'s');
+  });
+});
+
+/** The release folder as the controller holds it just before the archive: the Windows pair from its stash and the two AppImages gathered from theirs. */
+async function fakeRelease() {
+  await fakeBuild();
+  assert.equal((await run(['collect'])).code, 0);
+  await fakeAppImages();
+  for (const arch of ['x64', 'arm64']) assert.equal((await recordAppImage(arch)).code, 0);
+  assert.equal((await run(['collect-appimages'])).code, 0);
+}
+
+describe('sums: the SHA256SUMS file the release archives beside the four files', () => {
+  it('names every artifact with the hash of the bytes in the folder now, and checks what it wrote', async () => {
+    await fakeRelease();
     const { code, text } = await run(['sums']);
     assert.equal(code, 0, text);
     const written = await readFile(path.join(root, DESKTOP_FOLDER, SUMS_FILE), 'utf8');
-    assert.equal(written, `${sha('installer bytes')}  ${NAMES.installer}\n${sha('zip bytes')}  ${NAMES.zip}\n`);
+    assert.equal(
+      written,
+      `${sha('arm64 appimage bytes')}  ${NAMES.appImageArm64}\n${sha('x64 appimage bytes')}  ${NAMES.appImageX64}\n${sha('installer bytes')}  ${NAMES.installer}\n${sha('zip bytes')}  ${NAMES.zip}\n`,
+    );
     assert.deepEqual(sumsProblems(written, NAMES.all), []);
   });
 
   it('is written again, not extended, when the file is already there, and does not list itself', async () => {
-    await fakeBuild();
-    await run(['collect']);
+    await fakeRelease();
     await run(['sums']);
     assert.equal((await run(['sums'])).code, 0);
     const written = await readFile(path.join(root, DESKTOP_FOLDER, SUMS_FILE), 'utf8');
-    assert.equal(written.split('\n').length, 3);
+    assert.equal(written.split('\n').length, 5);
     assert.ok(!written.includes(SUMS_FILE));
   });
 
   it('fails, and writes nothing, when a file is missing or empty', async () => {
+    await fakeRelease();
+    await writeFile(path.join(root, DESKTOP_FOLDER, NAMES.zip), '');
+    const empty = await run(['sums']);
+    assert.equal(empty.code, 1);
+    assert.match(empty.text, /zip is empty/);
+    await rm(path.join(root, DESKTOP_FOLDER, NAMES.appImageArm64));
+    const missing = await run(['sums']);
+    assert.equal(missing.code, 1);
+    assert.match(missing.text, new RegExp(`${escaped(NAMES.appImageArm64)} is missing`));
+    assert.ok(!(await readdir(path.join(root, DESKTOP_FOLDER))).includes(SUMS_FILE));
+  });
+
+  it('fails for the Windows pair alone: a release without both AppImages has no sums', async () => {
     await fakeBuild();
     await run(['collect']);
-    await writeFile(path.join(root, DESKTOP_FOLDER, NAMES.zip), '');
     const { code, text } = await run(['sums']);
     assert.equal(code, 1);
-    assert.match(text, /zip is empty/);
+    assert.match(text, new RegExp(`${escaped(NAMES.appImageX64)} is missing; ${escaped(NAMES.appImageArm64)} is missing`));
     assert.ok(!(await readdir(path.join(root, DESKTOP_FOLDER))).includes(SUMS_FILE));
+  });
+
+  it('fails on a fifth file in the release folder', async () => {
+    await fakeRelease();
+    await writeFile(path.join(root, DESKTOP_FOLDER, updateFileName('x64')), 'x');
+    const { code, text } = await run(['sums']);
+    assert.equal(code, 1);
+    assert.match(text, /latest-linux\.yml is not one of the four files of this release/);
   });
 });
 
@@ -1320,11 +1652,16 @@ describe('the command line', () => {
   it('exits 2 for an unknown command and for a command that needs VERSION without one', async () => {
     const unknown = await run(['frobnicate']);
     assert.equal(unknown.code, 2);
-    assert.match(unknown.text, /usage: ci-desktop\.mjs collect\|verify\|sums\|stamp\|unstamp\|baseline\|clean/);
-    for (const command of ['collect', 'verify', 'sums', 'stamp']) {
+    assert.match(unknown.text, /usage: ci-desktop\.mjs collect\|verify\|sums\|record-appimage\|collect-appimages\|stamp\|unstamp\|baseline\|clean/);
+    for (const command of ['collect', 'verify', 'sums', 'stamp', 'record-appimage', 'collect-appimages']) {
       const missing = await run([command], { VERSION: '' });
       assert.equal(missing.code, 2, command);
       assert.match(missing.text, /needs VERSION/);
     }
+  });
+
+  it('says in its usage line that record-appimage takes ARCH', async () => {
+    const unknown = await run(['frobnicate']);
+    assert.match(unknown.text, /record-appimage needs ARCH/);
   });
 });

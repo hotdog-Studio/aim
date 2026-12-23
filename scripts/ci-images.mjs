@@ -8,8 +8,9 @@
 //   node scripts/ci-images.mjs tags <arm64>     print the tags the push would make
 //   node scripts/ci-images.mjs clean <arm64>    remove this build's check container (by name, with its volumes), then its images, by name (never a prune)
 //   node scripts/ci-images.mjs sweep <arm64>    remove check containers an earlier aborted build left (names aim-ci-<suffix>-<sha8> only)
-//   node scripts/ci-images.mjs gate             the Release stage's rule: exit 1, naming what is missing, when the platform image is on and not built, or the Windows app
-//                                               (DESKTOP_APP=on) was not delivered by its lane (DESKTOP_APP_DONE=yes)
+//   node scripts/ci-images.mjs gate             the Release stage's rule: exit 1, naming what is missing, when the platform image is on and not built, the Windows app
+//                                               (DESKTOP_APP=on) was not delivered by its lane (DESKTOP_APP_DONE=yes), or the Linux AppImages (APPIMAGES=on) were not both
+//                                               delivered by their two lanes (APPIMAGES_DONE lists the architectures, x64 and arm64, comma separated)
 //   node scripts/ci-images.mjs mode             print on or off from AIM_PLATFORM_IMAGES (unset = on), or fail for any other value
 //
 // Inputs, from the environment the Jenkinsfile sets: BRANCH_NAME, VERSION (what scripts/ci-version.sh printed), SHA (the first 8 characters of
@@ -493,14 +494,18 @@ const IMAGE_LABELS = { arm64: 'linux/arm64 (:<version>-arm64)' };
 /** The Windows app the lane on the windows-desktop agent delivers, as a release's gate names it. */
 const DESKTOP_LABEL = 'the Windows app (the installer and the zip, from the windows-desktop lane)';
 
+/** The architectures an AppImage is delivered for, one lane each, as a release's gate asks for them. */
+const APPIMAGE_ARCHES = ['x64', 'arm64'];
+
 /**
  * The Release stage's rule, as a decision: with the platform image on, no tag is made for a release unless the image was built and started (`done`
  * lists the platforms whose start check passed), so a platform that cannot build consumes no version. Off: never refuses. The same rule for the Windows app:
  * with `desktop.mode` on, no tag unless `desktop.done` (the lane made the installer and the zip, and the controller checked them against the lane's
- * record); it is asked for only by a caller that passes `desktop`, so the platform image's rule above is the same without it. Returns `{ ok: true }` or
- * `{ ok: false, message }` naming each thing that is missing.
+ * record); it is asked for only by a caller that passes `desktop`, so the platform image's rule above is the same without it. The same for the two Linux AppImages: with
+ * `appImages.mode` on, no tag unless `appImages.done` lists both architectures (each lane recorded its AppImage, and the controller checked both against the records). Returns
+ * `{ ok: true }` or `{ ok: false, message }` naming each thing that is missing.
  */
-export function releaseGate({ mode, done, desktop = { mode: 'off', done: false } }) {
+export function releaseGate({ mode, done, desktop = { mode: 'off', done: false }, appImages = { mode: 'off', done: [] } }) {
   const refusals = [];
   const missing = mode === 'off' ? [] : Object.keys(IMAGE_LABELS).filter((key) => !done.includes(key));
   if (missing.length > 0) {
@@ -508,6 +513,10 @@ export function releaseGate({ mode, done, desktop = { mode: 'off', done: false }
   }
   if (desktop.mode === 'on' && !desktop.done) {
     refusals.push(`${DESKTOP_LABEL} was not delivered for this release (DESKTOP_APP is on): not tagging, no version is consumed`);
+  }
+  const lacking = appImages.mode === 'on' ? APPIMAGE_ARCHES.filter((arch) => !appImages.done.includes(arch)) : [];
+  if (lacking.length > 0) {
+    refusals.push(`the Linux AppImages (${APPIMAGE_ARCHES.join(' and ')}, from their two lanes) were not both delivered for this release (APPIMAGES is on; missing: ${lacking.join(' and ')}): not tagging, no version is consumed`);
   }
   return refusals.length === 0 ? { ok: true } : { ok: false, message: refusals.join('; ') };
 }
@@ -524,6 +533,13 @@ export function desktopAppMode(value) {
   if (value === undefined || value === '' || value === 'off') return 'off';
   if (value === 'on') return 'on';
   throw new Error(`DESKTOP_APP is '${value}': it must be unset, 'on' (the Windows app required) or 'off'`);
+}
+
+/** The build's `APPIMAGES`: unset, empty or off = no AppImage is asked for, `on` = the release needs both; anything else is refused. */
+export function appImagesMode(value) {
+  if (value === undefined || value === '' || value === 'off') return 'off';
+  if (value === 'on') return 'on';
+  throw new Error(`APPIMAGES is '${value}': it must be unset, 'on' (both AppImages required) or 'off'`);
 }
 
 const VARS = {
@@ -621,10 +637,13 @@ async function dispatch(command, input, deps) {
       const done = (deps.doneValue ?? process.env.PLATFORM_IMAGES_DONE ?? '').split(',').filter(Boolean);
       // DESKTOP_APP (on/off, the Version stage's answer for the Windows app) and DESKTOP_APP_DONE (`yes` once the controller checked what the lane delivered)
       const desktop = { mode: desktopAppMode(deps.desktopMode ?? process.env.DESKTOP_APP), done: (deps.desktopDone ?? process.env.DESKTOP_APP_DONE ?? '') === 'yes' };
-      const verdict = releaseGate({ mode: platformImagesMode(deps.gateMode ?? process.env.PLATFORM_IMAGES), done, desktop });
+      // APPIMAGES (on/off, the Version stage's answer for the Linux AppImages) and APPIMAGES_DONE (the architectures whose AppImage the controller checked, comma separated, may be empty)
+      const appImages = { mode: appImagesMode(deps.appImagesMode ?? process.env.APPIMAGES), done: (deps.appImagesDone ?? process.env.APPIMAGES_DONE ?? '').split(',').filter(Boolean) };
+      const verdict = releaseGate({ mode: platformImagesMode(deps.gateMode ?? process.env.PLATFORM_IMAGES), done, desktop, appImages });
       if (!verdict.ok) throw new Error(verdict.message);
       log('platform images: nothing stops the tag');
       if (desktop.mode === 'on') log('the Windows app: delivered and checked, nothing stops the tag');
+      if (appImages.mode === 'on') log('the Linux AppImages: both delivered and checked, nothing stops the tag');
       break;
     }
     case 'mode':
