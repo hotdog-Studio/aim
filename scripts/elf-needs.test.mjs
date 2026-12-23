@@ -1,5 +1,5 @@
 // Tests for scripts/elf-needs.mjs: the reader of an ELF file's needed libraries and versioned symbols, the glibc floor
-// check (glibc 2.36, GLIBCXX_3.4.30) and the check of a whole fetched tools folder. The files it reads are written byte by byte by scripts/elf-fixture.mjs, so every
+// check (glibc 2.35, GLIBCXX_3.4.30) and the check of a whole fetched tools folder. The files it reads are written byte by byte by scripts/elf-fixture.mjs, so every
 // field is known; one case (Linux only, counted) reads the machine's own Node program and compares it with `readelf -V` where the machine has it. Run with `corepack pnpm test:scripts`.
 import assert from 'node:assert/strict';
 import { Buffer } from 'node:buffer';
@@ -108,22 +108,27 @@ describe('comparing versions and the floor', () => {
     assert.ok(compareVersions([3, 4, 30], [3, 4, 21]) > 0);
   });
 
-  it('is glibc 2.36 and GLIBCXX_3.4.30 (Debian 12\'s libexpat1 and GCC 12), with the libstdc++ ABI of the same GCC', () => {
-    assert.deepEqual(FLOOR, { GLIBC: [2, 36], GLIBCXX: [3, 4, 30], CXXABI: [1, 3, 13] });
+  it('is glibc 2.35 and GLIBCXX_3.4.30 (Ubuntu 22.04\'s glibc and GCC 12), with the libstdc++ ABI of the same GCC', () => {
+    assert.deepEqual(FLOOR, { GLIBC: [2, 35], GLIBCXX: [3, 4, 30], CXXABI: [1, 3, 13] });
+  });
+
+  it('accepts GLIBC_2.35 and refuses GLIBC_2.36, the next glibc', () => {
+    assert.deepEqual(versionProblems([{ file: 'libc.so.6', name: 'GLIBC_2.35' }]), []);
+    assert.deepEqual(versionProblems([{ file: 'libc.so.6', name: 'GLIBC_2.36' }]), ['asks for GLIBC_2.36 of libc.so.6, above the floor GLIBC_2.35']);
   });
 
   it('passes what is at or below the floor, and ignores GLIBC_PRIVATE and the version families it has no floor for', () => {
     const v = (...names) => names.map((name) => ({ file: 'libc.so.6', name }));
-    assert.deepEqual(versionProblems(v('GLIBC_2.2.5', 'GLIBC_2.36', 'GLIBCXX_3.4.30', 'CXXABI_1.3.13', 'GLIBC_PRIVATE', 'GCC_4.5.0', 'GCC_99.0', 'OPENSSL_3.0.0', 'GLIBC_ABI_DT_RELR')), []);
+    assert.deepEqual(versionProblems(v('GLIBC_2.2.5', 'GLIBC_2.35', 'GLIBCXX_3.4.30', 'CXXABI_1.3.13', 'GLIBC_PRIVATE', 'GCC_4.5.0', 'GCC_99.0', 'OPENSSL_3.0.0', 'GLIBC_ABI_DT_RELR')), []);
   });
 
   it('names the file, the version and the floor for each one above it', () => {
     const problems = versionProblems([{ file: 'libc.so.6', name: 'GLIBC_2.38' }, { file: 'libstdc++.so.6', name: 'GLIBCXX_3.4.31' }, { file: 'libstdc++.so.6', name: 'CXXABI_1.3.14' }, { file: 'libc.so.6', name: 'GLIBC_2.37' }]);
     assert.deepEqual(problems, [
-      'asks for GLIBC_2.38 of libc.so.6, above the floor GLIBC_2.36',
+      'asks for GLIBC_2.38 of libc.so.6, above the floor GLIBC_2.35',
       'asks for GLIBCXX_3.4.31 of libstdc++.so.6, above the floor GLIBCXX_3.4.30',
       'asks for CXXABI_1.3.14 of libstdc++.so.6, above the floor CXXABI_1.3.13',
-      'asks for GLIBC_2.37 of libc.so.6, above the floor GLIBC_2.36',
+      'asks for GLIBC_2.37 of libc.so.6, above the floor GLIBC_2.35',
     ]);
   });
 
@@ -140,7 +145,8 @@ describe('checking a folder of fetched tools', () => {
 
   it('checks every ELF file at any depth, skips what is no ELF file (scripts, licences, text), and reports each problem under its path', async () => {
     write('ok/bin/prog', makeElf({ needed: NEEDED, verneed: [LIBC('GLIBC_2.28')] }));
-    write('ok/usr/lib/x86_64-linux-gnu/libexpat.so.1.8.10', makeElf({ needed: ['libc.so.6'], verneed: [LIBC('GLIBC_2.36')] }));
+    write('ok/usr/lib/x86_64-linux-gnu/libexpat.so.1.8.10', makeElf({ needed: ['libc.so.6'], verneed: [LIBC('GLIBC_2.35')] }));
+    write('bad/usr/lib/x86_64-linux-gnu/libexpat.so.1.8.10', makeElf({ needed: ['libc.so.6'], verneed: [LIBC('GLIBC_2.36')] }));
     write('bad/usr/lib/libnew.so.1', makeElf({ needed: ['libc.so.6'], verneed: [LIBC('GLIBC_2.38')] }));
     write('bad/usr/bin/newcpp', makeElf({ needed: ['libstdc++.so.6'], verneed: [{ file: 'libstdc++.so.6', names: ['GLIBCXX_3.4.32'] }] }));
     write('static/restic', makeElf({ dynamic: false }));
@@ -148,11 +154,12 @@ describe('checking a folder of fetched tools', () => {
     write('ok/script.sh', '#!/bin/sh\n');
     write('broken/cut.so', makeElf({ needed: NEEDED, verneed: [LIBC('GLIBC_2.28')] }).subarray(0, 100));
     const done = await checkPath(dir);
-    assert.equal(done.files, 8);
-    assert.equal(done.elf, 6);
+    assert.equal(done.files, 9);
+    assert.equal(done.elf, 7);
     assert.deepEqual(done.problems.map((p) => [p.file, p.problem]).toSorted((a, b) => a[0].localeCompare(b[0])), [
       ['bad/usr/bin/newcpp', 'asks for GLIBCXX_3.4.32 of libstdc++.so.6, above the floor GLIBCXX_3.4.30'],
-      ['bad/usr/lib/libnew.so.1', 'asks for GLIBC_2.38 of libc.so.6, above the floor GLIBC_2.36'],
+      ['bad/usr/lib/libnew.so.1', 'asks for GLIBC_2.38 of libc.so.6, above the floor GLIBC_2.35'],
+      ['bad/usr/lib/x86_64-linux-gnu/libexpat.so.1.8.10', 'asks for GLIBC_2.36 of libc.so.6, above the floor GLIBC_2.35'],
       ['broken/cut.so', `is an ELF file that cannot be read: ${parse(makeElf({ needed: NEEDED, verneed: [LIBC('GLIBC_2.28')] }).subarray(0, 100)).reason}`],
     ]);
     assert.equal(done.highest.GLIBC.join('.'), '2.38', 'the highest of each family it saw');
@@ -201,14 +208,14 @@ describe('the command', () => {
     const out = io();
     const target = folderWith(at('prog', makeElf({ needed: NEEDED, verneed: [LIBC('GLIBC_2.28')] })), at('LICENSE', 'x'));
     assert.equal(await main([target], out), 0);
-    assert.match(out.lines.join('\n'), /elf-needs: 2 files, 1 ELF, within the floor \(GLIBC_2\.36, GLIBCXX_3\.4\.30, CXXABI_1\.3\.13\); the highest asked: GLIBC_2\.28/);
+    assert.match(out.lines.join('\n'), /elf-needs: 2 files, 1 ELF, within the floor \(GLIBC_2\.35, GLIBCXX_3\.4\.30, CXXABI_1\.3\.13\); the highest asked: GLIBC_2\.28/);
   });
 
   it('exits 1 and prints one line per problem, then the count', async () => {
     const out = io();
     const target = folderWith(at('lib/libnew.so', makeElf({ needed: ['libc.so.6'], verneed: [LIBC('GLIBC_2.38')] })));
     assert.equal(await main([target], out), 1);
-    assert.equal(out.lines[0], 'lib/libnew.so: asks for GLIBC_2.38 of libc.so.6, above the floor GLIBC_2.36');
+    assert.equal(out.lines[0], 'lib/libnew.so: asks for GLIBC_2.38 of libc.so.6, above the floor GLIBC_2.35');
     assert.match(out.lines.at(-1), /elf-needs: 1 problem in 1 file/);
   });
 

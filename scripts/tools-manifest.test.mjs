@@ -472,13 +472,14 @@ describe('names Windows treats as devices, and lengths', () => {
 });
 
 describe('the sets of Ubuntu packages: two snapshot hosts for the parts of a set, one at a time, and the environment of a run', () => {
-  /** The real manifest, with its Linux set of Debian packages and the settings of its run, for a test to break. */
+  /** The real manifest, with its Linux Hugin set (Ubuntu's packages) and the settings of its run, for a test to break. */
   const problemsAfter = (change) => {
     const m = win();
     change(m.platforms['linux-x64'].tools.hugin, m);
     return manifestProblems(m).join('\n');
   };
-  const onHost = (part, host) => (part.url = part.url.replace('snapshot.debian.org', host));
+  /** Moves a part from the host its URL is on to `host`. */
+  const onHost = (part, host) => (part.url = part.url.replace(new URL(part.url).hostname, host));
   /** The opening of a placeholder and the placeholder of the tool's folder, spelled in two pieces so that no plain string looks like a forgotten template. */
   const OPEN = '$' + '{';
   const DIR = `${OPEN}dir}`;
@@ -492,8 +493,8 @@ describe('the sets of Ubuntu packages: two snapshot hosts for the parts of a set
   });
 
   it('accepts the parts of a set from either host, and a set whose parts are all on the one host', () => {
-    assert.deepEqual(manifestProblems(manifest), [], "the manifest as it is: Debian's host");
-    assert.equal(problemsAfter((hugin) => hugin.parts.forEach((p) => onHost(p, 'snapshot.ubuntu.com'))), '');
+    assert.deepEqual(manifestProblems(manifest), [], "the manifest as it is: Ubuntu's host");
+    assert.equal(problemsAfter((hugin) => hugin.parts.forEach((p) => onHost(p, 'snapshot.debian.org'))), '');
   });
 
   it('refuses a part on a third host, naming the two it may come from, even when the host is allowed for downloads', () => {
@@ -505,15 +506,14 @@ describe('the sets of Ubuntu packages: two snapshot hosts for the parts of a set
   });
 
   it('refuses a set whose parts name both hosts, naming both once for the set', () => {
-    const text = problemsAfter((hugin) => onHost(hugin.parts[10], 'snapshot.ubuntu.com'));
+    const text = problemsAfter((hugin) => onHost(hugin.parts[10], 'snapshot.debian.org'));
     assert.match(text, /hugin: the parts come from both snapshot\.debian\.org and snapshot\.ubuntu\.com: a set takes all its packages from one snapshot/);
     assert.equal(text.split('come from both').length, 2, 'said once for the set, not once per part');
-    assert.match(problemsAfter((hugin) => onHost(hugin.parts[0], 'snapshot.ubuntu.com')), /come from both/);
+    assert.match(problemsAfter((hugin) => onHost(hugin.parts[0], 'snapshot.debian.org')), /come from both/);
   });
 
   it('refuses the Ubuntu host when it is off the allow-list, as it refuses any host that is', () => {
-    const text = problemsAfter((hugin, m) => {
-      hugin.parts.forEach((p) => onHost(p, 'snapshot.ubuntu.com'));
+    const text = problemsAfter((_, m) => {
       m.allowedHosts = m.allowedHosts.filter((h) => h !== 'snapshot.ubuntu.com');
     });
     assert.match(text, /host snapshot\.ubuntu\.com is not on the allow-list/);

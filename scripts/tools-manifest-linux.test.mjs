@@ -1,5 +1,5 @@
-// Tests for the Linux archive kinds of scripts/tools-manifest.mjs: tar.gz, tar.xz, bz2, deb and a set of Debian packages,
-// Node as a tar.gz on Linux, snapshot.debian.org as a host, and the pins of the .deb and the .bz2 against the Dockerfile. The rules are tried on a made-up
+// Tests for the Linux archive kinds of scripts/tools-manifest.mjs: tar.gz, tar.xz, bz2, deb and a set of Debian or Ubuntu packages,
+// Node as a tar.gz on Linux, the two snapshot hosts, and the pins of the .deb and the .bz2 against the Dockerfile. The rules are tried on a made-up
 // linux-x64 manifest (`sample`), so they hold whatever the real one says; scripts/tools-manifest.test.mjs pins the real entries. Run with `corepack pnpm test:scripts`.
 import assert from 'node:assert/strict';
 import { readdirSync, readFileSync } from 'node:fs';
@@ -7,7 +7,7 @@ import path from 'node:path';
 import { describe, it } from 'node:test';
 import { URL } from 'node:url';
 import { dockerfilePin } from './lane-tools.mjs';
-import { archiveIdentity, KINDS, loadManifest, manifestProblems, nodePinProblems, pinProblems, programPlaces } from './tools-manifest.mjs';
+import { archiveIdentity, KINDS, loadManifest, manifestProblems, nodePinProblems, pinProblems, programPlaces, SNAPSHOT_HOSTS } from './tools-manifest.mjs';
 
 const ROOT = path.join(import.meta.dirname, '..');
 const dockerfile = readFileSync(path.join(ROOT, 'Dockerfile'), 'utf8');
@@ -257,19 +257,66 @@ describe('the Linux entries of the real manifest (every pinned value: versions, 
     }
   });
 
-  it('carries Hugin, enblend and enfuse as 105 Debian 12 packages per architecture from snapshot.debian.org, the same names and versions on both', () => {
-    const sums = { 'linux-x64': 43_754_076, 'linux-arm64': 39_770_930 };
+  describe('the Hugin set: Ubuntu 20.04 packages from one stamp of Ubuntu\'s snapshot', () => {
+    const HOST = 'snapshot.ubuntu.com';
+    const STAMP = '20261222T000000Z';
+    const counts = { 'linux-x64': 81, 'linux-arm64': 80 };
+    const sums = { 'linux-x64': 29_794_266, 'linux-arm64': 26_432_256 };
+    const largest = { 'linux-x64': 4_358_812, 'linux-arm64': 3_798_356 };
     const names = (key) => tools(key).hugin.parts.map((p) => `${p.name}@${p.version}`);
-    assert.deepEqual(names('linux-x64'), names('linux-arm64'));
+
+    it('is 81 packages on x64 and 80 on arm64, with the byte sums and the largest part pinned, sorted by name, and no two with one hash', () => {
+      for (const key of KEYS) {
+        const { parts } = tools(key).hugin;
+        assert.equal(parts.length, counts[key], key);
+        assert.equal(parts.reduce((sum, p) => sum + p.size, 0), sums[key], key);
+        assert.equal(Math.max(...parts.map((p) => p.size)), largest[key], key);
+        assert.ok(largest[key] <= tools(key).hugin.maxBytes, 'the largest part is within the per-part cap');
+        assert.deepEqual(parts.map((p) => p.name), parts.map((p) => p.name).toSorted(), 'sorted by name');
+        assert.equal(new Set(parts.map((p) => p.sha256)).size, counts[key], 'no two parts share a hash');
+        for (const wanted of ['hugin-tools', 'enblend', 'enfuse', 'libexpat1']) assert.ok(parts.some((p) => p.name === wanted), wanted);
+      }
+    });
+
+    it('is the same names and versions on both architectures except libselinux1, which only x64 carries (Arch Linux has none; every arm64 image has it)', () => {
+      const x64 = names('linux-x64');
+      const arm64 = names('linux-arm64');
+      assert.deepEqual(x64.filter((one) => !arm64.includes(one)), ['libselinux1@3.0-1build2']);
+      assert.deepEqual(arm64.filter((one) => !x64.includes(one)), []);
+    });
+
+    it('takes every part from snapshot.ubuntu.com at the one stamp, as a file of its architecture (or _all)', () => {
+      for (const key of KEYS) {
+        for (const p of tools(key).hugin.parts) {
+          const url = new URL(p.url);
+          assert.equal(url.hostname, HOST, p.name);
+          assert.ok(url.pathname.startsWith(`/ubuntu/${STAMP}/pool/`), `${p.name} is at the stamp`);
+          assert.ok(p.file.endsWith(`_${arch[key][1]}.deb`) || p.file.endsWith('_all.deb'), `${p.name}: ${p.file}`);
+        }
+      }
+    });
+
+    it('is hugin-tools 2019.2.0+dfsg and enblend and enfuse 4.2-6build2 on both keys, the entry saying the same version', () => {
+      for (const key of KEYS) {
+        const { parts, version } = tools(key).hugin;
+        assert.match(parts.find((p) => p.name === 'hugin-tools').version, /^2019\.2\.0\+dfsg-/);
+        assert.equal(parts.find((p) => p.name === 'hugin-tools').version, '2019.2.0+dfsg-1build3');
+        assert.equal(version, '2019.2.0+dfsg-1build3');
+        for (const name of ['enblend', 'enfuse']) assert.equal(parts.find((p) => p.name === name).version, '4.2-6build2', name);
+      }
+    });
+  });
+
+  it('takes every set of packages, on either key, from one snapshot host (the sets are found by kind, so a set another task adds is checked too)', () => {
+    let seen = 0;
     for (const key of KEYS) {
-      const { parts } = tools(key).hugin;
-      assert.equal(parts.length, 105);
-      assert.equal(parts.reduce((sum, p) => sum + p.size, 0), sums[key]);
-      for (const wanted of ['hugin-tools', 'enblend', 'enfuse', 'libexpat1']) assert.ok(parts.some((p) => p.name === wanted), wanted);
-      assert.ok(parts.every((p) => new URL(p.url).hostname === 'snapshot.debian.org' && p.file.endsWith(`_${arch[key][1]}.deb`)), 'every part is a snapshot URL of this architecture');
-      assert.equal(parts.find((p) => p.name === 'hugin-tools').version, '2022.0.0+dfsg-2');
-      assert.equal(new Set(parts.map((p) => p.sha256)).size, 105, 'no two parts share a hash');
+      for (const [name, tool] of Object.entries(tools(key)).filter(([, one]) => one.kind === 'deb-set')) {
+        const used = SNAPSHOT_HOSTS.filter((host) => tool.parts.some((p) => new URL(p.url).hostname === host));
+        assert.equal(used.length, 1, `${key}/${name} takes its parts from ${used.join(' and ') || 'no snapshot host'}`);
+        seen += 1;
+      }
     }
+    assert.ok(seen >= 2, 'at least the Hugin set of each key was checked');
   });
 
   it('gives the set its run settings (three library directories and usr/bin on PATH), drops doc, man and locale and keeps each copyright file, and checks nona too', () => {
@@ -293,12 +340,23 @@ describe('the Linux entries of the real manifest (every pinned value: versions, 
     assert.match(readFileSync(path.join(ROOT, 'scripts', 'lane-image.mjs'), 'utf8'), /node \/w\/scripts\/elf-needs\.mjs "\$dir"/);
   });
 
-  it('lists only the snapshot binfiles page as the source of the Hugin set (the current index is no source for a pin that holds debian-security files), and says which values it derived and that two licence texts are not carried', () => {
+  it('lists the six Ubuntu package indexes the set was resolved from (focal, focal-updates, focal-security, each main and universe) as its sources, and says in its note how the set was chosen', () => {
     for (const key of KEYS) {
       const { hugin } = tools(key);
-      assert.deepEqual(hugin.sources, ['https://snapshot.debian.org/mr/binary/hugin-tools/2022.0.0%2Bdfsg-2/binfiles?fileinfo=1']);
-      assert.match(hugin.builtByNote, /sourceUrl .* are derived from the pinned URLs and Debian's own URL forms, not read from a page/);
-      assert.match(hugin.builtByNote, /libgomp1 and libpython3.11 have no copyright file of their own.*THIRD-PARTY-NOTICES/);
+      const indexes = ['focal', 'focal-updates', 'focal-security'].flatMap((suite) => ['main', 'universe'].map((component) => `https://snapshot.ubuntu.com/ubuntu/20261222T000000Z/dists/${suite}/${component}/binary-${arch[key][1]}/Packages.xz`));
+      assert.deepEqual(hugin.sources, indexes);
+      assert.equal(hugin.sourceUrl, 'https://snapshot.ubuntu.com/ubuntu/20261222T000000Z/pool/universe/h/hugin/hugin_2019.2.0+dfsg-1build3.dsc');
+      assert.equal(hugin.licence, 'GPL-2.0-or-later');
+      assert.deepEqual(hugin.builtBy, { name: 'Ubuntu (the Ubuntu 20.04 packages of Hugin, enblend and enfuse)', thirdParty: true, url: 'https://launchpad.net/ubuntu/+source/hugin' });
+      assert.equal(hugin.readOn, '2026-12-23');
+      assert.match(hugin.builtByNote, new RegExp(`^${tools(key).hugin.parts.length} Ubuntu 20\\.04 \\(focal\\) packages for ${arch[key][1]}`));
+      assert.match(hugin.builtByNote, /ubuntu:20\.04@sha256:8feb4d8ca5354def3d8fce243717141ce31e2c428701f6682bd2fafe15388214/);
+      assert.match(hugin.builtByNote, /ldd lists 114 libraries/);
+      assert.match(hugin.builtByNote, key === 'linux-x64' ? /\(38 on x64:/ : /42 on arm64/);
+      assert.match(hugin.builtByNote, /highest glibc a program asks is 2\.29 and a loaded library 2\.31/);
+      assert.match(hugin.builtByNote, /Ubuntu 22\.04 has no Hugin/);
+      assert.match(hugin.builtByNote, /libgomp1 and libpython3\.8 have no copyright file of their own.*gcc-10-base.*libpython3\.8-stdlib.*their licences are those packages'/);
+      assert.doesNotMatch(hugin.builtByNote, /Debian 12|bookworm|libexpat1 .*floor/);
       for (const name of ['rclone', 'restic', 'dnglab']) assert.match(tools(key)[name].builtByNote, /sourceUrl .* is derived from the version, not read from a page/, name);
       assert.match(real.platforms[key].node.builtByNote, /sourceUrl .* is derived from the version/);
     }

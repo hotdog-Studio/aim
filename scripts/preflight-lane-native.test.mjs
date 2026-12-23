@@ -302,11 +302,11 @@ describe('the Linux mode: the fetched tools in a bundled folder (a fake world)',
     }
   });
 
-  it('stops at the floor: a program that asks more of the system than glibc 2.36 fails the mode before any tool is asked', async () => {
+  it('stops at the floor: a program that asks more of the system than glibc 2.35 fails the mode before any tool is asked', async () => {
     const w = world({ floor: 1 });
     assert.equal(await runNativeLane(w.deps), 1);
     assert.deepEqual(w.calls, [['floor', DIR]]);
-    assert.match(w.errs.join('\n'), /asks more of the system than the Linux floor/);
+    assert.match(w.errs.join('\n'), /asks more of the system than the Linux floor \(glibc 2\.35\)/);
     assert.match(w.errs.join('\n'), /corepack pnpm tools:elf-needs/);
   });
 

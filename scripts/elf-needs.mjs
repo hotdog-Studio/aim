@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 // What the Linux programs and libraries of a fetched tools folder ask of the system: the libraries each ELF file needs and the versions
-// it asks of them, checked against the FLOOR the Linux apps promise: glibc 2.36 (Debian 12's libexpat1 sets it), GLIBCXX_3.4.30 and CXXABI_1.3.13 (GCC 12's libstdc++, which every
+// it asks of them, checked against the FLOOR the Linux apps promise: glibc 2.35 (Ubuntu 22.04's, the system the build image is), GLIBCXX_3.4.30 and CXXABI_1.3.13 (GCC 12's libstdc++, which every
 // floor system has). It reads the files itself, in JavaScript: `readelf` is missing on a clean system and on the Raspberry Pi agent, and a check that needs a tool
 // the machine may lack is no check. It reads the loader's own view of a file (the program headers: PT_LOAD, PT_DYNAMIC, then DT_NEEDED, DT_STRTAB, DT_VERNEED), which
 // is what ld.so reads and which a file without section headers still has; only the parts it needs are read, so a 170 MB program costs a few kilobytes.
@@ -20,7 +20,7 @@ import { fetchedToolsDir, platformKey } from './tools-manifest.mjs';
 
 const ROOT = path.join(import.meta.dirname, '..');
 /** The most the Linux apps ask of the system: the highest version of each family a file may ask for. */
-export const FLOOR = { GLIBC: [2, 36], GLIBCXX: [3, 4, 30], CXXABI: [1, 3, 13] };
+export const FLOOR = { GLIBC: [2, 35], GLIBCXX: [3, 4, 30], CXXABI: [1, 3, 13] };
 
 const MAGIC = Buffer.from([0x7f, 0x45, 0x4c, 0x46]);
 const PT_LOAD = 1;
@@ -310,7 +310,7 @@ function targetOf(positional, deps) {
   return folder === undefined ? { why: 'no tools folder: AIM_BUNDLED_TOOLS_DIR is set to nothing' } : { target: folder };
 }
 
-/** The floor as the summary says it: `GLIBC_2.36, GLIBCXX_3.4.30, CXXABI_1.3.13`. */
+/** The floor as the summary says it: `GLIBC_2.35, GLIBCXX_3.4.30, CXXABI_1.3.13`. */
 const floorText = () => Object.entries(FLOOR).map(([family, numbers]) => `${family}_${numbers.join('.')}`).join(', ');
 
 const plural = (count, word) => `${count} ${word}${count === 1 ? '' : 's'}`;

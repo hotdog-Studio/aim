@@ -11,6 +11,7 @@ import {
   current,
   desktopAppSection,
   electronVersionOf,
+  exiftoolPerlVersionOf,
   exiftoolVersionOf,
   fetchedToolsSection,
   generate,
@@ -18,6 +19,8 @@ import {
   imageInstalls,
   installedPackage,
   licenseOf,
+  linuxDesktopAppSection,
+  linuxFetchedToolsSection,
   missingFrom,
   parseLockfile,
   readMap,
@@ -30,6 +33,9 @@ import {
 import { immichClosure } from './lane-tools.mjs';
 
 const root = path.resolve(import.meta.dirname, '..');
+/** Where the Windows sections end and the Linux ones begin in THIRD-PARTY-NOTICES.md. */
+const LINUX_FETCHED_TITLE = '## Programs that `corepack pnpm tools:fetch` downloads (Linux x64 and arm64)';
+const LINUX_APP_TITLE = '## The desktop app (Linux x64 and arm64)';
 
 const LOCK = `
 importers:
@@ -338,7 +344,7 @@ describe('the desktop app\'s section: Electron, Node and every bundled program',
   const manifest = JSON.parse(readFileSync(path.join(root, 'scripts', 'tools-manifest.json'), 'utf8'));
   const desktop = JSON.parse(readFileSync(path.join(root, 'apps', 'desktop', 'package.json'), 'utf8'));
   const notices = current(root);
-  const section = notices.slice(notices.indexOf('## The desktop app (Windows x64)'), notices.indexOf('## Not in the list'));
+  const section = notices.slice(notices.indexOf('## The desktop app (Windows x64)'), notices.indexOf(LINUX_FETCHED_TITLE));
   const rowOf = (name) => section.split('\n').find((l) => l.startsWith(`| ${name}`));
   const cellsOf = (row) => row.split(' | ').map((c) => c.replace(/^\| /, '').replace(/ \|$/, ''));
 
@@ -419,13 +425,194 @@ describe('the desktop app\'s section: Electron, Node and every bundled program',
   });
 });
 
+describe("the Linux app's notices: the programs the Linux build fetches, and what the Linux desktop app carries", () => {
+  const manifest = JSON.parse(readFileSync(path.join(root, 'scripts', 'tools-manifest.json'), 'utf8'));
+  const desktop = JSON.parse(readFileSync(path.join(root, 'apps', 'desktop', 'package.json'), 'utf8'));
+  const lockfile = readFileSync(path.join(root, 'pnpm-lock.yaml'), 'utf8');
+  const notices = current(root);
+  const { structuredClone } = globalThis;
+  const cellsOf = (row) => row.split(' | ').map((c) => c.replace(/^\| /, '').replace(/ \|$/, ''));
+  const rowsIn = (text) => text.split('\n').filter((l) => l.startsWith('| ') && !l.startsWith('| ---'));
+  const fetched = notices.slice(notices.indexOf(LINUX_FETCHED_TITLE), notices.indexOf(LINUX_APP_TITLE));
+  const app = notices.slice(notices.indexOf(LINUX_APP_TITLE), notices.indexOf('## Not in the list'));
+  const tools = Object.entries(manifest.platforms['linux-x64'].tools);
+  /** A copy of the manifest for a test to break. */
+  const copy = () => structuredClone(manifest);
+
+  it('puts the two Linux sections after the Windows ones and before "Not in the list", the Windows text unchanged (the Windows tests slice it)', () => {
+    const at = [
+      '## Programs that `corepack pnpm tools:fetch` downloads (Windows x64)',
+      '## The desktop app (Windows x64)',
+      LINUX_FETCHED_TITLE,
+      LINUX_APP_TITLE,
+      '## Not in the list',
+    ].map((title) => notices.indexOf(title));
+    assert.ok(at.every((place) => place > 0), at.join(', '));
+    assert.deepEqual(at, at.toSorted((a, b) => a - b), 'in this order');
+    assert.equal(new Set(at).size, 5);
+  });
+
+  describe('the programs the Linux build fetches', () => {
+    it('has one row per program of the x64 key (the arm64 key has the same cells): name with what it provides, version, licence, who built the binary, the source, whether the app carries it', () => {
+      assert.ok(fetched.length > 200, 'THIRD-PARTY-NOTICES.md has no Linux section for the fetched programs');
+      assert.ok(tools.length > 0);
+      for (const [name, tool] of tools) {
+        const row = fetched.split('\n').find((l) => l.startsWith(`| ${name} (`));
+        assert.ok(row, `no row for ${name}`);
+        const cells = cellsOf(row);
+        assert.equal(cells[0], `${name} (${tool.provides.join(', ')})`);
+        assert.equal(cells[1], tool.version, name);
+        assert.equal(cells[2], tool.licence, name);
+        assert.ok(cells[3].includes(tool.builtBy.name), `${name}: built by ${cells[3]}`);
+        assert.equal(cells[4], tool.sourceUrl, name);
+        assert.equal(cells[5], tool.ships ? 'yes' : 'no (tests only)', name);
+      }
+      assert.equal(rowsIn(fetched).length, tools.length + 1, 'the head and one row per program, no more');
+    });
+
+    it('says in facts what a set of packages is: Ubuntu\'s or Debian\'s, pinned by snapshot URL and SHA-256, unpacked with dpkg-deb -x, each package keeping its own copyright file, a linked doc folder meaning the other package\'s licence', () => {
+      assert.match(fetched, /packages, each pinned by its snapshot URL and SHA-256/);
+      assert.match(fetched, /dpkg-deb -x/);
+      assert.match(fetched, /no package script runs/);
+      assert.match(fetched, /`usr\/share\/doc\/<package>\/copyright`/);
+      assert.match(fetched, /link to another package's has no copyright file of its own, and its licence is that package's/);
+      assert.match(fetched, /separate program/);
+      assert.match(fetched, /vendor\/tools/);
+    });
+
+    it('has none of the Windows text (the installer, Microsoft\'s runtime), draws no legal conclusion and leaves the release to the packaging release', () => {
+      assert.doesNotMatch(fetched, /msiexec|MSI\b|Microsoft|vcruntime|\.exe\b|gyan\.dev|Windows/);
+      assert.doesNotMatch(fetched, /\b(?:complies|compliant|permitted|is allowed|may be distributed|no obligation)\b/i);
+      assert.match(fetched, /packaging release/);
+      assert.doesNotMatch(fetched, /[A-Za-z]:\\|\/Users\/|\/home\//);
+    });
+
+    it('is generated from the manifest, and left out of render() when none is given', () => {
+      assert.equal(linuxFetchedToolsSection(manifest).join('\n').trim(), fetched.trim());
+      assert.doesNotMatch(render([]), /Linux x64 and arm64\)/);
+      assert.match(render([], [], [], ['## a Linux section']), /## a Linux section\n## Not in the list/);
+    });
+
+    it('refuses a manifest whose arm64 row differs from the x64 row in any cell, naming the program and the cell', () => {
+      const cases = [
+        [(t) => (t.ffmpeg.version = '1'), /ffmpeg.*Version/],
+        [(t) => (t.rclone.licence = 'GPL-3.0'), /rclone.*Licence/],
+        [(t) => (t.restic.builtBy = { ...t.restic.builtBy, name: 'someone' }), /restic.*Binary built by/],
+        [(t) => (t.dnglab.sourceUrl = 'https://example.org/other'), /dnglab.*Source code/],
+        [(t) => (t.hugin.ships = false), /hugin.*In a build folder/],
+        [(t) => (t.hugin.provides = ['enfuse']), /hugin.*Program/],
+      ];
+      for (const [change, message] of cases) {
+        const broken = copy();
+        change(broken.platforms['linux-arm64'].tools);
+        assert.throws(() => linuxFetchedToolsSection(broken), message);
+      }
+    });
+
+    it('refuses a manifest whose two Linux keys do not hold the same programs', () => {
+      const fewer = copy();
+      delete fewer.platforms['linux-arm64'].tools.restic;
+      assert.throws(() => linuxFetchedToolsSection(fewer), /restic.*linux-x64.*linux-arm64/);
+      const more = copy();
+      more.platforms['linux-arm64'].tools.extra = more.platforms['linux-arm64'].tools.restic;
+      assert.throws(() => linuxFetchedToolsSection(more), /extra.*linux-arm64.*linux-x64/);
+      const none = copy();
+      delete none.platforms['linux-x64'];
+      assert.throws(() => linuxFetchedToolsSection(none), /linux-x64/);
+    });
+  });
+
+  describe('the Linux desktop app', () => {
+    const rowOf = (name) => app.split('\n').find((l) => l.startsWith(`| ${name}`));
+
+    it('says the file is inside the app, that the table is the x64 and arm64 apps\' alike, and names no installer', () => {
+      assert.ok(app.length > 300, 'THIRD-PARTY-NOTICES.md has no section for the Linux desktop app');
+      assert.match(app, /resources\/THIRD-PARTY-NOTICES\.md/);
+      assert.doesNotMatch(app, /NSIS|installer|\.exe\b|Windows/);
+      assert.doesNotMatch(app, /\b(?:complies|compliant|permitted|is allowed|may be distributed|no obligation)\b/i);
+    });
+
+    it('lists Electron at the version the desktop package pins, with the two licence files beside the program aim', () => {
+      const cells = cellsOf(rowOf('Electron'));
+      assert.equal(cells[1], electronVersionOf(desktop));
+      assert.ok(cells[2].startsWith(`${ELECTRON_LICENCE};`) && cells[2].includes('Chromium'), cells[2]);
+      assert.ok(cells[3].includes('LICENSE.electron.txt') && cells[3].includes('LICENSES.chromium.html') && cells[3].includes('beside `aim`'), cells[3]);
+      assert.equal(cells[5], `https://github.com/electron/electron/tree/v${cells[1]}`);
+    });
+
+    it('lists AIM\'s Node at the manifest\'s version, with its LICENSE in resources/aim/node/', () => {
+      const node = manifest.platforms['linux-x64'].node;
+      const cells = cellsOf(rowOf('Node.js'));
+      assert.equal(cells[1], node.version);
+      assert.ok(cells[2].startsWith(node.licence), cells[2]);
+      assert.ok(cells[3].includes('resources/aim/node/LICENSE'), cells[3]);
+      assert.equal(cells[5], node.sourceUrl);
+    });
+
+    it('lists ExifTool as the Linux app runs it: the exiftool-vendored.pl package at the lockfile\'s version, under the terms of Perl itself', () => {
+      const version = exiftoolPerlVersionOf(lockfile);
+      assert.match(version ?? '', /^\d+\.\d+\.\d+$/);
+      assert.equal(version, '13.59.3');
+      const cells = cellsOf(rowOf('ExifTool'));
+      assert.ok(cells[0].includes('exiftool-vendored.pl') && !cells[0].includes('exiftool-vendored.exe'), cells[0]);
+      assert.equal(cells[1], version);
+      assert.ok(cells[2].startsWith('the same terms as Perl itself'), cells[2]);
+      assert.ok(cells[3].includes('resources/aim/worker/node_modules/exiftool-vendored.pl/'), cells[3]);
+      assert.ok(cells[4].includes('Phil Harvey'), cells[4]);
+      assert.equal(exiftoolPerlVersionOf('no such package'), undefined);
+      assert.equal(exiftoolPerlVersionOf('  exiftool-vendored.exe@1.2.3:\n'), undefined, 'the Windows package is not this one');
+    });
+
+    it('lists every program the Linux build ships, and none it does not; a set that keeps copyright files says where each lies, the rest say the source has the text', () => {
+      const shipped = tools.filter(([, tool]) => tool.ships);
+      assert.ok(shipped.length > 0);
+      for (const [name, tool] of shipped) {
+        const cells = cellsOf(rowOf(`${name} (`));
+        assert.equal(cells[1], tool.version, name);
+        assert.equal(cells[2], tool.licence, name);
+        assert.equal(cells[5], tool.sourceUrl, name);
+        for (const provided of tool.provides) assert.ok(cells[0].includes(provided), `${name} provides ${provided}`);
+        if (tool.keepCopyright) {
+          assert.ok(cells[3].includes('usr/share/doc/<package>/copyright') && cells[3].includes(`resources/aim/tools/linux-<arch>/${name}/`), `${name}: ${cells[3]}`);
+        } else {
+          assert.equal(cells[3], 'not carried in the app (the source has it)', name);
+        }
+      }
+      for (const [name] of tools.filter(([, tool]) => !tool.ships)) assert.equal(rowOf(`${name} (`), undefined, `${name} is not shipped and is not listed`);
+    });
+
+    it('gives the AppImage\'s own runtime no row yet, and no row for a Windows runtime', () => {
+      for (const row of rowsIn(app)) assert.doesNotMatch(cellsOf(row)[0], /AppImage|runtime|Microsoft/i, row);
+    });
+
+    it('is generated from the manifest, the desktop package and the lockfile, with no machine path, and left out of render() when none is given', () => {
+      assert.equal(linuxDesktopAppSection(manifest, electronVersionOf(desktop), exiftoolPerlVersionOf(lockfile)).join('\n').trim(), app.trim());
+      assert.doesNotMatch(app, /[A-Za-z]:\\|\/Users\/|\/home\//);
+      assert.doesNotMatch(render([]), /Linux x64 and arm64\)/);
+    });
+
+    it('refuses an arm64 Node that differs from the x64 one, naming the cell, and a manifest with no Linux Node', () => {
+      const broken = copy();
+      broken.platforms['linux-arm64'].node.version = '1.0.0';
+      assert.throws(() => linuxDesktopAppSection(broken, '1.0.0', '1.0.0'), /Node\.js.*Version/);
+      const none = copy();
+      delete none.platforms['linux-x64'].node;
+      assert.throws(() => linuxDesktopAppSection(none, '1.0.0', '1.0.0'), /linux-x64/);
+    });
+
+    it('leaves the ExifTool row out when the lockfile has no such package (the Windows row does the same)', () => {
+      assert.equal(linuxDesktopAppSection(manifest, '1.0.0', undefined).some((line) => line.startsWith('| ExifTool')), false);
+    });
+  });
+});
+
 describe("Microsoft's Visual C++ runtime files that Hugin's installer carries: the notices name them, say whose they are and where their licence is", () => {
   const manifest = JSON.parse(readFileSync(path.join(root, 'scripts', 'tools-manifest.json'), 'utf8'));
   const { runtime } = manifest.platforms['win32-x64'].tools.hugin;
   const borrowed = manifest.platforms['win32-x64'].tools.dnglab.runtime;
   const notices = current(root);
   const fetched = notices.slice(notices.indexOf('## Programs that'), notices.indexOf('## The desktop app (Windows x64)'));
-  const app = notices.slice(notices.indexOf('## The desktop app (Windows x64)'), notices.indexOf('## Not in the list'));
+  const app = notices.slice(notices.indexOf('## The desktop app (Windows x64)'), notices.indexOf(LINUX_FETCHED_TITLE));
 
   it('the fetched-programs section says which files they are, that they are Microsoft\'s and not the Hugin project\'s, that Hugin\'s installer carries them, and links Microsoft\'s licence page', () => {
     for (const file of runtime.files) assert.ok(fetched.includes(file), `${file} is not named`);

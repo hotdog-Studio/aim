@@ -227,6 +227,44 @@ The installer's components page ("Choose what AIM installs") shows the same fact
 | hugin (align_image_stack, enfuse, enblend, pto_gen, cpfind, cpclean, autooptimiser, pano_modify, hugin_executor) | 2025.0.1 | GPL-2.0 | not carried in the app (the source has it) | the Hugin project | https://sourceforge.net/projects/hugin/files/hugin/hugin-2025.0/hugin-2025.0.1.tar.bz2/download |
 | Microsoft Visual C++ Runtime 2015-2022 (vcruntime140.dll, vcruntime140_1.dll, msvcp140.dll, vcomp140.dll in Hugin's bin; vcruntime140.dll in Dnglab's folder; any of them beside a native module of the worker or the web that imports it, today the web's password module) | the ones in Hugin 2025.0.1's installer | Microsoft's, at its licence page | not carried in the app (licence page: https://visualstudio.microsoft.com/license-terms/vs2022-cruntime/) | Microsoft (carried by Hugin's installer) | not published by this project: see the licence page |
 
+## Programs that `corepack pnpm tools:fetch` downloads (Linux x64 and arm64)
+
+These are not part of the production image and not of the lockfile. `corepack pnpm tools:fetch` downloads them from the sources in `scripts/tools-manifest.json`, for the architecture of the machine,
+checks each against the SHA-256 recorded there and puts it in `vendor/tools/linux-<arch>/` (git ignores that folder); the Linux build copies the ones marked "yes" into the app. The table is the same for x64 and
+arm64: the manifest holds the files and the hashes of each, and the same version, licence and source for both. AIM runs each as a separate program (it starts it with arguments and reads what it prints; it is not linked into AIM or part of its code).
+Each keeps its own licence; the version and the licence are what the publisher states, read on the date in the manifest, which also holds the pages they were read from.
+
+| Program | Version | Licence | Binary built by | Source code | In a build folder |
+| --- | --- | --- | --- | --- | --- |
+| ffmpeg (ffmpeg, ffprobe) | 9.0.2-39-g7adfbe40dc | GPL-3.0 | BtbN (FFmpeg-Builds) (a third party) | https://github.com/FFmpeg/FFmpeg/commit/7adfbe40dc | yes |
+| rclone (rclone) | 1.75.2 | MIT | the rclone project | https://github.com/rclone/rclone/tree/v1.75.2 | yes |
+| restic (restic) | 0.19.1 | BSD-2-Clause | the restic project | https://github.com/restic/restic/tree/v0.19.1 | yes |
+| dnglab (dnglab) | 0.8.0 | LGPL-2.1 | the dnglab project | https://github.com/dnglab/dnglab/tree/v0.8.0 | yes |
+| hugin (align_image_stack, enfuse, enblend, pto_gen, cpfind, cpclean, autooptimiser, pano_modify, hugin_executor) | 2019.2.0+dfsg-1build3 | GPL-2.0-or-later | Ubuntu (the Ubuntu 20.04 packages of Hugin, enblend and enfuse) (a third party) | https://snapshot.ubuntu.com/ubuntu/20261222T000000Z/pool/universe/h/hugin/hugin_2019.2.0+dfsg-1build3.dsc | yes |
+
+A program that is a set of packages (Hugin's) is Ubuntu's or Debian's packages, each pinned by its snapshot URL and SHA-256 in the manifest, unpacked with `dpkg-deb -x` (no package script runs) into one folder.
+Each package keeps its own `usr/share/doc/<package>/copyright` there. A package whose doc folder is a link to another package's has no copyright file of its own, and its licence is that package's; the set's note in the manifest names them.
+The ffmpeg build is BtbN's, not the FFmpeg project's (which publishes source only); it and Hugin's are GPL builds. What releasing an app that carries these programs obliges
+is for the packaging release to settle with the licences of each; this file states the facts and nothing about that.
+
+## The desktop app (Linux x64 and arm64)
+
+The Linux desktop app is Electron's program (`aim`), a small shell of AIM's own (`resources/app.asar`) and AIM's server folder (`resources/aim/`: the packages listed above with their
+Linux builds, AIM's own Node and the programs below). This file is inside the app, as `resources/THIRD-PARTY-NOTICES.md`. The table is the same for the x64 and the arm64 app:
+the manifest holds the same version, licence and source for both.
+Each program keeps its own licence; the table says where the text of each lies in the app and where its source is.
+
+| Program | Version | Licence | Licence text in the app | Binary built by | Source code |
+| --- | --- | --- | --- | --- | --- |
+| Electron, with Chromium | 45.3.4 | MIT; Chromium and its dependencies carry others | `LICENSE.electron.txt` and `LICENSES.chromium.html`, beside `aim` | the Electron project | https://github.com/electron/electron/tree/v45.3.4 |
+| Node.js (AIM's own, the program that runs the server) | 24.22.3 | MIT; its file also holds the licences of the dependencies Node bundles | `resources/aim/node/LICENSE` | the Node.js project | https://github.com/nodejs/node/tree/v24.22.3 |
+| ExifTool (the `exiftool-vendored.pl` package: Phil Harvey's ExifTool, a Perl program, as the Linux app runs it) | 13.59.3 | the same terms as Perl itself (Perl's Artistic License or the GPL); the npm packaging is MIT | the package's own files: `resources/aim/worker/node_modules/exiftool-vendored.pl/` | Phil Harvey (ExifTool), packaged for npm by Matthew McEachen | https://exiftool.org/ (the package: https://github.com/photostructure/exiftool-vendored.pl) |
+| ffmpeg (ffmpeg, ffprobe) | 9.0.2-39-g7adfbe40dc | GPL-3.0 | not carried in the app (the source has it) | BtbN (FFmpeg-Builds) (a third party) | https://github.com/FFmpeg/FFmpeg/commit/7adfbe40dc |
+| rclone (rclone) | 1.75.2 | MIT | not carried in the app (the source has it) | the rclone project | https://github.com/rclone/rclone/tree/v1.75.2 |
+| restic (restic) | 0.19.1 | BSD-2-Clause | not carried in the app (the source has it) | the restic project | https://github.com/restic/restic/tree/v0.19.1 |
+| dnglab (dnglab) | 0.8.0 | LGPL-2.1 | not carried in the app (the source has it) | the dnglab project | https://github.com/dnglab/dnglab/tree/v0.8.0 |
+| hugin (align_image_stack, enfuse, enblend, pto_gen, cpfind, cpclean, autooptimiser, pano_modify, hugin_executor) | 2019.2.0+dfsg-1build3 | GPL-2.0-or-later | each package's `usr/share/doc/<package>/copyright` in `resources/aim/tools/linux-<arch>/hugin/` (a package whose doc folder is a link has none of its own: the set's note in the manifest names them) | Ubuntu (the Ubuntu 20.04 packages of Hugin, enblend and enfuse) (a third party) | https://snapshot.ubuntu.com/ubuntu/20261222T000000Z/pool/universe/h/hugin/hugin_2019.2.0+dfsg-1build3.dsc |
+
 ## Not in the list
 
 - Builds for other platforms than Linux on x64 and arm64 (Windows, macOS, musl, 32-bit), which the image cannot load; they are the same packages under the same licences. A native Windows build folder carries the same JavaScript packages with the Windows builds of the native ones.

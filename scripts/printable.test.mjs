@@ -46,6 +46,6 @@ describe('what is printed from an archive', () => {
   it('a version problem of an ELF file names its file and version without a control character', () => {
     const [problem] = versionProblems([{ file: 'libc.so.6\n  forged\u001b[2K', name: 'GLIBC_2.99' }]);
     assert.doesNotMatch(problem, CONTROL);
-    assert.match(problem, /asks for GLIBC_2\.99 of libc\.so\.6\\x0a {2}forged\\x1b\[2K, above the floor GLIBC_2\.36/);
+    assert.match(problem, /asks for GLIBC_2\.99 of libc\.so\.6\\x0a {2}forged\\x1b\[2K, above the floor GLIBC_2\.35/);
   });
 });

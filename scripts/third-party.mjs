@@ -240,14 +240,24 @@ const placesOf = (name, tool, shipped) =>
     "any of them beside a native module of the worker or the web that imports it, today the web's password module",
   ].join('; ');
 
+/** Who built a program's binary, a third party being said so. */
+const builtOf = ({ builtBy }) => (builtBy.thirdParty ? `${builtBy.name} (a third party)` : builtBy.name);
+
+/** The columns of the fetched-programs table. */
+const FETCHED_COLUMNS = ['Program', 'Version', 'Licence', 'Binary built by', 'Source code', 'In a build folder'];
+
+/** The cells of a tool's row in the fetched-programs table, in the order of FETCHED_COLUMNS. */
+const fetchedCells = (name, tool) => [`${name} (${tool.provides.join(', ')})`, tool.version, tool.licence, builtOf(tool), tool.sourceUrl, tool.ships ? 'yes' : 'no (tests only)'];
+
+const fetchedRow = (name, tool) => `| ${fetchedCells(name, tool).join(' | ')} |`;
+
 /**
  * The notices section for the programs `corepack pnpm tools:fetch` downloads for `key`, as lines, from the manifest: name, version, licence, who
  * built the binary (a third party is said so), where the source is, and whether a build folder carries it. Facts only, no legal conclusion.
  */
 export function fetchedToolsSection(manifest, key = FETCHED_KEY) {
   const tools = Object.entries(manifest.platforms?.[key]?.tools ?? {});
-  const built = ({ builtBy }) => (builtBy.thirdParty ? `${builtBy.name} (a third party)` : builtBy.name);
-  const rows = tools.map(([name, tool]) => `| ${name} (${tool.provides.join(', ')}) | ${tool.version} | ${tool.licence} | ${built(tool)} | ${tool.sourceUrl} | ${tool.ships ? 'yes' : 'no (tests only)'} |`);
+  const rows = tools.map(([name, tool]) => fetchedRow(name, tool));
   return [
     '## Programs that `corepack pnpm tools:fetch` downloads (Windows x64)',
     '',
@@ -330,8 +340,124 @@ export function desktopAppSection(manifest, electronVersion, key = FETCHED_KEY, 
   ];
 }
 
-/** The text of THIRD-PARTY-NOTICES.md for `rows`, with `fetched` (the lines of `fetchedToolsSection`) and `app` (those of `desktopAppSection`) before "Not in the list" when given. Ends with one newline. */
-export function render(rows, fetched = [], app = []) {
+/** The two Linux keys of the manifest: the first one's rows are the tables, and the second one must agree with it in every cell. */
+export const LINUX_KEYS = ['linux-x64', 'linux-arm64'];
+
+/** The Linux tools of `key`, as `[name, tool]` pairs; throws when the key has none (an empty table would pass for a fact). */
+const linuxTools = (manifest, key) => {
+  const tools = Object.entries(manifest.platforms?.[key]?.tools ?? {});
+  if (tools.length === 0) throw new Error(`${TOOLS_MANIFEST}: ${key} has no tools`);
+  return tools;
+};
+
+/** Throws, naming the program and the cell, when `other`'s cells differ from `first`'s in any of `columns`; `label` names the thing compared. */
+function sameCells(label, columns, first, other) {
+  columns.forEach((column, i) => {
+    if (first[i] !== other[i]) throw new Error(`${TOOLS_MANIFEST}: ${label}: the "${column}" cell differs between ${LINUX_KEYS[0]} (${first[i]}) and ${LINUX_KEYS[1]} (${other[i]})`);
+  });
+}
+
+/**
+ * The tools of the first Linux key as `[name, tool]` pairs, after checking that the second Linux key holds the same programs with the same cells
+ * (the notices give one table for both architectures, so a difference would make it wrong for one of them).
+ */
+function agreedLinuxTools(manifest) {
+  const [x64, arm64] = LINUX_KEYS;
+  const tools = linuxTools(manifest, x64);
+  const others = new Map(linuxTools(manifest, arm64));
+  for (const [name, tool] of tools) {
+    const other = others.get(name);
+    if (other === undefined) throw new Error(`${TOOLS_MANIFEST}: ${name} is in ${x64} and not in ${arm64}`);
+    sameCells(name, FETCHED_COLUMNS, fetchedCells(name, tool), fetchedCells(name, other));
+  }
+  const names = new Set(tools.map(([name]) => name));
+  for (const name of others.keys()) {
+    if (!names.has(name)) throw new Error(`${TOOLS_MANIFEST}: ${name} is in ${arm64} and not in ${x64}`);
+  }
+  return tools;
+}
+
+/**
+ * The notices section for the programs `corepack pnpm tools:fetch` downloads for Linux, as lines: the Windows table's columns, one row per program of the x64 key
+ * (the arm64 key must agree in every cell, or this throws). Facts only, no legal conclusion; the prose states what the Linux kinds do (an archive, a set of packages).
+ */
+export function linuxFetchedToolsSection(manifest) {
+  const rows = agreedLinuxTools(manifest).map(([name, tool]) => fetchedRow(name, tool));
+  return [
+    '## Programs that `corepack pnpm tools:fetch` downloads (Linux x64 and arm64)',
+    '',
+    'These are not part of the production image and not of the lockfile. `corepack pnpm tools:fetch` downloads them from the sources in `scripts/tools-manifest.json`, for the architecture of the machine,',
+    'checks each against the SHA-256 recorded there and puts it in `vendor/tools/linux-<arch>/` (git ignores that folder); the Linux build copies the ones marked "yes" into the app. The table is the same for x64 and',
+    'arm64: the manifest holds the files and the hashes of each, and the same version, licence and source for both. AIM runs each as a separate program (it starts it with arguments and reads what it prints; it is not linked into AIM or part of its code).',
+    'Each keeps its own licence; the version and the licence are what the publisher states, read on the date in the manifest, which also holds the pages they were read from.',
+    '',
+    '| Program | Version | Licence | Binary built by | Source code | In a build folder |',
+    '| --- | --- | --- | --- | --- | --- |',
+    ...rows,
+    '',
+    "A program that is a set of packages (Hugin's) is Ubuntu's or Debian's packages, each pinned by its snapshot URL and SHA-256 in the manifest, unpacked with `dpkg-deb -x` (no package script runs) into one folder.",
+    "Each package keeps its own `usr/share/doc/<package>/copyright` there. A package whose doc folder is a link to another package's has no copyright file of its own, and its licence is that package's; the set's note in the manifest names them.",
+    "The ffmpeg build is BtbN's, not the FFmpeg project's (which publishes source only); it and Hugin's are GPL builds. What releasing an app that carries these programs obliges",
+    'is for the packaging release to settle with the licences of each; this file states the facts and nothing about that.',
+    '',
+  ];
+}
+
+/** The version of the `exiftool-vendored.pl` package (ExifTool as the Linux app runs it) in a lockfile's text, or undefined when the lockfile has none. */
+export const exiftoolPerlVersionOf = (lockfileText) => /^ {2}exiftool-vendored\.pl@(\S+):$/m.exec(lockfileText)?.[1];
+
+/**
+ * The Linux desktop table's row for ExifTool: Phil Harvey's ExifTool is under the same terms as Perl itself, and the `exiftool-vendored.pl` package, which carries it, is
+ * Matthew McEachen's npm packaging (MIT, as the lockfile's licence map says). The package is in the worker's `node_modules` in the app.
+ */
+const exiftoolPerlRow = (version) =>
+  `| ExifTool (the \`exiftool-vendored.pl\` package: Phil Harvey's ExifTool, a Perl program, as the Linux app runs it) | ${version} | the same terms as Perl itself (Perl's Artistic License or the GPL); the npm packaging is MIT | the package's own files: \`resources/aim/worker/node_modules/exiftool-vendored.pl/\` | Phil Harvey (ExifTool), packaged for npm by Matthew McEachen | https://exiftool.org/ (the package: https://github.com/photostructure/exiftool-vendored.pl) |`;
+
+/** Where the licence texts of a shipped Linux program lie in the app: a set that keeps copyright files has them in its folder; for the rest the source has the text. */
+const linuxLicenceText = (name, tool) =>
+  tool.keepCopyright === true
+    ? `each package's \`usr/share/doc/<package>/copyright\` in \`resources/aim/tools/linux-<arch>/${name}/\` (a package whose doc folder is a link has none of its own: the set's note in the manifest names them)`
+    : 'not carried in the app (the source has it)';
+
+/**
+ * The notices section for the Linux desktop app, as lines: what the AppImage carries besides the packages above. Electron (with Chromium), Node (AIM's own, from the x64 key,
+ * which the arm64 key must agree with), ExifTool as the Linux app runs it, and every program the Linux build ships (the manifest's `ships: true`), each with its version,
+ * licence, who built the binary, where its licence text lies in the app and where the source is. The AppImage's own runtime has no row. Facts only, no legal conclusion.
+ */
+export function linuxDesktopAppSection(manifest, electronVersion, exiftoolVersion = undefined) {
+  const [x64, arm64] = LINUX_KEYS;
+  const nodeOf = (key) => {
+    const node = manifest.platforms?.[key]?.node;
+    if (node === undefined) throw new Error(`${TOOLS_MANIFEST}: ${key} has no node entry`);
+    return node;
+  };
+  const node = nodeOf(x64);
+  const nodeCells = (one) => [one.version, one.licence, builtOf(one), one.sourceUrl];
+  sameCells('Node.js', ['Version', 'Licence', 'Binary built by', 'Source code'], nodeCells(node), nodeCells(nodeOf(arm64)));
+  const shipped = agreedLinuxTools(manifest).filter(([, tool]) => tool.ships);
+  const rows = [
+    `| Electron, with Chromium | ${electronVersion} | ${ELECTRON_LICENCE}; Chromium and its dependencies carry others | \`LICENSE.electron.txt\` and \`LICENSES.chromium.html\`, beside \`aim\` | the Electron project | https://github.com/electron/electron/tree/v${electronVersion} |`,
+    `| Node.js (AIM's own, the program that runs the server) | ${node.version} | ${node.licence}; its file also holds the licences of the dependencies Node bundles | \`resources/aim/node/LICENSE\` | ${builtOf(node)} | ${node.sourceUrl} |`,
+    ...(exiftoolVersion === undefined ? [] : [exiftoolPerlRow(exiftoolVersion)]),
+    ...shipped.map(([name, tool]) => `| ${name} (${tool.provides.join(', ')}) | ${tool.version} | ${tool.licence} | ${linuxLicenceText(name, tool)} | ${builtOf(tool)} | ${tool.sourceUrl} |`),
+  ];
+  return [
+    '## The desktop app (Linux x64 and arm64)',
+    '',
+    "The Linux desktop app is Electron's program (`aim`), a small shell of AIM's own (`resources/app.asar`) and AIM's server folder (`resources/aim/`: the packages listed above with their",
+    "Linux builds, AIM's own Node and the programs below). This file is inside the app, as `resources/THIRD-PARTY-NOTICES.md`. The table is the same for the x64 and the arm64 app:",
+    'the manifest holds the same version, licence and source for both.',
+    'Each program keeps its own licence; the table says where the text of each lies in the app and where its source is.',
+    '',
+    '| Program | Version | Licence | Licence text in the app | Binary built by | Source code |',
+    '| --- | --- | --- | --- | --- | --- |',
+    ...rows,
+    '',
+  ];
+}
+
+/** The text of THIRD-PARTY-NOTICES.md for `rows`, with `fetched` (the lines of `fetchedToolsSection`), `app` (those of `desktopAppSection`) and `linux` (the lines of the two Linux sections) before "Not in the list" when given. Ends with one newline. */
+export function render(rows, fetched = [], app = [], linux = []) {
   const copyleft = rows.filter((r) => COPYLEFT.test(r.license));
   const lines = [
     '# Third-party notices',
@@ -361,6 +487,7 @@ export function render(rows, fetched = [], app = []) {
     '',
     ...fetched,
     ...app,
+    ...linux,
     '## Not in the list',
     '',
     '- Builds for other platforms than Linux on x64 and arm64 (Windows, macOS, musl, 32-bit), which the image cannot load; they are the same packages under the same licences. A native Windows build folder carries the same JavaScript packages with the Windows builds of the native ones.',
@@ -393,7 +520,9 @@ export function generate(root) {
   const manifest = JSON.parse(readFileSync(path.join(root, TOOLS_MANIFEST), 'utf8'));
   const electron = electronVersionOf(JSON.parse(readFileSync(path.join(root, 'apps', 'desktop', 'package.json'), 'utf8')));
   const exiftool = exiftoolVersionOf(readFileSync(path.join(root, LOCKFILE), 'utf8'));
-  return render(rowsOf(shippedFrom(root), readMap(root)), fetchedToolsSection(manifest), desktopAppSection(manifest, electron, FETCHED_KEY, exiftool));
+  const exiftoolPerl = exiftoolPerlVersionOf(readFileSync(path.join(root, LOCKFILE), 'utf8'));
+  const linux = [...linuxFetchedToolsSection(manifest), ...linuxDesktopAppSection(manifest, electron, exiftoolPerl)];
+  return render(rowsOf(shippedFrom(root), readMap(root)), fetchedToolsSection(manifest), desktopAppSection(manifest, electron, FETCHED_KEY, exiftool), linux);
 }
 
 /** The notices file on disk at `root`, with line endings as git stores them. */

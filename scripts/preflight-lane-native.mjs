@@ -10,7 +10,7 @@
 // a folder that is not there fails it (the native gate never skips): run `corepack pnpm tools:fetch` first. On macOS it does nothing.
 //
 // ON LINUX, its steps, each failing the mode at once:
-//   0. the floor: scripts/elf-needs.mjs over the folder (no program asks more of the system than glibc 2.36);
+//   0. the floor: scripts/elf-needs.mjs over the folder (no program asks more of the system than glibc 2.35);
 //   1. every program the manifest carries for this machine is found by the worker's resolver INSIDE the folder with PATH empty for the question, and answers its pinned version
 //      (scripts/assert-lane-tools.mjs, `checkToolsInBundle`); heif-enc, the ASC MHL tools and the Immich CLI, which the lane makes or installs itself, are the machine's and said to be;
 //   2. the suites run with AIM_REAL_TOOL_LANE=1 and the folder set, so a lane suite starts the fetched copies, and the report goes to `REPORT_BUNDLED`, apart from the first pass's,
@@ -171,7 +171,7 @@ async function runBundledLane(deps) {
     return fail(`preflight:lane:native: the bundled folder ${folder} is not there: fetch the Linux tools first with corepack pnpm tools:fetch (it puts them in vendor/tools/linux-<arch> of the checkout, where this looks when AIM_BUNDLED_TOOLS_DIR is not set). The native gate never skips a tool, it fails.`);
   }
   if ((await deps.checkFloor(folder)) !== 0) {
-    return fail(`preflight:lane:native: a fetched program asks more of the system than the Linux floor (glibc 2.36): corepack pnpm tools:elf-needs ${folder} says which, and what it asks. The suites were not run.`);
+    return fail(`preflight:lane:native: a fetched program asks more of the system than the Linux floor (glibc 2.35): corepack pnpm tools:elf-needs ${folder} says which, and what it asks. The suites were not run.`);
   }
   const { results, where } = await deps.checkTools();
   const bad = results.filter((r) => !r.ok);
