@@ -26,8 +26,9 @@ export type ShellState = 'idle' | 'starting' | 'running' | 'stopping' | 'failed'
 
 /**
  * Why the shell is asked to stop, which decides what happens once the server has stopped. `update-restart`: the person chose to restart to update (the update
- * is installed and the new program starts). `quit`: the person quit (the tray's Quit, a close of the window that quits AIM, a second launch's `--quit`): an update that is
- * ready is installed and nothing starts. `other`, and no reason, is anything else (the session ending, a signal, Electron's own quit): the app only quits. When a stop
+ * is installed and the new program starts). `quit`: the person quit (the tray's Quit, a close of the window that quits AIM): an update that is
+ * ready is installed and nothing starts. `other`, and no reason, is anything else (the session ending, a signal, Electron's own quit, a second launch's `--quit`, which is
+ * the installer's own step): the app only quits. When a stop
  * is asked for more than once the strictest reason counts: `other`, then `quit`, then `update-restart`.
  */
 export type StopReason = 'update-restart' | 'quit' | 'other';
@@ -232,6 +233,8 @@ export interface Shell {
    * `reason` is why (`StopReason`); with none the stop is `other`.
    */
   requestStop: (reason?: StopReason) => void;
+  /** The person chose Quit (the tray's entry): the same question as Quit while an import runs, then the stop that installs a ready update when automatic updates are on. Never rejects. */
+  quit: () => Promise<void>;
   /** The person chose to restart to update: asks the same question as Quit while an import runs, then stops AIM for the update. Never rejects. */
   restartToUpdate: () => Promise<void>;
   /** Electron's `before-quit`: true when no server lives. Otherwise asks the stop and says false; the quit comes by itself at the exit. */

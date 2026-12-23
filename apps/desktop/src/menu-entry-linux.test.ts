@@ -499,6 +499,23 @@ describe('the AppImage is renamed by an update: the entry follows, at once', () 
     expect(calls).toEqual([`syncRead ${ENTRY}`, `syncWrite ${ENTRY}`]);
   });
 
+  it("keeps the person's own lines: an extra key, a comment and a changed name stay, and only the path lines change", () => {
+    const lines = entryFor(APP_IMAGE).split('\n');
+    const own = ['# my menu entry', ...lines.slice(0, 2), 'Name=AIM (photos)', 'Keywords=photos;import;', ...lines.slice(3, -1), 'X-Anna-Own=1', ''].join('\n');
+    const { control, held } = menuOf({ files: { [ENTRY]: own } });
+    control.repoint(NEW_APP_IMAGE);
+    const after = held.get(ENTRY) ?? '';
+    const before = own.split('\n');
+    const changed = after.split('\n').flatMap((line, i) => (line === before[i] ? [] : [line.split('=')[0]]));
+    expect(changed).toEqual(['Exec', 'TryExec']);
+    expect(after.split('\n')).toHaveLength(before.length);
+    expect(after).toContain('# my menu entry');
+    expect(after).toContain('Name=AIM (photos)');
+    expect(after).toContain('Keywords=photos;import;');
+    expect(after).toContain('X-Anna-Own=1');
+    expect(after).not.toContain(APP_IMAGE);
+  });
+
   it('writes the same text as a start does', async () => {
     const atStart = menuOf({ files: { [ENTRY]: entryFor(OLD_APP_IMAGE) }, appImage: APP_IMAGE });
     await atStart.control.reconcile(WRITTEN);

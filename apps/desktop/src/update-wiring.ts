@@ -1,0 +1,108 @@
+// The updater and the shell joined: the real updater made safe, the updater's stop asked of the shell, the shell's stop answered by the updater, and the two desktop
+// entries that follow a renamed AppImage. `main.ts` calls these with the real updater, shell and entries; the tests call them with fakes, so the whole chain runs without
+// Electron. Nothing here loads Electron or electron-updater.
+import type { InstallKind } from './install-kind.ts';
+import type { Shell, ShellDeps } from './shell-types.ts';
+import { createUpdates, updaterLogger } from './updates.ts';
+import type { UpdateState, UpdateStop, Updates, UpdaterLike } from './updates.ts';
+
+/** How `main.ts` makes electron-updater's own updaters: the AppImage replaces itself, the installer's (and the zip's) reads the Windows release. */
+export interface UpdaterMakers {
+  appImage: () => UpdaterLike;
+  installer: () => UpdaterLike;
+}
+
+/**
+ * The updater for this kind of install, set up so that only AIM installs: nothing downloads on its own (the person's switch decides), nothing installs when the app quits
+ * (the shell asks for that once its server has stopped), and nothing goes back a version. Its own log lines go to AIM's log. An unpacked run has none, and a construction that
+ * fails is said and the app goes on without updates.
+ */
+export function makeUpdater(kind: InstallKind, makers: UpdaterMakers, note: (line: string) => void): UpdaterLike | undefined {
+  if (kind === 'unpacked') return undefined;
+  try {
+    const updater = kind === 'appimage' ? makers.appImage() : makers.installer();
+    updater.autoDownload = false;
+    updater.autoInstallOnAppQuit = false;
+    updater.allowDowngrade = false;
+    updater.logger = updaterLogger(note);
+    return updater;
+  } catch (error) {
+    note(`aim: update: the updater could not be made: ${error instanceof Error ? error.message : String(error)}`);
+    return undefined;
+  }
+}
+
+/** What the updater needs of the shell: the person's two asks, each through the question Quit asks while an import runs. */
+export type UpdateShell = Pick<Shell, 'quit' | 'restartToUpdate'>;
+
+/** One of the two desktop entries (the menu's, the sign-in's) that point at the AppImage file. */
+export interface RepointableEntry {
+  repoint?: (appImage: string) => void;
+}
+
+export interface UpdateWiring {
+  kind: InstallKind;
+  updater: UpdaterLike | undefined;
+  settings: () => { autoUpdate: boolean };
+  writable: (target: string) => boolean;
+  /** The two entries, each followed on its own: a failure of one is logged and the other still follows. */
+  entries: readonly (RepointableEntry | undefined)[];
+  /** The shell, asked for when it is needed (it is made after the updater). */
+  shell: () => UpdateShell;
+  openExternal: (url: string) => void;
+  setTimer: (fn: () => void, ms: number) => () => void;
+  now: () => number;
+  /** One line of the log. */
+  note: (line: string) => void;
+  /** A failure that changes nothing else. */
+  logError: (error: unknown) => void;
+  onState?: (state: UpdateState) => void;
+  env: NodeJS.ProcessEnv;
+  pid: number;
+}
+
+/** The parts of the shell's dependencies that are the updater's. */
+export type UpdateShellDeps = Required<Pick<ShellDeps, 'installUpdate' | 'onRunning' | 'onEnded'>>;
+
+/**
+ * The updater, and the three calls the shell makes of it: it is told the app runs, it installs once the server has stopped, and it is put away at the end. The updater's own
+ * stop goes to the shell as the person's own ask: a restart to update through `restartToUpdate`, and (the test switch) a quit through `quit`.
+ */
+export function wireUpdates(parts: UpdateWiring): { updates: Updates; shellDeps: UpdateShellDeps } {
+  const stopShell = (after: UpdateStop): void => {
+    const shell = parts.shell();
+    void (after === 'quit' ? shell.quit() : shell.restartToUpdate());
+  };
+  const updates = createUpdates({
+    kind: parts.kind,
+    updater: parts.updater,
+    settings: parts.settings,
+    requestStop: stopShell,
+    writable: parts.writable,
+    // The AppImage was renamed: both entries follow, each on its own, before the updater starts the new file.
+    repoint: (appImage) => {
+      for (const entry of parts.entries) {
+        try {
+          entry?.repoint?.(appImage);
+        } catch (error) {
+          parts.logError(error);
+        }
+      }
+    },
+    openExternal: parts.openExternal,
+    setTimer: parts.setTimer,
+    now: parts.now,
+    log: parts.note,
+    onState: parts.onState ?? (() => undefined),
+    env: parts.env,
+    pid: parts.pid,
+  });
+  return {
+    updates,
+    shellDeps: {
+      installUpdate: (restart) => updates.installAfterStop(restart),
+      onRunning: () => updates.start(),
+      onEnded: () => updates.dispose(),
+    },
+  };
+}

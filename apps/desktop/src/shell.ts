@@ -1016,7 +1016,9 @@ export function createShell(deps: ShellDeps): Shell {
       // The installer's quit: the window is brought to the front when a file is being finished, so the person sees why it waits (and may press Quit now).
       // (The silent installer's quit, `--bounded`, has nobody to look at it: it raises nothing.)
       if (!isBoundedQuit(argv)) stoppingSide.frontWhenFinishing();
-      requestStop('quit');
+      // Never an install: this quit is the installer's own step (a person's install of another version, or the updater's silent install), and an install started here
+      // would race the one that asked. Only the person's own Quit installs (quit-flow.ts).
+      requestStop('other');
     } else if (!isHiddenStart(argv)) visibility.reveal();
   }
 
@@ -1073,6 +1075,7 @@ export function createShell(deps: ShellDeps): Shell {
       else void toldOfLaunch(id, args);
     },
     requestStop,
+    quit: quitFlow.quitFromTray,
     restartToUpdate: quitFlow.restartToUpdate,
     mayQuit: () => {
       if (state === 'ended' || !busy()) return true;

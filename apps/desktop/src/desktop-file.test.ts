@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { configHome, dataHome, desktopEntryText, execArgument, readDesktopEntry, stringValue } from './desktop-file.ts';
+import { configHome, dataHome, desktopEntryText, execArgument, readDesktopEntry, repointedText, stringValue } from './desktop-file.ts';
 import { linuxBase, linuxHome } from './paths.ts';
 
 const APP_IMAGE = '/home/anna/Apps/AIM-1.20.1-linux-x86_64.AppImage';
@@ -99,6 +99,44 @@ describe('the entry text', () => {
     expect(found).toContain(String.raw`TryExec=/opt/a"b`+'`'+String.raw`c$d\\e%f g\nh\ti/AIM.AppImage`);
     // A new line in the path never starts a line of its own: the file has the same twelve lines (the last is empty) as for a plain path.
     expect(found).toHaveLength(lines(APP_IMAGE, true).length);
+  });
+});
+
+describe('the entry text with its AppImage replaced', () => {
+  const NEW_APP_IMAGE = '/home/anna/Apps/AIM-1.20.4-linux-x86_64.AppImage';
+
+  it.each([true, false])('is what the entry text is for the new file, for the text AIM wrote (autostart %s)', (autostart) => {
+    expect(repointedText(desktopEntryText({ appImage: APP_IMAGE, autostart }), APP_IMAGE, NEW_APP_IMAGE)).toBe(desktopEntryText({ appImage: NEW_APP_IMAGE, autostart }));
+  });
+
+  it('changes only the lines whose value names the old file, and keeps every other line, comment, blank line, order and line end', () => {
+    const own = desktopEntryText({ appImage: APP_IMAGE, autostart: true }).split('\n');
+    const edited = ['# put here by Anna', ...own.slice(0, 3), 'Name[de]=Foto-Import', 'Keywords=photos;import;', '', ...own.slice(3), 'X-GNOME-Autostart-Delay=30'].join('\r\n');
+    const repointed = repointedText(edited, APP_IMAGE, NEW_APP_IMAGE);
+    const before = edited.split('\r\n');
+    const after = repointed.split('\r\n');
+    expect(after).toHaveLength(before.length);
+    const changed = before.flatMap((line, i) => (line === after[i] ? [] : [after[i]]));
+    expect(changed.map((line) => line.split('=')[0])).toEqual(['Exec', 'TryExec']);
+    expect(after).toContain('# put here by Anna');
+    expect(after).toContain('X-GNOME-Autostart-Delay=30');
+    expect(after).toContain('Keywords=photos;import;');
+    expect(repointed).not.toContain(APP_IMAGE);
+  });
+
+  it('changes any other key that holds the path, in another group too (an action\'s Exec, a Path)', () => {
+    const text = `[Desktop Entry]\nExec=${execArgument(APP_IMAGE)}\nPath=${stringValue(APP_IMAGE)}\n\n[Desktop Action Quit]\nExec=${execArgument(APP_IMAGE)} --quit\n`;
+    expect(repointedText(text, APP_IMAGE, NEW_APP_IMAGE)).toBe(`[Desktop Entry]\nExec=${execArgument(NEW_APP_IMAGE)}\nPath=${stringValue(NEW_APP_IMAGE)}\n\n[Desktop Action Quit]\nExec=${execArgument(NEW_APP_IMAGE)} --quit\n`);
+  });
+
+  it('leaves a value that only starts with the old path, and a comment that names it', () => {
+    const text = `# ${stringValue(APP_IMAGE)}\nTryExec=${stringValue(APP_IMAGE)}.bak\nComment=Starts ${APP_IMAGE}\n`;
+    expect(repointedText(text, APP_IMAGE, NEW_APP_IMAGE)).toBe(text);
+  });
+
+  it('puts a path with a dollar sign and a percent sign in as it is, not as a replacement pattern', () => {
+    const odd = '/home/anna/$&/50%/AIM.AppImage';
+    expect(repointedText(desktopEntryText({ appImage: APP_IMAGE, autostart: false }), APP_IMAGE, odd)).toBe(desktopEntryText({ appImage: odd, autostart: false }));
   });
 });
 

@@ -178,6 +178,30 @@ export function desktopEntryText(options: { appImage: string; autostart: boolean
 }
 
 /**
+ * `text` with the AppImage `from` replaced by `to`, and nothing else changed: only a line whose value is the path itself (`TryExec`, `Path`) or holds it as the
+ * quoted program of an `Exec` takes the new path, in the escapes its own key uses. Every other line (a person's extra key, comment or delay, a blank line) and every
+ * line end stays byte for byte, in its place.
+ */
+export function repointedText(text: string, from: string, to: string): string {
+  const plainFrom = stringValue(from);
+  const plainTo = stringValue(to);
+  const quotedFrom = execArgument(from);
+  const quotedTo = execArgument(to);
+  return text
+    .split('\n')
+    .map((line) => {
+      const at = line.indexOf('=');
+      if (at < 1 || line.trimStart().startsWith('#')) return line;
+      const head = line.slice(0, at + 1);
+      const value = line.slice(at + 1);
+      // A function as the replacement: a path with `$&` in it is not a pattern.
+      if (value.trim() === plainFrom) return head + value.replace(plainFrom, () => plainTo);
+      return head + value.replaceAll(quotedFrom, () => quotedTo);
+    })
+    .join('\n');
+}
+
+/**
  * The keys of the `[Desktop Entry]` group of a desktop file (the first of each key; comments, lines with no key and other groups are left out), or `undefined` when
  * the text has no such group. Windows line ends are accepted.
  */

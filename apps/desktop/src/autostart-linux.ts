@@ -6,7 +6,7 @@
 import path from 'node:path';
 import { ENTRY_NAME, HIDDEN_ARGUMENT } from './autostart.ts';
 import type { AutostartControl, EntryState } from './autostart.ts';
-import { configHome, desktopEntryText, execArgument, readDesktopEntry } from './desktop-file.ts';
+import { configHome, desktopEntryText, execArgument, readDesktopEntry, repointedText } from './desktop-file.ts';
 import type { EntryFs, EntrySyncFs } from './desktop-file.ts';
 
 export type { EntryFs } from './desktop-file.ts';
@@ -52,9 +52,12 @@ export function linuxAutostart(deps: { file: string; appImage: string; fs: Entry
       return state === 'current' || state === 'stale';
     },
     repoint: (renamed) => {
-      // Only the entry AIM wrote for this AppImage is followed: one the desktop switched off, one that is gone and one the person edited are left as they are.
-      if (renamed === appImage || stateOf(syncFs.read(file), appImage) !== 'current') return;
-      syncFs.write(file, desktopEntryText({ appImage: renamed, autostart: true }));
+      if (renamed === appImage) return;
+      const text = syncFs.read(file);
+      // Only the entry AIM wrote for this AppImage is followed: one the desktop switched off, one that is gone and one the person changed to start something else are left as they are.
+      if (text === undefined || stateOf(text, appImage) !== 'current') return;
+      // Only the lines that name the old file change: the person's own keys, comments and delay stay.
+      syncFs.write(file, repointedText(text, appImage, renamed));
     },
   };
 }

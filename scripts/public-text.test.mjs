@@ -37,7 +37,7 @@ export const RULES = [
 ];
 
 /**
- * The look-alikes that stay, each exact: `files` limits the path, `token` is tested on the match, `line` on the whole line, `around` on the match with a few characters either side.
+ * The look-alikes that stay, each exact: `files` limits the path, `token` is tested on the match, `line` on the whole line, `around` on the match with a few characters either side, `before` on the sixty characters in front of it.
  * An entry never exempts a whole file.
  */
 export const ALLOWED = [
@@ -48,7 +48,7 @@ export const ALLOWED = [
   { reason: 'the "D3" number format of C#', files: /^tools\/win-helper\/Wpd\.cs$/, token: /^D3$/, line: /ToString\("D3"/ },
   { reason: 'the public version scheme: the minor number of a release is its sprint (sprint 0 gives 1.0.0, sprint 1 gives 1.1.0)', files: /^docs\/versioning\.md$/, token: /^sprint [01]$/, line: /sprint 0 gives `1\.0\.0`, sprint 1 gives `1\.1\.0`/ },
   { reason: 'the release test that a sprint branch below the main line skips its release: sprint 13 is test data', files: /^scripts\/ci-release\.test\.mjs$/, token: /^sprint 13$/, line: /Skipping release.*sprint 13|\/sprint 13\/\)/ },
-  { reason: "the public address in a bundled package's own copyright line, which its licence text has to carry unchanged (the notices and the map they are made from)", files: /^(?:THIRD-PARTY-NOTICES\.md|scripts\/third-party-bundled\.json)$/, token: /^@gmail$/i, line: /Copyright \(c\) [^\\]*<[a-z]+@gmail\.com>/ },
+  { reason: "the public address of two bundled packages' authors (sindresorhus, jprichardson) in their own copyright line, which a licence text has to carry unchanged (the notices and the map they are made from)", files: /^(?:THIRD-PARTY-NOTICES\.md|scripts\/third-party-bundled\.json)$/, token: /^@gmail$/, before: /Copyright \(c\) (?:Sindre Sorhus <sindresorhus|(?:2012-2015, )?JP Richardson <jprichardson)$/, around: /@gmail\.com>/ },
   { reason: "7-Zip is a program's name", token: /^build 7$/, line: /build 7-Zip/ },
 ];
 
@@ -56,7 +56,7 @@ export const ALLOWED = [
 function isAllowed(file, token, line, index) {
   const around = line.slice(Math.max(0, index - 4), index + token.length + 8);
   return ALLOWED.some(
-    (a) => (a.files === undefined || a.files.test(file)) && a.token.test(token) && (a.line === undefined || a.line.test(line)) && (a.around === undefined || a.around.test(around)),
+    (a) => (a.files === undefined || a.files.test(file)) && a.token.test(token) && (a.line === undefined || a.line.test(line)) && (a.around === undefined || a.around.test(around)) && (a.before === undefined || a.before.test(line.slice(Math.max(0, index - 60), index))),
   );
 }
 
@@ -109,6 +109,11 @@ describe('findings', () => {
     assert.deepEqual(findings(`{ "text": "MIT License\\n\\n${line}\\n\\nPermission" }`, 'scripts/third-party-bundled.json'), []);
     assert.deepEqual(findings(line, 'docs/a.md').map((f) => f.match), ['@gmail']);
     assert.deepEqual(findings('write to me <me@gmail.com>', 'THIRD-PARTY-NOTICES.md').map((f) => f.match), ['@gmail']);
+    assert.deepEqual(findings('Copyright (c) X <other@gmail.com>', 'THIRD-PARTY-NOTICES.md').map((f) => f.match), ['@gmail']);
+    assert.deepEqual(findings('{ "text": "MIT\\n\\nCopyright (c) X <other@gmail.com>\\n\\nPermission" }', 'scripts/third-party-bundled.json').map((f) => f.match), ['@gmail']);
+    assert.deepEqual(findings('Copyright (c) 2012-2015, JP Richardson <jprichardson@gmail.com>', 'docs/a.md').map((f) => f.match), ['@gmail']);
+    assert.deepEqual(findings('mail Sindre Sorhus <sindresorhus@gmail.com> for a licence', 'THIRD-PARTY-NOTICES.md').map((f) => f.match), ['@gmail']);
+    assert.deepEqual(findings('Copyright (c) Sindre Sorhus <sindresorhus@gmail.com> and <other@gmail.com>', 'THIRD-PARTY-NOTICES.md').map((f) => f.match), ['@gmail']);
   });
 
   it('skips this guard and the wiki test, which have to name the patterns', () => {

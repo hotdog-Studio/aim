@@ -32,6 +32,8 @@ export interface UpdaterLike {
   autoDownload: boolean;
   autoInstallOnAppQuit: boolean;
   allowDowngrade: boolean;
+  /** Where the updater writes its own lines; AIM's log. */
+  logger: UpdaterLogger | null;
   checkForUpdates(): Promise<unknown>;
   downloadUpdate(): Promise<unknown>;
   quitAndInstall(isSilent: boolean, isForceRunAfter: boolean): void;
@@ -51,8 +53,8 @@ export type UpdateState =
   | { kind: 'ready'; version: string }
   | { kind: 'failed'; message: string };
 
-/** Why the shell is asked to stop: the person chose to restart to update. */
-export type UpdateStop = 'update-restart';
+/** Why the shell is asked to stop: the person chose to restart to update, or (the test switch only) to quit. */
+export type UpdateStop = 'update-restart' | 'quit';
 
 export interface UpdatesDeps {
   kind: InstallKind;
@@ -148,6 +150,13 @@ function feedOf(value: string | undefined): { url: string } | { refused: string 
   return { url: text };
 }
 
+/** What the test switch asks for: 'restart' (1), 'quit', 'refused' for any other value, or undefined when it is not set. */
+function testActOf(value: string | undefined): 'restart' | 'quit' | 'refused' | undefined {
+  if (value === undefined || value === '') return undefined;
+  if (value === '1') return 'restart';
+  return value === 'quit' ? 'quit' : 'refused';
+}
+
 /** Why the updater is off, or undefined when it is on. */
 function offReasonOf(deps: UpdatesDeps): string | undefined {
   if (deps.kind === 'unpacked') return 'this copy of AIM is not installed, so there is nothing to update';
@@ -229,9 +238,14 @@ export function createUpdates(deps: UpdatesDeps): Updates {
     if (held.state.kind === 'ready') return;
     setState({ kind: 'ready', version });
     say(`${version} is ready: it installs when AIM restarts to update${deps.settings().autoUpdate ? ' or quits' : ''}`);
-    if (deps.env.AIM_UPDATE_TEST_ACT === '1' && !testActed) {
+    const wanted = testActOf(deps.env.AIM_UPDATE_TEST_ACT);
+    if (wanted === 'restart' && !testActed) {
       testActed = true;
       void act();
+    } else if (wanted === 'quit' && !testActed) {
+      testActed = true;
+      say('the test switch quits: AIM stops as if the person chose Quit');
+      deps.requestStop('quit');
     }
   }
 
@@ -381,6 +395,7 @@ export function createUpdates(deps: UpdatesDeps): Updates {
       live.on(event, listener);
     }
     applyFeedOverride();
+    if (testActOf(deps.env.AIM_UPDATE_TEST_ACT) === 'refused') say('AIM_UPDATE_TEST_ACT ignored: it is not a value the switch takes');
     void check();
   }
 
@@ -389,6 +404,12 @@ export function createUpdates(deps: UpdatesDeps): Updates {
     if (live === undefined || installing || state.kind !== 'ready') return false;
     if (!restart && !deps.settings().autoUpdate) {
       say(`${state.version} stays ready: automatic updates are off, so a quit installs nothing`);
+      return false;
+    }
+    // The AppImage or its folder may have been locked since the download: the updater would delete the file and then fail to put the new one there.
+    if (deps.kind === 'appimage' && !appImageReplaceable()) {
+      setState({ kind: 'available', version: state.version, canInstall: false });
+      say(`this copy cannot install ${state.version} itself: the AppImage or its folder is not writable now, so nothing is installed and the release page is the way`);
       return false;
     }
     installing = true;

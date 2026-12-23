@@ -4,7 +4,7 @@
 import path from 'node:path';
 import { ENTRY_NAME } from './autostart.ts';
 import type { MenuEntryKind } from './bridge.ts';
-import { dataHome, desktopEntryText, execArgument, readDesktopEntry, stringValue } from './desktop-file.ts';
+import { dataHome, desktopEntryText, execArgument, readDesktopEntry, repointedText, stringValue } from './desktop-file.ts';
 import type { EntrySyncFs, MenuEntryFs } from './desktop-file.ts';
 import type { RunTool } from './port-holder.ts';
 
@@ -53,8 +53,8 @@ export interface MenuEntryControl {
   /** The switch: on writes the entry and the icons, off removes both. Throws when the files cannot be changed. */
   set: (on: boolean) => Promise<void>;
   /**
-   * The AppImage was renamed (an update installed it under a new name): the entry is written again for `appImage`, at once and synchronously, only when it is there and is
-   * what AIM wrote for the old file. An entry that was turned off, one the person edited and another program's entry are left as they are. The icons do not change. Throws when it cannot be written.
+   * The AppImage was renamed (an update installed it under a new name): the lines of the entry that name the old file are written for `appImage`, at once and synchronously, only when the entry is there and starts
+   * the old file as AIM wrote it. Every other line of it (the person's own keys and comments) stays. An entry that was turned off, one that starts something else and another program's entry are left as they are. The icons do not change. Throws when it cannot be written.
    */
   repoint: (appImage: string) => void;
 }
@@ -218,7 +218,8 @@ export function createMenuEntry(deps: MenuEntryDeps): MenuEntryControl {
     const entry = menuEntryFile(env, home);
     const text = deps.syncFs.read(entry);
     if (text === undefined || !isCurrent(text, appImage)) return;
-    deps.syncFs.write(entry, desktopEntryText({ appImage: renamed, autostart: false }));
+    // Only the lines that name the old file change: the person's own keys and comments stay.
+    deps.syncFs.write(entry, repointedText(text, appImage, renamed));
   }
 
   return { kind, reconcile, set, repoint };

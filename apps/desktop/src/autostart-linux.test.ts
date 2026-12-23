@@ -268,6 +268,18 @@ describe('the AppImage is renamed by an update: the entry follows, at once', () 
     expect(fs.write).not.toHaveBeenCalled();
   });
 
+  it("keeps the person's own lines: an extra key, a comment and a delay stay, and only the path lines change", () => {
+    const lines = entry(APP_IMAGE).split('\n');
+    const own = ['# my start entry', ...lines.slice(0, 2), 'Name=AIM (photos)', 'Keywords=photos;', ...lines.slice(2, -1), 'X-GNOME-Autostart-Delay=30', ''].join('\n');
+    const { control, held } = controlOf({ [FILE]: own });
+    control.repoint?.(NEW_APP_IMAGE);
+    const after = held.get(FILE) ?? '';
+    expect(after).toBe(own.replace(`Exec="${APP_IMAGE}"`, `Exec="${NEW_APP_IMAGE}"`).replace(`TryExec=${APP_IMAGE}`, `TryExec=${NEW_APP_IMAGE}`));
+    expect(after).toContain('# my start entry');
+    expect(after).toContain('Keywords=photos;');
+    expect(after).toContain('X-GNOME-Autostart-Delay=30');
+  });
+
   it('writes the same text as the next start would', async () => {
     const renamed = controlOf({ [FILE]: entry(OLD_APP_IMAGE) }, OLD_APP_IMAGE);
     renamed.control.repoint?.(APP_IMAGE);

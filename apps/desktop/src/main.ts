@@ -20,7 +20,6 @@ import type { BootPlan } from './boot.ts';
 import { nodeEntryFs, nodeEntrySyncFs } from './desktop-file.ts';
 import { enter } from './entry.ts';
 import { installKindOf } from './install-kind.ts';
-import type { InstallKind } from './install-kind.ts';
 import { isPortFree } from './free-port.ts';
 import { ACK_FOLDER, LAUNCH_FIELD, createAckFiles, nodeAckIo } from './launch-ack.ts';
 import { readLogTail } from './log-tail.ts';
@@ -47,8 +46,7 @@ import { createShell } from './shell.ts';
 import { STILL_CLOSING_CANCEL, STILL_CLOSING_DETAIL, STILL_CLOSING_MESSAGE, STILL_CLOSING_TITLE, sandboxLines } from './texts.ts';
 import { NO_TRAY_HOST_LINE, TRAY_HOST_ANSWERED_LINE, trayHostPresent, waitForTrayHost } from './tray-host-linux.ts';
 import { createTray } from './tray.ts';
-import { createUpdates, updaterLogger } from './updates.ts';
-import type { UpdaterLike } from './updates.ts';
+import { makeUpdater, wireUpdates } from './update-wiring.ts';
 import { createShellWindow, declineClientCertificate, windowOptions } from './window.ts';
 
 // The app smoke's recorder (smoke.ts): `undefined` unless AIM_DESKTOP_SMOKE names a file, and then the shell only observes and writes that file.
@@ -168,22 +166,6 @@ function isWritable(target: string): boolean {
   }
 }
 
-/**
- * electron-updater's own updater for this kind of install: the installer and the zip read the Windows release's files (the zip only looks), the AppImage replaces itself; an unpacked run has none.
- * Its own lines go to AIM's log. A construction that fails is said, and the app goes on without updates.
- */
-function makeUpdater(kind: InstallKind, note: (line: string) => void): UpdaterLike | undefined {
-  if (kind === 'unpacked') return undefined;
-  try {
-    const updater = kind === 'appimage' ? new AppImageUpdater() : new NsisUpdater();
-    updater.logger = updaterLogger(note);
-    return updater;
-  } catch (error) {
-    note(`aim: update: the updater could not be made: ${error instanceof Error ? error.message : String(error)}`);
-    return undefined;
-  }
-}
-
 /** The shell, built from a plan that works, with Electron's events registered. Wiring only. */
 function startShell(plan: Extract<BootPlan, { ok: true }>, parts: StartParts): void {
   const { trayHost, menuEntry, shellLog, log } = parts;
@@ -275,25 +257,15 @@ function startShell(plan: Extract<BootPlan, { ok: true }>, parts: StartParts): v
 
   // The updater (updates.ts): it checks the GitHub release once the app runs and installs only after the shell's own stop (`installUpdate` below).
   const kind = installKindOf({ platform: plan.platform, packaged: plan.packaged, execPath: process.execPath, appImage: process.env.APPIMAGE, exists: existsSync });
-  const updates = createUpdates({
+  const wiring = wireUpdates({
     kind,
-    updater: makeUpdater(kind, note),
+    updater: makeUpdater(kind, { appImage: () => new AppImageUpdater(), installer: () => new NsisUpdater() }, note),
     settings: () => ({ autoUpdate: latestSettings.autoUpdate }),
-    // A restart to update goes through the same question as Quit.
-    requestStop: () => {
-      void aim.restartToUpdate();
-    },
     writable: isWritable,
-    // The AppImage was renamed: both entries follow, each on its own, before the updater starts the new file.
-    repoint: (appImage) => {
-      for (const follow of [() => menuEntry?.repoint(appImage), () => autostartControl.repoint?.(appImage)]) {
-        try {
-          follow();
-        } catch (error) {
-          log(error);
-        }
-      }
-    },
+    // The menu entry and the start entry follow an AppImage that the update renamed.
+    entries: [menuEntry, autostartControl],
+    // A restart to update and a quit go through the same question as the tray's Quit.
+    shell: () => aim,
     openExternal: openLink,
     setTimer: (fn, ms) => {
       const timer = setTimeout(fn, ms);
@@ -301,9 +273,9 @@ function startShell(plan: Extract<BootPlan, { ok: true }>, parts: StartParts): v
       return () => clearTimeout(timer);
     },
     now: () => Date.now(),
-    log: note,
+    note,
+    logError: log,
     // The pane and the tray that show the state are the next step.
-    onState: () => undefined,
     env: process.env,
     pid: process.pid,
   });
@@ -402,9 +374,7 @@ function startShell(plan: Extract<BootPlan, { ok: true }>, parts: StartParts): v
     startHidden: isHiddenStart(process.argv),
     autostart: autostartControl,
     // An update that is ready is installed once the server has stopped (a restart to update, or the person's quit); the updater then quits the app.
-    installUpdate: (restart) => updates.installAfterStop(restart),
-    onRunning: () => updates.start(),
-    onEnded: () => updates.dispose(),
+    ...wiring.shellDeps,
   });
 
   Menu.setApplicationMenu(null);

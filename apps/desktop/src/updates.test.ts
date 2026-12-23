@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import type { InstallKind } from './install-kind.ts';
 import { CHECK_EVERY_MS, RELEASES_PAGE, RETRY_AFTER_MS, createUpdates, updaterLogger } from './updates.ts';
-import type { UpdateState, UpdaterLike } from './updates.ts';
+import type { UpdateState, UpdateStop, UpdaterLike, UpdaterLogger } from './updates.ts';
 
 const APPIMAGE = '/home/anna/Applications/AIM-1.20.4-x86_64.AppImage';
 const FOLDER = '/home/anna/Applications';
@@ -29,6 +29,7 @@ function fakeUpdater(script: Script) {
     autoDownload: true,
     autoInstallOnAppQuit: true,
     allowDowngrade: true,
+    logger: null as UpdaterLogger | null,
     checkForUpdates: vi.fn(async () => {
       emit('checking-for-update');
       await script.holdCheck;
@@ -88,7 +89,7 @@ function setup(options: Options = {}) {
   const env: NodeJS.ProcessEnv = options.env ?? (kind === 'appimage' ? { APPIMAGE } : {});
   let autoUpdate = options.autoUpdate ?? true;
   let clock = 1_000;
-  const requestStop = vi.fn<(after: 'update-restart') => void>();
+  const requestStop = vi.fn<(after: UpdateStop) => void>();
   const repoint = vi.fn<(appImage: string) => void>(() => {
     if (options.repointThrows === true) throw new Error('the folder is read-only');
   });
@@ -539,6 +540,37 @@ describe('the install after the stop', () => {
     expect(h.updater.quitAndInstall).not.toHaveBeenCalled();
   });
 
+  describe('an AppImage that can no longer be replaced', () => {
+    it.each([
+      ['its folder', (target: string) => target !== FOLDER],
+      ['the file itself', (target: string) => target !== APPIMAGE],
+    ])('when %s has become read-only since the download does not call the install, says so, and the app quits as usual', async (_name, readOnly) => {
+      let writes = true;
+      const h = await ready({ kind: 'appimage', writable: (target) => writes || readOnly(target) });
+      writes = false;
+      expect(h.updates.installAfterStop(true)).toBe(false);
+      expect(h.updater.quitAndInstall).not.toHaveBeenCalled();
+      expect(h.env.AIM_UPDATE_RESTART_PID).toBeUndefined();
+      expect(h.updates.state()).toEqual({ kind: 'available', version: '1.20.4', canInstall: false });
+      expect(h.lines.join('\n')).toMatch(/cannot install 1\.20\.4 itself.*not writable|not writable.*cannot install 1\.20\.4/);
+      expect(h.updates.installAfterStop(false)).toBe(false);
+    });
+
+    it('is looked at right before the install: a copy that is still replaceable installs', async () => {
+      const h = await ready({ kind: 'appimage' });
+      h.writable.mockClear();
+      expect(h.updates.installAfterStop(true)).toBe(true);
+      expect(h.writable.mock.calls.map(([target]) => target).sort()).toEqual([APPIMAGE, FOLDER].sort());
+      expect(h.updater.quitAndInstall).toHaveBeenCalledTimes(1);
+    });
+
+    it('is not asked of the installer, which has no file of its own to replace', async () => {
+      const h = await ready({ kind: 'installer' });
+      expect(h.updates.installAfterStop(true)).toBe(true);
+      expect(h.writable).not.toHaveBeenCalled();
+    });
+  });
+
   it('an install that throws is logged, clears the variable and says it did not install, so the app quits as usual', async () => {
     const h = await ready();
     h.updater.quitAndInstall.mockImplementation(() => {
@@ -639,10 +671,69 @@ describe('the test switch that acts once', () => {
     expect(h.requestStop).not.toHaveBeenCalled();
   });
 
-  it.each([undefined, '', '0', 'true', 'yes'])('does nothing for %j', async (value) => {
+  it.each([undefined, '', '0', 'true', 'yes', 'QUIT', 'restart'])('does nothing for %j', async (value) => {
     const h = setup({ env: { AIM_UPDATE_TEST_ACT: value }, script: { check: { version: '1.20.4' } } });
     await h.begin();
     expect(h.requestStop).not.toHaveBeenCalled();
+  });
+
+  it.each(['0', 'true', 'yes', 'QUIT', 'restart', ' 1 '])('says that %j is refused, without the value, once, when the updater starts', async (value) => {
+    const h = setup({ env: { AIM_UPDATE_TEST_ACT: value }, script: { check: { version: '1.20.4' } } });
+    await h.begin();
+    const said = h.lines.filter((line) => line.includes('AIM_UPDATE_TEST_ACT'));
+    expect(said).toEqual(['aim: update: AIM_UPDATE_TEST_ACT ignored: it is not a value the switch takes']);
+    expect(said.join('')).not.toContain(value.trim());
+  });
+
+  it.each([undefined, '', '1', 'quit'])('says nothing about %j', async (value) => {
+    const h = setup({ env: { AIM_UPDATE_TEST_ACT: value }, script: { check: { version: '1.20.4' } } });
+    await h.begin();
+    expect(h.lines.filter((line) => line.includes('ignored'))).toEqual([]);
+  });
+
+  describe('quit', () => {
+    it("stops as the person's Quit does when the update is ready, once", async () => {
+      const h = setup({ env: { AIM_UPDATE_TEST_ACT: 'quit' }, script: { check: { version: '1.20.4' } } });
+      await h.begin();
+      expect(h.requestStop).toHaveBeenCalledExactlyOnceWith('quit');
+      expect(h.updater.quitAndInstall).not.toHaveBeenCalled();
+      h.emit('update-downloaded', { version: '1.20.4' });
+      await flush();
+      expect(h.requestStop).toHaveBeenCalledTimes(1);
+    });
+
+    it('then installs without a restart when automatic updates are on', async () => {
+      const h = setup({ env: { AIM_UPDATE_TEST_ACT: 'quit' }, script: { check: { version: '1.20.4' } } });
+      await h.begin();
+      expect(h.updates.installAfterStop(false)).toBe(true);
+      expect(h.updater.quitAndInstall).toHaveBeenCalledExactlyOnceWith(true, false);
+    });
+
+    it('then installs nothing when automatic updates are off: the update was only downloaded by the person', async () => {
+      const h = setup({ autoUpdate: false, env: { AIM_UPDATE_TEST_ACT: 'quit' }, script: { check: { version: '1.20.4' } } });
+      await h.begin();
+      expect(h.requestStop).not.toHaveBeenCalled();
+      await h.updates.act();
+      expect(h.updates.state().kind).toBe('ready');
+      expect(h.requestStop).toHaveBeenCalledExactlyOnceWith('quit');
+      expect(h.updates.installAfterStop(false)).toBe(false);
+      expect(h.updater.quitAndInstall).not.toHaveBeenCalled();
+    });
+
+    it('does not act on an update that is only offered, or on one this copy cannot install', async () => {
+      const offered = setup({ autoUpdate: false, env: { AIM_UPDATE_TEST_ACT: 'quit' }, script: { check: { version: '1.20.4' } } });
+      await offered.begin();
+      expect(offered.requestStop).not.toHaveBeenCalled();
+      const zip = setup({ kind: 'zip', env: { AIM_UPDATE_TEST_ACT: 'quit' }, script: { check: { version: '1.20.4' } } });
+      await zip.begin();
+      expect(zip.requestStop).not.toHaveBeenCalled();
+    });
+
+    it('is not honoured when the updater is off', async () => {
+      const h = setup({ kind: 'unpacked', env: { AIM_UPDATE_TEST_ACT: 'quit' }, script: { check: { version: '1.20.4' } } });
+      await h.begin();
+      expect(h.requestStop).not.toHaveBeenCalled();
+    });
   });
 });
 
