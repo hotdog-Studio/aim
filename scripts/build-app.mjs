@@ -10,6 +10,7 @@
 //     lan-door.mjs          the door the supervisor starts when the desktop app lets other devices in: it imports nothing but Node's own modules (scripts/lan-door.mjs)
 //     helper/aim-helper.exe the Windows helper (Windows only; scripts/build-win-helper.mjs compiles it)
 //     tools/<platform>-<arch>/<tool>/   the programs `corepack pnpm tools:fetch` fetched that a build ships (big files hard-linked, the rest copied)
+//     tools/<platform>-<arch>/shipped-programs.txt   the programs of those tools, one a line: the worker never looks one of them up on PATH
 //     node/                 AIM's own Node: only with --with-node; the program (node.exe on Windows, bin/node on Linux) and Node's LICENSE, copied from what `tools:fetch --only=node` fetched
 //     VERSION               the version of the root package.json
 //
@@ -428,6 +429,15 @@ function tryLink(io, source, target) {
  */
 export const LINK_MIN_BYTES = 4 * 1024 * 1024;
 
+/**
+ * The list a build writes in `tools/<platform>-<arch>/`: every program of every tool it placed, one a line (the worker's `SHIPPED_FILE`, which `apps/worker/src/tools.ts` reads and a script
+ * test pins to this name). The worker never looks a program of the list up on PATH, so a missing one is missing and no copy of the system's runs in its place.
+ */
+export const SHIPPED_FILE = 'shipped-programs.txt';
+
+/** The text of `SHIPPED_FILE` for the tools of `entries` (manifest entries): their `provides` and the programs they `alsoChecks` (Hugin's nona, which its executor starts), once each, by code point, LF. */
+const shippedText = (entries) => `${[...new Set(entries.flatMap((tool) => [...tool.provides, ...(tool.alsoChecks ?? [])]))].toSorted(byCodePoint).join('\n')}\n`;
+
 /** The platforms whose build folder may carry a tool's links: the Linux one, for Debian's libraries. Every other build folder holds copies only. */
 const PLATFORMS_WITH_TOOL_LINKS = new Set(['linux']);
 
@@ -503,12 +513,14 @@ function describePlaced({ name, files, linked, copied }, links = 0) {
  * the Electron sprint) would change `vendor`'s copy too: copy first, or break the links, before such a step. After a build `dist/aim/tools` therefore
  * holds links or copies of what `vendor/tools` holds, and deleting `vendor/tools` does not free the linked files while the build folder exists. Returns `{ key, placed: [{ name, files, linked, copied, bytes }], links: [{ tool, at, target }] }`; a tool that was not fetched is left out. A link inside a tool's folder is refused, with one exception: the Linux build folder
  * carries a link that is relative and leads inside that same tool's folder (Debian's library links, in Hugin's set) as the same relative link, made after every file and folder of the tool (`placeTree`), counted
- * in `links` and not in `placed`; a link that leaves the folder, an absolute one, and a link in any other platform's build folder fail the build.
+ * in `links` and not in `placed`; a link that leaves the folder, an absolute one, and a link in any other platform's build folder fail the build. With any tool placed it also writes
+ * `SHIPPED_FILE` beside them, the programs of the tools it placed.
  */
 export function copyTools({ root, out, platform, arch, manifest, link = linkSync, copy = copyFileSync, symlink = symlinkSync, log = () => undefined, env = process.env, fromFetched = false }) {
   const key = platformKey(platform, arch);
   const listed = Object.entries(toolsOf(manifest, key));
   const placed = [];
+  const placedEntries = [];
   const links = [];
   const withLinks = PLATFORMS_WITH_TOOL_LINKS.has(platform);
   // The tools come from the checkout's own vendor/tools, or with `fromFetched` (the desktop build) from where `fetchedToolsDir` finds what `tools:fetch` fetched, as Node is found.
@@ -519,8 +531,10 @@ export function copyTools({ root, out, platform, arch, manifest, link = linkSync
     if (tool.ships !== true || !existsSync(path.join(src, MARKER))) continue;
     const done = placeTree(src, path.join(out, 'tools', key, name), { link, copy: (a, b) => copy(a, b, 1), symlink }, { links: withLinks });
     placed.push({ name, ...done.counts });
+    placedEntries.push(tool);
     links.push(...done.links.map((l) => ({ tool: name, at: `${name}/${l.at}`, target: l.target })));
   }
+  if (placed.length > 0) writeFileSync(path.join(out, 'tools', key, SHIPPED_FILE), shippedText(placedEntries));
   if (placed.length > 0) log(`build-app: tools: ${placed.map((p) => describePlaced(p, links.filter((l) => l.tool === p.name).length)).join(', ')}`);
   else if (listed.length === 0) log(`build-app: the manifest lists no fetched tools for ${key}: the app looks for its programs on PATH and in the tools folder`);
   else {

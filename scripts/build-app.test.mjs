@@ -11,7 +11,7 @@ import process from 'node:process';
 import { createRequire } from 'node:module';
 import { URL } from 'node:url';
 import { afterEach, beforeEach, describe, it } from 'node:test';
-import { assertBundledCli, assertBundledHeif, assertSafeOut, buildApp, buildCommands, checkLockedVersions, copyTools, copyWebServer, findFetchedNode, findFetchedTools, clearGroupOtherWrite, findForbiddenLinks, findGroupOtherWritable, findLinks, LINK_MIN_BYTES, flattenStore, pasteable, pruneSqliteBuild, realRun, removeBinFolders, versionOf } from './build-app.mjs';
+import { assertBundledCli, assertBundledHeif, assertSafeOut, buildApp, buildCommands, checkLockedVersions, copyTools, copyWebServer, findFetchedNode, findFetchedTools, clearGroupOtherWrite, findForbiddenLinks, findGroupOtherWritable, findLinks, LINK_MIN_BYTES, flattenStore, pasteable, pruneSqliteBuild, realRun, removeBinFolders, SHIPPED_FILE, versionOf } from './build-app.mjs';
 import { peBytes } from './test-pe.mjs';
 import { loadManifest } from './tools-manifest.mjs';
 
@@ -789,6 +789,78 @@ describe('the fetched tools in the build folder', () => {
   });
 });
 
+describe('the list of the programs a build ships (tools/<platform>-<arch>/shipped-programs.txt)', () => {
+  const KEY = 'win32-x64';
+  const tool = (over = {}) => ({ provides: ['p'], version: '1', kind: 'zip', ships: true, ...over });
+  const manifest = {
+    platforms: {
+      [KEY]: {
+        tools: {
+          ffmpeg: tool({ provides: ['ffmpeg', 'ffprobe'] }),
+          rclone: tool({ provides: ['rclone'] }),
+          ascmhl: tool({ provides: ['ascmhl', 'ascmhl-debug'], ships: false, kind: 'pip-venv' }),
+          hugin: tool({ provides: ['pto_gen', 'enfuse'], alsoChecks: ['nona'], kind: 'msi-admin' }),
+        },
+      },
+    },
+  };
+  const vendor = () => path.join(root, 'vendor', 'tools', KEY);
+  const fetched = (name) => put(path.join(vendor(), name, '.aim-tool.json'), '{}');
+  const listOf = (made, key = KEY) => readFileSync(path.join(made, 'tools', key, SHIPPED_FILE), 'utf8');
+
+  it('is named like the file the worker reads', async () => {
+    const { SHIPPED_FILE: workers } = await import(new URL('../apps/worker/src/tools.ts', import.meta.url).href);
+    assert.equal(SHIPPED_FILE, workers);
+    assert.equal(SHIPPED_FILE, 'shipped-programs.txt');
+  });
+
+  it('lists the programs of every tool it placed, the ones it only checks too, once each, sorted, one a line in LF, ending in a newline', () => {
+    fetched('ffmpeg');
+    fetched('hugin');
+    fetched('rclone');
+    copyTools({ root, out: path.join(dir, 'a'), platform: 'win32', arch: 'x64', manifest, log: () => undefined });
+    assert.equal(listOf(path.join(dir, 'a')), 'enfuse\nffmpeg\nffprobe\nnona\npto_gen\nrclone\n');
+  });
+
+  it('lists nothing of a tool it did not place: one not fetched, one with no marker, one a build does not ship', () => {
+    fetched('rclone');
+    fetched('ascmhl');
+    put(path.join(vendor(), 'hugin', 'bin', 'enfuse.exe'), 'half');
+    copyTools({ root, out: path.join(dir, 'b'), platform: 'win32', arch: 'x64', manifest, log: () => undefined });
+    assert.equal(listOf(path.join(dir, 'b')), 'rclone\n');
+  });
+
+  it('writes no list where it placed no tool (there is no tools folder then, and a run from such a folder has none)', () => {
+    copyTools({ root, out: path.join(dir, 'c'), platform: 'win32', arch: 'x64', manifest, log: () => undefined });
+    assert.equal(existsSync(path.join(dir, 'c', 'tools')), false);
+  });
+
+  it('is part of a whole build, beside the tools, and the build still passes its own guards', async () => {
+    fetched('rclone');
+    await buildApp({ root, out, platform: 'win32', arch: 'x64', manifest, programNeeds: passing, run: fakeRun([]), buildHelper: fakeHelper, log: () => undefined });
+    assert.equal(listOf(out), 'rclone\n');
+  });
+
+  it('holds, for each key of today\'s manifest, exactly the programs of the tools the build ships (gphoto2 on the Linux keys only)', () => {
+    const real = loadManifest();
+    const everywhere = ['align_image_stack', 'autooptimiser', 'cpclean', 'cpfind', 'dnglab', 'enblend', 'enfuse', 'ffmpeg', 'ffprobe'];
+    const rest = ['hugin_executor', 'nona', 'pano_modify', 'pto_gen', 'rclone', 'restic'];
+    const expected = {
+      'win32-x64': [...everywhere, ...rest],
+      'linux-x64': [...everywhere, 'gphoto2', ...rest],
+      'linux-arm64': [...everywhere, 'gphoto2', ...rest],
+    };
+    assert.deepEqual(Object.keys(real.platforms), Object.keys(expected));
+    for (const key of Object.keys(expected)) {
+      const [platform, arch] = key.split('-');
+      for (const [name, entry] of Object.entries(real.platforms[key].tools)) if (entry.ships === true) put(path.join(root, 'vendor', 'tools', key, name, '.aim-tool.json'), '{}');
+      const made = path.join(dir, `real-${key}`);
+      copyTools({ root, out: made, platform, arch, manifest: real, log: () => undefined });
+      assert.equal(listOf(made, key), `${expected[key].join('\n')}\n`, key);
+    }
+  });
+});
+
 describe("AIM's own Node in the build folder", () => {
   const KEY = 'win32-x64';
   const SHA = 'ab'.repeat(32);
@@ -818,7 +890,7 @@ describe("AIM's own Node in the build folder", () => {
     assert.deepEqual(readdirSync(path.join(out, 'node')).toSorted((a, b) => a.localeCompare(b)), ['LICENSE', 'node.exe']);
     assert.equal(readFileSync(path.join(out, 'node', 'node.exe'), 'utf8'), 'NODE-EXE');
     assert.match(readFileSync(path.join(out, 'node', 'LICENSE'), 'utf8'), /licensed for use/);
-    assert.deepEqual(readdirSync(path.join(out, 'tools', KEY)), ['rclone'], 'Node is not a tool: tools/ never holds it');
+    assert.deepEqual(readdirSync(path.join(out, 'tools', KEY)).toSorted((a, b) => a.localeCompare(b)), ['rclone', SHIPPED_FILE], 'Node is not a tool: tools/ never holds it');
     assert.ok(lines.some((l) => /node: 24\.9\.9 \(2 files, \d+ bytes\) -> .*node/.test(l)), lines.join('\n'));
     assert.equal(statSync(path.join(vendor(), 'node', 'node.exe')).nlink, 1, 'a copy, not a link to the fetched file');
   });
