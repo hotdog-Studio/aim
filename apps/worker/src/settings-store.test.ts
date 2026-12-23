@@ -468,4 +468,35 @@ describe('the seed with AIM_DESKTOP=1', () => {
     const seeded = new SettingsStore(db, { AIM_DESKTOP: '1' }, { log, platform: 'win32' }).load();
     expect(seeded.sources.map((s) => s.type)).toEqual(['volumes', 'wpd']);
   });
+
+  it('a Linux desktop seeds the volumes card reader and the camera, with Unmount when done off', () => {
+    const seeded = new SettingsStore(db, { AIM_DESKTOP: '1' }, { log, platform: 'linux' }).load();
+    expect(seeded.sources).toEqual([
+      { id: 'volumes', type: 'volumes', name: 'Card reader', enabled: true, config: {} },
+      { id: 'ptp', type: 'ptp', name: 'Camera', enabled: true, config: {} },
+    ]);
+    expect(seeded.general.unmount_when_done).toBe(false);
+    expect(JSON.parse(rowText()!).sources.map((s: { type: string }) => s.type)).toEqual(['volumes', 'ptp']);
+  });
+
+  it('an AIM_UNMOUNT_WHEN_DONE in the environment still wins over the Linux desktop default', () => {
+    const seeded = new SettingsStore(db, { AIM_DESKTOP: '1', AIM_UNMOUNT_WHEN_DONE: 'true' }, { log, platform: 'linux' }).load();
+    expect(seeded.general.unmount_when_done).toBe(true);
+  });
+
+  it('a Linux server with any other value of AIM_DESKTOP seeds the block card reader and leaves Unmount when done on', () => {
+    for (const value of [undefined, '', '0', 'true']) {
+      const seeded = new SettingsStore(db, { AIM_DESKTOP: value }, { log, platform: 'linux' }).reset();
+      expect(seeded.sources.map((s) => s.type), String(value)).toEqual(['block', 'ptp']);
+      expect(seeded.general.unmount_when_done, String(value)).toBe(true);
+    }
+  });
+
+  it('a stored Linux document is never changed by desktop mode: a server config moved to a desktop keeps block', () => {
+    writeRow({ version: 1, sources: [{ id: 'block', type: 'block', name: 'Card reader' }, { id: 'ptp', type: 'ptp', name: 'Camera' }] });
+    const before = rowText();
+    const loaded = new SettingsStore(db, { AIM_DESKTOP: '1' }, { log, platform: 'linux' }).load();
+    expect(loaded.sources.map((s) => s.type)).toEqual(['block', 'ptp']);
+    expect(rowText()).toBe(before);
+  });
 });

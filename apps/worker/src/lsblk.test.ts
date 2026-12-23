@@ -325,3 +325,37 @@ describe('parseBlkidExport', () => {
     expect(parseBlkidExport('')).toEqual({});
   });
 });
+
+describe('parseLsblk: the built-in card slot', () => {
+  const slot = (fstype: string | null, name = 'mmcblk0p1'): unknown => ({
+    blockdevices: [
+      {
+        name: 'mmcblk0', path: '/dev/mmcblk0', type: 'disk', fstype: null, size: 1000, rm: false, hotplug: false, tran: null, mountpoints: [null],
+        children: [{ name, path: `/dev/${name}`, type: 'part', fstype, uuid: 'AAAA-0001', size: 900, mountpoints: [null] }],
+      },
+    ],
+  });
+
+  it('leaves a card of a slot that says it is not removable out, as before, unless the slot option is given', () => {
+    expect(parseLsblk(slot('exfat'))).toEqual([]);
+    expect(parseLsblk(slot('exfat'), { builtInSlots: false })).toEqual([]);
+  });
+
+  it.each(['vfat', 'exfat'])('counts a %s partition of an mmcblk node as removable with the slot option', (fstype) => {
+    expect(parseLsblk(slot(fstype), { builtInSlots: true }).map((c) => c.devPath)).toEqual(['/dev/mmcblk0p1']);
+  });
+
+  it.each(['ext4', 'ntfs', null])('does not count a %s partition of an mmcblk node', (fstype) => {
+    expect(parseLsblk(slot(fstype), { builtInSlots: true })).toEqual([]);
+  });
+
+  it('does not count a vfat partition of a node that is no mmcblk, whatever its flags', () => {
+    expect(parseLsblk(slot('vfat', 'nvme0n1p1'), { builtInSlots: true })).toEqual([]);
+  });
+
+  it('counts a whole card formatted without a partition table, the shape the candidate rule already takes', () => {
+    const whole = { blockdevices: [{ name: 'mmcblk0', path: '/dev/mmcblk0', type: 'disk', fstype: 'vfat', uuid: 'BBBB-0002', size: 1000, rm: false, hotplug: false, tran: null }] };
+    expect(parseLsblk(whole, { builtInSlots: true }).map((c) => c.devPath)).toEqual(['/dev/mmcblk0']);
+    expect(parseLsblk(whole)).toEqual([]);
+  });
+});

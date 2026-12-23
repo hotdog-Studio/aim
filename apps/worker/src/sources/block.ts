@@ -29,7 +29,7 @@ const APFS_MESSAGE = 'APFS is not supported';
  * ext2/3/4, XFS, btrfs, f2fs, a LUKS or LVM member, an unknown type, is never mounted: a journaled one is replayed by the kernel,
  * a write, unless the device itself is read-only, and AIM has no business in a Linux disk. APFS is refused first, with its own message.
  */
-const MOUNTABLE_FSTYPES: ReadonlySet<string> = new Set(['vfat', 'exfat', 'ntfs', 'ntfs3', 'hfsplus', 'udf', 'iso9660']);
+export const MOUNTABLE_FSTYPES: ReadonlySet<string> = new Set(['vfat', 'exfat', 'ntfs', 'ntfs3', 'hfsplus', 'udf', 'iso9660']);
 
 /** Whether `mount` failed because the device or the mount point is taken: its "already mounted or mount point busy". */
 function isBusyMount(e: unknown): boolean {

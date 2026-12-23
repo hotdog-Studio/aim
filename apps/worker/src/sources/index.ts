@@ -54,8 +54,15 @@ export interface BuiltinSourceContext {
    */
   platform?: Platform;
   /**
+   * Whether the worker runs as the desktop app (`isDesktop(env)`), decided once, here. On Linux it swaps the card reader: a desktop registers
+   * `volumes` (the volumes the desktop mounted) and never `block`, a server registers `block` and never `volumes`, so no run has both.
+   * It changes nothing on other platforms.
+   */
+  desktop?: boolean;
+  /**
    * The seam of the `volumes` card reader: given the platform, the type when a volume lister exists for it, else `undefined`
-   * (`volumesTypeFor`; the worker fills it, Windows only). Absent, no platform registers `volumes`.
+   * (`volumesTypeFor`; the worker fills it, Windows and a Linux desktop). Absent, no platform registers `volumes`. On Linux it is asked
+   * for a desktop only.
    */
   volumes?: (platform: Platform) => SourceType | undefined;
   /**
@@ -174,18 +181,19 @@ const dropType = (ctx: BuiltinSourceContext): SourceType<typeof DropConfigSchema
 });
 
 /**
- * The source types AIM ships on `ctx.platform`: the card reader (`block`) and the gphoto2 camera (`ptp`) on Linux only, the `volumes` card
- * reader where `ctx.volumes` gives a type for the platform (Windows), the `wpd` USB camera where `ctx.wpd` does, and everywhere the network camera (`ptpip`), the drop folder and an rclone remote. `fake` and `upload` are
+ * The source types AIM ships on `ctx.platform`: the card reader (`block`, on a Linux server) and the gphoto2 camera (`ptp`, on both Linux modes), the `volumes` card
+ * reader where `ctx.volumes` gives a type for the platform (Windows, and a Linux desktop), the `wpd` USB camera where `ctx.wpd` does, and everywhere the network camera (`ptpip`), the drop folder and an rclone remote. `fake` and `upload` are
  * internal sources, not types. A stored instance whose type is not registered here reads "Unknown source type", as it does today.
  */
 export function builtinSourceTypes(ctx: BuiltinSourceContext = {}): SourceType[] {
   const platform = ctx.platform ?? 'linux';
   const types: SourceType[] = [];
   const linux = platform === 'linux';
-  // The card reader: `block` on a Linux run, and, where a lister gives the `volumes` type (Windows), that type in the same place, so no
-  // run has both. The camera of Linux comes after it.
-  if (linux) types.push(blockType(ctx) as SourceType);
-  const volumes = ctx.volumes?.(platform);
+  // The card reader: `block` on a Linux server, and, where a lister gives the `volumes` type (Windows, a Linux desktop), that type in the same
+  // place, so no run has both and a Linux server never builds a Linux lister. The camera of Linux comes after it.
+  const desktop = ctx.desktop === true;
+  if (linux && !desktop) types.push(blockType(ctx) as SourceType);
+  const volumes = linux && !desktop ? undefined : ctx.volumes?.(platform);
   if (volumes !== undefined) types.push(volumes);
   if (linux) types.push(ptpType(ctx) as SourceType);
   const wpd = ctx.wpd?.(platform);

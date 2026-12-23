@@ -31,7 +31,7 @@ describe('the built-in source types by platform', () => {
     expect(ids({ platform })).toEqual(['ptpip', 'drop', 'rclone']);
   });
 
-  it.each(['linux', 'win32', 'darwin'] as const)('registers volumes on %s only where the seam gives a type', (platform) => {
+  it.each(['win32', 'darwin'] as const)('registers volumes on %s only where the seam gives a type', (platform) => {
     const seen: string[] = [];
     const given = builtinSourceTypes({
       platform,
@@ -42,6 +42,29 @@ describe('the built-in source types by platform', () => {
     }).map((t) => t.typeId);
     expect(seen).toEqual([platform]);
     expect(given.includes('volumes')).toBe(platform === 'win32');
+  });
+
+  it('asks the seam on Linux only for a desktop, and a Linux server never asks it', () => {
+    const seen: string[] = [];
+    const seam: NonNullable<BuiltinSourceContext['volumes']> = (p) => {
+      seen.push(p);
+      return volumes;
+    };
+    expect(ids({ platform: 'linux', volumes: seam })).toEqual(['block', 'ptp', 'ptpip', 'drop', 'rclone']);
+    expect(ids({ platform: 'linux', desktop: false, volumes: seam })).toEqual(['block', 'ptp', 'ptpip', 'drop', 'rclone']);
+    expect(seen).toEqual([]);
+    expect(ids({ platform: 'linux', desktop: true, volumes: seam })).toEqual(['volumes', 'ptp', 'ptpip', 'drop', 'rclone']);
+    expect(seen).toEqual(['linux']);
+  });
+
+  it('registers the card reader and the camera on a Linux desktop, and never block beside them, even when the seam gives nothing', () => {
+    expect(ids({ platform: 'linux', desktop: true, volumes: () => undefined })).toEqual(['ptp', 'ptpip', 'drop', 'rclone']);
+    expect(ids({ platform: 'linux', desktop: true })).toEqual(['ptp', 'ptpip', 'drop', 'rclone']);
+  });
+
+  it('the desktop flag changes nothing on Windows and macOS', () => {
+    expect(ids({ platform: 'win32', desktop: true, volumes: () => volumes })).toEqual(['volumes', 'ptpip', 'drop', 'rclone']);
+    expect(ids({ platform: 'darwin', desktop: true, volumes: () => undefined })).toEqual(['ptpip', 'drop', 'rclone']);
   });
 
   it('registers volumes beside the network camera, the drop folder and rclone on win32, never beside block or ptp', () => {
@@ -61,6 +84,15 @@ describe('the volumes type through the real wiring', () => {
   it.each(['linux', 'win32', 'darwin'] as const)('registers volumes on %s only where a lister exists', (platform) => {
     const registered = ids({ platform, volumes: wired }).includes('volumes');
     expect(registered).toBe(platform === 'win32');
+  });
+
+  /** What `app.ts` hands the seam on a Linux desktop: the lister gets the worker's runner. */
+  const wiredWithRunner = (platform: Platform): SourceType | undefined =>
+    volumesTypeFor(platform, { helper: () => undefined, log: () => {}, ownRoots: () => [], systemDrive: 'C:', run: async () => ({ stdout: '{"blockdevices":[]}', stderr: '', code: 0 }) });
+
+  it('registers the real volumes type on a Linux desktop that gives the seam a runner, and no block; a Linux server has block and no volumes', () => {
+    expect(ids({ platform: 'linux', desktop: true, volumes: wiredWithRunner })).toEqual(['volumes', 'ptp', 'ptpip', 'drop', 'rclone']);
+    expect(ids({ platform: 'linux', volumes: wiredWithRunner })).toEqual(['block', 'ptp', 'ptpip', 'drop', 'rclone']);
   });
 
   it('registers the real volumes type beside the network camera, the drop folder and rclone on win32, and block and ptp on linux only', () => {

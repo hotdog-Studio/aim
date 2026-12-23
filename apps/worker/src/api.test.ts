@@ -584,6 +584,17 @@ describe('settings routes', () => {
       }
     }, 20_000);
 
+    it('warns of a missing lsblk for the volumes card reader on a Linux desktop only', async () => {
+      worker = await startWorker({ platform: 'linux', env: { AIM_DESKTOP: '1' } });
+      nothingInstalled();
+      const document = { sources: [{ id: 'volumes', type: 'volumes', name: 'Card reader', config: {} }] };
+      expect(await warningsOf(document)).toEqual(['Card reader is on but needs lsblk, which is not installed.']);
+      await worker.stop();
+      worker = await startWorker({ platform: 'linux' });
+      nothingInstalled();
+      expect(await warningsOf(document)).toEqual([]);
+    });
+
     it('answers no warnings for a document the schema refuses', async () => {
       worker = await startWorker();
       nothingInstalled();

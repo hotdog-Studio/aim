@@ -248,6 +248,21 @@ describe('HealthMonitor', () => {
       expect(changes[0]?.tools.find((t) => t.name === 'dnglab')).toMatchObject({ found: true, path: '/opt/dnglab' });
     });
 
+    it('on a Linux desktop (AIM_DESKTOP=1) the card reader of the volumes type needs lsblk, and no tool is offered an install text', async () => {
+      const volumes = AppSettingsSchema.parse({ sources: [{ id: 'volumes', type: 'volumes', name: 'Card reader' }] });
+      const desktop = monitorWith([], { platform: 'linux', env: { AIM_DESKTOP: '1' }, settings: () => volumes });
+      await desktop.check();
+      expect(desktop.view().tools.find((t) => t.name === 'lsblk')).toEqual({
+        name: 'lsblk',
+        found: false,
+        neededBy: [{ kind: 'source', typeId: 'block', enabled: false }, { kind: 'source', typeId: 'volumes', enabled: true }],
+      });
+      expect(desktop.view().tools.some((t) => 'install' in t)).toBe(false);
+      const server = monitorWith([], { platform: 'linux', env: {}, settings: () => volumes });
+      await server.check();
+      expect(server.view().tools.find((t) => t.name === 'lsblk')).toMatchObject({ neededBy: [{ kind: 'source', typeId: 'block', enabled: false }], install: expect.any(String) });
+    });
+
     it('asks only the lookup: it starts nothing, once per tool per check', async () => {
       const asked: string[] = [];
       const m = monitorWith([], { resolveTool: async (name) => { asked.push(name); return undefined; } });

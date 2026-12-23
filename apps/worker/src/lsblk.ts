@@ -44,10 +44,10 @@ export function normalizeBool(v: unknown): boolean {
   return v === true || v === 1 || v === '1' || v === 'true';
 }
 
-type Raw = Record<string, unknown>;
+export type Raw = Record<string, unknown>;
 
 /** The device node of an lsblk node: its `path` column, else `/dev/<name>`. */
-function devPathOf(node: Raw): string {
+export function devPathOf(node: Raw): string {
   if (typeof node.path === 'string' && node.path !== '') return node.path;
   return `/dev/${typeof node.name === 'string' ? node.name : ''}`;
 }
@@ -108,7 +108,7 @@ function isUnder(mountpoint: string, root: string): boolean {
 }
 
 /** The mount points lsblk lists for one node: `mountpoints` (util-linux 2.37+, null for none) or the older single `mountpoint`. */
-function mountsOf(node: Raw): string[] {
+export function mountsOf(node: Raw): string[] {
   const listed = Array.isArray(node.mountpoints) ? node.mountpoints : [node.mountpoint];
   return listed.filter((m): m is string => typeof m === 'string' && m !== '');
 }
@@ -138,10 +138,21 @@ export interface ParseLsblkOptions {
   onOwn?: (devPath: string, mountpoint: string) => void;
   /** Called once when devices are listed and none of them has a mount point field at all (lsblk older than 2.37): no disk can be told own. */
   onNoMounts?: () => void;
+  /**
+   * Count a vfat or exfat filesystem on an `mmcblk*` node as removable although its `RM`, `HOTPLUG` and `TRAN` say not: a handheld's
+   * built-in card slot (the Steam Deck) reports itself as a fixed disk. Off for the block source, whose cards are unchanged.
+   */
+  builtInSlots?: boolean;
 }
 
+/** The filesystems a built-in card slot's card is taken for (`ParseLsblkOptions.builtInSlots`): the cards a camera writes. */
+const BUILT_IN_SLOT_FSTYPES: ReadonlySet<string> = new Set(['vfat', 'exfat']);
+
+/** Whether the slot option is on and `name` is a node of a built-in card slot holding a filesystem such a card has. */
+const isBuiltInSlot = (on: boolean | undefined, name: string, fstype: string | undefined): boolean => on === true && name.startsWith('mmcblk') && fstype !== undefined && BUILT_IN_SLOT_FSTYPES.has(fstype);
+
 /** Whether any node of the tree carries a mount point field (`mountpoints`, or the older `mountpoint`), null or not. */
-function hasMountField(nodes: unknown[]): boolean {
+export function hasMountField(nodes: unknown[]): boolean {
   return nodes.some((n) => isRecord(n) && ('mountpoints' in n || 'mountpoint' in n || (Array.isArray(n.children) && hasMountField(n.children))));
 }
 
@@ -177,7 +188,8 @@ export function parseLsblk(json: unknown, opts: ParseLsblkOptions = {}): BlockCa
 
     const isLoop = inLoop || type === 'loop';
     const partitioned = Array.isArray(node.children) && node.children.length > 0;
-    const keep = isCandidate({ isLoop, allowLoop: opts.allowLoop === true, type, fstype, partitioned, removable: tran === 'usb' || hotplug || rm });
+    const removable = tran === 'usb' || hotplug || rm || isBuiltInSlot(opts.builtInSlots, name, fstype);
+    const keep = isCandidate({ isLoop, allowLoop: opts.allowLoop === true, type, fstype, partitioned, removable });
     const devPath = devPathOf(node);
     if (keep && own !== undefined) {
       opts.onOwn?.(devPath, own);

@@ -8,6 +8,7 @@ import type { Db } from '@aim/core/db';
 import type { JobStatus, StateSnapshot } from '@aim/core/events';
 import { extOf } from '@aim/core/media';
 import { IGNORED_PUBLIC_URL_WARNING, parsePublicUrl, publicBase } from '@aim/core/notifications';
+import { isDesktop } from '@aim/core/platform';
 import type { Platform } from '@aim/core/platform';
 import type { SourceRunner } from '@aim/core/plugins';
 import { resolveSettings } from '@aim/core/rules';
@@ -487,11 +488,15 @@ export async function createWorker(opts: WorkerOptions): Promise<WorkerHandle> {
     // The source types come first: the instances in the settings are built from them, drop-ins included.
     const plugins = builtinRegistry({
       platform,
-      // The card reader of a platform that has a lister (Windows: the device helper lists the volumes): the folders AIM uses keep their drives out.
+      // The desktop is decided here, once: a Linux desktop gets the `volumes` card reader and no `block`.
+      desktop: isDesktop(env),
+      // The card reader of a platform that has a lister (Windows: the device helper lists the volumes; a Linux desktop: `lsblk` through the worker's
+      // runner): the folders AIM uses keep their drives out.
       volumes: (platform) =>
         volumesTypeFor(platform, {
           helper: () => deviceHelper,
           log,
+          run: opts.run ?? run,
           ownRoots: () => ownRootsOf({ configDir: opts.configDir, env, platform, settings: () => settings.get() }),
           systemDrive: env.SystemDrive || 'C:',
         }),

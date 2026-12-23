@@ -304,9 +304,9 @@ describe('tools with no Windows build (windows: false)', () => {
   /** What the strip counts: not usable, not unavailable, and needed by something that is on. */
   const counted = (tools: ToolView[]): string[] => tools.filter((t) => !t.found && t.unavailable !== true && t.neededBy.some((n) => n.enabled)).map((t) => t.name);
 
-  it('marks the Linux device sources and nothing else', () => {
+  it("marks the Linux device sources (a Linux desktop's card reader too) and nothing else", () => {
     const flagged = allNeeds().filter((need) => need.windows === false);
-    expect(flagged.map((need) => `${need.kind}:${need.typeId}`)).toEqual(['source:block', 'source:ptp']);
+    expect(flagged.map((need) => `${need.kind}:${need.typeId}`)).toEqual(['source:block', 'source:ptp', 'source:volumes']);
     expect([...new Set(flagged.flatMap((need) => need.tools))].toSorted()).toEqual([...DEVICE_TOOLS].toSorted());
   });
 
@@ -397,7 +397,7 @@ describe("Hugin's tools on Windows: 'Not available on Windows' only when its ins
     const conditional = allNeeds().filter((need) => need.windows === 'when-found');
     expect(conditional.map((need) => need.typeId)).toEqual(['hdr', 'focus-stack', 'panorama']);
     expect(conditional.every((need) => need.fetchedBy === 'hugin')).toBe(true);
-    expect(allNeeds().filter((need) => need.windows === false).map((need) => need.typeId)).toEqual(['block', 'ptp']);
+    expect(allNeeds().filter((need) => need.windows === false).map((need) => need.typeId)).toEqual(['block', 'ptp', 'volumes']);
   });
 
   it('NEVER fetched (no record that the installer failed): the eight tools are missing, counted, warned about and say they can be fetched: nothing reads "Not available"', async () => {
@@ -765,23 +765,63 @@ describe('the Windows helper as a need of the Windows sources', () => {
   });
 });
 
-describe('the card reader of the volumes type needs only the helper', () => {
+describe('the card reader of the volumes type: the helper on Windows, lsblk on a Linux desktop', () => {
   const sources = (...types: string[]): AppSettings => doc({ sources: types.map((type) => instance(type, type)) });
   const lsblk = (report: ToolView[]): ToolView | undefined => report.find((t) => t.name === 'lsblk');
   const none = lookupOf({});
 
-  it('is the helper alone, Windows only: no Linux tool is a need of volumes', () => {
+  it('has two needs: the helper (Windows only) and lsblk (a Linux desktop only)', () => {
     const needs = TOOL_NEEDS.source!.filter((need) => need.typeId === 'volumes');
-    expect(needs).toEqual([{ kind: 'source', typeId: 'volumes', tools: [HELPER_TOOL], windowsOnly: true }]);
+    expect(needs).toEqual([
+      { kind: 'source', typeId: 'volumes', tools: ['lsblk'], windows: false, desktopOnly: true },
+      { kind: 'source', typeId: 'volumes', tools: [HELPER_TOOL], windowsOnly: true },
+    ]);
   });
 
-  it('on Linux, macOS and Windows lsblk is needed by block alone, and a stored volumes source asks for no Linux tool', async () => {
+  it('on a Linux server, macOS and Windows lsblk is needed by block alone, and a stored volumes source asks for no Linux tool', async () => {
     for (const platform of ['linux', 'darwin', 'win32'] as const) {
       const report = await toolsReport(sources('volumes'), none, platform);
       expect(lsblk(report)?.neededBy.map((n) => n.typeId), platform).toEqual(['block']);
     }
     expect(await missingToolWarnings(sources('volumes'), none, 'linux')).toEqual([]);
     expect(await missingToolWarnings(sources('volumes'), none, 'win32')).toEqual(['volumes name is on but needs aim-helper, which is missing from this AIM build.']);
+  });
+
+  it('on a Linux desktop lsblk is needed by block and by volumes, enabled as the instances are, and no helper is in the report', async () => {
+    const report = await toolsReport(sources('volumes'), none, 'linux', new Set(), undefined, new Set(), true);
+    expect(lsblk(report)?.neededBy).toEqual([
+      { kind: 'source', typeId: 'block', enabled: false },
+      { kind: 'source', typeId: 'volumes', enabled: true },
+    ]);
+    expect(report.some((t) => t.name === HELPER_TOOL)).toBe(false);
+  });
+
+  it('on a Linux desktop a volumes source that is on warns when lsblk is missing, and says nothing when it is found', async () => {
+    expect(await missingToolWarnings(sources('volumes'), none, 'linux', new Set(), new Set(), true)).toEqual(['volumes name is on but needs lsblk, which is not installed.']);
+    expect(await missingToolWarnings(sources('volumes'), lookupOf({ lsblk: '/usr/bin/lsblk' }), 'linux', new Set(), new Set(), true)).toEqual([]);
+    expect(await missingToolWarnings(doc({ sources: [instance('volumes', 'volumes', { enabled: false })] }), none, 'linux', new Set(), new Set(), true)).toEqual([]);
+  });
+
+  it('desktop mode changes nothing off Linux: Windows keeps the helper and no lsblk need, macOS shows no volumes need', async () => {
+    const win = await toolsReport(sources('volumes'), none, 'win32', new Set(), undefined, new Set(), true);
+    expect(lsblk(win)?.neededBy.map((n) => n.typeId)).toEqual(['block']);
+    expect(win.find((t) => t.name === HELPER_TOOL)?.neededBy.map((n) => n.typeId)).toEqual(['volumes', 'wpd']);
+    expect(await missingToolWarnings(sources('volumes'), none, 'win32', new Set(), new Set(), true)).toEqual(['volumes name is on but needs aim-helper, which is missing from this AIM build.']);
+    const mac = await toolsReport(sources('volumes'), none, 'darwin', new Set(), undefined, new Set(), true);
+    expect(lsblk(mac)?.neededBy.map((n) => n.typeId)).toEqual(['block']);
+  });
+
+  it('on a Linux desktop no tool carries an install text, while a Linux server keeps every one it has', async () => {
+    const everything = doc({
+      transforms: [instance('v', 'video')],
+      sources: [instance('volumes', 'volumes'), instance('g', 'ptp')],
+    });
+    const desktop = await toolsReport(everything, none, 'linux', new Set(), { arch: 'x64', checkout: false }, new Set(), true);
+    expect(desktop.some((t) => 'install' in t)).toBe(false);
+    expect(desktop.find((t) => t.name === 'lsblk')).toMatchObject({ found: false });
+    const server = await toolsReport(everything, none, 'linux', new Set(), { arch: 'x64', checkout: false });
+    expect(server.find((t) => t.name === 'lsblk')).toMatchObject({ install: INSTALL_ON_LINUX.lsblk });
+    expect(server.find((t) => t.name === 'gphoto2')).toMatchObject({ install: INSTALL_ON_LINUX.gphoto2 });
   });
 });
 

@@ -162,8 +162,46 @@ describe('ownRootsOf with any folder allowed', () => {
   });
 });
 
-describe('no other platform has a volumes source', () => {
-  it('a POSIX path and a drive path are both left out on Linux', () => {
-    expect(drivePathsIn({ root: '/media/alice/BACKUP/photos', other: 'E:\\Photos' }, 'linux')).toEqual([]);
+describe('macOS has no volumes source yet', () => {
+  it('a POSIX path and a drive path are both left out on macOS, and a drive path on Linux', () => {
+    expect(drivePathsIn({ root: '/Volumes/BACKUP/photos', other: 'E:\\Photos' }, 'darwin')).toEqual([]);
+    expect(drivePathsIn({ root: '/media/alice/BACKUP/photos', other: 'E:\\Photos' }, 'linux')).toEqual(['/media/alice/BACKUP/photos']);
+  });
+});
+
+describe('the folders of a Linux desktop', () => {
+  it('finds every absolute POSIX path anywhere in a config', () => {
+    const config = { root: '/home/alice/Pictures/AIM', videos_root: '/run/media/alice/ARCHIVE/Videos', nested: { list: ['/mnt/nas/a', 'not a path', 5, null] }, deep: [{ x: '/' }] };
+    expect(drivePathsIn(config, 'linux').toSorted()).toEqual(['/', '/home/alice/Pictures/AIM', '/mnt/nas/a', '/run/media/alice/ARCHIVE/Videos']);
+  });
+
+  it('leaves out a URL, a remote name, a relative path and a drive-letter path', () => {
+    for (const other of ['https://example.org/x', 's3:bucket/key', 'remote:/path', 'photos/a', './photos', '~/photos', 'E:\\Photos', '\\\\nas\\share']) {
+      expect(drivePathsIn(other, 'linux'), other).toEqual([]);
+    }
+  });
+
+  it('finds no path on macOS, as before, and no POSIX path on Windows', () => {
+    expect(drivePathsIn('/home/alice', 'darwin')).toEqual([]);
+    expect(drivePathsIn('/home/alice', 'win32')).toEqual([]);
+    expect(drivePathsIn('/home/alice')).toEqual([]);
+  });
+
+  const HOME = '/home/alice';
+  const own = (env: NodeJS.ProcessEnv, settings: AppSettings = defaultSettings()): Array<{ path: string; why: string }> =>
+    ownRootsOf({ configDir: `${HOME}/.local/share/AIM/config`, env, platform: 'linux', settings: () => settings });
+
+  it('names the config folder, the import folder and the folders of the enabled destinations and sources, never every folder', () => {
+    const settings = defaultSettings();
+    settings.exporters = [
+      { id: 'a', type: 'folder', name: 'Archive', enabled: true, order: 0, config: { root: '/run/media/alice/ARCHIVE', videos_root: '/mnt/videos' } },
+      { id: 'b', type: 'folder', name: 'Off', enabled: false, order: 1, config: { root: '/mnt/off' } },
+      { id: 'c', type: 'immich', name: 'Immich', enabled: true, order: 2, config: { url: 'https://immich.example' } },
+    ];
+    settings.sources = [{ id: 's', type: 'drop', name: 'Inbox', enabled: true, config: { dir: '/srv/inbox' } }];
+    const found = own({ AIM_DESKTOP: '1', AIM_IMPORT_ROOT: `${HOME}/Pictures/AIM`, AIM_DROP_DIR: '/srv/drop' }, settings);
+    expect(found.map((r) => r.path)).toEqual([`${HOME}/.local/share/AIM/config`, `${HOME}/Pictures/AIM`, '/srv/drop', '/run/media/alice/ARCHIVE', '/mnt/videos', '/srv/inbox']);
+    expect(found.find((r) => r.path === '/mnt/videos')?.why).toBe('the destination of "Archive"');
+    expect(found.find((r) => r.path === '/srv/inbox')?.why).toBe('the folder of "Inbox"');
   });
 });

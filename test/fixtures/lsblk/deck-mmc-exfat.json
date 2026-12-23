@@ -1,0 +1,127 @@
+{
+  "blockdevices": [
+    {
+      "name": "nvme0n1",
+      "path": "/dev/nvme0n1",
+      "type": "disk",
+      "fstype": null,
+      "label": null,
+      "uuid": null,
+      "size": 512110190592,
+      "rm": false,
+      "hotplug": false,
+      "tran": "nvme",
+      "vendor": null,
+      "model": "NVMe SSD 512GB",
+      "mountpoints": [
+        null
+      ],
+      "children": [
+        {
+          "name": "nvme0n1p1",
+          "path": "/dev/nvme0n1p1",
+          "type": "part",
+          "fstype": "vfat",
+          "label": "esp",
+          "uuid": "3E5F-9A21",
+          "size": 67108864,
+          "rm": false,
+          "hotplug": false,
+          "tran": null,
+          "vendor": null,
+          "model": null,
+          "mountpoints": [
+            "/esp"
+          ]
+        },
+        {
+          "name": "nvme0n1p2",
+          "path": "/dev/nvme0n1p2",
+          "type": "part",
+          "fstype": "ext4",
+          "label": "rootfs",
+          "uuid": "0b8f6c1e-4d2a-4e7b-8a35-6c1d9e2f7a40",
+          "size": 5368709120,
+          "rm": false,
+          "hotplug": false,
+          "tran": null,
+          "vendor": null,
+          "model": null,
+          "mountpoints": [
+            "/"
+          ]
+        },
+        {
+          "name": "nvme0n1p3",
+          "path": "/dev/nvme0n1p3",
+          "type": "part",
+          "fstype": "ext4",
+          "label": "home",
+          "uuid": "9c4a2e7d-1b63-4f08-a5d1-3e7b8c0f2a91",
+          "size": 480000000000,
+          "rm": false,
+          "hotplug": false,
+          "tran": null,
+          "vendor": null,
+          "model": null,
+          "mountpoints": [
+            "/home"
+          ]
+        },
+        {
+          "name": "nvme0n1p4",
+          "path": "/dev/nvme0n1p4",
+          "type": "part",
+          "fstype": "swap",
+          "label": null,
+          "uuid": "2d7e5a90-6c13-4b8f-9e04-1a5c7d3b8f62",
+          "size": 16573320192,
+          "rm": false,
+          "hotplug": false,
+          "tran": null,
+          "vendor": null,
+          "model": null,
+          "mountpoints": [
+            "[SWAP]"
+          ]
+        }
+      ]
+    },
+    {
+      "name": "mmcblk0",
+      "path": "/dev/mmcblk0",
+      "type": "disk",
+      "fstype": null,
+      "label": null,
+      "uuid": null,
+      "size": 64000000000,
+      "rm": false,
+      "hotplug": false,
+      "tran": null,
+      "vendor": null,
+      "model": null,
+      "mountpoints": [
+        null
+      ],
+      "children": [
+        {
+          "name": "mmcblk0p1",
+          "path": "/dev/mmcblk0p1",
+          "type": "part",
+          "fstype": "exfat",
+          "label": "DECKCARD",
+          "uuid": "7D3E-4A19",
+          "size": 63999934464,
+          "rm": false,
+          "hotplug": false,
+          "tran": null,
+          "vendor": null,
+          "model": null,
+          "mountpoints": [
+            "/run/media/deck/DECKCARD"
+          ]
+        }
+      ]
+    }
+  ]
+}

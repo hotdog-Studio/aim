@@ -494,6 +494,24 @@ describe('defaults per platform', () => {
     ]);
     expect(defaultGeneral('win32')).toEqual({ unmount_when_done: false });
   });
+  it('a linux desktop seeds the card reader of the volumes type and the camera, and turns Unmount when done off', () => {
+    expect(defaultSourceInstances('linux', true)).toEqual([
+      { id: 'volumes', type: 'volumes', name: 'Card reader', enabled: true, config: {} },
+      { id: 'ptp', type: 'ptp', name: 'Camera', enabled: true, config: {} },
+    ]);
+    expect(defaultGeneral('linux', true)).toEqual({ unmount_when_done: false });
+  });
+  it('a linux server (desktop false, or not given) is the document it always was', () => {
+    expect(defaultSourceInstances('linux', false)).toEqual(defaultSourceInstances('linux'));
+    expect(defaultSourceInstances('linux', false).map((s) => s.type)).toEqual(['block', 'ptp']);
+    expect(defaultGeneral('linux', false)).toEqual({});
+  });
+  it('the desktop flag changes nothing on windows and macOS', () => {
+    expect(defaultSourceInstances('win32', true)).toEqual(defaultSourceInstances('win32'));
+    expect(defaultSourceInstances('darwin', true)).toEqual([]);
+    expect(defaultGeneral('win32', true)).toEqual({ unmount_when_done: false });
+    expect(defaultGeneral('darwin', true)).toEqual({});
+  });
   it('darwin seeds no source, and changes no general setting', () => {
     expect(defaultSourceInstances('darwin')).toEqual([]);
     expect(defaultGeneral('darwin')).toEqual({});

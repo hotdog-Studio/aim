@@ -39,6 +39,11 @@ export interface ToolNeed {
    * needs name is not in the report, and the need raises no warning, so Linux shows nothing new.
    */
   windowsOnly?: true;
+  /**
+   * `true`: the need exists on a Linux desktop only (`AIM_DESKTOP=1`): the `volumes` card reader there reads `lsblk`. On a Linux server and on
+   * every other platform the need is left out altogether, as a `windowsOnly` one is off Windows, so a tool only such needs name is not in the report.
+   */
+  desktopOnly?: true;
   /** Given an instance's config: whether this instance needs these tools. Absent: every instance of the type does. */
   when?: (config: Record<string, unknown>) => boolean;
 }
@@ -67,6 +72,8 @@ export const TOOL_NEEDS: Record<string, ToolNeed[]> = {
     { kind: 'source', typeId: 'block', tools: ['lsblk', 'blkid', 'mount', 'umount', 'blockdev'], windows: false },
     { kind: 'source', typeId: 'ptp', tools: ['gphoto2'], windows: false },
     { kind: 'source', typeId: 'rclone', tools: ['rclone'] },
+    // The card reader of a Linux desktop lists the volumes the desktop mounted with lsblk, the one program it starts.
+    { kind: 'source', typeId: 'volumes', tools: ['lsblk'], windows: false, desktopOnly: true },
     // The card reader's volume commands (and its eject) and the USB camera's portable-device commands are the helper's.
     { kind: 'source', typeId: 'volumes', tools: [HELPER_TOOL], windowsOnly: true },
     { kind: 'source', typeId: 'wpd', tools: [HELPER_TOOL], windowsOnly: true },
@@ -148,16 +155,17 @@ export type ToolLookup = (name: string) => Promise<ResolvedTool | undefined>;
 
 const LISTS = { transform: 'transforms', exporter: 'exporters', source: 'sources' } as const;
 
-/** Whether `need` is left out on `platform`: its tools exist for Windows only and this is not Windows. */
-const absentOn = (need: ToolNeed, platform: Platform): boolean => platform !== 'win32' && need.windowsOnly === true;
+/** Whether `need` is left out: its tools exist for Windows only and this is not Windows, or they are a Linux desktop's and this is not one (`desktop`: `AIM_DESKTOP=1`). */
+const absentOn = (need: ToolNeed, platform: Platform, desktop: boolean): boolean =>
+  (platform !== 'win32' && need.windowsOnly === true) || (need.desktopOnly === true && !(platform === 'linux' && desktop));
 
 /**
  * Whether `need` does not apply on `platform`: it is a Windows-only need elsewhere, its tools have no build there, or (`'when-found'`) the fetch recorded that what stands for them did not unpack
  * (`notUnpacked` holds those tool names) and they are not all there to start. A tool that was simply never fetched is MISSING, not unavailable.
  * `usable` holds the names found and runnable.
  */
-const notOn = (need: ToolNeed, platform: Platform, usable: ReadonlySet<string>, notUnpacked: ReadonlySet<string>): boolean =>
-  absentOn(need, platform) ||
+const notOn = (need: ToolNeed, platform: Platform, usable: ReadonlySet<string>, notUnpacked: ReadonlySet<string>, desktop: boolean): boolean =>
+  absentOn(need, platform, desktop) ||
   (platform === 'win32' &&
     (need.windows === false || (need.windows === 'when-found' && need.fetchedBy !== undefined && notUnpacked.has(need.fetchedBy) && !need.tools.every((tool) => usable.has(tool)))));
 
@@ -192,9 +200,9 @@ function settle(found: ResolvedTool | undefined): Settled {
  * Every tool in the table with whether AIM can start it (a `.cmd` shim is found on disk but cannot be started: `problem`),
  * where it is, and the features that need it with whether one of their instances is on in `doc`.
  */
-export async function toolsReport(doc: AppSettings, lookup: ToolLookup, platform: Platform = currentPlatform(), notUnpacked: ReadonlySet<string> = new Set(), fetch?: ToolFetch, leftOut: ReadonlySet<string> = new Set()): Promise<ToolView[]> {
-  // A Windows-only need is not in the report off Windows, and its tools are not looked up for it.
-  const needs = allNeeds().filter((need) => !absentOn(need, platform));
+export async function toolsReport(doc: AppSettings, lookup: ToolLookup, platform: Platform = currentPlatform(), notUnpacked: ReadonlySet<string> = new Set(), fetch?: ToolFetch, leftOut: ReadonlySet<string> = new Set(), desktop = false): Promise<ToolView[]> {
+  // A Windows-only need is not in the report off Windows, nor a Linux desktop's off a Linux desktop, and their tools are not looked up for them.
+  const needs = allNeeds().filter((need) => !absentOn(need, platform, desktop));
   const names = [...new Set(needs.flatMap((need) => need.tools))];
   const answers = new Map(await Promise.all(names.map(async (name) => [name, settle(await lookup(name))] as const)));
   const usable = usableNames(answers);
@@ -202,8 +210,8 @@ export async function toolsReport(doc: AppSettings, lookup: ToolLookup, platform
     const { found, runs } = answers.get(name) ?? {};
     const users = needs.filter((need) => need.tools.includes(name));
     // Unavailable when every feature that needs it has no build here. A tool something else also needs keeps counting for that one.
-    const unavailable = users.every((need) => notOn(need, platform, usable, notUnpacked)) ? ({ unavailable: true } as const) : {};
-    const neededBy = users.map((need) => ({ kind: need.kind, typeId: need.typeId, enabled: enabledIn(need, doc) && (unavailable.unavailable === true || !notOn(need, platform, usable, notUnpacked)) }));
+    const unavailable = users.every((need) => notOn(need, platform, usable, notUnpacked, desktop)) ? ({ unavailable: true } as const) : {};
+    const neededBy = users.map((need) => ({ kind: need.kind, typeId: need.typeId, enabled: enabledIn(need, doc) && (unavailable.unavailable === true || !notOn(need, platform, usable, notUnpacked, desktop)) }));
     // Left out by the person at install (and no copy of their own anywhere): unavailable by choice, so neither missing, shipped nor fetchable.
     if (found === undefined && leftOut.has(name) && unavailable.unavailable !== true) {
       return { name, found: false, left_out: true, left_out_item: leftOutItem(name), neededBy: neededBy.map((need, i) => (users[i]!.when === undefined ? need : { ...need, conditional: true as const })) };
@@ -212,8 +220,9 @@ export async function toolsReport(doc: AppSettings, lookup: ToolLookup, platform
     const fetchable = fetchesOn(platform, fetch) && FETCHED_TOOLS.has(name) && unavailable.unavailable !== true ? ({ fetchable: true } as const) : {};
     // Missing from an installed app that has a bundled folder: the tool came with AIM, so it was removed from the install (a scanner that quarantines `rclone.exe` is the real case); installing AIM again is the remedy, and nothing is fetched there.
     const shipped = found === undefined && fetch?.checkout === false && fetch.bundled === true && BUNDLED_PLATFORM_KEYS.has(`${platform}-${fetch.arch}`) && FETCHED_TOOLS.has(name) && unavailable.unavailable !== true ? ({ shipped: true } as const) : {};
-    // Missing, and a person can install it (Linux): said how. A tool that is found, bundled or not, never carries it.
-    const installable = installText(name, platform);
+    // Missing, and a person can install it (Linux server): said how. A tool that is found, bundled or not, never carries it. On a Linux desktop none does: the
+    // AppImage ships what AIM runs, and the rest (util-linux, the disk service) is the system's.
+    const installable = desktop ? undefined : installText(name, platform);
     const install = installable === undefined ? {} : ({ install: installable } as const);
     if (found === undefined) return { name, found: false, ...unavailable, ...fetchable, ...shipped, ...install, neededBy };
     if (!found.runnable) return { name, found: false, path: found.path, problem: found.reason, ...unavailable, ...fetchable, neededBy };
@@ -254,9 +263,9 @@ function warningsOf(name: string, tools: readonly string[], answers: ReadonlyMap
  * What saving `doc` should warn about: each enabled transform, exporter and source instance (in list order) whose type needs a tool
  * that is not installed, or is a `.cmd` shim. A warning, not an error: the instance is saved and fails alone when it runs.
  */
-export async function missingToolWarnings(doc: AppSettings, lookup: ToolLookup, platform: Platform = currentPlatform(), notUnpacked: ReadonlySet<string> = new Set(), leftOut: ReadonlySet<string> = new Set()): Promise<string[]> {
-  // A Windows-only need is not looked up off Windows.
-  const names = [...new Set(allNeeds().filter((need) => !absentOn(need, platform)).flatMap((need) => need.tools))];
+export async function missingToolWarnings(doc: AppSettings, lookup: ToolLookup, platform: Platform = currentPlatform(), notUnpacked: ReadonlySet<string> = new Set(), leftOut: ReadonlySet<string> = new Set(), desktop = false): Promise<string[]> {
+  // A Windows-only need is not looked up off Windows, nor a Linux desktop's off a Linux desktop.
+  const names = [...new Set(allNeeds().filter((need) => !absentOn(need, platform, desktop)).flatMap((need) => need.tools))];
   const answers = new Map(await Promise.all(names.map(async (name) => [name, settle(await lookup(name))] as const)));
   const usable = usableNames(answers);
   const warnings: string[] = [];
@@ -264,7 +273,7 @@ export async function missingToolWarnings(doc: AppSettings, lookup: ToolLookup, 
     for (const instance of doc[LISTS[kind]]) {
       if (!instance.enabled) continue;
       // Every need of the type this instance has (restic: restic, and rclone for an rclone: repository), each tool once.
-      const needs = (TOOL_NEEDS[kind] ?? []).filter((n) => n.typeId === instance.type && !notOn(n, platform, usable, notUnpacked) && needsOf(n, instance));
+      const needs = (TOOL_NEEDS[kind] ?? []).filter((n) => n.typeId === instance.type && !notOn(n, platform, usable, notUnpacked, desktop) && needsOf(n, instance));
       warnings.push(...warningsOf(instance.name, [...new Set(needs.flatMap((n) => n.tools))], answers, leftOut));
     }
   }

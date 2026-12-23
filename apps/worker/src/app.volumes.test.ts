@@ -204,6 +204,25 @@ describe('a worker off Windows', { timeout: 20_000 }, () => {
     await expect(readFile(path.join(configDir, 'aim.lock'), 'utf8')).rejects.toThrow();
   });
 
+  it('AIM_DESKTOP=1 on Linux registers volumes and ptp and no block, seeds the volumes card reader, and lists through the worker\'s own runner', async () => {
+    const asked: string[] = [];
+    const run: WorkerOptions['run'] = async (cmd, args) => {
+      asked.push([cmd, ...args].join(' '));
+      return { stdout: cmd === 'lsblk' ? '{"blockdevices":[]}' : '', stderr: '', code: 0 };
+    };
+    const base = options({ platform: 'linux', run });
+    worker = await createWorker({ ...base, env: { ...base.env, AIM_DESKTOP: '1', AIM_ALLOWED_ROOTS: configDir } });
+    expect(worker.plugins.get('source', 'volumes')).toMatchObject({ typeId: 'volumes', displayName: 'Card reader' });
+    expect(worker.plugins.get('source', 'ptp')).toBeDefined();
+    expect(worker.plugins.get('source', 'block')).toBeUndefined();
+    expect(worker.settings.get().sources.map((s) => s.type)).toEqual(['volumes', 'ptp']);
+    expect(worker.sources.entries().map((e) => e.source.kind)).toContain('volumes');
+    expect(systemErrors(worker).filter((m) => m.includes('unknown source type'))).toEqual([]);
+    await worker.devices.pollNow();
+    expect(asked.filter((line) => line.startsWith('lsblk '))).not.toEqual([]);
+    expect(worker.devices.list()).toEqual([]);
+  });
+
   it('AIM_DESKTOP=1 starts on Linux: the config folder is made (private) and the lock is taken', async () => {
     const base = options({ platform: 'linux' });
     worker = await createWorker({ ...base, env: { ...base.env, AIM_DESKTOP: '1', AIM_ALLOWED_ROOTS: configDir } });

@@ -1,6 +1,7 @@
 import { and, eq, sql } from 'drizzle-orm';
 import { settings } from '@aim/core/db';
 import type { Db } from '@aim/core/db';
+import { isDesktop } from '@aim/core/platform';
 import type { Platform } from '@aim/core/platform';
 import { defaultGeneral, defaultSourceInstances, normaliseSettings, parseSettings, settingsFromEnvReport } from '@aim/core/settings';
 import type { AppSettings, ExporterInstance, InstanceListName, SettingsRepair } from '@aim/core/settings';
@@ -144,8 +145,8 @@ export class SettingsStore {
 
   /**
    * First run: defaults plus env, inserted as the settings row unless one appeared since the
-   * read (the web saved in between); the row is then read back so that save wins. The platform decides two defaults, here and
-   * nowhere else: the sources a new install starts with and "Unmount when done" (off on Windows); an env value
+   * read (the web saved in between); the row is then read back so that save wins. The platform (and desktop mode, `AIM_DESKTOP=1`) decides two
+   * defaults, here and nowhere else: the sources a new install starts with and "Unmount when done" (off on Windows and on a Linux desktop); an env value
    * wins over the platform's general default. A stored document is never changed by the platform.
    */
   private seed(): AppSettings {
@@ -154,7 +155,8 @@ export class SettingsStore {
       this.log(`settings: ignoring ${r.env}=${JSON.stringify(r.value)} (${r.message})`);
     }
     for (const a of report.accepted) this.log(`settings: ${a.env}=${JSON.stringify(a.value)} ${a.message}`);
-    const doc = parseSettings({ general: { ...defaultGeneral(this.platform), ...report.values }, sources: defaultSourceInstances(this.platform) });
+    const desktop = isDesktop(this.env);
+    const doc = parseSettings({ general: { ...defaultGeneral(this.platform, desktop), ...report.values }, sources: defaultSourceInstances(this.platform, desktop) });
     this.db
       .insert(settings)
       .values({ key: KEY, value: JSON.stringify(doc) })
