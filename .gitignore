@@ -26,6 +26,7 @@ aim-stamp-record.json
 # What `ci-desktop.mjs collect` writes (the installers, about 680 MB, and their record): the lane's tree is built with `git add --all`
 aim-desktop/
 aim-desktop-record.json
+aim-appimage/
 # Cypress failure screenshots (Jenkins archives them from here)
 apps/web/cypress/screenshots/
 apps/web/cypress/videos/

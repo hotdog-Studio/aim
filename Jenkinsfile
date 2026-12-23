@@ -61,7 +61,7 @@
 // THE LINUX APPIMAGE, a fourth lane under the same rule (main, or a branch build that ticked BUILD_PLATFORMS): the x64 AppImage is built on THIS node beside the controller's tests, in a container of the build
 // image (scripts/appimage-build.mjs: its own two smokes, then the copy-out), its programs are checked on six Linux images (scripts/appimage-anywhere.mjs, which pulls them by digest), and the
 // AppImage's folder is stashed for the stage that tests it on a desktop. It runs on the node the build already holds and asks for no agent. NEVER BESIDE THE CODE ANALYSIS: this node also runs the analysis server, and a
-// build container's memory next to the scanner's has no room, so the controller's SonarQube Analysis stage first waits until the build container is gone (a flag the build stage sets while it lives). The check needs the
+// build container's memory next to the scanner's has no room, so the controller's SonarQube Analysis stage first waits until the whole lane (the build container and the check's containers) has ended (a flag the lane sets while it works). The check needs the
 // installed tree (it builds its own program with the worker's bundler), so it waits for the controller's Install stage; the build needs nothing installed and starts right after Version. A failed AppImage lane is thrown
 // after the join, as the other lanes' failures are: no tag, no version consumed.
 //
@@ -279,7 +279,7 @@ node {
   def desktopStashed = false         // the Windows app lane made, collected and stashed the installer and the zip, ran the tests, and left its desktop clean
   def desktopDone = false            // the controller unstashed them and checked them against the lane's record, before the tag: what the Release gate reads
   def desktopFailure = null          // the error that ended the Windows app lane, thrown after the join, like platformFailure
-  def appImageBuilding = false       // the x64 AppImage's build container exists: set by its build stage, read by the controller's SonarQube Analysis stage, which waits for it to clear
+  def appImageRunning = false        // the x64 AppImage lane is at work (its build container, then the check's containers): set before its build, cleared in a finally when the lane ends; read by the controller's SonarQube Analysis stage, which waits for it to clear
   def dependenciesInstalled = false  // the controller's Install stage is done: set as its last step, read by the AppImage check, which needs the installed tree
   def appImageFailure = null         // the error that ended the x64 AppImage lane, thrown after the join, like platformFailure
   def archiveFailure = null          // the error of the Windows app's archive after the tag: kept so the arm64 push still runs, thrown by the Release verdict stage
@@ -371,40 +371,46 @@ node {
     //
     // 'AppImage: x64' builds it: scripts/appimage-build.mjs makes the AppImage in a container of the build image under a 3 GB memory cap, runs the app's two smokes on it in containers of their own, and copies it out to aim-appimage.
     // It needs nothing installed, so it starts right after Version. Its bound is 45 minutes: a warm build with both smokes took about 7 minutes where it was measured, this node shares its cores with the controller's tests, so that is
-    // tripled, and the first build on a node also makes the build image and fills the cache volumes, which takes about 20 minutes more. The flag `appImageBuilding` is true from before the script starts until the finally has
-    // removed what the build left (the script removes its own containers first; this is for a build that was stopped in the middle of it): the controller's SonarQube Analysis stage waits for that flag, so the build and the scanner never
-    // run together on this node. The finally removes by name, each with `|| true`; the cache volumes and the build image stay, they are what makes the next build short.
+    // tripled, and the first build on a node also makes the build image and fills the cache volumes, which takes about 20 minutes more. The stage's finally removes by name what the build left, each with `|| true` (the
+    // script removes its own containers first; this is for a build that was stopped in the middle of it); the cache volumes and the build image stay, they are what makes the next build short.
     //
     // 'AppImage anywhere: x64' checks the programs inside on six Linux images with scripts/appimage-anywhere.mjs and then stashes the AppImage's folder for the stage that tests it on a desktop; the stash is made only when the check
     // passed. The check builds its own program with the worker's bundler, so it needs the installed tree: it waits (quietly, inside its own bound) for the flag the controller's Install stage sets as its last step. A failed install
     // stops this lane through failFast. Its bound is 15 minutes, the wait for the install and the pulls of the six images (each pulled by its digest and only when it is not here) included: the check itself took 18 seconds on six images
     // that were already here, the pulls of a first run and a slow install are what the rest is for.
     //
+    // The flag `appImageRunning` is true from before the build starts until the whole lane has ended: after the check and its stash, and in a finally that also runs on a failure or an abort. The controller's SonarQube
+    // Analysis stage waits for it to clear, so neither the build container nor the check's containers ever run beside the scanner on this node. The two waits cannot hold each other (they cannot deadlock): the check waits
+    // for the install flag, which the controller's Install stage sets as its first stage's last step, long before its analysis stage starts waiting for this flag; the lane waits for nothing else of the controller.
+    //
     // The lane CATCHES its own failure as the platforms' lane does: it is kept in `appImageFailure` and thrown after the join (a failed controller stage stops the lane through failFast, and its own failure does not stop the controller's
     // tests); a red marker stage shows it in the stage view.
     def appImageStages = {
         try {
             def name = "aim-appimage-x64-${env.BUILD_NUMBER}"
-            stage('AppImage: x64') {
-                try {
-                    appImageBuilding = true
-                    stageTimeout('AppImage: x64', 45) {
-                        sh "node scripts/appimage-build.mjs --arch x64 --version ${version} --out aim-appimage --memory 3g --name ${name}"
+            try {
+                appImageRunning = true
+                stage('AppImage: x64') {
+                    try {
+                        stageTimeout('AppImage: x64', 45) {
+                            sh "node scripts/appimage-build.mjs --arch x64 --version ${version} --out aim-appimage --memory 3g --name ${name}"
+                        }
+                    } finally {
+                        sh "docker rm -f ${name}-smoke-on || true"
+                        sh "docker rm -f ${name}-smoke-off || true"
+                        sh "docker rm -f ${name} || true"
+                        sh "docker image rm -f aim-appimage-smoke:${name} || true"
                     }
-                } finally {
-                    appImageBuilding = false
-                    sh "docker rm -f ${name}-smoke-on || true"
-                    sh "docker rm -f ${name}-smoke-off || true"
-                    sh "docker rm -f ${name} || true"
-                    sh "docker image rm -f aim-appimage-smoke:${name} || true"
                 }
-            }
-            stage('AppImage anywhere: x64') {
-                stageTimeout('AppImage anywhere: x64', 15) {
-                    waitUntil(quiet: true) { dependenciesInstalled }
-                    sh 'node scripts/appimage-anywhere.mjs --appimage aim-appimage/*.AppImage --arch x64 --pull'
-                    stash name: 'aim-appimage-x64', includes: 'aim-appimage/*'
+                stage('AppImage anywhere: x64') {
+                    stageTimeout('AppImage anywhere: x64', 15) {
+                        waitUntil(quiet: true) { dependenciesInstalled }
+                        sh 'node scripts/appimage-anywhere.mjs --appimage aim-appimage/*.AppImage --arch x64 --pull'
+                        stash name: 'aim-appimage-x64', includes: 'aim-appimage/*'
+                    }
                 }
+            } finally {
+                appImageRunning = false
             }
         } catch (e) {
             echo "the x64 AppImage: the build ended early: ${e}"
@@ -818,13 +824,14 @@ node {
         }
 
         stage('SonarQube Analysis') {
-            // Never beside the x64 AppImage's build: this node also runs the analysis server, and the build container's memory next to the scanner's has no room. The build stage sets the flag while its container lives
-            // and clears it in its finally, so this is at once true for a build with no AppImage lane. The wait has the build's own bound (45 minutes: it cannot outlast the build it waits for) and counts nothing of the scan.
+            // Never beside the x64 AppImage lane: this node also runs the analysis server, and the build container's (or the check's) memory next to the scanner's has no room. The lane sets the flag before its build and clears
+            // it in a finally when it ends, so this is at once true for a build with no AppImage lane. The wait has the lane's own bound, the two stages' together (45 + 15 = 60 minutes: it cannot outlast the lane it waits for)
+            // and counts nothing of the scan. It cannot deadlock with the lane's wait for the install: that flag is set by the Install stage, the first of this closure.
             def waitStarted = System.currentTimeMillis()
-            stageTimeout('SonarQube Analysis: wait for the AppImage build', 45) {
-                waitUntil(quiet: true) { !appImageBuilding }
+            stageTimeout('SonarQube Analysis: wait for the AppImage lane', 60) {
+                waitUntil(quiet: true) { !appImageRunning }
             }
-            echo "SonarQube Analysis waited ${System.currentTimeMillis() - waitStarted} ms for the AppImage build to end"
+            echo "SonarQube Analysis waited ${System.currentTimeMillis() - waitStarted} ms for the AppImage lane to end"
             def scannerHome = tool 'SonarScanner'
             def keyArg = env.AIM_SONAR_PROJECT_KEY ? "-Dsonar.projectKey=${env.AIM_SONAR_PROJECT_KEY}" : ''
             withSonarQubeEnv() {

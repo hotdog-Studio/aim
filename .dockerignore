@@ -33,3 +33,5 @@ vendor
 # What `ci-desktop.mjs collect` writes (the installers): never part of the image build
 aim-desktop
 aim-desktop-record.json
+# What the x64 AppImage lane's build writes (the AppImage, hundreds of MB): never part of the image build
+aim-appimage
