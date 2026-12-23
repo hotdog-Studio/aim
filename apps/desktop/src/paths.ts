@@ -42,14 +42,14 @@ const given = (value: string | undefined): string | undefined => (value === unde
 export const pathOf = (platform: DesktopPlatform): path.PlatformPath => (platform === 'win32' ? path.win32 : path.posix);
 
 /** The user's home on Linux: `HOME` when it is an absolute path, else the home the system names (the core's `linuxHome`); undefined when there is neither. */
-function linuxHome(env: NodeJS.ProcessEnv, home: string): string | undefined {
+export function linuxHome(env: NodeJS.ProcessEnv, home: string): string | undefined {
   const fromEnv = given(env.HOME);
   if (fromEnv !== undefined && path.posix.isAbsolute(fromEnv)) return fromEnv;
   return given(home);
 }
 
 /** A Linux base folder: the variable when it is an absolute path, else `fallback` below the user's home (undefined with no home to build it from). */
-function linuxBase(variable: string | undefined, home: string | undefined, fallback: readonly string[]): string | undefined {
+export function linuxBase(variable: string | undefined, home: string | undefined, fallback: readonly string[]): string | undefined {
   const named = given(variable);
   if (named !== undefined && path.posix.isAbsolute(named)) return named;
   return home === undefined ? undefined : path.posix.join(home, ...fallback);

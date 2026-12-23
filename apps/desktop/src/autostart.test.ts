@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from 'vitest';
 import {
   ENTRY_NAME,
   HIDDEN_ARGUMENT,
+  NO_APPIMAGE_NOTE,
   UNPACKAGED_NOTE,
   autostartControl,
   autostartFor,
@@ -11,7 +12,7 @@ import {
   syncAutostart,
   unpackagedControl,
 } from './autostart.ts';
-import type { AutostartDeps, LoginItemChange } from './autostart.ts';
+import type { AutostartControl, AutostartDeps, LoginItemChange } from './autostart.ts';
 import { APP_USER_MODEL_ID } from './notify.ts';
 import { APPROVED_ON, createLoginRegistry } from '../test/login-registry.ts';
 import type { LoginRegistry } from '../test/login-registry.ts';
@@ -243,11 +244,20 @@ describe('Windows: an entry under AIM\'s name for another program (an older inst
   });
 });
 
+/** What `autostartFor` is told besides the launch's own: a Windows launch has no AppImage and builds no Linux control. */
+const onWindows = {
+  platform: 'win32',
+  appImage: undefined,
+  linux: (): AutostartControl => {
+    throw new Error('a Windows launch builds no Linux control');
+  },
+} as const;
+
 describe('the choice between the real entry and an unpackaged run', () => {
   it('a packaged app gets the real control over its entry', async () => {
     const say = vi.fn();
     const { deps, login } = depsOf();
-    const control = autostartFor({ packaged: true, deps, say });
+    const control = autostartFor({ ...onWindows, packaged: true, deps, say });
     await control.apply(true);
     expect(login.registry.user.runValue(ENTRY_NAME)).toBe(lineOf(WIN_PROGRAM));
     await expect(control.sync()).resolves.toBe(true);
@@ -257,12 +267,51 @@ describe('the choice between the real entry and an unpackaged run', () => {
   it('an unpackaged run gets the one that writes nothing and says why', async () => {
     const say = vi.fn();
     const { deps, login } = depsOf();
-    const control = autostartFor({ packaged: false, deps, say });
+    const control = autostartFor({ ...onWindows, packaged: false, deps, say });
     await control.apply(true);
     await expect(control.sync()).resolves.toBeUndefined();
     await expect(control.read()).resolves.toBeUndefined();
     expect(say).toHaveBeenCalledExactlyOnceWith(UNPACKAGED_NOTE);
     expect(login.set).not.toHaveBeenCalled();
+  });
+
+  describe('on Linux', () => {
+    const APP_IMAGE = '/home/José Müller/AIM apps/AIM-1.20.1-linux-x86_64.AppImage';
+    const fake = (): AutostartControl => ({ sync: () => Promise.resolve(true), apply: () => Promise.resolve(), read: () => Promise.resolve(true) });
+    const onLinux = (appImage: string | undefined, packaged = true) => {
+      const say = vi.fn();
+      const { deps, login } = depsOf();
+      const made = vi.fn<(appImage: string) => AutostartControl>(() => fake());
+      const control = autostartFor({ platform: 'linux', packaged, appImage, linux: made, deps, say });
+      return { control, say, made, login };
+    };
+
+    it('a packaged AppImage gets the control over its entry file, made for the AppImage and not for the running program', async () => {
+      const { control, say, made, login } = onLinux(APP_IMAGE);
+      await expect(control.sync()).resolves.toBe(true);
+      expect(made).toHaveBeenCalledExactlyOnceWith(APP_IMAGE);
+      expect(say).not.toHaveBeenCalled();
+      expect(login.get).not.toHaveBeenCalled();
+      expect(login.set).not.toHaveBeenCalled();
+    });
+
+    it.each([undefined, '', 'AIM.AppImage'])('a launch without an absolute AppImage (%j) writes nothing and says there is no AppImage, never that AIM runs in a clone', async (appImage) => {
+      const { control, say, made } = onLinux(appImage);
+      await control.apply(true);
+      await expect(control.sync()).resolves.toBeUndefined();
+      await expect(control.read()).resolves.toBeUndefined();
+      expect(made).not.toHaveBeenCalled();
+      expect(say).toHaveBeenCalledExactlyOnceWith(NO_APPIMAGE_NOTE);
+      expect(NO_APPIMAGE_NOTE).toMatch(/AppImage/);
+      expect(NO_APPIMAGE_NOTE).not.toMatch(/electron \./);
+    });
+
+    it('an unpackaged run says it runs unpackaged, whatever the environment holds', async () => {
+      const { control, say, made } = onLinux(APP_IMAGE, false);
+      await expect(control.sync()).resolves.toBeUndefined();
+      expect(made).not.toHaveBeenCalled();
+      expect(say).toHaveBeenCalledExactlyOnceWith(UNPACKAGED_NOTE);
+    });
   });
 });
 
@@ -385,6 +434,14 @@ describe('an unpackaged run', () => {
     await expect(control.apply(false)).resolves.toBeUndefined();
     expect(say).toHaveBeenCalledExactlyOnceWith(UNPACKAGED_NOTE);
     expect(UNPACKAGED_NOTE).toMatch(/unpackaged/);
+  });
+
+  it('says the reason it is given, once', async () => {
+    const say = vi.fn();
+    const control = unpackagedControl(say, 'no AppImage');
+    await control.sync();
+    await control.sync();
+    expect(say).toHaveBeenCalledExactlyOnceWith('no AppImage');
   });
 });
 

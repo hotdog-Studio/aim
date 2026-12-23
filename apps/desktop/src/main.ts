@@ -11,8 +11,10 @@ import path from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { BrowserWindow, Menu, Notification, Tray, app, clipboard, dialog, ipcMain, nativeImage, shell as electronShell } from 'electron';
 import { autostartFor, isHiddenStart } from './autostart.ts';
+import { autostartFile, linuxAutostart } from './autostart-linux.ts';
 import { planBoot, readKnownFolders } from './boot.ts';
 import type { BootPlan } from './boot.ts';
+import { nodeEntryFs } from './desktop-file.ts';
 import { enter } from './entry.ts';
 import { isPortFree } from './free-port.ts';
 import { ACK_FOLDER, LAUNCH_FIELD, createAckFiles, nodeAckIo } from './launch-ack.ts';
@@ -246,9 +248,12 @@ function startShell(plan: Extract<BootPlan, { ok: true }>, trayHost: boolean): v
       : {}),
     notify: (notice, tray, onClick) => notifier.notify(notice, tray, onClick),
     startHidden: isHiddenStart(process.argv),
-    // Start at sign-in. An unpackaged run (`electron .`) would name Electron's own program, so it writes no entry; nor does Linux for now: the switch is only stored there, and the log says so.
+    // Start at sign-in. An unpackaged run (`electron .`) would name Electron's own program, so it writes no entry. On Linux the entry names the AppImage file ($APPIMAGE), never the program inside its mount; without one the switch is only stored, and the log says so.
     autostart: autostartFor({
-      packaged: plan.packaged && plan.platform === 'win32',
+      platform: plan.platform,
+      packaged: plan.packaged,
+      appImage: process.env.APPIMAGE,
+      linux: (appImage) => linuxAutostart({ file: autostartFile(process.env, app.getPath('home')), appImage, fs: nodeEntryFs }),
       deps: {
         login: { set: (change) => app.setLoginItemSettings(change), get: (options) => app.getLoginItemSettings(options) },
         program: process.execPath,

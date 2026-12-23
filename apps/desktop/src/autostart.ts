@@ -1,7 +1,7 @@
 // Start at sign-in: the system starts AIM when the user signs in, and AIM then starts hidden in the tray. Plain logic: Electron's two
-// login-item calls come in as parameters, so the cases run on any machine, and nothing here loads Electron.
+// login-item calls come in as parameters, so the cases run on any machine, and nothing here loads Electron. Linux's entry file is `autostart-linux.ts`.
 //
-// The system's own per-user start entry, through Electron: the value `ENTRY_NAME` under
+// Windows: the system's own per-user start entry, through Electron: the value `ENTRY_NAME` under
 // `HKCU\Software\Microsoft\Windows\CurrentVersion\Run` (and its approval under `...\Explorer\StartupApproved\Run`, which is what Task
 // Manager's "Startup apps" shows and switches). It starts the program with `--hidden`. Nothing needs an administrator.
 //
@@ -15,6 +15,7 @@
 // entry by name and so replaces it. `args` of a listed item are Chromium's loose arguments only: `--hidden` is a switch to its parser and is never in `args`, so
 // the arguments are not compared here. Whether the entry is the one AIM writes is Electron's own test, `openAtLogin`: the Run value named by the application id
 // is exactly the command line Electron formats for `path` and `args`.
+import type { DesktopPlatform } from './paths.ts';
 import { isQuitRequest } from './quit-request.ts';
 
 /**
@@ -152,26 +153,45 @@ export function autostartControl(deps: AutostartDeps): AutostartControl {
   };
 }
 
-/** The control a launch uses (`main.ts` only calls this): the real one for a packaged app, the one that writes nothing and says why for an unpackaged run. */
-export function autostartFor(input: { packaged: boolean; deps: AutostartDeps; say: (line: string) => void }): AutostartControl {
-  return input.packaged ? autostartControl(input.deps) : unpackagedControl(input.say);
+/**
+ * The control a launch uses (`main.ts` only calls this). Windows: the real one for a packaged app, the one that writes nothing and says why for an unpackaged run. Linux:
+ * the control over the entry file for a packaged AppImage (`appImage` is `$APPIMAGE`, an absolute path, and `linux` builds the control for it; the entry names that file
+ * and never the program that runs, which sits inside the AppImage's mount), else the one that writes nothing and says why: an unpackaged run and a launch with no
+ * AppImage each get their own true reason.
+ */
+export function autostartFor(input: {
+  platform: DesktopPlatform;
+  packaged: boolean;
+  deps: AutostartDeps;
+  appImage: string | undefined;
+  linux: (appImage: string) => AutostartControl;
+  say: (line: string) => void;
+}): AutostartControl {
+  if (!input.packaged) return unpackagedControl(input.say);
+  if (input.platform === 'win32') return autostartControl(input.deps);
+  const { appImage } = input;
+  return appImage !== undefined && appImage.startsWith('/') ? input.linux(appImage) : unpackagedControl(input.say, NO_APPIMAGE_NOTE);
 }
 
 /** The reason an unpackaged run writes no entry, said once. */
 export const UNPACKAGED_NOTE =
   'AIM runs unpackaged (electron . in a clone), so Start when I sign in is only stored: an entry would start Electron itself, not AIM.';
 
+/** The reason a Linux launch that is not an AppImage writes no entry, said once: the entry names the AppImage file, which a launch from anything else does not have. */
+export const NO_APPIMAGE_NOTE =
+  'AIM was not started from an AppImage, so Start when I sign in is only stored: the entry names the AppImage file and there is none.';
+
 /**
- * The control of an unpackaged run (`electron .`): the program an entry would name is Electron's own, so no entry is ever written; the switch is
- * stored and nothing else happens. `say` is told why, once.
+ * The control of a launch that can write no entry: an unpackaged run (`electron .`), where the program an entry would name is Electron's own, or a Linux launch with no
+ * AppImage (`note` says which). No entry is ever written; the switch is stored and nothing else happens. `say` is told why, once.
  */
-export function unpackagedControl(say: (line: string) => void): AutostartControl {
+export function unpackagedControl(say: (line: string) => void, note = UNPACKAGED_NOTE): AutostartControl {
   let said = false;
   return {
     sync: () => {
       if (!said) {
         said = true;
-        say(UNPACKAGED_NOTE);
+        say(note);
       }
       return Promise.resolve(undefined);
     },
