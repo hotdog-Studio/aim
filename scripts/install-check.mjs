@@ -771,7 +771,7 @@ export function watchArgs({ installer, resultFile, stopFile }) {
 
 /**
  * What is wrong with what the window watch saw: it must have run, and lasted to the end of the update (a silent run is proved by what the watch saw, so a watch that never ran, or died half-way, proves nothing: its first line
- * `watching`, its last line `unwatched` and a clean exit are all wanted), and no window of an installer showed. `ended` is how the watch's process ended (`{ exitCode, timedOut }`), undefined when it could not be waited for;
+ * `watching`, its last line `unwatched` and a clean exit are all wanted), and no window of an installer showed. `ended` is how the watch's process ended (`{ exitCode, timedOut, couldNotRun, output }`: `couldNotRun` when its run failed outright, and `output` then says why), undefined when it could not be waited for;
  * `error` is the watch's own error line, when it wrote one.
  */
 export function installerWindowProblems({ watching, unwatched, unwatchedAfter, shown, ended, error }) {
@@ -784,6 +784,7 @@ export function installerWindowProblems({ watching, unwatched, unwatchedAfter, s
     problems.push(`the window watch stopped before the update ended: its result has no unwatched line, so it is not known whether an installer window showed after its last line${said}`);
   }
   if (ended === undefined) problems.push('the window watch was not waited for to its end, so its result is not known to be whole');
+  else if (ended.couldNotRun === true) problems.push(`the window watch could not be run or waited for: ${ended.output === '' ? 'no reason was given' : ended.output}`);
   else if (ended.timedOut) problems.push('the window watch did not finish within its bound');
   else if (ended.exitCode !== 0) problems.push(`the window watch exited ${ended.exitCode}`);
   for (const window of shown) problems.push(`an installer window showed: ${window.exe} (class ${window.className}, '${window.title}')`);
@@ -1742,8 +1743,9 @@ async function endUpdate(ctx, update, { feed, watch, stopFile, resultFile }) {
     try {
       await deps.fs.write(stopFile, 'stop\n');
       const ran = await watch;
-      update.watchEnded = { exitCode: ran.exitCode, timedOut: ran.timedOut };
-      if (ran.timedOut || ran.exitCode !== 0) ctx.say(`silentUpdate: the window watch ${quitWords(ran)}; ${ahkWords(ran)}`);
+      update.watchEnded = { exitCode: ran.exitCode, timedOut: ran.timedOut, couldNotRun: ran.couldNotRun === true, output: ran.output };
+      if (ran.couldNotRun === true) ctx.say(`silentUpdate: the window watch could not be run or waited for (${ran.output})`);
+      else if (ran.timedOut || ran.exitCode !== 0) ctx.say(`silentUpdate: the window watch ${quitWords(ran)}; ${ahkWords(ran)}`);
       const result = parseDriveResult((await deps.fs.read(resultFile))?.toString('utf8'));
       update.watching = result.watching;
       update.unwatched = result.unwatched;
@@ -1774,7 +1776,7 @@ async function runUpdate(ctx, update) {
   try {
     feed = await startFeed(ctx, update);
     // the watch runs before AIM starts, and is not waited for until the update is over
-    watch = deps.runAhk(watchArgs({ installer: deps.installer, resultFile, stopFile }), { timeoutMs: (WATCH_SECONDS + BOUNDS.close) * 1000 }).catch((error) => ({ exitCode: null, timedOut: false, output: String(error?.message ?? error) }));
+    watch = deps.runAhk(watchArgs({ installer: deps.installer, resultFile, stopFile }), { timeoutMs: (WATCH_SECONDS + BOUNDS.close) * 1000 }).catch((error) => ({ exitCode: null, timedOut: false, couldNotRun: true, output: String(error?.message ?? error) }));
     update.started = deps.now();
     await startAim(ctx, feed);
     await waitForUpdate(ctx, update);

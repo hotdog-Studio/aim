@@ -1037,6 +1037,20 @@ describe('the silent update: the installer the updater starts', () => {
     assert.deepEqual(updaterInstallersIn(list, { installer: CHECKED, local: LOCAL_APP }).map((process) => process.pid), [9100]);
     assert.deepEqual(updaterInstallersIn([{ ...cached, path: cached.path.toUpperCase(), name: cached.name.toUpperCase() }], { installer: CHECKED, local: LOCAL_APP.toLowerCase() }).map((process) => process.pid), [9100], 'compared as Windows does');
   });
+
+  it('is any AIM installer\'s file name run from the user\'s app data when the installer is not known (--clean with a state file it cannot read), and still nothing else', () => {
+    const list = [
+      cached,
+      { pid: 9101, name: 'AIM-1.20.0-win-x64-setup.exe', path: String.raw`C:\Users\ci-agent\AppData\Local\aim-updater\pending\AIM-1.20.0-win-x64-setup.exe` },
+      { pid: 1, name: 'AIM-1.19.18-win-x64-setup.exe', path: CHECKED },
+      { pid: 3, name: 'other.exe', path: String.raw`C:\Users\ci-agent\AppData\Local\aim-updater\pending\other.exe` },
+      { pid: 4, name: 'AIM-1.19.18-win-x64-setup.exe', path: null },
+      { pid: 5, name: 'AIM-1.19-win-x64-setup.exe', path: String.raw`C:\Users\ci-agent\AppData\Local\aim-updater\pending\AIM-1.19-win-x64-setup.exe` },
+      { pid: 6, name: '.exe', path: String.raw`C:\Users\ci-agent\AppData\Local\aim-updater\pending\.exe` },
+    ];
+    assert.deepEqual(updaterInstallersIn(list, { installer: '', local: LOCAL_APP }).map((process) => process.pid), [9100, 9101]);
+    assert.deepEqual(updaterInstallersIn([], { installer: '', local: LOCAL_APP }), []);
+  });
 });
 
 describe('the silent update: the window watch', () => {
@@ -1082,6 +1096,9 @@ describe('the silent update: the window watch', () => {
     assert.match(installerWindowProblems({ ...whole, unwatched: 'limit', unwatchedAfter: '1820', ended: { exitCode: 0, timedOut: false } }).join('\n'), /the window watch reached its own limit of 1820 s before the update ended, so it is not known whether an installer window showed after that/);
     assert.match(installerWindowProblems({ ...whole, unwatched: 'sideways', ended: { exitCode: 0, timedOut: false } }).join('\n'), /the window watch ended in a way the check does not know: 'sideways'/);
     assert.match(installerWindowProblems({ ...whole, ended: undefined }).join('\n'), /the window watch was not waited for to its end/);
+    const unrun = installerWindowProblems({ ...whole, ended: { exitCode: null, timedOut: false, couldNotRun: true, output: 'spawn AutoHotkey64.exe ENOENT' } }).join('\n');
+    assert.match(unrun, /the window watch could not be run or waited for: spawn AutoHotkey64\.exe ENOENT/, 'a watch whose promise failed has words of its own');
+    assert.doesNotMatch(unrun, /exited null/);
     assert.match(installerWindowProblems({ ...whole, unwatched: undefined, error: 'a window could not be read', ended: { exitCode: 1, timedOut: false } }).join('\n'), /the watch said: a window could not be read/);
   });
 });
@@ -1504,6 +1521,7 @@ function makeWorld(options = {}) {
     runAhk: async (args) => {
       if (args.includes('mode=watch')) {
         const given = Object.fromEntries(args.map((arg) => [arg.slice(0, arg.indexOf('=')), arg.slice(arg.indexOf('=') + 1)]));
+        if (silent.watchRejects) throw new Error('AutoHotkey could not be started');
         world.calls.push('watch windows');
         world.watches.push({ ...given, startedAt: world.clock, startedBeforeAim: world.started.length === 0 });
         await new Promise((resolve) => {
@@ -1960,6 +1978,15 @@ describe('the whole check: the silent update', () => {
     assert.match(problem, /the watch said: the watch died/);
     const late = await runWith({ watchTimesOut: true });
     assert.match(problemAt(late.text, 'silentUpdate: no installer window'), /the window watch did not finish within its bound/);
+  });
+
+  it('names a watch whose run failed outright (AutoHotkey could not be started) in words of its own, not as an exit of null', async () => {
+    const { code, text } = await runWith({ watchRejects: true });
+    assert.equal(code, 1);
+    const problem = problemAt(text, 'silentUpdate: no installer window');
+    assert.match(problem, /the window watch could not be run or waited for: AutoHotkey could not be started/);
+    assert.doesNotMatch(text, /exited null/);
+    assert.match(text, /silentUpdate: the window watch could not be run or waited for \(AutoHotkey could not be started\)/);
   });
 
   it('names a watch that reached its own limit before the update ended, since what showed after that is not known', async () => {

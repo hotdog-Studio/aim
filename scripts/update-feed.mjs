@@ -103,7 +103,9 @@ export async function serveUpdateFeed({ file, version, updateFileName }, streamO
       res.writeHead(200, { 'Content-Type': 'application/octet-stream', 'Content-Length': size });
       const source = streamOf(file);
       // `finish` comes when the whole body has gone to the connection, `close` when the response is over whichever way: a client that gave up half way has no `finish`, does not count as having been served, and
-      // its read stream is destroyed (pipe leaves it open when the destination closes first).
+      // its read stream is destroyed (pipe leaves it open when the destination closes first). The limit of this: `finish` means the last bytes were handed to the operating system, not that the client read them,
+      // so a client that took the last of the body and then failed to read it counts as served. That is safe here: electron-updater checks the SHA-512 of what it received before it installs anything (a
+      // damaged download is refused, never installed), and the install check proves that the install happened apart from the feed, by what the installer did and what AIM logged.
       let finished = false;
       res.on('finish', () => {
         finished = true;

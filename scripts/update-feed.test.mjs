@@ -7,7 +7,6 @@ import { createReadStream, mkdtempSync, rmSync, utimesSync, writeFileSync } from
 import net from 'node:net';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { setTimeout as pause } from 'node:timers/promises';
 import { URL } from 'node:url';
 import { afterEach, beforeEach, describe, it } from 'node:test';
 import { isReleaseVersion, nextPatch, serveUpdateFeed } from './update-feed.mjs';
@@ -178,15 +177,17 @@ describe('served once', () => {
     await new Promise((resolve) => socket.once('connect', resolve));
     socket.write(`GET /${FILE_NAME} HTTP/1.1\r\nHost: x\r\n\r\n`);
     await new Promise((resolve) => socket.once('data', resolve));
-    socket.destroy();
-    for (let waited = 0; waited < 5000 && !(streams[0]?.destroyed); waited += 20) await pause(20);
+    // The feed opens the file before it writes the first byte, so the stream exists once data has come: wait on its own close event, never on a clock (a feed that kept it open would hang here until the runner's timeout).
     assert.equal(streams.length, 1, 'the feed opened the file for the request');
+    const closed = new Promise((resolve) => streams[0].once('close', resolve));
+    socket.destroy();
+    await closed;
     assert.equal(streams[0].destroyed, true, 'the read stream of the aborted request is closed');
     assert.ok((await (await get(feed, '/latest.yml')).text()).startsWith('version: 1.20.5\n'), 'a cut-off download is not a file sent');
     await (await get(feed, `/${FILE_NAME}`)).arrayBuffer();
     assert.ok((await (await get(feed, '/latest.yml')).text()).startsWith('version: 1.20.4\n'), 'the whole file, once, is');
     assert.equal(streams.every((stream) => stream.destroyed), true, 'the stream of a whole download ends too');
-  });
+  }, { timeout: 20_000 });
 
   it('is not triggered by a request for anything else: the blockmap, the root, another name', async () => {
     const feed = await feedFor('1.20.4');
