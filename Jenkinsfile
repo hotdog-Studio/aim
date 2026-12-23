@@ -377,7 +377,9 @@ node {
     // 'AppImage anywhere: x64' checks the programs inside on six Linux images with scripts/appimage-anywhere.mjs and then stashes the AppImage's folder for the stage that tests it on a desktop; the stash is made only when the check
     // passed. The check builds its own program with the worker's bundler, so it needs the installed tree: it waits (quietly, inside its own bound) for the flag the controller's Install stage sets as its last step. A failed install
     // stops this lane through failFast. Its bound is 15 minutes, the wait for the install and the pulls of the six images (each pulled by its digest and only when it is not here) included: the check itself took 18 seconds on six images
-    // that were already here, the pulls of a first run and a slow install are what the rest is for.
+    // that were already here, the pulls of a first run and a slow install are what the rest is for. Its finally removes what an aborted or timed-out check may have left, which the script's own
+    // clean-up had no time to remove: its containers and its volume, found by the name the script gives them (aim-anywhere-x64-<id>), each command ending in `|| true`. This node has one executor, so no other build is running on it and
+    // only this build's names can exist there: the filter cannot remove another build's container or volume.
     //
     // The flag `appImageRunning` is true from before the build starts until the whole lane has ended: after the check and its stash, and in a finally that also runs on a failure or an abort. The controller's SonarQube
     // Analysis stage waits for it to clear, so neither the build container nor the check's containers ever run beside the scanner on this node. The two waits cannot hold each other (they cannot deadlock): the check waits
@@ -403,10 +405,15 @@ node {
                     }
                 }
                 stage('AppImage anywhere: x64') {
-                    stageTimeout('AppImage anywhere: x64', 15) {
-                        waitUntil(quiet: true) { dependenciesInstalled }
-                        sh 'node scripts/appimage-anywhere.mjs --appimage aim-appimage/*.AppImage --arch x64 --pull'
-                        stash name: 'aim-appimage-x64', includes: 'aim-appimage/*'
+                    try {
+                        stageTimeout('AppImage anywhere: x64', 15) {
+                            waitUntil(quiet: true) { dependenciesInstalled }
+                            sh 'node scripts/appimage-anywhere.mjs --appimage aim-appimage/*.AppImage --arch x64 --pull'
+                            stash name: 'aim-appimage-x64', includes: 'aim-appimage/*'
+                        }
+                    } finally {
+                        sh 'docker ps -aq --filter name=aim-anywhere-x64- | xargs -r docker rm -f || true'
+                        sh 'docker volume ls -q --filter name=aim-anywhere-x64- | xargs -r docker volume rm -f || true'
                     }
                 }
             } finally {
@@ -825,13 +832,15 @@ node {
 
         stage('SonarQube Analysis') {
             // Never beside the x64 AppImage lane: this node also runs the analysis server, and the build container's (or the check's) memory next to the scanner's has no room. The lane sets the flag before its build and clears
-            // it in a finally when it ends, so this is at once true for a build with no AppImage lane. The wait has the lane's own bound, the two stages' together (45 + 15 = 60 minutes: it cannot outlast the lane it waits for)
+            // it in a finally when it ends. Only a build that has the lane (platformsNow) waits: any other build goes straight to the scan, exactly as before. The wait has the lane's own bound, the two stages' together (45 + 15 = 60 minutes: it cannot outlast the lane it waits for)
             // and counts nothing of the scan. It cannot deadlock with the lane's wait for the install: that flag is set by the Install stage, the first of this closure.
-            def waitStarted = System.currentTimeMillis()
-            stageTimeout('SonarQube Analysis: wait for the AppImage lane', 60) {
-                waitUntil(quiet: true) { !appImageRunning }
+            if (platformsNow) {
+                def waitStarted = System.currentTimeMillis()
+                stageTimeout('SonarQube Analysis: wait for the AppImage lane', 60) {
+                    waitUntil(quiet: true) { !appImageRunning }
+                }
+                echo "SonarQube Analysis waited ${System.currentTimeMillis() - waitStarted} ms for the AppImage lane to end"
             }
-            echo "SonarQube Analysis waited ${System.currentTimeMillis() - waitStarted} ms for the AppImage lane to end"
             def scannerHome = tool 'SonarScanner'
             def keyArg = env.AIM_SONAR_PROJECT_KEY ? "-Dsonar.projectKey=${env.AIM_SONAR_PROJECT_KEY}" : ''
             withSonarQubeEnv() {

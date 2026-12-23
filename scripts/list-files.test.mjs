@@ -28,7 +28,7 @@ describe('walkFiles', () => {
       'a.ts', 'b/c.ts', 'b/d/e.mjs',
       'node_modules/p/index.js', 'apps/web/node_modules/q.js', '.git/HEAD', 'results/r.json', 'coverage/lcov.info', 'apps/web/.next/x.js',
       'config/aim.db', 'e2e/config/x', 'apps/web/cypress/screenshots/s.png', 'test/fixtures/cards/basic/IMG.JPG', '.superpowers/sdd/x.md',
-      'vendor/tools/x.zip', 'aim-desktop/a.exe', 'docs/superpowers/p.md', 'scripts/sdd/t.mjs', 'apps/desktop/build/icons/i.png',
+      'vendor/tools/x.zip', 'aim-desktop/a.exe', 'aim-appimage/AIM.AppImage', 'docs/superpowers/p.md', 'scripts/sdd/t.mjs', 'apps/desktop/build/icons/i.png',
       'apps/other/vendor/kept.ts',
     ]);
     assert.deepEqual(walkFiles(root), ['a.ts', 'apps/other/vendor/kept.ts', 'b/c.ts', 'b/d/e.mjs']);

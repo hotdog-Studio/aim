@@ -88,7 +88,7 @@ export const MAX_BUFFER = 16 * 1024 * 1024;
 
 const EXTRACT_TIMEOUT_MS = 900_000;
 const RUN_TIMEOUT_MS = 900_000;
-/** The most one `docker pull` may take: a hung registry ends that image's pull, not the build's whole bound. */
+/** The most one `docker pull` may take: a hung registry ends that image's pull. Up to six pulls can follow one another, so this is not the limit of the run: the bound of the stage that runs it (15 minutes in the pipeline, the wait for the install included) is. */
 const PULL_TIMEOUT_MS = 600_000;
 
 /** The user the images run as: an ordinary one, as a person's desktop session is. */
@@ -124,9 +124,11 @@ export const APPIMAGE_ENTRY = 'app.AppImage';
 
 const BLOCK = 512;
 
-/** `value` as `width - 1` octal digits and a NUL, the number field of a tar header. */
-function octalField(value, width) {
-  return `${value.toString(8).padStart(width - 1, '0')}\0`;
+/** `value` as `width - 1` octal digits and a NUL, the number field of a tar header (`what` names it); throws when it does not fit, where it would corrupt the header (the size field holds up to 8 GiB less one byte). */
+function octalField(value, width, what) {
+  const digits = value.toString(8);
+  if (digits.length > width - 1) throw new Error(`tar ${what} ${value} does not fit the ${width - 1} octal digits of its header field`);
+  return `${digits.padStart(width - 1, '0')}\0`;
 }
 
 /** The ustar header of one regular file: owned by root, with no time of its own (so the same files always make the same bytes), its checksum filled in. */
@@ -134,11 +136,11 @@ function tarHeader({ name, mode, size }) {
   if (name === '' || Buffer.byteLength(name) > 100) throw new Error(`tar entry name '${name}' is empty or longer than the 100 bytes of a ustar header`);
   const header = Buffer.alloc(BLOCK);
   header.write(name, 0, 'latin1');
-  header.write(octalField(mode, 8), 100, 'latin1');
-  header.write(octalField(0, 8), 108, 'latin1');
-  header.write(octalField(0, 8), 116, 'latin1');
-  header.write(octalField(size, 12), 124, 'latin1');
-  header.write(octalField(0, 12), 136, 'latin1');
+  header.write(octalField(mode, 8, 'mode'), 100, 'latin1');
+  header.write(octalField(0, 8, 'uid'), 108, 'latin1');
+  header.write(octalField(0, 8, 'gid'), 116, 'latin1');
+  header.write(octalField(size, 12, 'size'), 124, 'latin1');
+  header.write(octalField(0, 12, 'time'), 136, 'latin1');
   header.write('        ', 148, 'latin1');
   header.write('0', 156, 'latin1');
   header.write('ustar\0', 257, 'latin1');

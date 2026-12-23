@@ -399,6 +399,56 @@ describe('writeTar', () => {
     assert.equal(chunks.length, 0);
   });
 
+  it('fails, writing nothing, for a size the 12-byte size field of a header cannot hold (8 GiB and more), where a wrong header would be written without a word', async () => {
+    const { out, chunks } = sink();
+    await assert.rejects(() => writeTar(out, [{ name: 'f', mode: 0o644, file: 'f' }], { sizeOf: () => 2 ** 33 }), /size 8589934592 does not fit/);
+    assert.equal(chunks.length, 0);
+  });
+
+  it('pauses the file when its destination is slow: with each write held, one write is outstanding and the source has been read a few chunks ahead at most', async () => {
+    const total = 20;
+    let produced = 0;
+    const source = new Readable({
+      read() {
+        if (produced === total) this.push(null);
+        else {
+          produced += 1;
+          this.push(Buffer.alloc(CHUNK_SIZE, 1));
+        }
+      },
+    });
+    const held = [];
+    let auto = false;
+    let arrived;
+    const next = () => new Promise((resolve) => {
+      arrived = resolve;
+    });
+    const out = new Writable({
+      highWaterMark: 1,
+      write(_chunk, _encoding, done) {
+        if (auto) done();
+        else {
+          held.push(done);
+          arrived?.();
+        }
+      },
+    });
+    const header = next();
+    const writing = writeTar(out, [{ name: 'f', mode: 0o644, file: 'f' }], { sizeOf: () => total * CHUNK_SIZE, open: () => source });
+    await header;
+    assert.equal(held.length, 1, 'the header is the one write outstanding');
+    assert.equal(produced, 0, 'the file is not touched before the header was taken');
+    const firstChunk = next();
+    held.shift()();
+    await firstChunk;
+    assert.equal(held.length, 1, 'one chunk outstanding, the destination has not taken it');
+    assert.ok(produced <= 6, `the source was read ${produced} of ${total} chunks while the destination held its write`);
+    auto = true;
+    held.shift()();
+    await writing;
+    assert.equal(produced, total, 'the whole file went through once the destination was let go');
+  });
+
   it('fails when the file gave more or fewer bytes than its size said (the tar would be wrong)', async () => {
     const shorter = { sizeOf: () => 10, open: () => Readable.from([Buffer.from('0123')]) };
     await assert.rejects(() => tarOf([{ name: 'f', mode: 0o644, file: 'f' }], shorter), /4 bytes.*10/);

@@ -1,4 +1,5 @@
-// Pins the shape of the Jenkinsfile's platform work: the Windows app lane (the installer and the zip made on the windows-desktop agent, checked before the tag,
+// Pins the shape of the Jenkinsfile's platform work: the x64 Linux AppImage lane (built on the node the build holds, its programs checked on six images, stashed, and never beside the code
+// analysis), the Windows app lane (the installer and the zip made on the windows-desktop agent, checked before the tag,
 // archived after it) and the two-images release (the arm64 image, built on the build agent: only on main or on request,
 // beside the controller's tests, pushed after the quality gate and the tag; the Windows container image is gone): the stage order, what runs only for a build that makes it,
 // the timeouts, the engine check, cleanup by name, and that nothing about the controller's own amd64 build and push changed. Jenkins is not run here, so this reads the file's text; it also checks that every bracket, brace and quote of the Groovy
@@ -635,6 +636,7 @@ const appImageText = code.slice(at('def appImageStages = {'), at('def desktopSta
 const APPIMAGE_BUILD_MINUTES = 45;
 const APPIMAGE_ANYWHERE_MINUTES = 15;
 /** The names of what one build leaves in Docker (scripts/appimage-build.mjs makes them from the container's name). */
+const anywhereNames = await import('./appimage-anywhere.mjs');
 const APPIMAGE_NAME = 'aim-appimage-x64-${env.BUILD_NUMBER}';
 
 describe('the x64 AppImage lane (on main or on request, beside the tests, never beside the code analysis)', () => {
@@ -676,8 +678,8 @@ describe('the x64 AppImage lane (on main or on request, beside the tests, never 
     const build = stageText('AppImage: x64');
     assert.match(build, /\} finally \{\s+sh "docker rm -f \$\{name\}-smoke-on \|\| true"\s+sh "docker rm -f \$\{name\}-smoke-off \|\| true"\s+sh "docker rm -f \$\{name\} \|\| true"\s+sh "docker image rm -f aim-appimage-smoke:\$\{name\} \|\| true"\s+\}/);
     assert.ok(build.indexOf('node scripts/appimage-build.mjs') < build.indexOf('} finally {'));
-    assert.ok(!/volume|prune|docker rmi|image rm -f aim-appimage-build/.test(appImageText), 'the caches are what makes the next build fast');
-    assert.equal([...appImageText.matchAll(/\bdocker\b/g)].length, 4, 'docker is named by these four removals only');
+    assert.ok(!/prune|docker rmi|aim-appimage-build|aim-appimage-(pnpm|tools|packager)/.test(appImageText), 'the caches are what makes the next build fast');
+    assert.deepEqual([...appImageText.matchAll(/\bdocker\b[^\n'"|]*/g)].map((m) => m[0].trim()), ['docker rm -f ${name}-smoke-on', 'docker rm -f ${name}-smoke-off', 'docker rm -f ${name}', 'docker image rm -f aim-appimage-smoke:${name}', 'docker ps -aq --filter name=aim-anywhere-x64-', 'docker rm -f', 'docker volume ls -q --filter name=aim-anywhere-x64-', 'docker volume rm -f'], 'docker is named by the removals of the two stages only');
   });
 
   it('sets the flag the code analysis waits for true before the build starts and clears it in a finally that closes the whole lane: after the check and its stash, and on any failure or abort', () => {
@@ -698,7 +700,7 @@ describe('the x64 AppImage lane (on main or on request, beside the tests, never 
     assert.deepEqual(waits, ['started || System.currentTimeMillis() > deadline', 'dependenciesInstalled', '!appImageRunning'], 'the agent watcher\'s, the check\'s wait for the install, and the analysis\'s wait: no other wait');
     assert.equal(code.split('!appImageRunning').length - 1, 1);
     assert.equal(code.split('appImageRunning').length - 1, 4, 'declared, set true, cleared in the finally, and read by the wait');
-    assert.match(sonar, /^stage\('SonarQube Analysis'\) \{\s+def waitStarted = System\.currentTimeMillis\(\)\s+stageTimeout\('SonarQube Analysis: wait for the AppImage lane', 60\) \{\s+waitUntil\(quiet: true\) \{ !appImageRunning \}\s+\}\s+echo "[^"]*\$\{System\.currentTimeMillis\(\) - waitStarted\}[^"]*"\s+def scannerHome = tool 'SonarScanner'/);
+    assert.match(sonar, /^stage\('SonarQube Analysis'\) \{\s+if \(platformsNow\) \{\s+def waitStarted = System\.currentTimeMillis\(\)\s+stageTimeout\('SonarQube Analysis: wait for the AppImage lane', 60\) \{\s+waitUntil\(quiet: true\) \{ !appImageRunning \}\s+\}\s+echo "[^"]*\$\{System\.currentTimeMillis\(\) - waitStarted\}[^"]*"\s+\}\s+def scannerHome = tool 'SonarScanner'/, 'the wait is for a build that runs the lane; any other build goes straight to the scan, as it did');
     assert.equal(Number(/stageTimeout\('SonarQube Analysis: wait for the AppImage lane', (\d+)\)/.exec(sonar)[1]), APPIMAGE_BUILD_MINUTES + APPIMAGE_ANYWHERE_MINUTES, 'the wait cannot outlast the lane it waits for');
     assert.ok(sonar.indexOf('waitUntil') < sonar.indexOf('sonar-scanner'));
   });
@@ -737,12 +739,22 @@ describe('the x64 AppImage lane (on main or on request, beside the tests, never 
     assert.ok(lines('.dockerignore').includes('aim-desktop') && lines('.gitignore').includes('aim-desktop/'), 'beside the Windows app\'s lines');
   });
 
+  it('removes what an aborted or timed-out check left, in a finally of its stage: its containers and its volume by the name the script gives them, each command ending in || true, and never another name', () => {
+    const anywhere = stageText('AppImage anywhere: x64');
+    assert.match(anywhere, /^stage\('AppImage anywhere: x64'\) \{\s+try \{\s+stageTimeout\('AppImage anywhere: x64', 15\) \{/, 'the finally closes the bound\'s own block');
+    assert.match(anywhere, /\} finally \{\s+sh 'docker ps -aq --filter name=aim-anywhere-x64- \| xargs -r docker rm -f \|\| true'\s+sh 'docker volume ls -q --filter name=aim-anywhere-x64- \| xargs -r docker volume rm -f \|\| true'\s+\}\s+\}$/);
+    const { containerNames } = anywhereNames;
+    assert.ok(containerNames('x64', 'abcd1234').volume.startsWith('aim-anywhere-x64-'), 'the script\'s own names start with the filter');
+    assert.ok(raw.includes('one executor'), 'the comment says why no other build\'s name can be there');
+    assert.ok(appImageText.indexOf('docker ps -aq') < appImageText.indexOf('appImageRunning = false'), 'before the flag is cleared: nothing of the check runs beside the scan');
+  });
+
   it('checks the programs on six images with scripts/appimage-anywhere.mjs, pulling them by digest first, and stashes the AppImage folder only after the check passed', () => {
     const anywhere = stageText('AppImage anywhere: x64');
     assert.ok(anywhere.includes("sh 'node scripts/appimage-anywhere.mjs --appimage aim-appimage/*.AppImage --arch x64 --pull'"));
     assert.equal(code.split('appimage-anywhere.mjs').length - 1, 1);
     assert.ok(anywhere.indexOf('appimage-anywhere.mjs') < anywhere.indexOf("stash name: 'aim-appimage-x64'"), 'after the check');
-    assert.match(anywhere, /stash name: 'aim-appimage-x64', includes: 'aim-appimage\/\*'\s+\}\s+\}$/, 'inside the stage\'s bound, the last thing it does');
+    assert.match(anywhere, /stash name: 'aim-appimage-x64', includes: 'aim-appimage\/\*'\s+\}\s+\} finally \{/, 'inside the stage\'s bound, the last thing it does before the clean-up');
     assert.equal(code.split("stash name: 'aim-appimage-x64'").length - 1, 1);
     assert.ok(!/returnStatus|catch|catchError/.test(anywhere), 'a red check fails the stage');
   });
