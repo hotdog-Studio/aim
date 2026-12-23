@@ -824,6 +824,9 @@ describe('the x64 AppImage lane (on main or on request, beside the tests, never 
     const cleanUp = stage.slice(stage.indexOf('} finally {'));
     assert.match(cleanUp, /^\} finally \{\s+if \(checkStarted\) \{\s+def left = sh\(returnStatus: true, script: 'node scripts\/desktop-check-linux\.mjs --clean-up'\)\s+if \(left != 0\) \{\s+if \(checkPassed\) \{\s+error "[^"]*\$\{left\}[^"]*"\s+\}\s+echo "[^"]*\$\{left\}[^"]*"\s+\}\s+\}\s+\}/);
     assert.ok(!/stageTimeout|timeout\(/.test(cleanUp), 'the clean-up has no bound of its own: it is inside the lane\'s');
+    assert.ok(cleanUp.includes('the check passed but the clean-up exited ${left}: it ended something the check left on the desktop, or could not tell what is left (its lines above say which)'), 'true for every non-zero status');
+    assert.ok(cleanUp.includes('the clean-up after the failed check exited ${left}: it ended something the check left, or could not tell what is left (its lines above say which; the check\'s own failure is above too)'));
+    assert.ok(!/ended what the check left/.test(cleanUp), 'the old words said more than the status does');
     assert.ok(stage.indexOf('checkPassed = true') < stage.indexOf('} finally {'), 'the flag is set only after the check came back green');
     assert.match(stage, /def checkStarted = false\s+def checkPassed = false\s+try \{/);
     assert.equal(stage.split('checkPassed = true').length - 1, 1);

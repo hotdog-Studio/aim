@@ -467,9 +467,9 @@ node { timestamps {
                             def left = sh(returnStatus: true, script: 'node scripts/desktop-check-linux.mjs --clean-up')
                             if (left != 0) {
                                 if (checkPassed) {
-                                    error "the check passed but left processes or mounts on the desktop: the clean-up ended them (exit ${left})"
+                                    error "the check passed but the clean-up exited ${left}: it ended something the check left on the desktop, or could not tell what is left (its lines above say which)"
                                 }
-                                echo "the clean-up after the failed check exited ${left}: it ended what the check left on the desktop (the check's own failure is above)"
+                                echo "the clean-up after the failed check exited ${left}: it ended something the check left, or could not tell what is left (its lines above say which; the check's own failure is above too)"
                             }
                         }
                     }
