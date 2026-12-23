@@ -16,7 +16,7 @@ import { NO_TRAY_HOST_LINE, TRAY_HOST_ANSWERED_LINE } from '../apps/desktop/src/
 import { REFUSED } from '../apps/desktop/src/ipc.ts';
 import { BRIDGE_KEYS, QUIT_LOG } from './app-checks.mjs';
 import {
-  BOUNDS_MS, CHECK_FOLDER, DOWNLOADS, FIRST_FOLDER, NOTIFICATIONS_NAME, RECORD_FOLDER, SECOND_FOLDER, STEPS, StepFailure, WATCHER_NAME,
+  BOUNDS_MS, CHECK_FOLDER, DOWNLOADS, FIRST_FOLDER, NOTIFICATIONS_NAME, RECORD_FOLDER, SECOND_FOLDER, STEPS, StepFailure, USAGE, WATCHER_NAME,
   appEnvironment, appImageMounts, ownMountPoints, recordObject, cleanUp, cleanUpPlan, cleanUpRecorded, cleanUpReport, desktopJsonText, earlierRunProcesses, endProcesses, entryTextProblems, failedLine, hiddenWindowProblems, isAlive,
   itemBusName, librariesProblems, mainWindowsOf, mountOf, mountPointPrinted, notificationProblems, parseArguments, parseBooleanReply, parseLddMissing, parseLdconfig, parseMonitor, parseMountinfo,
   parseState, parseStringArrayReply, parseUint32Reply, parseWmClass, parseXprop, parseXwininfo, passedLine, placesOf, processKey, realEntryPaths, recordPlaceOf, realEntryProblems, revealedWindowProblems,
@@ -337,11 +337,21 @@ describe('the lines of the steps', () => {
 
   it('goes on after a failure when told to, and still fails', async () => {
     const lines = [];
-    const outcome = await runSteps({ steps: [run('a', new StepFailure(['x', 'y'])), run('b', 'fine')], ctx: {}, log: (line) => lines.push(line), keepGoing: true });
+    const outcome = await runSteps({ steps: [run('a', 'before'), run('b', new StepFailure(['x', 'y'])), run('c', 'fine')], ctx: {}, log: (line) => lines.push(line), keepGoing: true });
     assert.equal(outcome.ok, false);
-    assert.equal(lines.length, 2);
-    assert.match(lines[0], /FAILED: x; y$/);
-    assert.match(lines[1], /passed: fine$/);
+    assert.equal(lines.length, 3);
+    assert.match(lines[1], /FAILED: x; y$/);
+    assert.match(lines[2], /passed: fine$/);
+  });
+
+  it('ends the run at a failed first step even when told to go on, and goes on only after a failed step 2 to 11; the usage text says so', async () => {
+    const lines = [];
+    const first = await runSteps({ steps: [run('a', new StepFailure(['no'])), run('b', 'fine')], ctx: {}, log: (line) => lines.push(line), keepGoing: true });
+    assert.equal(first.ok, false);
+    assert.deepEqual(first.results.map((r) => r.id), ['a'], 'step 1 is the precondition of every later step');
+    const later = await runSteps({ steps: [run('a', 'fine'), run('b', new StepFailure(['no'])), run('c', 'fine')], ctx: {}, log: (line) => lines.push(line), keepGoing: true });
+    assert.deepEqual(later.results.map((r) => [r.id, r.ok]), [['a', true], ['b', false], ['c', true]]);
+    assert.match(USAGE, /--keep-going.*a failed step 1 always ends the run/s);
   });
 
   it('reads an error that is not a failure of the step as one, by its message', async () => {
@@ -419,6 +429,28 @@ describe('the mounts of the run', () => {
     const list = [proc(20, `${other[0]}/other`)];
     assert.deepEqual(ownMountPoints({ mounts: mountsOf(other), before: new Set(), list, roots: [{ pid: 10, started: '10' }], printed: [] }), []);
     assert.deepEqual(ownMountPoints({ mounts: mountsOf(ours), before: new Set([ours[0]]), list: [proc(11, `${ours[0]}/aim`, 10)], roots: [{ pid: 10, started: '10' }], printed: [] }), []);
+  });
+});
+
+describe('the mounts the run judges', () => {
+  const mountOfName = (point, source) => ({ mountPoint: point, fstype: 'fuse.AIM-1.20.4-linux-x86_64.AppImage', source });
+  const proc = (pid, exe, ppid = 1) => ({ pid, ppid, started: String(pid), name: 'p', state: 'S', exe });
+  const copies = [FIRST_COPY, SECOND_COPY];
+  const judged = (mounts, list, extra = {}) => ownMountPoints({ mounts, before: new Set(), list, roots: [], printed: [], copies, ...extra });
+
+  it('count a mount whose source names one of the run\'s copies, though nothing runs from it any more', () => {
+    assert.deepEqual(judged([mountOfName('/tmp/.mount_a', SECOND_COPY), mountOfName('/tmp/.mount_b', '/home/other/AIM-1.20.4-linux-x86_64.AppImage')], []), ['/tmp/.mount_a']);
+  });
+
+  it('count a mount that runs under a FUSE server whose program is one of the copies, wherever that server started from, and never one whose server is another file', () => {
+    const list = [proc(20, SECOND_COPY), proc(21, '/tmp/.mount_a/aim', 20), proc(30, '/home/other/AIM-1.20.4-linux-x86_64.AppImage'), proc(31, '/tmp/.mount_b/aim', 30), proc(40, '/tmp/.mount_c/aim')];
+    const mounts = ['a', 'b', 'c'].map((letter) => mountOfName(`/tmp/.mount_${letter}`, 'AIM-1.20.4-linux-x86_64.AppImage'));
+    assert.deepEqual(judged(mounts, list), ['/tmp/.mount_a']);
+  });
+
+  it('never judge a mount by its file name alone, and take none that was there before the run', () => {
+    assert.deepEqual(judged([mountOfName('/tmp/.mount_x', 'AIM-1.20.4-linux-x86_64.AppImage')], []), []);
+    assert.deepEqual(judged([mountOfName('/tmp/.mount_a', SECOND_COPY)], [], { before: new Set(['/tmp/.mount_a']) }), []);
   });
 });
 
@@ -666,6 +698,12 @@ function fakeDesktop({ flaws = [], extra = {} } = {}) {
   const log = (text) => files.set(`${WORKSPACE}/${CHECK_FOLDER}/state/AIM/logs/aim.log`, text);
   const finish = (name, code) => results.set(name, { code, signal: null });
 
+  // the same file name as the run's, from another folder and another user's server, mounted while the run goes
+  const sameNameElsewhere = () => {
+    otherMounts.set('/tmp/.mount_AIM-1.Elsewhere', 'AIM-1.20.4-linux-x86_64.AppImage');
+    add(7001, 1, 'AIM-1.20.4-lin', '/home/other/Downloads/AIM-1.20.4-linux-x86_64.AppImage');
+    add(7002, 7001, 'aim', '/tmp/.mount_AIM-1.Elsewhere/aim');
+  };
   const firstStart = (env = {}) => {
     add(SHELL, 1, 'aim', has('shell-not-fuse') ? '/opt/aim/aim' : `${MOUNT}/aim`);
     add(SHELL + 1, SHELL, 'node', `${MOUNT}/resources/aim/node/bin/node`);
@@ -673,6 +711,7 @@ function fakeDesktop({ flaws = [], extra = {} } = {}) {
     add(SHELL + 3, SHELL + 1, 'node', `${MOUNT}/resources/aim/node/bin/node`);
     add(4200, 1, 'AIM-1.20.4-lin', FIRST_COPY);
     mounts.add(MOUNT);
+    if (has('same-name-at-start')) sameNameElsewhere();
     if (has('other-appimage')) {
       otherMounts.set('/tmp/.mount_Other-2.0.XyZ', 'Other-2.0-x86_64.AppImage');
       add(7000, 1, 'other', '/tmp/.mount_Other-2.0.XyZ/other');
@@ -696,7 +735,12 @@ function fakeDesktop({ flaws = [], extra = {} } = {}) {
   const secondLaunch = () => {
     out('second', `${LOCK_REFUSED_LINE}\n${launchWaitLine({ kind: 'acknowledged' })}\n`);
     smoke('first', { ...JSON.parse(files.get(`${WORKSPACE}/${CHECK_FOLDER}/smoke/first.json`)), secondInstances: has('no-second-instance') ? 0 : 1 });
-    if (has('second-mount-left')) mounts.add('/tmp/.mount_AIM-1.SecondLeft');
+    if (has('second-mount-left')) {
+      mounts.add('/tmp/.mount_AIM-1.SecondLeft');
+      add(SHELL + 7, 1, 'AIM-1.20.4-lin', SECOND_COPY); // the FUSE server that keeps the mount
+      add(SHELL + 8, SHELL + 7, 'aim', '/tmp/.mount_AIM-1.SecondLeft/aim');
+    }
+    if (has('same-name-during-second')) sameNameElsewhere();
     windows = windows.map((w) => ({ ...w, viewable: w.width > 100 }));
     if (has('second-server')) add(SHELL + 9, SHELL, 'node', `${MOUNT}/resources/aim/node/bin/node`);
     finish('second', 0);
@@ -1031,6 +1075,26 @@ describe('the temporary files of the record', () => {
   });
 });
 
+describe('the stray temporary files of a record that was never renamed', () => {
+  it('are removed by the clean-up when there is no record, with the folder when that is empty, and never any other file of the folder', async () => {
+    const lone = fakeDesktop();
+    lone.files.set(`${RECORD_FILE}.123.tmp`, '{ half');
+    lone.folders.set(RECORD_DIR, 0o700);
+    assert.deepEqual(await cleanUpRecorded({ world: lone.world }), { lines: ['desktop-check: clean-up: no run recorded, nothing to end'], code: 0 });
+    assert.deepEqual([...lone.files.keys()].filter((file) => file.startsWith(RECORD_DIR)), []);
+    assert.equal(lone.folders.has(RECORD_DIR), false);
+    const shared = fakeDesktop();
+    shared.files.set(`${RECORD_FILE}.123.tmp`, '{ half');
+    shared.files.set(`${RECORD_DIR}/notes.txt`, 'somebody else');
+    shared.files.set(`${RECORD_DIR}/run-state.json.tmp`, 'no pid');
+    shared.files.set(`${RECORD_DIR}/other.json.77.tmp`, 'another file');
+    shared.folders.set(RECORD_DIR, 0o700);
+    assert.equal((await cleanUpRecorded({ world: shared.world })).code, 0);
+    assert.deepEqual([...shared.files.keys()].filter((file) => file.startsWith(RECORD_DIR)).sort(), [`${RECORD_DIR}/notes.txt`, `${RECORD_DIR}/other.json.77.tmp`, `${RECORD_DIR}/run-state.json.tmp`].sort());
+    assert.equal(shared.folders.has(RECORD_DIR), true, 'a folder with another file in it stays');
+  });
+});
+
 describe('the clean-up that reads the record where the session keeps it', () => {
   const record = (processes) => stateText({ workspace: WORKSPACE, known: new Map(processes.map((p, i) => [String(i), p])), mounts: [], copies: [] });
 
@@ -1092,6 +1156,14 @@ describe('the run on a desktop that goes wrong', () => {
     assert.equal(outcome.ok, false);
     assert.ok(outcome.cleanUp.ended.some((e) => e.pid === SHELL), 'the shell was still running and is ended by name');
     assert.deepEqual([...desktop.procs.keys()], [1]);
+  });
+
+  it('ends the run at a failed first step even with --keep-going: nothing is copied, started or left', async () => {
+    const { desktop, outcome, ids } = await failing(['fuse2'], { keepGoing: true });
+    assert.deepEqual(ids, ['preconditions']);
+    assert.equal(outcome.ok, false);
+    assert.deepEqual(desktop.seen.filter(([program]) => program !== 'dbus-send' && program !== 'ldconfig'), []);
+    assert.deepEqual(desktop.kills, []);
   });
 
   it('with an AppImage built before the window\'s class was the menu entry\'s, fails the two entries\' exact text and the class against the entry, and nothing else', async () => {
@@ -1217,6 +1289,17 @@ describe('the rest of what the run judges', () => {
     const changed = await failing(['user-entry-changed']);
     assert.deepEqual(changed.failed.map((r) => r.id), ['quit']);
     assert.match(changed.failed[0].line, /the user's own \/home\/agent\/\.local\/share\/applications\/.*\.desktop: expected it as it was before the run \(absent\), observed changed/);
+  });
+
+  it('fails neither the second launch nor the quit for a same-named AppImage of another folder that is mounted while the run goes, and never records or ends it', async () => {
+    for (const flaw of ['same-name-at-start', 'same-name-during-second']) {
+      const { desktop, outcome } = await failing([flaw]);
+      assert.equal(outcome.ok, true, flaw);
+      assert.deepEqual(outcome.results.map((r) => r.ok), STEPS.map(() => true), flaw);
+      assert.ok(desktop.written.every((text) => !text.includes('Elsewhere') && !text.includes('7001')), `${flaw}: no record names it`);
+      assert.ok(desktop.procs.has(7001) && desktop.procs.has(7002), `${flaw}: its processes are still there`);
+      assert.deepEqual(desktop.kills.filter(([pid]) => pid === 7001 || pid === 7002), [], flaw);
+    }
   });
 
   it('takes no other program\'s AppImage for the run\'s: one mounted while the run goes is not recorded, not ended, and fails neither the second launch nor the quit', async () => {

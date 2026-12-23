@@ -8,7 +8,7 @@
 // gets its own HOME (Chromium makes ~/.pki there), XDG_DATA_HOME, XDG_CONFIG_HOME, XDG_STATE_HOME and XDG_CACHE_HOME below one check folder of the workspace, and the user's real menu entry and autostart entry are read before
 // and after and must be as they were. The AppImage is copied into `<workspace>/Téléchargements/AIM apps/` (a folder with a space and a letter outside ASCII, as a download folder is) and
 // started from there on FUSE, never with the runtime's extract-and-run switch. The steps run in this order, each under its own bound, each printing one line that says what it saw; the
-// first failure ends the run (`--keep-going` goes on, to see the rest, and is for finding what is wrong, never for the lane), and the clean-up runs last:
+// first failure ends the run (`--keep-going` goes on after a failed step 2 to 11, to see the rest, and is for finding what is wrong, never for the lane; a failed step 1 always ends the run), and the clean-up runs last:
 //
 //   1  Preconditions: the session is there (DISPLAY, the bus), the tray watcher and the notification service own their names, `ldconfig` knows no libfuse.so.2, `fusermount3` is there, no process
 //      of an earlier run is left (named, none ended), the check folder is made fresh (the record can then be written), and every library the app's own programs need is on the system (listed
@@ -61,7 +61,7 @@ const ROOT = path.join(import.meta.dirname, '..');
 const LOOPBACK = '127.0.0.1'; // NOSONAR S1313: loopback only, the one address of this check
 
 /** The command line of the check. */
-export const USAGE = 'usage: node scripts/desktop-check-linux.mjs --appimage <file> [--expect-sandbox=off|on] [--keep-going] [--trace]\n       node scripts/desktop-check-linux.mjs --clean-up';
+export const USAGE = 'usage: node scripts/desktop-check-linux.mjs --appimage <file> [--expect-sandbox=off|on] [--keep-going] [--trace]\n       node scripts/desktop-check-linux.mjs --clean-up\n--keep-going goes on after a failed step 2 to 11, but a failed step 1 always ends the run';
 
 /** The name the check puts in its lines. */
 const NAME = 'desktop-check';
@@ -198,16 +198,28 @@ export function appImageMounts(mounts, before) {
   return mounts.filter((m) => m.fstype.startsWith('fuse') && `${m.fstype} ${m.source}`.includes('AppImage') && !before.has(m.mountPoint));
 }
 
+/** Whether the process `p` has an ancestor (by the parent pids of `list`) whose program is one of `copies`. */
+function hasServerOf(p, list, copies) {
+  const seen = new Set();
+  for (let parent = list.find((one) => one.pid === p.ppid); parent !== undefined && !seen.has(parent.pid); parent = list.find((one) => one.pid === parent.ppid)) {
+    if (parent.exe !== undefined && copies.includes(parent.exe)) return true;
+    seen.add(parent.pid);
+  }
+  return false;
+}
+
 /**
- * The mount points of the mounts the run made: the new AppImage mounts (`before` are the ones there when the run began) that a process the run started or one of its descendants runs from
- * (`list` is a scan, `roots` are `{ pid, started }`), and the mount points `printed` by a runtime the check started. Another program's AppImage, mounted while the run goes, is none of them.
+ * The mount points of the mounts the run made: the new AppImage mounts (`before` are the ones there when the run began) that are the run's by what they mount, never by a file name alone:
+ * the mount's source names one of the run's `copies`, or a process the run started (`roots` are `{ pid, started }`, `list` is a scan) or one under a FUSE server whose program is a copy runs
+ * from it, or a runtime the check started `printed` it. Another program's AppImage, mounted while the run goes (a same-named one from another folder too), is none of them.
  */
-export function ownMountPoints({ mounts, before, list, roots, printed }) {
+export function ownMountPoints({ mounts, before, list, roots, printed, copies = [] }) {
   const started = runProcessesOf({ list, roots, mounts: [], copies: [] });
   const under = (exe, point) => exe !== undefined && exe.startsWith(point.endsWith('/') ? point : `${point}/`);
+  const runsFrom = (point) => started.some((p) => under(p.exe, point)) || list.some((p) => p.state !== 'Z' && under(p.exe, point) && hasServerOf(p, list, copies));
   return appImageMounts(mounts, before)
-    .map((m) => m.mountPoint)
-    .filter((point) => printed.includes(point) || started.some((p) => under(p.exe, point)));
+    .filter((m) => printed.includes(m.mountPoint) || copies.includes(m.source) || runsFrom(m.mountPoint))
+    .map((m) => m.mountPoint);
 }
 
 /** The mount a program lies under (the longest mount point that is a parent of it), or undefined. */
@@ -488,7 +500,7 @@ export async function runSteps({ steps, ctx, log, keepGoing = false }) {
     }
     log(result.line);
     results.push(result);
-    if (!result.ok && !keepGoing) break;
+    if (!result.ok && (!keepGoing || index === 0)) break; // a failed first step ends the run whatever is asked: it is the precondition of every later one
   }
   return { ok: results.length === steps.length && results.every((r) => r.ok), results };
 }
@@ -812,7 +824,7 @@ function beginStep(ctx, boundMs) {
 async function track(ctx) {
   const { world, places } = ctx;
   const [list, mountText] = await Promise.all([world.procs.scan(), world.procs.mountinfo()]);
-  for (const point of ownMountPoints({ mounts: parseMountinfo(mountText), before: ctx.baselineMounts, list, roots: ctx.roots, printed: [] })) ctx.mounts.add(point);
+  for (const point of ownMountPoints({ mounts: parseMountinfo(mountText), before: ctx.baselineMounts, list, roots: ctx.roots, printed: [], copies: places.copies })) ctx.mounts.add(point);
   const mine = runProcessesOf({ list, roots: ctx.roots, mounts: [...ctx.mounts], copies: places.copies });
   for (const p of mine) ctx.known.set(processKey(p), { pid: p.pid, started: p.started, name: p.name, exe: p.exe });
   if (ctx.recording) {
@@ -822,9 +834,14 @@ async function track(ctx) {
   return list;
 }
 
-/** Removes a record and its folder when that is empty (a folder with anything else in it stays). */
+/** Removes a record, the run's stray temporary record files and the folder when that is empty (a folder with anything else in it stays). */
 async function removeRecord(world, record) {
   await world.fs.rm(record.file);
+  await removeStrays(world, record);
+}
+
+/** Removes the temporary files a record is written through (`run-state.json.<pid>.tmp`) and the record's folder when that is then empty; any other file there stays. */
+async function removeStrays(world, record) {
   const base = path.posix.basename(record.file);
   const names = await world.fs.list(record.folder);
   await Promise.all(names.filter((name) => name.startsWith(`${base}.`) && name.endsWith('.tmp') && /^\d+$/.test(name.slice(base.length + 1, -'.tmp'.length))).map((name) => world.fs.rm(path.posix.join(record.folder, name))));
@@ -1195,14 +1212,16 @@ async function stepNotification(ctx) {
 const serverNodes = (list, mount) => list.filter((p) => p.state !== 'Z' && p.exe !== undefined && p.exe.startsWith(`${mount}/`) && path.posix.basename(p.exe) === 'node');
 
 /**
- * The mount points of the run's FUSE mounts that exist now: the ones the run recorded, and any new mount of an AppImage of the run's own file name (one nothing recorded is a leftover too).
- * Another program's AppImage, mounted while the run goes, is neither.
+ * The mount points of the run's FUSE mounts that exist now: the ones the run recorded, and any new mount that is the run's by what it mounts (its source names a copy, or a process under a
+ * FUSE server whose program is a copy runs from it). Never one judged by its file name alone: another program's AppImage, mounted while the run goes, is not the run's.
  */
 async function runMounts(ctx) {
-  const named = (m) => m.fstype === `fuse.${ctx.fileName}` || m.source === ctx.fileName;
-  return appImageMounts(parseMountinfo(await ctx.world.procs.mountinfo()), ctx.baselineMounts)
-    .filter((m) => ctx.mounts.has(m.mountPoint) || named(m))
-    .map((m) => m.mountPoint);
+  const [list, mountText] = await Promise.all([ctx.world.procs.scan(), ctx.world.procs.mountinfo()]);
+  const mounts = parseMountinfo(mountText);
+  const own = new Set(ownMountPoints({ mounts, before: ctx.baselineMounts, list, roots: ctx.roots, printed: [], copies: ctx.places.copies }));
+  return appImageMounts(mounts, ctx.baselineMounts)
+    .map((m) => m.mountPoint)
+    .filter((point) => ctx.mounts.has(point) || own.has(point));
 }
 
 async function stepSecondLaunch(ctx) {
@@ -1365,6 +1384,7 @@ export async function cleanUpRecorded({ world }) {
     return { lines: [`${NAME}: clean-up: the record ${record.file} cannot be read (${error?.code ?? String(error)}): what is left cannot be known`], code: 1 };
   }
   const state = text === undefined ? undefined : parseState(text);
+  if (text === undefined) await removeStrays(world, record); // no record, but the run's own stray temporary files and an empty folder are not left
   if (text !== undefined && state === undefined) return { lines: [`${NAME}: clean-up: the record ${record.file} is not one of this check's: left in place for a person to read`], code: 1 };
   const result = await cleanUp({ world, state });
   if (state !== undefined && result.stuck.length === 0) await removeRecord(world, record);
