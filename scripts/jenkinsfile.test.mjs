@@ -179,7 +179,7 @@ describe('the platform image (on main or on request, beside the tests, pushed af
     const plain = [...code.matchAll(/onAgent\('([\w-]+)', (\d+)\)/g)].map((m) => [m[1], Number(m[2])]);
     assert.deepEqual(plain, [['linux-arm64', 30]], 'only the push uses the plain onAgent (the clean helper passes a variable label)');
     const soon = [...code.matchAll(/onAgentSoon\('([\w-]+)', (\d+), (\d+)\)/g)].map((m) => [m[1], Number(m[2]), Number(m[3])]);
-    assert.deepEqual(soon, [['windows-desktop', 10, 513], ['linux-arm64', 10, ARM_LANE_MINUTES], ['linux-arm64', 10, 30]], 'the Windows app lane, the arm64 build, then the ready look: every agent stage has ten minutes to start');
+    assert.deepEqual(soon, [['linux-desktop', 10, DESKTOP_CHECK_LANE_MINUTES], ['windows-desktop', 10, 513], ['linux-arm64', 10, ARM_LANE_MINUTES], ['linux-arm64', 10, 30]], 'the x64 AppImage\'s desktop stage, the Windows app lane, the arm64 build, then the ready look: every agent stage has ten minutes to start');
     assert.match(code, /echo "agent '\$\{label\}'/, 'the failure line names the agent');
     assert.ok(!/agentBuilds|parallel/.test(platformText), 'one agent: nothing to run beside it');
     assert.ok(!/onAgent\(/.test(platformText), 'no plain onAgent in the build: its wait for the node counts against the long bound');
@@ -645,6 +645,13 @@ const appImageText = code.slice(at('def appImageStages = {'), at('def desktopSta
 /** What the build stage is given: 45 minutes, and the anywhere stage 15 (the wait for the controller's install counts against it); the analysis waits for both. */
 const APPIMAGE_BUILD_MINUTES = 45;
 const APPIMAGE_ANYWHERE_MINUTES = 15;
+/** The stage on the Linux desktop agent: 40 minutes for the lane (ten of them may be spent waiting for the agent), and inside it the checkout's 5, the install's 15 and the check's 15. */
+const DESKTOP_CHECK_LANE_MINUTES = 40;
+const DESKTOP_CHECK_BOUNDS = [['AppImage desktop: x64 checkout', 5], ['AppImage desktop: x64 install', 15], ['AppImage desktop: x64 check', 15]];
+/** The lane's closure up to the stage on the desktop agent: what runs on the node the build holds. */
+const nodeLaneText = appImageText.slice(0, appImageText.indexOf('def commit = scmVars.GIT_COMMIT'));
+/** The stage on the desktop agent: from the commit it checks out to the lane's catch. */
+const linuxDesktopText = appImageText.slice(appImageText.indexOf('def commit = scmVars.GIT_COMMIT'), appImageText.lastIndexOf('} catch (e) {'));
 /** The names of what one build leaves in Docker (scripts/appimage-build.mjs makes them from the container's name). */
 const anywhereNames = await import('./appimage-anywhere.mjs');
 const APPIMAGE_NAME = 'aim-appimage-x64-${env.BUILD_NUMBER}';
@@ -662,12 +669,12 @@ describe('the x64 AppImage lane (on main or on request, beside the tests, never 
     assert.deepEqual([...order].sort((a, b) => a - b), order);
   });
 
-  it('has two stages in this order, each under its own named bound and no bare timeout: the build (45 minutes) and the check with the stash (15)', () => {
-    inOrder(appImageText, ["stage('AppImage: x64') {", "stage('AppImage anywhere: x64') {"]);
-    assert.deepEqual([...appImageText.matchAll(/stage\('([^']+)'\) \{/g)].map((m) => m[1]), ['AppImage: x64', 'AppImage anywhere: x64', 'AppImage failed']);
+  it('has three stages in this order, each under its own named bound and no bare timeout: the build (45 minutes), the check with the stash (15) and the desktop check (checkout 5, install 15, check 15)', () => {
+    inOrder(appImageText, ["stage('AppImage: x64') {", "stage('AppImage anywhere: x64') {", "stage('AppImage desktop: x64') {"]);
+    assert.deepEqual([...appImageText.matchAll(/stage\('([^']+)'\) \{/g)].map((m) => m[1]), ['AppImage: x64', 'AppImage anywhere: x64', 'AppImage desktop: x64', 'x64 AppImage lane failed']);
     assert.ok(stageText('AppImage: x64').includes(`stageTimeout('AppImage: x64', ${APPIMAGE_BUILD_MINUTES}) {`));
     assert.ok(stageText('AppImage anywhere: x64').includes(`stageTimeout('AppImage anywhere: x64', ${APPIMAGE_ANYWHERE_MINUTES}) {`));
-    assert.deepEqual([...appImageText.matchAll(/stageTimeout\('([^']+)', (\d+)\)/g)].map((m) => [m[1], Number(m[2])]), [['AppImage: x64', 45], ['AppImage anywhere: x64', 15]]);
+    assert.deepEqual([...appImageText.matchAll(/stageTimeout\('([^']+)', (\d+)\)/g)].map((m) => [m[1], Number(m[2])]), [['AppImage: x64', 45], ['AppImage anywhere: x64', 15], ...DESKTOP_CHECK_BOUNDS]);
     assert.ok(!/\btimeout\(/.test(appImageText), 'a bound that runs out names its stage');
   });
 
@@ -680,23 +687,25 @@ describe('the x64 AppImage lane (on main or on request, beside the tests, never 
 
   it('starts right after Version: the build stage waits for nothing, and runs no install of its own (the lane shares the controller\'s workspace)', () => {
     assert.ok(!/waitUntil/.test(stageText('AppImage: x64')), 'nothing is waited for before the build');
-    assert.ok(!/pnpm|corepack|npm |tools:fetch|deleteDir|checkout/.test(appImageText), 'no install, no tools, no second checkout, no workspace delete: the controller\'s Install stage serves the one workspace');
-    assert.ok(!/\bnode\(|onAgent|label|linux-arm64|windows|agent/.test(appImageText.replace(/appimage/gi, '')), 'no agent: it runs on the node the build holds');
+    assert.ok(nodeLaneText.length > 0 && nodeLaneText.includes("stage('AppImage anywhere: x64')"), 'the slice holds both stages of the node\'s work');
+    assert.ok(!/pnpm|corepack|npm |tools:fetch|deleteDir|checkout/.test(nodeLaneText), 'no install, no tools, no second checkout, no workspace delete: the controller\'s Install stage serves the one workspace');
+    assert.ok(!/\bnode\(|onAgent|label|linux-arm64|windows|agent/.test(nodeLaneText.replace(/appimage/gi, '')), 'no agent: the build and the six-image check run on the node the build holds (the desktop stage after them has its own agent)');
   });
 
-  it('removes in a finally, by name, whatever the script did: both smoke containers, the build container, the copy-out container, then the smoke image, each docker command ending in || true; the cache volumes and the build image stay', () => {
+  it('removes in a finally, by name, whatever the script did: both smoke containers, the copy-out container, the smoke image, then the build container (the script\'s own order), each docker command ending in || true; the cache volumes and the build image stay', () => {
     const build = stageText('AppImage: x64');
-    assert.match(build, /\} finally \{\s+sh "docker rm -f \$\{name\}-smoke-on \|\| true"\s+sh "docker rm -f \$\{name\}-smoke-off \|\| true"\s+sh "docker rm -f \$\{name\} \|\| true"\s+sh "docker rm -f \$\{name\}-copy \|\| true"\s+sh "docker image rm -f aim-appimage-smoke:\$\{name\} \|\| true"\s+\}/);
+    assert.match(build, /\} finally \{\s+sh "docker rm -f \$\{name\}-smoke-on \|\| true"\s+sh "docker rm -f \$\{name\}-smoke-off \|\| true"\s+sh "docker rm -f \$\{name\}-copy \|\| true"\s+sh "docker image rm -f aim-appimage-smoke:\$\{name\} \|\| true"\s+sh "docker rm -f \$\{name\} \|\| true"\s+\}/);
     assert.ok(build.indexOf('node scripts/appimage-build.mjs') < build.indexOf('} finally {'));
     assert.ok(!/prune|docker rmi|aim-appimage-build|aim-appimage-(pnpm|tools|packager)/.test(appImageText), 'the caches are what makes the next build fast');
-    assert.deepEqual([...appImageText.matchAll(/\bdocker\b[^\n'"|]*/g)].map((m) => m[0].trim()), ['docker rm -f ${name}-smoke-on', 'docker rm -f ${name}-smoke-off', 'docker rm -f ${name}', 'docker rm -f ${name}-copy', 'docker image rm -f aim-appimage-smoke:${name}', 'docker ps -aq --filter name=aim-anywhere-x64-', 'docker rm -f', 'docker volume ls -q --filter name=aim-anywhere-x64-', 'docker volume rm -f'], 'docker is named by the removals of the two stages only');
+    assert.deepEqual([...appImageText.matchAll(/\bdocker\b[^\n'"|]*/g)].map((m) => m[0].trim()), ['docker rm -f ${name}-smoke-on', 'docker rm -f ${name}-smoke-off', 'docker rm -f ${name}-copy', 'docker image rm -f aim-appimage-smoke:${name}', 'docker rm -f ${name}', 'docker ps -aq --filter name=aim-anywhere-x64-', 'docker rm -f', 'docker volume ls -q --filter name=aim-anywhere-x64-', 'docker volume rm -f'], 'docker is named by the removals of the two stages only');
   });
 
   it('sets the flag the code analysis waits for true before the build starts and clears it in a finally that closes the whole lane: after the check and its stash, and on any failure or abort', () => {
     assert.match(appImageText, /try \{\s+appImageRunning = true\s+stage\('AppImage: x64'\) \{/);
-    assert.match(appImageText, /\} finally \{\s+appImageRunning = false\s+\}\s+\} catch \(e\) \{/);
+    assert.match(appImageText, /\} finally \{\s+appImageRunning = false\s+\}\s+def commit = scmVars\.GIT_COMMIT\s+onAgentSoon\('linux-desktop'/, 'cleared before the stage on the other machine: the analysis never waits for it');
     assert.ok(appImageText.indexOf("stash name: 'aim-appimage-x64'") < appImageText.indexOf('appImageRunning = false'), 'cleared after the stash');
     assert.ok(appImageText.indexOf("stage('AppImage anywhere: x64')") < appImageText.indexOf('appImageRunning = false'), 'cleared after the check');
+    assert.ok(!/appImageRunning/.test(linuxDesktopText), 'the desktop stage neither sets nor reads the flag');
     assert.equal(code.split('appImageRunning = true').length - 1, 1);
     assert.equal(code.split('appImageRunning = false').length - 1, 2, 'its declaration and the finally');
     assert.ok(code.indexOf('def appImageRunning = false') < code.indexOf('\n  try {\n    def app'), 'declared outside the try, with the lane\'s other flags');
@@ -775,13 +784,57 @@ describe('the x64 AppImage lane (on main or on request, beside the tests, never 
   });
 
   it('keeps its failure instead of throwing it, like the other lanes: a red marker stage, and the join throws it next to the other two', () => {
-    assert.match(appImageText, /\} catch \(e\) \{\s+echo "the x64 AppImage: the build ended early: \$\{e\}"\s+appImageFailure = e\s+stage\('AppImage failed'\) \{\s+catchError\(buildResult: 'SUCCESS', stageResult: 'FAILURE'\) \{\s+error "[^"]*"\s+\}\s+\}\s+\}\s+\}\s*$/);
+    const lane = 'the x64 AppImage lane (built, checked on six images, started on the desktop)';
+    assert.match(appImageText, /\} catch \(e\) \{\s+echo "[^"]*"\s+appImageFailure = e\s+stage\('x64 AppImage lane failed'\) \{\s+catchError\(buildResult: 'SUCCESS', stageResult: 'FAILURE'\) \{\s+error "[^"]*"\s+\}\s+\}\s+\}\s+\}\s*$/);
+    assert.ok(appImageText.includes(`echo "${lane}: the lane ended early: \${e}"`), 'the echo names the whole lane');
+    assert.ok(appImageText.includes(`error "${lane} did not finish: \${e}"`), 'the marker says the lane did not finish, not that the AppImage did not get built');
+    assert.ok(!/did not get built/.test(appImageText), 'a failure of the desktop check is not a build that failed');
     assert.ok(!/throw/.test(appImageText), 'the lane never throws: only the join does');
     assert.equal(appImageText.split('catchError(').length - 1, 1, 'the marker\'s alone');
     assert.match(code, /if \(desktopFailure != null\) \{\s+echo '[^']*'\s+throw desktopFailure\s+\}\s+if \(appImageFailure != null\) \{\s+echo '[^']*'\s+throw appImageFailure\s+\}/);
     assert.ok(at('throw appImageFailure') < at("stage('Platform agents ready') {"), 'before the tag');
     assert.match(code, /def appImageFailure = null/);
     assert.equal(code.split('appImageFailure = ').length - 1, 2, 'declared, then kept by the lane');
+  });
+
+  it('starts the stashed AppImage on the Linux desktop agent after the flag is cleared and inside the lane\'s outer try, so its failure is the lane\'s and the join throws it', () => {
+    assert.match(linuxDesktopText, /^def commit = scmVars\.GIT_COMMIT\s+onAgentSoon\('linux-desktop', 10, 40\) \{\s+stage\('AppImage desktop: x64'\) \{/);
+    assert.equal(DESKTOP_CHECK_LANE_MINUTES, 40, 'the plan\'s 30 and ten for a cold first install');
+    assert.ok(appImageText.indexOf('appImageRunning = false') < appImageText.indexOf("onAgentSoon('linux-desktop'"), 'after the flag is cleared');
+    assert.ok(appImageText.indexOf("onAgentSoon('linux-desktop'") < appImageText.lastIndexOf('} catch (e) {'), 'before the lane\'s catch');
+    assert.equal(appImageText.split("onAgentSoon('linux-desktop'").length - 1, 1, 'the one agent stage of the lane');
+    assert.equal(appImageText.split('onAgentSoon(').length - 1, 1);
+    const bounds = DESKTOP_CHECK_BOUNDS.map(([, minutes]) => minutes);
+    assert.ok(Math.max(...bounds) < DESKTOP_CHECK_LANE_MINUTES && bounds.reduce((a, b) => a + b, 0) <= DESKTOP_CHECK_LANE_MINUTES, 'each bound is inside the lane\'s, and together they fit without the wait for the agent');
+  });
+
+  it('on the desktop agent: deletes the workspace, checks out the commit that was built and fails on another, runs the one install with no scripts, unstashes the AppImage, then runs the check on it, each under its own named bound', () => {
+    const stage = stageText('AppImage desktop: x64');
+    inOrder(stage, ['deleteDir()', 'def got = checkout scm', 'corepack pnpm install', "unstash 'aim-appimage-x64'", 'desktop-check-linux.mjs --appimage', '} finally {', 'desktop-check-linux.mjs --clean-up']);
+    assert.match(stage, /stageTimeout\('AppImage desktop: x64 checkout', 5\) \{\s+deleteDir\(\)\s+def got = checkout scm\s+if \(got\.GIT_COMMIT != commit\) \{\s+error "linux-desktop checked out \$\{got\.GIT_COMMIT\}, not the built commit \$\{commit\}"\s+\}\s+\}/);
+    assert.match(stage, /stageTimeout\('AppImage desktop: x64 install', 15\) \{\s+withEnv\(\['COREPACK_ENABLE_DOWNLOAD_PROMPT=0', 'CI=true', 'CYPRESS_INSTALL_BINARY=0'\]\) \{\s+sh 'corepack pnpm install --frozen-lockfile --ignore-scripts'\s+\}\s+\}/);
+    assert.equal(stage.split('corepack pnpm install').length - 1, 1, 'the one install on this agent');
+    assert.match(stage, /unstash 'aim-appimage-x64'\s+checkStarted = true\s+stageTimeout\('AppImage desktop: x64 check', 15\) \{\s+sh 'node scripts\/desktop-check-linux\.mjs --appimage aim-appimage\/\*\.AppImage'\s+\}\s+checkPassed = true/);
+    assert.equal(code.split("unstash 'aim-appimage-x64'").length - 1, 1, 'the stash of the anywhere stage is unstashed here and nowhere else');
+    assert.equal(code.split('desktop-check-linux.mjs').length - 1, 2, 'the check and its clean-up, nothing else');
+  });
+
+  it('runs the script\'s clean-up in a finally outside the bounds, reads its status, and lets a leftover fail the stage only after a check that passed: a failed check\'s first failure is never hidden', () => {
+    const stage = stageText('AppImage desktop: x64');
+    const cleanUp = stage.slice(stage.indexOf('} finally {'));
+    assert.match(cleanUp, /^\} finally \{\s+if \(checkStarted\) \{\s+def left = sh\(returnStatus: true, script: 'node scripts\/desktop-check-linux\.mjs --clean-up'\)\s+if \(left != 0\) \{\s+if \(checkPassed\) \{\s+error "[^"]*\$\{left\}[^"]*"\s+\}\s+echo "[^"]*\$\{left\}[^"]*"\s+\}\s+\}\s+\}/);
+    assert.ok(!/stageTimeout|timeout\(/.test(cleanUp), 'the clean-up has no bound of its own: it is inside the lane\'s');
+    assert.ok(stage.indexOf('checkPassed = true') < stage.indexOf('} finally {'), 'the flag is set only after the check came back green');
+    assert.match(stage, /def checkStarted = false\s+def checkPassed = false\s+try \{/);
+    assert.equal(stage.split('checkPassed = true').length - 1, 1);
+    assert.equal(stage.split('checkStarted = true').length - 1, 1);
+  });
+
+  it('uses no Docker, no mount and no registry on the desktop agent: it has none, and the check starts the AppImage itself', () => {
+    assert.ok(!/docker|-v |--mount|--volume|--network|registry/.test(linuxDesktopText));
+    assert.ok(!/\bnode\(|onAgent\(|parallel/.test(linuxDesktopText), 'one agent stage, through onAgentSoon');
+    assert.ok(!/waitUntil|stash name/.test(linuxDesktopText));
+    assert.ok(!/throw|catchError/.test(linuxDesktopText), 'its failure is the lane\'s, kept by the lane\'s catch');
   });
 
   it('mounts nothing of the host and names no registry: the build and the check make every container themselves', () => {
@@ -845,9 +898,9 @@ describe('the arm64 AppImage (built on the arm64 agent after its image, the firs
     assert.ok(armText.indexOf("platformImagesDone << 'arm64'") < armText.indexOf(trim), 'after the image stage: the layers it just used are the recent ones that stay');
   });
 
-  it('removes in a finally, by name, what the build made: the one smoke container, the build container, the copy-out container, then the smoke image; the build image and the cache volumes stay', () => {
+  it('removes in a finally, by name, what the build made: the one smoke container, the copy-out container, the smoke image, then the build container (the script\'s own order); the build image and the cache volumes stay', () => {
     const build = stageText('AppImage: arm64');
-    assert.match(build, /\} finally \{\s+sh "docker rm -f \$\{name\}-smoke-off \|\| true"\s+sh "docker rm -f \$\{name\} \|\| true"\s+sh "docker rm -f \$\{name\}-copy \|\| true"\s+sh "docker image rm -f aim-appimage-smoke:\$\{name\} \|\| true"\s+\}\s+\}$/);
+    assert.match(build, /\} finally \{\s+sh "docker rm -f \$\{name\}-smoke-off \|\| true"\s+sh "docker rm -f \$\{name\}-copy \|\| true"\s+sh "docker image rm -f aim-appimage-smoke:\$\{name\} \|\| true"\s+sh "docker rm -f \$\{name\} \|\| true"\s+\}\s+\}$/);
     assert.ok(!/smoke-on/.test(build.slice(build.indexOf('finally'))), 'no sandbox-on run is made, so none is removed');
     assert.ok(build.indexOf('node scripts/appimage-build.mjs') < build.indexOf('} finally {'));
     assert.ok(!/docker rmi|aim-appimage-build|aim-appimage-(pnpm|tools|packager)/.test(armText), 'the caches are what makes the next build short');

@@ -60,10 +60,11 @@
 //
 // THE LINUX APPIMAGE, a fourth lane under the same rule (main, or a branch build that ticked BUILD_PLATFORMS): the x64 AppImage is built on THIS node beside the controller's tests, in a container of the build
 // image (scripts/appimage-build.mjs: its own two smokes, then the copy-out), its programs are checked on six Linux images (scripts/appimage-anywhere.mjs, which pulls them by digest), and the
-// AppImage's folder is stashed for the stage that tests it on a desktop. It runs on the node the build already holds and asks for no agent. NEVER BESIDE THE CODE ANALYSIS: this node also runs the analysis server, and a
-// build container's memory next to the scanner's has no room, so the controller's SonarQube Analysis stage first waits until the whole lane (the build container and the check's containers) has ended (a flag the lane sets while it works). The check needs the
-// installed tree (it builds its own program with the worker's bundler), so it waits for the controller's Install stage; the build needs nothing installed and starts right after Version. A failed AppImage lane is thrown
-// after the join, as the other lanes' failures are: no tag, no version consumed.
+// AppImage's folder is stashed. The build and the six-image check run on the node the build already holds and ask for no agent. NEVER BESIDE THE CODE ANALYSIS: this node also runs the analysis server, and a
+// build container's memory next to the scanner's has no room, so the controller's SonarQube Analysis stage first waits until the build container and the check's containers have ended (a flag the lane sets while it works). The check needs the
+// installed tree (it builds its own program with the worker's bundler), so it waits for the controller's Install stage; the build needs nothing installed and starts right after Version. The last stage of the lane starts the stashed
+// AppImage on the Linux desktop agent (label linux-desktop: a real, signed-in desktop with a tray and a notification service) and checks what a person sees there (scripts/desktop-check-linux.mjs); it runs after the flag is cleared, so the analysis
+// never waits for another machine. A failed AppImage lane is thrown after the join, as the other lanes' failures are: no tag, no version consumed.
 //
 // THE ARM64 APPIMAGE, in the arm64 image's own lane: after its image, on the same agent and in the same workspace, the arm64 AppImage is built by the same script (--arch arm64) in a container of the arm64 build image under a
 // 2500 MB memory cap, and started headless: its smoke makes ONE run, the first start only (--headless-start: the window's page is served, the tray is made or reported absent, the app is stopped), because no machine here has an arm64
@@ -374,7 +375,7 @@ node { timestamps {
     }
 
     // The x64 AppImage lane, run BESIDE the controller's stages when this build makes platform work (platformsNow) and by no other. It runs on the node this build already holds (no agent, no node block of its own, no install of its own:
-    // the controller's Install stage serves the one workspace), in two stages.
+    // the controller's Install stage serves the one workspace), in two stages, and then one more stage on the Linux desktop agent (below).
     //
     // 'AppImage: x64' builds it: scripts/appimage-build.mjs makes the AppImage in a container of the build image under a 3 GB memory cap, runs the app's two smokes on it in containers of their own, and copies it out to aim-appimage.
     // It needs nothing installed, so it starts right after Version. Its bound is 45 minutes: a warm build with both smokes took about 7 minutes where it was measured, this node shares its cores with the controller's tests, so that is
@@ -388,7 +389,14 @@ node { timestamps {
     // clean-up had no time to remove: its containers and its volume, found by the name the script gives them (aim-anywhere-x64-<id>), each command ending in `|| true`. This node has one executor, so no other build is running on it and
     // only this build's names can exist there: the filter cannot remove another build's container or volume.
     //
-    // The flag `appImageRunning` is true from before the build starts until the whole lane has ended: after the check and its stash, and in a finally that also runs on a failure or an abort. The controller's SonarQube
+    // 'AppImage desktop: x64' starts the stashed AppImage the way a person does, on the Linux desktop agent (label linux-desktop: a real signed-in desktop with a panel's tray, a notification service and no Docker), and checks
+    // what a person sees there (scripts/desktop-check-linux.mjs: eleven steps, each with its own bound, printing one line each). It asks for the agent through onAgentSoon: ten minutes to start there, 40 for the work (the plan's 30
+    // and ten for a cold first install on two cores that share their host with the Windows lane). It deletes the workspace, checks out the commit that was built (and fails when the checkout is another), runs the ONE install on that
+    // agent with no scripts (the check needs the installed tree for the app's own helpers; nothing is compiled or fetched), unstashes the AppImage and runs the check. The stage's own bounds are the checkout's 5 minutes, the
+    // install's 15 and the check's 15; the clean-up sits outside them. The stage's finally runs the script's --clean-up with its status read: the desktop is shared state, so a process or a mount left after a PASSING check fails the stage,
+    // and one left after a failed check is only said, never hiding the first failure. The stage runs after the flag below is cleared: the analysis never waits for another machine. All the bounds are provisional until a build measures them.
+    //
+    // The flag `appImageRunning` is true from before the build starts until the build and the check on this node have ended: after the check and its stash, and in a finally that also runs on a failure or an abort. The controller's SonarQube
     // Analysis stage waits for it to clear, so neither the build container nor the check's containers ever run beside the scanner on this node. The two waits cannot hold each other (they cannot deadlock): the check waits
     // for the install flag, which the controller's Install stage sets as its first stage's last step, long before its analysis stage starts waiting for this flag; the lane waits for nothing else of the controller.
     //
@@ -407,9 +415,9 @@ node { timestamps {
                     } finally {
                         sh "docker rm -f ${name}-smoke-on || true"
                         sh "docker rm -f ${name}-smoke-off || true"
-                        sh "docker rm -f ${name} || true"
                         sh "docker rm -f ${name}-copy || true"
                         sh "docker image rm -f aim-appimage-smoke:${name} || true"
+                        sh "docker rm -f ${name} || true"
                     }
                 }
                 stage('AppImage anywhere: x64') {
@@ -427,13 +435,52 @@ node { timestamps {
             } finally {
                 appImageRunning = false
             }
+            // the stashed AppImage, started on a real signed-in Linux desktop: after the flag is cleared (the analysis never waits for another machine), inside the outer try (its failure is the lane's)
+            def commit = scmVars.GIT_COMMIT
+            onAgentSoon('linux-desktop', 10, 40) {
+                stage('AppImage desktop: x64') {
+                    def checkStarted = false
+                    def checkPassed = false
+                    try {
+                        stageTimeout('AppImage desktop: x64 checkout', 5) {
+                            deleteDir()
+                            def got = checkout scm
+                            if (got.GIT_COMMIT != commit) {
+                                error "linux-desktop checked out ${got.GIT_COMMIT}, not the built commit ${commit}"
+                            }
+                        }
+                        stageTimeout('AppImage desktop: x64 install', 15) {
+                            withEnv(['COREPACK_ENABLE_DOWNLOAD_PROMPT=0', 'CI=true', 'CYPRESS_INSTALL_BINARY=0']) {
+                                sh 'corepack pnpm install --frozen-lockfile --ignore-scripts'
+                            }
+                        }
+                        unstash 'aim-appimage-x64'
+                        checkStarted = true
+                        stageTimeout('AppImage desktop: x64 check', 15) {
+                            sh 'node scripts/desktop-check-linux.mjs --appimage aim-appimage/*.AppImage'
+                        }
+                        checkPassed = true
+                    } finally {
+                        if (checkStarted) {
+                            // the desktop is shared state: whatever the check started and did not end is ended by its record. A leftover after a passing check fails the stage; after a failed check it is only said, so the first failure stays the one that is shown
+                            def left = sh(returnStatus: true, script: 'node scripts/desktop-check-linux.mjs --clean-up')
+                            if (left != 0) {
+                                if (checkPassed) {
+                                    error "the check passed but left processes or mounts on the desktop: the clean-up ended them (exit ${left})"
+                                }
+                                echo "the clean-up after the failed check exited ${left}: it ended what the check left on the desktop (the check's own failure is above)"
+                            }
+                        }
+                    }
+                }
+            }
         } catch (e) {
-            echo "the x64 AppImage: the build ended early: ${e}"
+            echo "the x64 AppImage lane (built, checked on six images, started on the desktop): the lane ended early: ${e}"
             appImageFailure = e
             // show it in the stage view: this lane ends normally, so a red marker stage says it (buildResult 'SUCCESS' never changes the build result)
-            stage('AppImage failed') {
+            stage('x64 AppImage lane failed') {
                 catchError(buildResult: 'SUCCESS', stageResult: 'FAILURE') {
-                    error "the x64 AppImage did not get built: ${e}"
+                    error "the x64 AppImage lane (built, checked on six images, started on the desktop) did not finish: ${e}"
                 }
             }
         }
@@ -922,9 +969,9 @@ node { timestamps {
                         }
                     } finally {
                         sh "docker rm -f ${name}-smoke-off || true"
-                        sh "docker rm -f ${name} || true"
                         sh "docker rm -f ${name}-copy || true"
                         sh "docker image rm -f aim-appimage-smoke:${name} || true"
+                        sh "docker rm -f ${name} || true"
                     }
                 }
                 stage('AppImage anywhere: arm64') {
