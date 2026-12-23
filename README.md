@@ -15,7 +15,7 @@ look, and a Notifications page keeps a history of finished imports, problems and
 | Linux arm64 | the same Docker image (one tag for both), or built from this repository | Built and start-checked by the CI; less hands-on use |
 | Windows 10 or 11, x64 | Desktop app (installer or zip, from GitHub Releases) | Supported; unsigned installer ([Install the app](#install-the-app-windows)) |
 | Windows 10 or 11, x64 | Native run from a clone, no Docker | Supported ([Quick start on Windows](#quick-start-on-windows)) |
-| Linux x64 and arm64, desktop | Desktop app (an AppImage, from GitHub Releases); Ubuntu 22.04 or newer | x64: supported. arm64: built and checked to start on an arm64 board, with no arm64 desktop test. The Steam Deck's Desktop mode is a desktop it is built for ([Install the app (Linux)](#install-the-app-linux)) |
+| Linux x64 and arm64, desktop | Desktop app (an AppImage, from GitHub Releases); Ubuntu 22.04 or newer | x64: supported. arm64: built and checked to start on an arm64 board, with no arm64 desktop test. The Steam Deck's Desktop mode is such a desktop ([Install the app (Linux)](#install-the-app-linux)) |
 | macOS | | Planned, later |
 | Windows on Arm, a Windows service | | Not offered |
 
