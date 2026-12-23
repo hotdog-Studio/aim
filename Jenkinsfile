@@ -58,6 +58,13 @@
 // deliver; after the tag the controller archives the two files with a SHA256SUMS file on the build page, and a release whose archive failed says RELEASE vN IS INCOMPLETE. The job keeps the artifacts
 // of its five newest builds. AIM_PLATFORM_IMAGES=off takes this lane away with the arm64 image (one switch for a build's platform work).
 //
+// THE LINUX APPIMAGE, a fourth lane under the same rule (main, or a branch build that ticked BUILD_PLATFORMS): the x64 AppImage is built on THIS node beside the controller's tests, in a container of the build
+// image (scripts/appimage-build.mjs: its own two smokes, then the copy-out), its programs are checked on six Linux images (scripts/appimage-anywhere.mjs, which pulls them by digest), and the
+// AppImage's folder is stashed for the stage that tests it on a desktop. It runs on the node the build already holds and asks for no agent. NEVER BESIDE THE CODE ANALYSIS: this node also runs the analysis server, and a
+// build container's memory next to the scanner's has no room, so the controller's SonarQube Analysis stage first waits until the build container is gone (a flag the build stage sets while it lives). The check needs the
+// installed tree (it builds its own program with the worker's bundler), so it waits for the controller's Install stage; the build needs nothing installed and starts right after Version. A failed AppImage lane is thrown
+// after the join, as the other lanes' failures are: no tag, no version consumed.
+//
 // STAGES, in order: Checkout → Version (also decides whether this build makes platform images, and stashes the script the agents' push and clean steps use) → in PARALLEL when it
 // does: the controller's stages (Install → Lint → Typecheck → Unit & Integration (+ report) → Real-Tool (+ report; rclone, restic, ascmhl, the transforms' tools, ffmpeg and
 // the Immich CLI in a cached lane image) → Loop (only with AIM_ALLOW_LOOP=1) → Build image → Component (+ report) → E2E, the smoke and then Cypress against the
@@ -251,7 +258,7 @@ def releasesNow(scmVars, gitCred, String version) {
 properties([
     disableConcurrentBuilds(),
     parameters([booleanParam(name: 'BUILD_PLATFORMS', defaultValue: false,
-        description: 'Build the linux/arm64 image and the Windows app (installer and zip) beside the tests, as main does (main always does). On a branch that does not release nothing of them is pushed or archived; a branch never moves a latest tag.')]),
+        description: 'Build the linux/arm64 image, the Windows app (installer and zip) and the x64 Linux AppImage beside the tests, as main does (main always does). On a branch that does not release nothing of them is pushed or archived; a branch never moves a latest tag.')]),
     // The installers are kept on the build page, and a build's artifacts are big. This sets the job's WHOLE build discarder (it replaces any the job had): the artifacts of the five newest builds are
     // kept, and every build record is kept (no count and no age limit: the job has none today). The build that archives the Windows app is marked to be kept (keepLog, in the
     // Archive Windows app stage), which exempts it from this, so a release keeps its installers.
@@ -272,6 +279,9 @@ node {
   def desktopStashed = false         // the Windows app lane made, collected and stashed the installer and the zip, ran the tests, and left its desktop clean
   def desktopDone = false            // the controller unstashed them and checked them against the lane's record, before the tag: what the Release gate reads
   def desktopFailure = null          // the error that ended the Windows app lane, thrown after the join, like platformFailure
+  def appImageBuilding = false       // the x64 AppImage's build container exists: set by its build stage, read by the controller's SonarQube Analysis stage, which waits for it to clear
+  def dependenciesInstalled = false  // the controller's Install stage is done: set as its last step, read by the AppImage check, which needs the installed tree
+  def appImageFailure = null         // the error that ended the x64 AppImage lane, thrown after the join, like platformFailure
   def archiveFailure = null          // the error of the Windows app's archive after the tag: kept so the arm64 push still runs, thrown by the Release verdict stage
   def pushFailure = null             // the error of the arm64 image's push after the tag, kept the same way
   def ghcrImage = ''                // ghcr.io/hotdog-studio/aim:<version> once the stage GitHub images published it: the release notes name the image only then
@@ -344,6 +354,7 @@ node {
             def why = env.BRANCH_NAME == 'main' ? 'main always makes them' : 'BUILD_PLATFORMS was ticked for this build'
             echo "platform images: ${why}; it is built on the agent beside the tests and pushed only after the quality gate and the tag"
             echo "the Windows app: ${why}; its installer and zip are made on the Windows build agent beside the tests, checked before the tag and archived on the build page after it"
+            echo "the x64 AppImage: ${why}; it is built on this node beside the tests (never beside the code analysis), its programs are checked on six Linux images, and its folder is stashed"
         } else if (platformImages != 'off') {
             if (releasingBranch(version)) {
                 currentBuild.description = 'no platform images (built on main, or on request: BUILD_PLATFORMS); a release of this branch is the linux/amd64 image only'
@@ -351,6 +362,58 @@ node {
             } else {
                 currentBuild.description = 'no platform images, and this branch does not release (platform images are built on main, or on request: BUILD_PLATFORMS)'
                 echo "no platform images for branch '${env.BRANCH_NAME}', which does not release: they are built on main, or on request (BUILD_PLATFORMS)."
+            }
+        }
+    }
+
+    // The x64 AppImage lane, run BESIDE the controller's stages when this build makes platform work (platformsNow) and by no other. It runs on the node this build already holds (no agent, no node block of its own, no install of its own:
+    // the controller's Install stage serves the one workspace), in two stages.
+    //
+    // 'AppImage: x64' builds it: scripts/appimage-build.mjs makes the AppImage in a container of the build image under a 3 GB memory cap, runs the app's two smokes on it in containers of their own, and copies it out to aim-appimage.
+    // It needs nothing installed, so it starts right after Version. Its bound is 45 minutes: a warm build with both smokes took about 7 minutes where it was measured, this node shares its cores with the controller's tests, so that is
+    // tripled, and the first build on a node also makes the build image and fills the cache volumes, which takes about 20 minutes more. The flag `appImageBuilding` is true from before the script starts until the finally has
+    // removed what the build left (the script removes its own containers first; this is for a build that was stopped in the middle of it): the controller's SonarQube Analysis stage waits for that flag, so the build and the scanner never
+    // run together on this node. The finally removes by name, each with `|| true`; the cache volumes and the build image stay, they are what makes the next build short.
+    //
+    // 'AppImage anywhere: x64' checks the programs inside on six Linux images with scripts/appimage-anywhere.mjs and then stashes the AppImage's folder for the stage that tests it on a desktop; the stash is made only when the check
+    // passed. The check builds its own program with the worker's bundler, so it needs the installed tree: it waits (quietly, inside its own bound) for the flag the controller's Install stage sets as its last step. A failed install
+    // stops this lane through failFast. Its bound is 15 minutes, the wait for the install and the pulls of the six images (each pulled by its digest and only when it is not here) included: the check itself took 18 seconds on six images
+    // that were already here, the pulls of a first run and a slow install are what the rest is for.
+    //
+    // The lane CATCHES its own failure as the platforms' lane does: it is kept in `appImageFailure` and thrown after the join (a failed controller stage stops the lane through failFast, and its own failure does not stop the controller's
+    // tests); a red marker stage shows it in the stage view.
+    def appImageStages = {
+        try {
+            def name = "aim-appimage-x64-${env.BUILD_NUMBER}"
+            stage('AppImage: x64') {
+                try {
+                    appImageBuilding = true
+                    stageTimeout('AppImage: x64', 45) {
+                        sh "node scripts/appimage-build.mjs --arch x64 --version ${version} --out aim-appimage --memory 3g --name ${name}"
+                    }
+                } finally {
+                    appImageBuilding = false
+                    sh "docker rm -f ${name}-smoke-on || true"
+                    sh "docker rm -f ${name}-smoke-off || true"
+                    sh "docker rm -f ${name} || true"
+                    sh "docker image rm -f aim-appimage-smoke:${name} || true"
+                }
+            }
+            stage('AppImage anywhere: x64') {
+                stageTimeout('AppImage anywhere: x64', 15) {
+                    waitUntil(quiet: true) { dependenciesInstalled }
+                    sh 'node scripts/appimage-anywhere.mjs --appimage aim-appimage/*.AppImage --arch x64 --pull'
+                    stash name: 'aim-appimage-x64', includes: 'aim-appimage/*'
+                }
+            }
+        } catch (e) {
+            echo "the x64 AppImage: the build ended early: ${e}"
+            appImageFailure = e
+            // show it in the stage view: this lane ends normally, so a red marker stage says it (buildResult 'SUCCESS' never changes the build result)
+            stage('AppImage failed') {
+                catchError(buildResult: 'SUCCESS', stageResult: 'FAILURE') {
+                    error "the x64 AppImage did not get built: ${e}"
+                }
             }
         }
     }
@@ -586,6 +649,7 @@ node {
             sh 'corepack enable && corepack prepare --activate'
             sh 'pnpm install --frozen-lockfile'
             sh 'pnpm --filter @aim/web exec cypress install'   // idempotent; fails loudly if the download is blocked
+            dependenciesInstalled = true   // the last step: the x64 AppImage's check, beside this lane, waits for it
         }
 
         stage('Lint') {
@@ -754,6 +818,13 @@ node {
         }
 
         stage('SonarQube Analysis') {
+            // Never beside the x64 AppImage's build: this node also runs the analysis server, and the build container's memory next to the scanner's has no room. The build stage sets the flag while its container lives
+            // and clears it in its finally, so this is at once true for a build with no AppImage lane. The wait has the build's own bound (45 minutes: it cannot outlast the build it waits for) and counts nothing of the scan.
+            def waitStarted = System.currentTimeMillis()
+            stageTimeout('SonarQube Analysis: wait for the AppImage build', 45) {
+                waitUntil(quiet: true) { !appImageBuilding }
+            }
+            echo "SonarQube Analysis waited ${System.currentTimeMillis() - waitStarted} ms for the AppImage build to end"
             def scannerHome = tool 'SonarScanner'
             def keyArg = env.AIM_SONAR_PROJECT_KEY ? "-Dsonar.projectKey=${env.AIM_SONAR_PROJECT_KEY}" : ''
             withSonarQubeEnv() {
@@ -822,7 +893,7 @@ node {
     if (platformsNow) {
         // The platform images are made beside the tests, from right after the Version stage: the build of `main`, or one that asked. failFast: a failed controller stage stops them (and
         // `parallel` throws that failure); their own failure is carried in `platformFailure` and thrown after the join, so the tests' reports still publish.
-        def lanes = ['controller': controllerStages, 'platforms': platformStages, 'desktop': desktopStages]
+        def lanes = ['controller': controllerStages, 'platforms': platformStages, 'appimage': appImageStages, 'desktop': desktopStages]
         lanes.failFast = true
         try {
             parallel lanes
@@ -838,6 +909,10 @@ node {
         if (desktopFailure != null) {
             echo 'the Windows app could not be built (the failure is above): no tag, no version is consumed'
             throw desktopFailure
+        }
+        if (appImageFailure != null) {
+            echo 'the x64 AppImage could not be built or checked (the failure is above): no tag, no version is consumed'
+            throw appImageFailure
         }
     } else {
         controllerStages()
