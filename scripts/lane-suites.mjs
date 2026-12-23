@@ -45,11 +45,12 @@ export const LANE_HOOK_TIMEOUT_MS = 180_000;
 export const LANE_RUN_ENV = { AIM_REAL_TOOL_LANE: '1' };
 
 /**
- * Test files that call `commandExists(` and are NOT lane suites, with the reason: they test the lookup itself or only stub it.
+ * Test files that call `commandExists(` and are NOT lane suites, with the reason: they test the lookup itself, only stub it, or need a program the lane image does not have.
  * (apps/worker/src/transforms/preview-jpeg.lane.test.ts runs only on the owner's own RAW and 3D files, which a clean checkout does not have, so it is not a lane suite at all.)
  */
 export const NOT_LANE_SUITES = {
   'apps/worker/src/sys.test.ts': 'tests commandExists itself',
+  'apps/worker/src/sources/udisks.real.test.ts': 'the lane image has no udisks; it runs on a Linux desktop that has it',
 };
 
 /**
