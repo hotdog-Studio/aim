@@ -1,13 +1,13 @@
-// scripts/ci-desktop.mjs — the desktop apps' side of a release: the lane on the `windows-desktop` build agent makes the installer and the zip, the two AppImage lanes make one AppImage each,
-// and the controller archives the four files on the build page with a SHA256SUMS file. Everything of that which is not Groovy plumbing is here, so the Jenkinsfile only calls it.
+// scripts/ci-desktop.mjs — the desktop apps' side of a release: the lane on the `windows-desktop` build agent makes the installer, the zip and the installer's update file, the two AppImage lanes make one AppImage
+// and its update file each, and the controller archives the seven files on the build page with a SHA256SUMS file. Everything of that which is not Groovy plumbing is here, so the Jenkinsfile only calls it.
 //
 //   node scripts/ci-desktop.mjs stamp     put VERSION into the root package.json and every package.json of packages/* and apps/* (the Version stage's number)
 //   node scripts/ci-desktop.mjs unstamp   (agent, after the app's stages, needs no VERSION) put every manifest the stamp wrote back to what the checkout held, byte for byte, and fail naming a manifest that still differs
-//   node scripts/ci-desktop.mjs collect   (agent, after build:desktop) copy the installer and the zip out of dist/desktop into aim-desktop/ and write the record aim-desktop-record.json
-//   node scripts/ci-desktop.mjs verify    (controller, before the tag) the unstashed aim-desktop/ holds exactly those two files for VERSION, neither empty, and agrees with the record
-//   ARCH=x64|arm64 node scripts/ci-desktop.mjs record-appimage   (an AppImage lane, right before its stash) aim-appimage/ holds this arch's AppImage for VERSION, not empty: write aim-appimage/aim-appimage-<arch>-record.json for it
-//   node scripts/ci-desktop.mjs collect-appimages   (controller, before the tag, once both AppImage stashes are unstashed into aim-appimage/) check each AppImage against its lane's record and copy both, and nothing else, into aim-desktop/
-//   node scripts/ci-desktop.mjs sums      (controller, after the tag) write aim-desktop/SHA256SUMS: `<sha256>  <name>` for every artifact (the four files), sorted, LF
+//   node scripts/ci-desktop.mjs collect   (agent, after build:desktop) copy the installer, the zip and latest.yml out of dist/desktop into aim-desktop/, check latest.yml against the installer and write the record aim-desktop-record.json
+//   node scripts/ci-desktop.mjs verify    (controller, before the tag) the unstashed aim-desktop/ holds exactly those three files for VERSION, none empty, agrees with the record, and latest.yml still describes the installer
+//   ARCH=x64|arm64 node scripts/ci-desktop.mjs record-appimage   (an AppImage lane, right before its stash) aim-appimage/ holds this arch's AppImage and its update file for VERSION, neither empty: write aim-appimage/aim-appimage-<arch>-record.json for them
+//   node scripts/ci-desktop.mjs collect-appimages   (controller, before the tag, once both AppImage stashes are unstashed into aim-appimage/) check each lane's two files against its record and each update file against its AppImage, and copy the four files, and nothing else, into aim-desktop/
+//   node scripts/ci-desktop.mjs sums      (controller, after the tag) write aim-desktop/SHA256SUMS: `<sha256>  <name>` for every artifact (the seven files), sorted, LF
 //   node scripts/ci-desktop.mjs baseline  (agent, right after the checkout) record the crash dialogs and the system dialogs already open, so the clean-up does not charge one to this lane
 //   node scripts/ci-desktop.mjs clean     (agent, last, whatever happened) end every process still running from this workspace and report it by name and pid; fail on a system dialog
 //                                         ("Windows Security", the firewall's question) that was not there at the baseline: it is named and left as it is, never clicked or ended
@@ -18,10 +18,12 @@
 // failed, or `clean` found something left running or a new system dialog; 2 a bad command line, or `baseline` or `clean` on a machine that is not Windows; 3 `baseline` or `clean` could not
 // read the process list or the window list.
 //
-// The names are the ones `corepack pnpm build:desktop` makes (`AIM-<version>-win-x64-setup.exe` and `AIM-<version>-win-x64.zip` in dist/desktop) and the two AppImages' (scripts/appimage-names.mjs). The Windows lane's folder is
-// a copy of exactly the first two, because the packager leaves other output beside them (the unpacked app, block maps, its debug file) that is not a release artifact. The release folder has all four:
-// a lane sees only its own files, so the folder is put together on the controller, from the Windows stash (its two files and its record) and the two AppImage stashes (each AppImage, its update file and its own record,
-// which `collect-appimages` checks and then leaves behind: the update files are not part of the release). Every check names exactly the files of its own set.
+// The names are the ones `corepack pnpm build:desktop` makes (`AIM-<version>-win-x64-setup.exe`, `AIM-<version>-win-x64.zip` and `latest.yml` in dist/desktop) and the two AppImages' and their update files' (scripts/appimage-names.mjs). The Windows lane's folder is
+// a copy of exactly those three, because the packager leaves other output beside them (the unpacked app, block maps, its debug file) that is not a release artifact. The release folder has all seven (four files people download and three update files, which
+// the desktop apps read to update themselves): a lane sees only its own files, so the folder is put together on the controller, from the Windows stash (its three files and its record) and the two AppImage stashes (each AppImage, its update file and its own record,
+// which `collect-appimages` checks and then leaves behind). An update file is checked against the program it names (its version, path, SHA-512 and size) where it is made and again where it is gathered: the check reads it with the yaml package, which
+// is loaded only by the commands that check content (the lanes with an install: `collect`, `verify` and `collect-appimages`), so this file's own imports stay Node's: `baseline` and `clean` run before an install or after a failed one, and `record-appimage` on an agent with none.
+// Every check names exactly the files of its own set.
 // `clean` is the build agent's hygiene (the agent's README, rule 3: the Windows desktop is shared with the next build) and the only place a leftover AIM may be ended by
 // force: it runs only on that agent, at the end of the lane. A SYSTEM DIALOG is the other thing the next build must not inherit: a program with no firewall rule that listens beyond
 // loopback makes Windows ask its firewall question ("Windows Security", PickerHost.exe, window class Shell_SystemDialog), which stays on the shared desktop until someone answers it and
@@ -31,13 +33,17 @@
 import { Buffer } from 'node:buffer';
 import { execFile } from 'node:child_process';
 import console from 'node:console';
+import { createHash } from 'node:crypto';
+import { createReadStream } from 'node:fs';
 import { copyFile, mkdir, readdir, readFile, rm, stat, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import process from 'node:process';
 import { pathToFileURL } from 'node:url';
 import { setTimeout as pause } from 'node:timers/promises';
+import { Writable } from 'node:stream';
+import { pipeline } from 'node:stream/promises';
 import { promisify } from 'node:util';
-import { APPIMAGE_ARCHES, appImageFileName } from './appimage-names.mjs';
+import { APPIMAGE_ARCHES, appImageFileName, updateFileName } from './appimage-names.mjs';
 import { endInOrder, endWindowsProcess, fileExists, finishedFoldersOf, holderWords, leftoversOf, listWindowsProcesses, listWithFolders, outcomeLine, POWERSHELL, startedOf, unreadWords } from './ci-holders.mjs';
 import { stampVersion } from './ci-images.mjs';
 import { plain } from './plain-text.mjs';
@@ -74,8 +80,9 @@ function byName(a, b) {
 }
 
 /**
- * The artifacts of a version, or a thrown message when the version is not MAJOR.MINOR.PATCH: the Windows installer and zip, the x64 and arm64 AppImages, the two sets (`windows`, `appImages`) and
- * all four in that order (`all`: the files of a release).
+ * The artifacts of a version, or a thrown message when the version is not MAJOR.MINOR.PATCH: the Windows installer and zip, the x64 and arm64 AppImages, and the three update files (`latest.yml` and the two the AppImage build names), in sets:
+ * `windows` (what the Windows lane delivers: installer, zip, `latest.yml`), `linuxX64` and `linuxArm64` (what an AppImage lane delivers: its AppImage and its update file), `apps` (what people download), `appImages`, `updates`,
+ * and `all` (the seven files of a release: the apps, then the update files); `programOf` says which program each update file updates to.
  */
 export function artifactNames(version) {
   if (typeof version !== 'string' || !VERSION_FORM.test(version)) throw new Error(`'${version}' is not MAJOR.MINOR.PATCH`);
@@ -83,20 +90,39 @@ export function artifactNames(version) {
   const zip = `AIM-${version}-win-x64.zip`;
   const appImageX64 = appImageFileName(version, 'x64');
   const appImageArm64 = appImageFileName(version, 'arm64');
-  const windows = [installer, zip];
-  const appImages = [appImageX64, appImageArm64];
-  return { installer, zip, appImageX64, appImageArm64, windows, appImages, all: [...windows, ...appImages] };
+  const updateWindows = 'latest.yml';
+  const updateX64 = updateFileName('x64');
+  const updateArm64 = updateFileName('arm64');
+  const apps = [installer, zip, appImageX64, appImageArm64];
+  const updates = [updateWindows, updateX64, updateArm64];
+  return {
+    installer,
+    zip,
+    appImageX64,
+    appImageArm64,
+    updateWindows,
+    updateX64,
+    updateArm64,
+    windows: [installer, zip, updateWindows],
+    linuxX64: [appImageX64, updateX64],
+    linuxArm64: [appImageArm64, updateArm64],
+    apps,
+    appImages: [appImageX64, appImageArm64],
+    updates,
+    all: [...apps, ...updates],
+    programOf: { [updateWindows]: installer, [updateX64]: appImageX64, [updateArm64]: appImageArm64 },
+  };
 }
 
 /** Does the file hold at least one byte? A size that is missing, not a number or negative is no size. */
 const hasBytes = (file) => Number.isFinite(file.bytes) && file.bytes > 0;
 
 /** How many files a set has, in a word for the message that names a file that is not one of them. */
-const COUNT_WORDS = { 2: 'two', 4: 'four' };
+const COUNT_WORDS = { 2: 'two', 3: 'three', 4: 'four', 7: 'seven' };
 
 /**
  * What is wrong with a folder's `files` (`{ name, bytes }` each) for this version: a file missing, one that is empty, one that is not an artifact. `names` is the set the folder must hold,
- * exactly (the four files of a release unless the caller says another: the Windows lane's two). Empty list: it is right.
+ * exactly (the seven files of a release unless the caller says another: the Windows lane's three). Empty list: it is right.
  */
 export function folderProblems({ version, files, names = artifactNames(version).all }) {
   const problems = [];
@@ -176,7 +202,7 @@ export function parseRecord(text) {
   return { version: data.version, files };
 }
 
-/** What is wrong with the files found (`{ name, bytes, sha256 }`) against the record: the folder's own problems for the set `names` (the four files unless the caller says another), the version, and every size and hash. */
+/** What is wrong with the files found (`{ name, bytes, sha256 }`) against the record: the folder's own problems for the set `names` (the seven files unless the caller says another), the version, and every size and hash. */
 export function deliveryProblems({ version, found, record, names = artifactNames(version).all }) {
   const problems = folderProblems({ version, files: found, names });
   if (record.version !== version) problems.push(`the record is for ${record.version}, not ${version}`);
@@ -203,14 +229,99 @@ async function listFolder(dir, ignore = []) {
   return Promise.all(listed.map(async (entry) => ({ name: entry.name, bytes: entry.isFile() ? (await stat(path.join(dir, entry.name))).size : 0 })));
 }
 
-/** The folder's files with their SHA-256 added. */
-const withHashes = (dir, files) => Promise.all(files.map(async (file) => ({ ...file, sha256: file.bytes > 0 ? await hashFile(path.join(dir, file.name)) : '' })));
+/** The SHA-256 (hex) and the SHA-512 (base64, the form an update file carries) of a file, from one read of it as a stream. */
+async function hashBoth(file) {
+  const sha256 = createHash('sha256');
+  const sha512 = createHash('sha512');
+  const feed = new Writable({
+    write(chunk, _encoding, done) {
+      sha256.update(chunk);
+      sha512.update(chunk);
+      done();
+    },
+  });
+  await pipeline(createReadStream(file), feed);
+  return { sha256: sha256.digest('hex'), sha512: sha512.digest('base64') };
+}
+
+/** The folder's files with their SHA-256 added, and the SHA-512 of those named in `programs` (the files an update file describes), each file read once. */
+const withHashes = (dir, files, programs = []) =>
+  Promise.all(
+    files.map(async (file) => {
+      const where = path.join(dir, file.name);
+      if (file.bytes > 0 && programs.includes(file.name)) return { ...file, ...(await hashBoth(where)) };
+      return { ...file, sha256: file.bytes > 0 ? await hashFile(where) : '' };
+    }),
+  );
 
 const describeFile = ({ name, bytes, sha256 }) => `${name}  ${bytes} bytes  sha256 ${sha256}`;
 
-/** `collect`: the Windows lane's folder gets exactly the installer and the zip, and the record is written next to it. */
+const firstLineOf = (error) => String(error?.message ?? error).split(/\r?\n/)[0];
+
+const isMapping = (value) => value !== null && typeof value === 'object' && !Array.isArray(value);
+
+/** A value as a message says it: its text, or `missing` when the update file has none. */
+const said = (value) => (value === undefined ? 'missing' : String(value));
+
+/** What is wrong with the one entry of an update file's `files` list against its program (the url, the SHA-512 and the size). */
+function entryProblems(entry, program) {
+  const problems = [];
+  if (entry?.url !== program.name) problems.push(`files[0] url is ${said(entry?.url)}, not ${program.name}`);
+  if (entry?.sha512 !== program.sha512) problems.push(`files[0] sha512 is ${said(entry?.sha512)}, ${program.name} has ${program.sha512}`);
+  if (entry?.size !== program.bytes) problems.push(`files[0] size is ${said(entry?.size)}, ${program.name} has ${program.bytes} bytes`);
+  return problems;
+}
+
+/** What is wrong with an update file's `files` list: it is one entry, for the program. */
+function filesProblems(files, program) {
+  if (!Array.isArray(files)) return ['files is not a list'];
+  if (files.length !== 1) return [`files has ${files.length} entries, not the one ${program.name}`];
+  return entryProblems(files[0], program);
+}
+
+/**
+ * What is wrong with an update file's text (`updateName`, for `version`) against the program it updates to (`program`: `{ name, bytes, sha512 }`, the SHA-512 in base64): its `version` is the release's, its `path` is the program's
+ * name, its `sha512` is the program's, and its `files` list has the one entry for the program, with the same url, sha512 and size. Other keys are allowed. Every line names the update file; empty list: it is right.
+ * The text is read with the yaml package, loaded here and nowhere else (see the header).
+ */
+export async function updateFileProblems({ version, updateName, text, program }) {
+  const { parse } = await import('yaml');
+  let data;
+  try {
+    data = parse(text);
+  } catch (error) {
+    return [`${updateName} is not valid YAML (${firstLineOf(error)})`];
+  }
+  if (!isMapping(data)) return [`${updateName} is not an update file: it is not a YAML mapping`];
+  const problems = [];
+  if (String(data.version) !== version) problems.push(`version is ${said(data.version)}, not ${version}`);
+  if (data.path !== program.name) problems.push(`path is ${said(data.path)}, not ${program.name}`);
+  if (data.sha512 !== program.sha512) problems.push(`sha512 is ${said(data.sha512)}, ${program.name} has ${program.sha512}`);
+  problems.push(...filesProblems(data.files, program));
+  return problems.map((line) => `${updateName}: ${line}`);
+}
+
+/**
+ * What is wrong with the update files `updates` (names) in `dir` against their programs, for `files` (`{ name, bytes, sha256 }`, the programs with their `sha512` too). A pair whose update file or program is missing or empty is left to
+ * the folder's own check, which says so.
+ */
+async function updateProblemsIn({ dir, version, files, updates }) {
+  const { programOf } = artifactNames(version);
+  const lists = await Promise.all(
+    updates.map(async (updateName) => {
+      const update = files.find((file) => file.name === updateName);
+      const program = files.find((file) => file.name === programOf[updateName]);
+      if (update === undefined || program === undefined || !hasBytes(update) || !hasBytes(program)) return [];
+      const text = await readFile(path.join(dir, updateName), 'utf8');
+      return updateFileProblems({ version, updateName, text, program });
+    }),
+  );
+  return lists.flat();
+}
+
+/** `collect`: the Windows lane's folder gets exactly the installer, the zip and latest.yml (checked against the installer), and the record is written next to it. */
 async function collect({ root, version, log }) {
-  const names = artifactNames(version).windows;
+  const { windows: names, installer, updateWindows } = artifactNames(version);
   const source = path.join(root, BUILD_FOLDER);
   const target = path.join(root, DESKTOP_FOLDER);
   await rm(target, { recursive: true, force: true });
@@ -222,14 +333,14 @@ async function collect({ root, version, log }) {
     const holds = held.length > 0 ? held.join(', ') : 'nothing';
     throw new Error(`${notMade.join('; ')} (${BUILD_FOLDER} holds: ${holds})`);
   }
-  const files = await withHashes(target, await listFolder(target));
-  const problems = folderProblems({ version, files, names });
+  const files = await withHashes(target, await listFolder(target), [installer]);
+  const problems = [...folderProblems({ version, files, names }), ...(await updateProblemsIn({ dir: target, version, files, updates: [updateWindows] }))];
   if (problems.length > 0) throw new Error(problems.join('; '));
   await writeFile(path.join(root, RECORD_FILE), recordText({ version, files }));
   for (const file of files) log(`collected ${describeFile(file)}`);
 }
 
-/** `verify`: what the controller unstashed from the Windows lane is what that lane recorded, for this version: its two files, before the AppImages are added. */
+/** `verify`: what the controller unstashed from the Windows lane is what that lane recorded, for this version: its three files, before the AppImage lanes' are added, and latest.yml still describes the installer. */
 async function verify({ root, version, log }) {
   const target = path.join(root, DESKTOP_FOLDER);
   let text;
@@ -239,34 +350,49 @@ async function verify({ root, version, log }) {
     throw new Error(`the lane's record ${RECORD_FILE} is not here: the lane did not deliver`);
   }
   const record = parseRecord(text);
-  const found = await withHashes(target, await listFolder(target));
-  const problems = deliveryProblems({ version, found, record, names: artifactNames(version).windows });
+  const { windows: names, installer, updateWindows } = artifactNames(version);
+  const found = await withHashes(target, await listFolder(target), [installer]);
+  const problems = [...deliveryProblems({ version, found, record, names }), ...(await updateProblemsIn({ dir: target, version, files: found, updates: [updateWindows] }))];
   if (problems.length > 0) throw new Error(problems.join('; '));
   for (const file of found) log(`delivered ${describeFile(file)}`);
 }
 
-/** The AppImage of `arch` for this version in aim-appimage/, as `{ name, bytes, sha256 }`, or what is wrong with it (`problems`: missing, empty); the folder's other files are not judged here. */
-async function appImageInFolder({ root, version, arch }) {
+/** The two files an AppImage lane of `arch` delivers (its AppImage, then its update file) for this version. */
+const laneNames = (version, arch) => artifactNames(version)[arch === 'x64' ? 'linuxX64' : 'linuxArm64'];
+
+/**
+ * The lane's two files for this version in aim-appimage/, as `{ name, bytes, sha256 }` (the AppImage with its `sha512` too when `withSha512`), and the names the folder holds; a file that is not there is not in the list (the folder's other files
+ * are not judged here).
+ */
+async function laneFiles({ root, version, arch, withSha512 = false }) {
   const dir = path.join(root, APPIMAGE_FOLDER);
-  const name = appImageFileName(version, arch);
+  const names = laneNames(version, arch);
   const held = await listFolder(dir).catch(() => []);
-  const [file] = await withHashes(dir, held.filter((f) => f.name === name));
-  return { name, file, held: held.map((f) => f.name) };
+  const files = await withHashes(dir, held.filter((file) => names.includes(file.name)), withSha512 ? [names[0]] : []);
+  return { names, files, held: held.map((file) => file.name) };
 }
 
 /**
- * `record-appimage` (an AppImage lane, ARCH, right before its stash): aim-appimage/ holds this arch's AppImage for the version, not empty, and the record of exactly that file is written
- * beside it as aim-appimage-<arch>-record.json (in the record's own format), so the stash carries it. The two lanes' records have different names: they meet in one folder on the controller.
+ * `record-appimage` (an AppImage lane, ARCH, right before its stash): aim-appimage/ holds this arch's AppImage and its update file for the version, neither empty, and the record of exactly those two files is written
+ * beside them as aim-appimage-<arch>-record.json (in the record's own format), so the stash carries it. The two lanes' records have different names: they meet in one folder on the controller. The update file's content
+ * is not read here (the agent has no install to read it with): the controller checks it.
  */
 async function recordAppImage({ root, version, arch, log }) {
-  const { name, file, held } = await appImageInFolder({ root, version, arch });
-  if (file === undefined) throw new Error(`${name} is missing (${APPIMAGE_FOLDER} holds: ${held.length > 0 ? held.join(', ') : 'nothing'})`);
-  if (!hasBytes(file)) throw new Error(`${name} is empty`);
-  await writeFile(path.join(root, APPIMAGE_FOLDER, appImageRecordFile(arch)), recordText({ version, files: [file] }));
-  log(`recorded ${describeFile(file)}`);
+  const { names, files, held } = await laneFiles({ root, version, arch });
+  const problems = names.flatMap((name) => {
+    const file = files.find((f) => f.name === name);
+    if (file === undefined) return [`${name} is missing (${APPIMAGE_FOLDER} holds: ${held.length > 0 ? held.join(', ') : 'nothing'})`];
+    return hasBytes(file) ? [] : [`${name} is empty`];
+  });
+  if (problems.length > 0) throw new Error(problems.join('; '));
+  await writeFile(path.join(root, APPIMAGE_FOLDER, appImageRecordFile(arch)), recordText({ version, files }));
+  for (const file of files) log(`recorded ${describeFile(file)}`);
 }
 
-/** What is wrong with one AppImage lane's record and file: the record is there and well formed, names that one file and nothing else, and the file is the one it describes. Messages name the lane. */
+/**
+ * What is wrong with one AppImage lane's record and files: the record is there and well formed, names that AppImage and its update file and nothing else, the files are the ones it describes, and the update file describes the AppImage.
+ * Messages name the lane, or the update file.
+ */
 async function appImageProblems({ root, version, arch }) {
   const recordName = appImageRecordFile(arch);
   const lane = `the ${arch} AppImage lane's record`;
@@ -274,20 +400,20 @@ async function appImageProblems({ root, version, arch }) {
   try {
     record = parseRecord(await readFile(path.join(root, APPIMAGE_FOLDER, recordName), 'utf8'));
   } catch (error) {
-    if (error.code === 'ENOENT') return { problems: [`${lane} ${APPIMAGE_FOLDER}/${recordName} is not here: the lane did not deliver`] };
-    return { problems: [`${lane} ${APPIMAGE_FOLDER}/${recordName} cannot be read (${error.message})`] };
+    if (error.code === 'ENOENT') return { problems: [`${lane} ${APPIMAGE_FOLDER}/${recordName} is not here: the lane did not deliver`], files: [] };
+    return { problems: [`${lane} ${APPIMAGE_FOLDER}/${recordName} cannot be read (${error.message})`], files: [] };
   }
-  const { name, file } = await appImageInFolder({ root, version, arch });
-  const found = file === undefined ? [] : [file];
-  const problems = deliveryProblems({ version, found, record, names: [name] });
-  if (record.files.length > 1) problems.push(`${lane} names ${record.files.length} files, not the one AppImage`);
-  return { problems, file };
+  const { names, files } = await laneFiles({ root, version, arch, withSha512: true });
+  const problems = deliveryProblems({ version, found: files, record, names });
+  if (record.files.length > names.length) problems.push(`${lane} names ${record.files.length} files, not the AppImage and its update file`);
+  const checked = await updateProblemsIn({ dir: path.join(root, APPIMAGE_FOLDER), version, files, updates: [names[1]] });
+  return { problems: [...problems, ...checked], files };
 }
 
 /**
- * `collect-appimages` (controller, before the tag, both AppImage stashes unstashed into aim-appimage/): each AppImage is checked against its own lane's record (the record is there, the version, the size and
- * the SHA-256 agree), and only then are the two AppImages, and nothing else of the folder (the update files and the records stay), copied into aim-desktop/ beside the Windows lane's files and read back.
- * One lane's failure fails the command with every lane's problems named, and copies nothing.
+ * `collect-appimages` (controller, before the tag, both AppImage stashes unstashed into aim-appimage/): each lane's two files are checked against its own record (the record is there, the version, the sizes and
+ * the SHA-256 agree) and the update file against its AppImage (its version, path, SHA-512 and size), and only then are the four files, and nothing else of the folder (the records stay), copied into aim-desktop/ beside the Windows
+ * lane's files and read back. One lane's failure fails the command with every lane's problems named, and copies nothing.
  */
 async function collectAppImages({ root, version, log }) {
   const results = await Promise.all(APPIMAGE_ARCHES.map(async (arch) => ({ arch, ...(await appImageProblems({ root, version, arch })) })));
@@ -296,17 +422,17 @@ async function collectAppImages({ root, version, log }) {
   const target = path.join(root, DESKTOP_FOLDER);
   await mkdir(target, { recursive: true });
   const copied = await Promise.all(
-    results.map(async ({ file }) => {
+    results.flatMap(({ files }) => files).map(async (file) => {
       await copyFile(path.join(root, APPIMAGE_FOLDER, file.name), path.join(target, file.name));
       const [copy] = await withHashes(target, [{ name: file.name, bytes: file.bytes }]);
       return copy.sha256 === file.sha256 ? [] : [`${file.name}: the copy in ${DESKTOP_FOLDER} has sha256 ${copy.sha256}, the lane's file ${file.sha256}`];
     }),
   );
   if (copied.flat().length > 0) throw new Error(copied.flat().join('; '));
-  for (const { file } of results) log(`collected ${describeFile(file)}`);
+  for (const file of results.flatMap(({ files }) => files)) log(`collected ${describeFile(file)}`);
 }
 
-/** `sums`: SHA256SUMS in the release folder, from the bytes that are there now (the four files), then read back and checked. */
+/** `sums`: SHA256SUMS in the release folder, from the bytes that are there now (the seven files), then read back and checked. */
 async function sums({ root, version, log }) {
   const target = path.join(root, DESKTOP_FOLDER);
   const files = await withHashes(target, await listFolder(target, [SUMS_FILE]));
@@ -690,7 +816,7 @@ export function handOverRateLine(bytes, milliseconds) {
   return `hand over: stashed ${(bytes / MEGABYTE).toFixed(1)} MB in ${(ms / 1000).toFixed(1)} s (${(bytes / MEGABYTE / (ms / 1000)).toFixed(2)} MB/s)`;
 }
 
-/** The two files' bytes, from the record `collect` wrote. */
+/** The Windows lane's files' bytes, from the record `collect` wrote. */
 async function recordedBytes(root) {
   const record = parseRecord(await readFile(path.join(root, RECORD_FILE), 'utf8'));
   return record.files.reduce((sum, file) => sum + file.bytes, 0);

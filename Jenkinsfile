@@ -51,11 +51,11 @@
 //
 // THE WINDOWS APP, a third lane under the same rule as the arm64 image (main, or a branch build that ticked BUILD_PLATFORMS; a build of any other kind has no trace of it): on
 // the agent `windows-desktop` (a real logged-in desktop, one executor), in ONE node block beside the controller's tests, the checkout is installed and its tools fetched, the release's version is stamped, the app's smoke runs on the desktop (preflight:app), the installer and the zip are built
-// (build:desktop), the installer is run on that desktop and judged (scripts/install-check.mjs) and the two files are collected with a record of what they are (scripts/ci-desktop.mjs), the version is put back (unstamp), the Windows tests run (test:scripts,
-// test:ci:lane, preflight:native, preflight:lane:native) and the two files are stashed last: the newest stages go first, so a failure in them is known in minutes. Each step is its own stage, with its own bound, inside one bound for the lane (10 minutes to START).
+// (build:desktop), the installer is run on that desktop and judged (scripts/install-check.mjs) and the installer, the zip and the installer's update file are collected with a record of what they are (scripts/ci-desktop.mjs), the version is put back (unstamp), the Windows tests run (test:scripts,
+// test:ci:lane, preflight:native, preflight:lane:native) and the three files are stashed last: the newest stages go first, so a failure in them is known in minutes. Each step is its own stage, with its own bound, inside one bound for the lane (10 minutes to START).
 // The last thing the lane does, whatever happened, is leave the desktop as the next build expects it (the agent's README, rule 3): a process still running from the workspace is a failure of the
 // lane, reported by name and pid and ended. Before the tag the controller unstashes the files and checks them against the record; the Release gate refuses a release whose lane did not
-// deliver; after the tag the controller archives the four files of the release (the installer, the zip and the two AppImages below) with a SHA256SUMS file on the build page, and a release whose archive failed says RELEASE vN IS INCOMPLETE. The job keeps the artifacts
+// deliver; after the tag the controller archives the seven files of the release (the installer, the zip, the two AppImages below and the three update files the desktop apps read to update themselves) with a SHA256SUMS file on the build page, and a release whose archive failed says RELEASE vN IS INCOMPLETE. The job keeps the artifacts
 // of its five newest builds. AIM_PLATFORM_IMAGES=off takes this lane away with the arm64 image (one switch for a build's platform work).
 //
 // THE LINUX APPIMAGE, a fourth lane under the same rule (main, or a branch build that ticked BUILD_PLATFORMS): the x64 AppImage is built on THIS node beside the controller's tests, in a container of the build
@@ -73,16 +73,16 @@
 // tree, and the board's lane installs nothing else: the check's stage runs ONE install there, with no scripts (nothing is compiled and no program is fetched; the check needs neither). The build and the check print their time and peak memory in the log.
 // It records its AppImage the same way before its stash, and counts as delivered after it.
 //
-// THE RELEASE OF THE FOUR FILES: a lane sees only its own files, so the release folder (aim-desktop/) is put together on the controller from three stashes. Before the tag the stage Windows app ready checks the Windows lane's two files against its record, and the stage AppImages ready
-// unstashes both AppImage stashes, checks each AppImage against its own lane's record and copies the two into the same folder; the Release gate (scripts/ci-images.mjs gate) refuses a tag unless the Windows app and both AppImages were delivered and checked (the stages' answers
-// reach it as DESKTOP_APP_DONE and APPIMAGES_DONE). After the tag the folder gets SHA256SUMS and is archived, and the GitHub release of main attaches the four files (scripts/github-release.mjs).
+// THE RELEASE OF THE SEVEN FILES: a lane sees only its own files, so the release folder (aim-desktop/) is put together on the controller from three stashes. Before the tag the stage Windows app ready checks the Windows lane's three files against its record (and its update file against its installer), and the stage AppImages ready
+// unstashes both AppImage stashes, checks each lane's AppImage and update file against its own lane's record (and each update file against its AppImage) and copies the four into the same folder; the Release gate (scripts/ci-images.mjs gate) refuses a tag unless the Windows app and both AppImages were delivered and checked (the stages' answers
+// reach it as DESKTOP_APP_DONE and APPIMAGES_DONE). After the tag the folder gets SHA256SUMS and is archived, and the GitHub release of main attaches the seven files (scripts/github-release.mjs: it makes the release a draft and publishes it only once every file is on it).
 //
 // STAGES, in order: Checkout → Version (also decides whether this build makes platform images, and stashes the script the agents' push and clean steps use) → in PARALLEL when it
 // does: the controller's stages (Install → Lint → Typecheck → Unit & Integration (+ report) → Real-Tool (+ report; rclone, restic, ascmhl, the transforms' tools, ffmpeg and
 // the Immich CLI in a cached lane image) → Loop (only with AIM_ALLOW_LOOP=1) → Build image → Component (+ report) → E2E, the smoke and then Cypress against the
 // image (+ report) → SonarQube analysis → quality gate) and, beside them, the platform build (the arm64 image and its AppImage on `linux-arm64`, and their start checks) and the Windows app lane (on
 // `windows-desktop`) → Platform agents ready (a last look at the agent right before the tag) → Windows app ready (the lane's files checked against its record) → AppImages ready (both AppImages checked against their lanes' records) → Release (main and the current
-// sprint's branch only) → Archive desktop apps (the four files and SHA256SUMS, on the build page) → Push platform images (a failed push says in the console and the build
+// sprint's branch only) → Archive desktop apps (the seven files and SHA256SUMS, on the build page) → Push platform images (a failed push says in the console and the build
 // description that the release is incomplete, and how to repair it) → GitHub images (main only: the multi-arch image on ghcr.io/hotdog-studio/aim by scripts/ci-ghcr.mjs; UNSTABLE, not failed, when it cannot publish) → GitHub release (main only: the release "AIM <version>" on GitHub with the notes, the downloads and the commits; skipped, not failed, without a credential: docs/versioning.md) → Wiki (main only: the GitHub wiki rebuilt from docs/ by scripts/wiki.mjs; skipped, not failed, without a credential) → Release verdict (what the archive and the push did not deliver, told once, with the repair; the build fails if either failed) → Cleanup. A build with no platform image runs the controller's stages alone, in the order above, and the stages
 // after the join do nothing for the platform.
 // Every stage's inputs are in the repo, so none is skipped for a missing file: the only conditions left are Checkout's recovery from an aborted
@@ -600,7 +600,7 @@ def desktopStages() {
                             }
                         }
                         stage('Windows app: collect') {
-                            // the installer and the zip, alone, into aim-desktop/ with a record of their size and hash (the release's number is VERSION, set around this step); they are stashed by the last stage of the lane
+                            // the installer, the zip and latest.yml (checked against the installer), alone, into aim-desktop/ with a record of their size and hash (the release's number is VERSION, set around this step); they are stashed by the last stage of the lane
                             stageTimeout('Windows app: collect', 5) {
                                 bat 'node scripts/ci-desktop.mjs collect'
                             }
@@ -1078,7 +1078,7 @@ def readyStages() {
 
     stage('Windows app ready') {
         // The last look at the Windows app before a version is consumed. The lane made the installer and the zip up to hours ago on another machine and stashed them; the controller unstashes
-        // them HERE, before the tag, and `verify` checks them against the lane's record (the version in their names, exactly those two files, neither empty, every size and hash), so files that
+        // them HERE, before the tag, and `verify` checks them against the lane's record (the version in their names, exactly those three files, none empty, every size and hash, and the update file against the installer), so files that
         // did not make the trip consume no version, and the Release gate below asks for this stage's answer (desktopDone). It unstashes only for a build that will go on to release (green so far on a releasing branch), so a branch build that
         // asked for platform work and does not release moves no file; whatever is wrong with the files fails the build before the tag.
         if (platformsNow && desktopStashed && (currentBuild.result == null || currentBuild.result == 'SUCCESS') && releasingBranch(version)) {
@@ -1093,9 +1093,9 @@ def readyStages() {
     }
 
     stage('AppImages ready') {
-        // The same last look at the two Linux AppImages. Each lane recorded its own AppImage (size and SHA-256, aim-appimage-<arch>-record.json, scripts/ci-desktop.mjs record-appimage) right before it stashed the folder: the x64 lane
-        // on this node, the arm64 lane on its agent. The controller unstashes both HERE, before the tag, and `collect-appimages` checks each AppImage against its own lane's record (the record is there, the version, the size and the hash agree)
-        // and copies the two, and nothing else of the folder, into aim-desktop/ beside the Windows files, so that the one folder holds the four files of the release. A lane that did not deliver, or a file that did not make the trip, consumes no version:
+        // The same last look at the two Linux AppImages and their update files. Each lane recorded its own two files (size and SHA-256, aim-appimage-<arch>-record.json, scripts/ci-desktop.mjs record-appimage) right before it stashed the folder: the x64 lane
+        // on this node, the arm64 lane on its agent. The controller unstashes both HERE, before the tag, and `collect-appimages` checks each lane's two files against its own lane's record (the record is there, the version, the size and the hash agree) and each update file against its AppImage
+        // and copies the four, and nothing else of the folder, into aim-desktop/ beside the Windows files, so that the one folder holds the seven files of the release. A lane that did not deliver, or a file that did not make the trip, consumes no version:
         // the Release gate below asks for this stage's answer (appImagesDone). Like the stage before it, it moves files only for a build that will go on to release (both lanes finished, green so far, on a releasing branch). Its bound is 20 minutes:
         // it unstashes about 0.9 GB that is already on the controller, hashes it twice and copies it, and a hang must fail the build before the tag.
         if (platformsNow && appImagesStashed.contains('x64') && appImagesStashed.contains('arm64') && (currentBuild.result == null || currentBuild.result == 'SUCCESS') && releasingBranch(version)) {
@@ -1167,8 +1167,8 @@ def releaseStage() {
 // The two deliveries after the tag, independent of each other: the desktop apps' archive and the arm64 image's push.
 def archiveAndPushStages() {
     stage('Archive desktop apps') {
-        // After the quality gate and the git tag, on the controller (the installers are kept on the Jenkins build page until GitHub releases exist): the four files of the release (the Windows installer and zip, which their lane delivered, and the two
-        // Linux AppImages, which the stage AppImages ready gathered beside them), with a SHA256SUMS file made from the bytes that are here, are archived under aim-desktop/ ("Build Artifacts" of the build). Nothing is archived for a build that did not release. The build that
+        // After the quality gate and the git tag, on the controller (the installers are kept on the Jenkins build page until GitHub releases exist): the seven files of the release (the Windows installer, zip and update file, which their lane delivered, and the two
+        // Linux AppImages and their update files, which the stage AppImages ready gathered beside them), with a SHA256SUMS file made from the bytes that are here, are archived under aim-desktop/ ("Build Artifacts" of the build). Nothing is archived for a build that did not release. The build that
         // archived them is marked to be kept (the job's discarder keeps the artifacts of its five newest builds, and a release must not lose its installers to five later plain builds; an owner un-keeps it with
         // "Keep this build forever" on its page); a build that archived nothing is never marked. A kept release holds about 1.5 GB on the controller.
         // The two deliveries after the tag, this archive and the arm64 image's push, are independent: a failure here is kept (`archiveFailure`) and the push still runs; the stage after the push
@@ -1186,7 +1186,7 @@ def archiveAndPushStages() {
                 }
             } catch (e) {
                 archiveFailure = e
-                echo "the Windows installer, the zip, the two Linux AppImages and SHA256SUMS were NOT archived (${e}); the arm64 image is still pushed, and the stage Release verdict says what is missing"
+                echo "the Windows installer, the zip, the two Linux AppImages, the three update files and SHA256SUMS were NOT archived (${e}); the arm64 image is still pushed, and the stage Release verdict says what is missing"
             }
         } else {
             echo 'no desktop apps to archive (this build made none, or it did not release: no tag, so nothing is archived)'
@@ -1324,7 +1324,7 @@ def githubImagesStage() {
 def githubReleaseStage() {
     stage('GitHub release') {
         // The public notice of a release of main: the GitHub release "AIM <version>" of the tag, with the hand-written notes of the minor (docs/release-notes/1.<minor>.md), the download
-        // table, the commits since the previous release, and the installer, the zip, the two AppImages and SHA256SUMS attached (scripts/github-release.mjs says all of it; this stage only calls it). `main` ONLY: a sprint branch's
+        // table, the commits since the previous release, and the installer, the zip, the two AppImages, the three update files and SHA256SUMS attached (scripts/github-release.mjs says all of it, a draft that is published only with every file on it among it; this stage only calls it). `main` ONLY: a sprint branch's
         // release makes none. It runs after the archive and the platform push, so that the release names nothing that is not there: when either failed it does not run (the stage Release verdict says what is
         // missing, and the repair, a new run of this commit, makes this release too: it finds the release of the tag and updates it).
         // It is the NOTICE, not the release: the tag, the images and the archive are the release. A credential that is missing or that GitHub refuses (401, 403, 404) SKIPS it with a line in the console and in the
@@ -1432,7 +1432,7 @@ def wikiStage() {
 // What the pipeline says last: the verdict on the two deliveries, then the clean-up.
 def finishStages() {
     stage('Release verdict') {
-        // After the tag, the release has two deliveries that do not depend on each other: the desktop apps' archive (the Windows installer and zip and the two AppImages) and the arm64 image's push. Each was attempted whatever happened to the other;
+        // After the tag, the release has two deliveries that do not depend on each other: the desktop apps' archive (the Windows installer and zip, the two AppImages and the three update files) and the arm64 image's push. Each was attempted whatever happened to the other;
         // what did not arrive is said HERE, once, with the repair, in the console and in the build description, and the build then fails. A push that finished and failed after it (the agent lost
         // in its finally) misses no image, and the text must not say one is missing. The stash is gone when the build ends, so the repair is a new run of this commit, which finds the tag and
         // treats it as a rebuild.
@@ -1440,8 +1440,8 @@ def finishStages() {
         def repairs = []
         def missing = []
         if (archiveFailure != null) {
-            lacking << 'the desktop apps (installer, zip, both AppImages, SHA256SUMS) NOT archived'
-            missing << "the Windows installer, the zip, the two Linux AppImages and SHA256SUMS were NOT archived (${archiveFailure})"
+            lacking << 'the desktop apps (installer, zip, both AppImages, the update files, SHA256SUMS) NOT archived'
+            missing << "the Windows installer, the zip, the two Linux AppImages, the three update files and SHA256SUMS were NOT archived (${archiveFailure})"
             repairs << 'makes the desktop apps again and archives them'
         }
         if (pushFailure != null && !pushNotPushed.isEmpty()) {

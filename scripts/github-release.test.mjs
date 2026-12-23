@@ -35,19 +35,34 @@ const INSTALLER = `AIM-${VERSION}-win-x64-setup.exe`;
 const ZIP = `AIM-${VERSION}-win-x64.zip`;
 const APPIMAGE_X64 = `AIM-${VERSION}-linux-x86_64.AppImage`;
 const APPIMAGE_ARM64 = `AIM-${VERSION}-linux-arm64.AppImage`;
+const UPDATE_WINDOWS = 'latest.yml';
+const UPDATE_X64 = 'latest-linux.yml';
+const UPDATE_ARM64 = 'latest-linux-arm64.yml';
 const TOKEN = 'ghp_thisIsAFakeTokenForTheTests0123456789';
 
 const installerBytes = Buffer.from('installer bytes');
 const zipBytes = Buffer.from('zip bytes, a few more of them');
 const x64Bytes = Buffer.from('x64 appimage bytes');
 const arm64Bytes = Buffer.from('arm64 appimage bytes, again a few more');
-/** The four files of a release, in the order the release lists them. */
+const updateWindowsBytes = Buffer.from('update file of the installer');
+const updateX64Bytes = Buffer.from('update file of the x64 appimage');
+const updateArm64Bytes = Buffer.from('update file of the arm64 appimage, a little longer');
+/** The four apps of a release, in the order the release lists them: the files people download, and the rows of its table. */
 const FILES = [
   { name: INSTALLER, bytes: installerBytes.length, sha256: sha256Of(installerBytes) },
   { name: ZIP, bytes: zipBytes.length, sha256: sha256Of(zipBytes) },
   { name: APPIMAGE_X64, bytes: x64Bytes.length, sha256: sha256Of(x64Bytes) },
   { name: APPIMAGE_ARM64, bytes: arm64Bytes.length, sha256: sha256Of(arm64Bytes) },
 ];
+/** The three update files, which the release attaches after the apps and does not list in its table. */
+const UPDATES = [
+  { name: UPDATE_WINDOWS, bytes: updateWindowsBytes.length, sha256: sha256Of(updateWindowsBytes) },
+  { name: UPDATE_X64, bytes: updateX64Bytes.length, sha256: sha256Of(updateX64Bytes) },
+  { name: UPDATE_ARM64, bytes: updateArm64Bytes.length, sha256: sha256Of(updateArm64Bytes) },
+];
+/** The seven files, in the order the release attaches them (SHA256SUMS comes after). */
+const ALL_FILES = [...FILES, ...UPDATES];
+const ALL_NAMES = ALL_FILES.map((file) => file.name);
 
 describe('the release notes of the version the repository is at', () => {
   it('exist and are not empty: main can never release a minor with no hand-written notes', () => {
@@ -270,7 +285,7 @@ async function collect(body) {
 /** A fake GitHub: records every request, answers from `state`; `fail` maps `<METHOD> <path>` to a status. */
 function fakeGitHub({ releases = [], tagRelease = null, repo = { permissions: { push: true } }, fail = {} } = {}) {
   const calls = [];
-  const state = { created: null, patched: null, uploads: [], deleted: [] };
+  const state = { created: null, patched: null, published: null, uploads: [], deleted: [], deletedReleases: [] };
   const answer = (status, json = {}) => ({ status, ok: status >= 200 && status < 300, json: async () => json, text: async () => JSON.stringify(json) });
   const fetch = async (url, { method = 'GET', headers = {}, body, duplex } = {}) => {
     const { pathname, search } = new URL(url);
@@ -282,7 +297,15 @@ function fakeGitHub({ releases = [], tagRelease = null, repo = { permissions: { 
     if (key === `GET /repos/${REPO}/releases/tags/${TAG}`) return tagRelease === null ? answer(404) : answer(200, tagRelease);
     if (key === `POST /repos/${REPO}/releases`) {
       state.created = JSON.parse(body);
-      return answer(201, { id: 77, html_url: `https://github.com/${REPO}/releases/tag/${TAG}`, assets: [] });
+      return answer(201, { id: 77, draft: true, html_url: `https://github.com/${REPO}/releases/untagged-77`, assets: [] });
+    }
+    if (key === `PATCH /repos/${REPO}/releases/77`) {
+      state.published = JSON.parse(body);
+      return answer(200, { id: 77, draft: false, html_url: `https://github.com/${REPO}/releases/tag/${TAG}` });
+    }
+    if (method === 'DELETE' && /^\/repos\/[^/]+\/[^/]+\/releases\/\d+$/.test(pathname)) {
+      state.deletedReleases.push(pathname.split('/').at(-1));
+      return answer(204);
     }
     if (key === `PATCH /repos/${REPO}/releases/${tagRelease?.id}`) {
       state.patched = JSON.parse(body);
@@ -302,14 +325,14 @@ function fakeGitHub({ releases = [], tagRelease = null, repo = { permissions: { 
   return { fetch, calls, state };
 }
 
-/** The files of a workspace: the notes, the four artifacts (`without` names some that are not there; `empty` names some that are empty) and, unless `sums` is false or a text, SHA256SUMS. */
+/** The files of a workspace: the notes, the seven artifacts (`without` names some that are not there; `empty` names some that are empty) and, unless `sums` is false or a text, SHA256SUMS. */
 function fakeDisk({ sums = true, notes = '## AIM 1.19\n\nHand-written.\n', without = [], empty = [] } = {}) {
-  const artifacts = [[INSTALLER, installerBytes], [ZIP, zipBytes], [APPIMAGE_X64, x64Bytes], [APPIMAGE_ARM64, arm64Bytes]];
+  const artifacts = [[INSTALLER, installerBytes], [ZIP, zipBytes], [APPIMAGE_X64, x64Bytes], [APPIMAGE_ARM64, arm64Bytes], [UPDATE_WINDOWS, updateWindowsBytes], [UPDATE_X64, updateX64Bytes], [UPDATE_ARM64, updateArm64Bytes]];
   const files = new Map([
     [path.join('.', 'docs', 'release-notes', '1.19.md'), Buffer.from(notes)],
     ...artifacts.filter(([name]) => !without.includes(name)).map(([name, bytes]) => [path.join('.', 'aim-desktop', name), empty.includes(name) ? Buffer.alloc(0) : bytes]),
   ]);
-  if (sums !== false) files.set(path.join('.', 'aim-desktop', 'SHA256SUMS'), Buffer.from(typeof sums === 'string' ? sums : checksumsText(FILES)));
+  if (sums !== false) files.set(path.join('.', 'aim-desktop', 'SHA256SUMS'), Buffer.from(typeof sums === 'string' ? sums : checksumsText(ALL_FILES)));
   const artifactPaths = new Set(artifacts.map(([name]) => path.join('.', 'aim-desktop', name)));
   const bytesOf = (file) => {
     const bytes = files.get(path.normalize(file));
@@ -318,7 +341,7 @@ function fakeDisk({ sums = true, notes = '## AIM 1.19\n\nHand-written.\n', witho
   };
   /** What the code did with the release files: the paths it measured, hashed and opened, and how many streams were open at once, at most. */
   const touched = { sized: [], hashed: [], opened: [], open: 0, maxOpen: 0 };
-  /** The release files are never read whole: a whole-file read of one of the four is refused, so a release that still held them in memory fails here. */
+  /** The release files are never read whole: a whole-file read of one of the seven is refused, so a release that still held them in memory fails here. */
   const readFile = async (file) => {
     if (artifactPaths.has(path.normalize(file))) throw new Error(`a whole-file read of ${path.basename(file)}: a release file is only ever streamed`);
     return bytesOf(file);
@@ -388,44 +411,50 @@ const run = async ({ env = {}, gh = fakeGitHub(), git = fakeGit(), disk = fakeDi
 };
 
 describe('publish: a new release', () => {
-  it('creates the release of the tag, titled AIM <version>, normal (not draft, not pre-release), with the body of the notes, the table and the commits', async () => {
+  it('creates the release of the tag as a draft, titled AIM <version>, not a pre-release, with the body of the notes, the table and the commits, and publishes it at the end', async () => {
     const { code, gh, lines } = await run();
     assert.equal(code, 0, lines.join('\n'));
     assert.equal(gh.state.created.tag_name, TAG);
     assert.equal(gh.state.created.name, `AIM ${VERSION}`);
-    assert.equal(gh.state.created.draft, false);
+    assert.equal(gh.state.created.draft, true, 'a draft until every file is on it');
     assert.equal(gh.state.created.prerelease, false);
+    assert.deepEqual(gh.state.published, { draft: false });
     const body = gh.state.created.body;
     assert.ok(body.startsWith('## AIM 1.19\n\nHand-written.'));
     assert.ok(body.includes(FILES[0].sha256) && body.includes(FILES[1].sha256));
     assert.ok(body.includes('feat(app): one (aaaaaaa)'));
-    assert.ok(lines.some((line) => line.startsWith('GitHub release published: https://github.com/')));
+    assert.ok(lines.some((line) => line === `GitHub release published: https://github.com/${REPO}/releases/tag/${TAG}`), 'the link is the published release\'s, not the draft\'s');
   });
 
-  it('attaches the installer, the zip, the two AppImages and then SHA256SUMS, with the bytes of the files, from the uploads host', async () => {
+  it('attaches the installer, the zip, the two AppImages, the three update files and then SHA256SUMS, with the bytes of the files, from the uploads host', async () => {
     const { gh } = await run();
-    assert.deepEqual(gh.state.uploads.map((u) => u.name), [INSTALLER, ZIP, APPIMAGE_X64, APPIMAGE_ARM64, 'SHA256SUMS']);
+    assert.deepEqual(gh.state.uploads.map((u) => u.name), [...ALL_NAMES, 'SHA256SUMS']);
+    assert.deepEqual(ALL_NAMES, [INSTALLER, ZIP, APPIMAGE_X64, APPIMAGE_ARM64, UPDATE_WINDOWS, UPDATE_X64, UPDATE_ARM64]);
     assert.ok(gh.state.uploads.every((u) => u.host === 'uploads.github.com'));
     assert.ok(gh.state.uploads[0].bytes.equals(installerBytes));
     assert.ok(gh.state.uploads[2].bytes.equals(x64Bytes) && gh.state.uploads[3].bytes.equals(arm64Bytes));
-    assert.equal(gh.state.uploads[4].bytes.toString(), checksumsText(FILES));
-    assert.ok(checksumsText(FILES).includes(`  ${APPIMAGE_ARM64}\n`) && checksumsText(FILES).includes(`  ${APPIMAGE_X64}\n`), 'SHA256SUMS lists both AppImages');
+    assert.ok(gh.state.uploads[4].bytes.equals(updateWindowsBytes) && gh.state.uploads[5].bytes.equals(updateX64Bytes) && gh.state.uploads[6].bytes.equals(updateArm64Bytes));
+    assert.equal(gh.state.uploads[7].bytes.toString(), checksumsText(ALL_FILES));
+    const sums = checksumsText(ALL_FILES);
+    for (const name of ALL_NAMES) assert.ok(sums.includes(`  ${name}\n`), `SHA256SUMS lists ${name}`);
   });
 
-  it('puts the four files in the body\'s table with their own sizes and hashes', async () => {
+  it('puts the four apps in the body\'s table with their own sizes and hashes, and no row for an update file', async () => {
     const { gh } = await run();
     const body = gh.state.created.body;
     for (const file of FILES) assert.ok(body.includes(`| [${file.name}](https://github.com/${REPO}/releases/download/${TAG}/${file.name}) | 0.0 MB | \`${file.sha256}\` |`), file.name);
+    for (const file of UPDATES) assert.ok(!body.includes(file.name) && !body.includes(file.sha256), `no row for ${file.name}`);
+    assert.equal(body.split('\n').filter((line) => line.startsWith('| [')).length, 4);
   });
 
   it('says for each attachment its name, its size in MB and the seconds its upload took, one line each, in the order of the uploads', async () => {
     const { lines } = await run({ now: steppedClock(2500) });
     const attached = lines.filter((line) => line.startsWith('attached '));
-    assert.deepEqual(attached, [INSTALLER, ZIP, APPIMAGE_X64, APPIMAGE_ARM64, 'SHA256SUMS'].map((name) => `attached ${name} (0.0 MB in 2.5 s)`));
+    assert.deepEqual(attached, [...ALL_NAMES, 'SHA256SUMS'].map((name) => `attached ${name} (0.0 MB in 2.5 s)`));
   });
 
   it('measures the seconds of each file by itself: a file whose upload took no time says 0.0 s', async () => {
-    const readings = [0, 41_200, 41_200, 41_200, 41_200, 100_000, 100_000, 100_000, 100_000, 100_000];
+    const readings = [0, 41_200, 41_200, 41_200, 41_200, 100_000, 100_000, 100_000, 100_000, 100_000, 100_000, 100_000, 100_000, 100_000];
     const now = () => readings.shift() ?? 100_000;
     const { lines } = await run({ now });
     assert.ok(lines.includes(`attached ${INSTALLER} (0.0 MB in 41.2 s)`), lines.join('\n'));
@@ -435,11 +464,11 @@ describe('publish: a new release', () => {
   it('uploads each release file from a stream with its exact length, and SHA256SUMS from its own bytes with its length too', async () => {
     const { gh, code, lines } = await run();
     assert.equal(code, 0, lines.join('\n'));
-    const expected = [installerBytes, zipBytes, x64Bytes, arm64Bytes, Buffer.from(checksumsText(FILES))];
+    const expected = [installerBytes, zipBytes, x64Bytes, arm64Bytes, updateWindowsBytes, updateX64Bytes, updateArm64Bytes, Buffer.from(checksumsText(ALL_FILES))];
     assert.deepEqual(gh.state.uploads.map((u) => u.length), expected.map((bytes) => String(bytes.length)), 'Content-Length is the exact size of each body');
     assert.deepEqual(gh.state.uploads.map((u) => u.bytes.length), expected.map((bytes) => bytes.length));
-    assert.ok(gh.state.uploads.slice(0, 4).every((u) => u.chunks > 1), 'a release file arrives in pieces: a stream, never one Buffer');
-    assert.ok(gh.state.uploads.slice(0, 4).every((u) => u.duplex === 'half'), 'the stream body of a release file is sent half-duplex, as fetch requires');
+    assert.ok(gh.state.uploads.slice(0, 7).every((u) => u.chunks > 1), 'a release file arrives in pieces: a stream, never one Buffer');
+    assert.ok(gh.state.uploads.slice(0, 7).every((u) => u.duplex === 'half'), 'the stream body of a release file is sent half-duplex, as fetch requires');
   });
 
   it('never reads a release file whole: it measures and hashes each by itself, opens one stream after the other, and only the notes and SHA256SUMS are read', async () => {
@@ -447,7 +476,7 @@ describe('publish: a new release', () => {
     const { code, lines } = await run({ disk });
     assert.equal(code, 0, lines.join('\n'));
     const aimDesktop = (name) => path.join('.', 'aim-desktop', name);
-    const names = [INSTALLER, ZIP, APPIMAGE_X64, APPIMAGE_ARM64].map(aimDesktop);
+    const names = ALL_NAMES.map(aimDesktop);
     assert.deepEqual(disk.touched.sized.toSorted(), names.toSorted(), 'each size is asked of the file system');
     assert.deepEqual(disk.touched.hashed.toSorted(), names.toSorted(), 'each hash is made from its stream');
     assert.deepEqual(disk.touched.opened, names, 'one stream per release file, in the order of the uploads');
@@ -512,6 +541,8 @@ describe('publish: a new release', () => {
     assert.equal(code, 1, lines.join('\n'));
     assert.ok(lines.includes('GitHub release FAILED: the disk stopped answering'), lines.join('\n'));
     assert.deepEqual(gh.state.uploads.map((u) => u.name), [INSTALLER], 'the installer went up, the zip failed, and nothing after it was sent');
+    assert.deepEqual(gh.state.deletedReleases, ['77'], 'the draft that was left is deleted');
+    assert.equal(gh.state.published, null, 'and never published');
     assert.deepEqual(disk.touched.opened, [INSTALLER, ZIP].map((name) => path.join('.', 'aim-desktop', name)), 'no file after the failed one was opened');
     assert.equal(broken.destroyed, true, 'the failed file\'s stream is destroyed by the release, not left to the fetch');
   });
@@ -519,7 +550,7 @@ describe('publish: a new release', () => {
   it('makes SHA256SUMS from the bytes when the archive step did not leave one', async () => {
     const { code, gh } = await run({ disk: fakeDisk({ sums: false }) });
     assert.equal(code, 0);
-    assert.equal(gh.state.uploads[4].bytes.toString(), checksumsText(FILES));
+    assert.equal(gh.state.uploads[7].bytes.toString(), checksumsText(ALL_FILES));
   });
 
   it('lists the commits since the previous release\'s tag, merges left out, and falls back to v1.18.6 when GitHub has no release', async () => {
@@ -572,7 +603,7 @@ describe('publish: the Docker section is made only when the images were publishe
 });
 
 describe('publish: a rebuild of a tag that has a release', () => {
-  const existing = { id: 5, html_url: 'https://github.com/x/y', assets: [{ name: INSTALLER, id: 11 }, { name: 'SHA256SUMS', id: 12 }, { name: 'notes.txt', id: 13 }, { name: APPIMAGE_ARM64, id: 14 }] };
+  const existing = { id: 5, html_url: 'https://github.com/x/y', assets: [{ name: INSTALLER, id: 11 }, { name: 'SHA256SUMS', id: 12 }, { name: 'notes.txt', id: 13 }, { name: APPIMAGE_ARM64, id: 14 }, { name: UPDATE_X64, id: 15 }] };
 
   it('replaces the body and un-drafts it (no second release), deletes the files of the same names first and uploads the new ones', async () => {
     const gh = fakeGitHub({ tagRelease: existing });
@@ -581,8 +612,9 @@ describe('publish: a rebuild of a tag that has a release', () => {
     assert.equal(gh.state.created, null, 'no second release');
     assert.equal(gh.state.patched.draft, false);
     assert.equal(gh.state.patched.name, `AIM ${VERSION}`);
-    assert.deepEqual(gh.state.deleted.toSorted(), ['11', '12', '14'], 'only the names it uploads again, the AppImages\' among them');
-    assert.deepEqual(gh.state.uploads.map((u) => u.name), [INSTALLER, ZIP, APPIMAGE_X64, APPIMAGE_ARM64, 'SHA256SUMS']);
+    assert.equal(gh.state.deletedReleases.length, 0, 'a published release is never deleted');
+    assert.deepEqual(gh.state.deleted.toSorted(), ['11', '12', '14', '15'], 'only the names it uploads again, the AppImages\' and an update file among them');
+    assert.deepEqual(gh.state.uploads.map((u) => u.name), [...ALL_NAMES, 'SHA256SUMS']);
     const keys = gh.calls.map((c) => c.key);
     const firstUpload = keys.findIndex((key) => key.startsWith('POST') && key.endsWith('/assets'));
     assert.ok(keys.indexOf(`DELETE /repos/${REPO}/releases/assets/11`) < firstUpload, 'the old installer is deleted before a new file goes up');
@@ -593,6 +625,131 @@ describe('publish: a rebuild of a tag that has a release', () => {
     const gh = fakeGitHub({ tagRelease: existing, releases: [{ tag_name: TAG }, { tag_name: 'v1.18.6' }] });
     const { git } = await run({ gh });
     assert.ok(git.calls.some((c) => c.includes('v1.18.6..refs/tags/')));
+  });
+});
+
+describe('publish: a draft until every file is on it', () => {
+  const assets = (id) => `POST /repos/${REPO}/releases/${id}/assets`;
+  const keysOf = (gh) => gh.calls.map((call) => call.key);
+
+  it('makes its calls in this order for a new release: find, create the draft, attach each file and SHA256SUMS, publish', async () => {
+    const { code, gh, lines } = await run();
+    assert.equal(code, 0, lines.join('\n'));
+    assert.deepEqual(keysOf(gh), [
+      `GET /repos/${REPO}`,
+      `GET /repos/${REPO}/releases`,
+      `GET /repos/${REPO}/releases/tags/${TAG}`,
+      `POST /repos/${REPO}/releases`,
+      ...Array.from({ length: 8 }, () => assets(77)),
+      `PATCH /repos/${REPO}/releases/77`,
+    ]);
+    assert.deepEqual(gh.state.uploads.map((u) => u.name), [...ALL_NAMES, 'SHA256SUMS']);
+    assert.ok(lines.some((line) => line === `created the draft release ${TAG}`), lines.join('\n'));
+  });
+
+  it('makes its calls in this order for a re-run on a release that is already published: find, update it in place, replace each file of the same name', async () => {
+    const gh = fakeGitHub({ tagRelease: { id: 5, html_url: `https://github.com/${REPO}/releases/tag/${TAG}`, assets: [{ name: ZIP, id: 21 }] } });
+    const { code, lines } = await run({ gh });
+    assert.equal(code, 0, lines.join('\n'));
+    assert.deepEqual(keysOf(gh), [
+      `GET /repos/${REPO}`,
+      `GET /repos/${REPO}/releases`,
+      `GET /repos/${REPO}/releases/tags/${TAG}`,
+      `PATCH /repos/${REPO}/releases/5`,
+      assets(5),
+      `DELETE /repos/${REPO}/releases/assets/21`,
+      ...Array.from({ length: 7 }, () => assets(5)),
+    ]);
+    assert.equal(gh.state.created, null, 'no draft is made');
+    assert.equal(gh.state.published, null, 'and nothing is published again');
+    assert.ok(lines.some((line) => line === `the release ${TAG} exists: its body is replaced and its files are replaced`), lines.join('\n'));
+    assert.ok(lines.some((line) => line === `GitHub release published: https://github.com/${REPO}/releases/tag/${TAG}`));
+  });
+
+  it('makes its calls in this order when an upload fails: the draft is deleted, nothing is published, and the exit is 1', async () => {
+    const gh = fakeGitHub({ fail: { [assets(77)]: 500 } });
+    const { code, lines } = await run({ gh });
+    assert.equal(code, 1);
+    assert.deepEqual(keysOf(gh), [
+      `GET /repos/${REPO}`,
+      `GET /repos/${REPO}/releases`,
+      `GET /repos/${REPO}/releases/tags/${TAG}`,
+      `POST /repos/${REPO}/releases`,
+      assets(77),
+      `DELETE /repos/${REPO}/releases/77`,
+    ]);
+    assert.deepEqual(gh.state.deletedReleases, ['77']);
+    assert.equal(gh.state.published, null);
+    assert.match(lines.join('\n'), /GitHub release FAILED: GitHub POST .*\/releases\/77\/assets answered 500/);
+    assert.ok(lines.some((line) => line === `the draft release ${TAG} was deleted: nothing is published`), lines.join('\n'));
+  });
+
+  it('deletes the draft when the publish itself fails, after every file is on it', async () => {
+    const gh = fakeGitHub({ fail: { [`PATCH /repos/${REPO}/releases/77`]: 500 } });
+    const { code, lines } = await run({ gh });
+    assert.equal(code, 1);
+    assert.equal(gh.state.uploads.length, 8, 'every file went up first');
+    assert.deepEqual(keysOf(gh).slice(-2), [`PATCH /repos/${REPO}/releases/77`, `DELETE /repos/${REPO}/releases/77`]);
+    assert.match(lines.join('\n'), /GitHub release FAILED: GitHub PATCH .*\/releases\/77 answered 500/);
+    assert.ok(lines.some((line) => line.startsWith(`the draft release ${TAG} was deleted`)));
+  });
+
+  it('says so when the draft cannot be deleted either, and still exits 1', async () => {
+    const gh = fakeGitHub({ fail: { [assets(77)]: 500, [`DELETE /repos/${REPO}/releases/77`]: 500 } });
+    const { code, lines } = await run({ gh });
+    assert.equal(code, 1);
+    assert.ok(lines.some((line) => line.startsWith('GitHub release FAILED: ')));
+    assert.ok(lines.some((line) => line.startsWith(`the draft release ${TAG} could not be deleted (GitHub DELETE `) && line.endsWith('the next run deletes it')), lines.join('\n'));
+    assert.equal(gh.state.published, null);
+  });
+
+  it('deletes the drafts of this tag that an interrupted run left, before it makes its own, and touches no other release', async () => {
+    const releases = [
+      { id: 31, draft: true, tag_name: TAG },
+      { id: 32, draft: true, tag_name: 'v1.19.99' },
+      { id: 33, draft: true, tag_name: TAG },
+      { id: 34, draft: false, tag_name: 'v1.18.6' },
+    ];
+    const gh = fakeGitHub({ releases });
+    const { code, lines } = await run({ gh });
+    assert.equal(code, 0, lines.join('\n'));
+    const keys = keysOf(gh);
+    assert.deepEqual(keys.slice(3, 6), [`DELETE /repos/${REPO}/releases/31`, `DELETE /repos/${REPO}/releases/33`, `POST /repos/${REPO}/releases`]);
+    assert.deepEqual(gh.state.deletedReleases, ['31', '33']);
+    assert.ok(lines.includes(`deleted the draft release ${TAG} (31) that an earlier run left`), lines.join('\n'));
+    assert.ok(lines.includes(`deleted the draft release ${TAG} (33) that an earlier run left`));
+    assert.equal(gh.state.created.draft, true);
+  });
+
+  it('does not take a draft of another tag for the previous release', async () => {
+    const gh = fakeGitHub({ releases: [{ id: 40, draft: true, tag_name: 'v1.19.25' }, { id: 41, draft: false, tag_name: 'v1.19.20' }] });
+    const { git } = await run({ gh });
+    assert.ok(git.calls.some((call) => call.endsWith('v1.19.20..refs/tags/v1.19.26')), git.calls.join(' | '));
+  });
+
+  it('deletes a stale draft next to a published release of the tag as well, then updates the published one', async () => {
+    const gh = fakeGitHub({ releases: [{ id: 31, draft: true, tag_name: TAG }], tagRelease: { id: 5, assets: [] } });
+    const { code } = await run({ gh });
+    assert.equal(code, 0);
+    assert.deepEqual(gh.state.deletedReleases, ['31']);
+    assert.ok(keysOf(gh).indexOf(`DELETE /repos/${REPO}/releases/31`) < keysOf(gh).indexOf(`PATCH /repos/${REPO}/releases/5`));
+    assert.equal(gh.state.created, null);
+  });
+
+  it('a refusal to delete a stale draft, before anything was written, is a skip: nothing is created', async () => {
+    const gh = fakeGitHub({ releases: [{ id: 31, draft: true, tag_name: TAG }], fail: { [`DELETE /repos/${REPO}/releases/31`]: 403 } });
+    const { code, lines } = await run({ gh });
+    assert.equal(code, 3);
+    assert.match(lines.join('\n'), /SKIPPED: GitHub refused the credential/);
+    assert.equal(gh.state.created, null);
+    assert.equal(gh.state.uploads.length, 0);
+  });
+
+  it('a failure while it has no draft yet (the creation of the draft itself) deletes nothing', async () => {
+    const gh = fakeGitHub({ fail: { [`POST /repos/${REPO}/releases`]: 500 } });
+    const { code } = await run({ gh });
+    assert.equal(code, 1);
+    assert.deepEqual(gh.state.deletedReleases, []);
   });
 });
 
@@ -632,6 +789,7 @@ describe('publish: skipped, not failed', () => {
     assert.equal(created.code, 1);
     assert.match(created.lines.join('\n'), /FAILED/);
     assert.ok(!/SKIPPED/.test(created.lines.join('\n')));
+    assert.deepEqual(created.gh.state.deletedReleases, ['77'], 'a refusal after the draft was made takes the draft back too');
     const existing = { id: 5, assets: [{ name: INSTALLER, id: 11 }] };
     const updated = await run({ gh: fakeGitHub({ tagRelease: existing, fail: { [`DELETE /repos/${REPO}/releases/assets/11`]: 404 } }) });
     assert.equal(updated.code, 1);
@@ -667,14 +825,14 @@ describe('publish: failed', () => {
     assert.ok(empty.lines.includes(`GitHub release FAILED: ${APPIMAGE_X64} is empty`), empty.lines.join('\n'));
   });
 
-  it('a SHA256SUMS that lists the Windows pair alone, or has a wrong sum for an AppImage, fails before anything is written, and says it is about the four files', async () => {
+  it('a SHA256SUMS that lists the Windows pair alone, or has a wrong sum for an AppImage, fails before anything is written, and says it is about the seven files', async () => {
     const old = checksumsText(FILES.slice(0, 2));
-    const wrong = checksumsText(FILES).replace(FILES[2].sha256, FILES[3].sha256);
+    const wrong = checksumsText(ALL_FILES).replace(FILES[2].sha256, FILES[3].sha256);
     for (const sums of [old, wrong]) {
       const gh = fakeGitHub();
       const { code, lines } = await run({ gh, disk: fakeDisk({ sums }) });
       assert.equal(code, 1);
-      assert.match(lines.join('\n'), /SHA256SUMS does not match the four files in aim-desktop/);
+      assert.match(lines.join('\n'), /SHA256SUMS does not match the seven files in aim-desktop/);
       assert.equal(gh.calls.length, 0);
     }
   });
@@ -717,7 +875,7 @@ describe('publish: with the real file system and a real fetch, the upload of a r
       await mkdir(path.join(root, 'docs', 'release-notes'), { recursive: true });
       await writeFile(path.join(root, 'docs', 'release-notes', '1.19.md'), '## AIM 1.19\n\nHand-written.\n');
       // sizes that are not a multiple of a stream's chunk (64 KiB), the biggest a few chunks long
-      const real = new Map([[INSTALLER, randomBytes(150_000)], [ZIP, randomBytes(70_001)], [APPIMAGE_X64, randomBytes(3)], [APPIMAGE_ARM64, randomBytes(200_000)]]);
+      const real = new Map([[INSTALLER, randomBytes(150_000)], [ZIP, randomBytes(70_001)], [APPIMAGE_X64, randomBytes(3)], [APPIMAGE_ARM64, randomBytes(200_000)], [UPDATE_WINDOWS, randomBytes(300)], [UPDATE_X64, randomBytes(1)], [UPDATE_ARM64, randomBytes(65_536)]]);
       await Promise.all([...real].map(([name, bytes]) => writeFile(path.join(root, 'aim-desktop', name), bytes)));
       await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve)); // NOSONAR S1313: the test's own loopback server
       const { address, port } = server.address();
@@ -734,13 +892,13 @@ describe('publish: with the real file system and a real fetch, the upload of a r
       const lines = [];
       const code = await publish({ env: { VERSION, GITHUB_TOKEN: TOKEN, BRANCH_NAME: 'main' }, root, fetch, git: fakeGit().git, readFile: readFromDisk, log: (line) => lines.push(line) });
       assert.equal(code, 0, lines.join('\n'));
-      assert.deepEqual(received.map((r) => r.name), [INSTALLER, ZIP, APPIMAGE_X64, APPIMAGE_ARM64, 'SHA256SUMS']);
-      for (const r of received.slice(0, 4)) {
+      assert.deepEqual(received.map((r) => r.name), [...ALL_NAMES, 'SHA256SUMS']);
+      for (const r of received.slice(0, 7)) {
         assert.ok(r.bytes.equals(real.get(r.name)), `${r.name}: the bytes the server got are the file's`);
         assert.equal(r.length, String(real.get(r.name).length), `${r.name}: Content-Length is the file's size`);
         assert.equal(r.chunked, undefined, `${r.name}: not sent chunked`);
       }
-      const sums = received[4];
+      const sums = received[7];
       assert.equal(sums.length, String(sums.bytes.length));
       assert.equal(sums.bytes.toString(), checksumsText([...real].map(([name, bytes]) => ({ name, sha256: sha256Of(bytes) }))));
       assert.ok(lines.some((line) => line.startsWith(`attached ${APPIMAGE_ARM64} (0.2 MB in `)), lines.join('\n'));

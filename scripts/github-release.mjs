@@ -2,20 +2,23 @@
 //
 //   VERSION=1.19.26 GITHUB_TOKEN=... node scripts/github-release.mjs
 //
-// After the git tag v<VERSION> is pushed and the release folder (aim-desktop/: the Windows installer and zip and the two Linux AppImages, x64 and arm64) is on the controller, this publishes the release "AIM <VERSION>" of that tag:
-// a body made of the hand-written "what's new" for the minor (docs/release-notes/1.<minor>.md), a download table with each file's size and SHA-256, the install and upgrade
-// notes, a link to CHANGELOG.md at the tag and the commits since the previous release in a collapsed list, with the four files and SHA256SUMS attached, in that order. Each attachment says its size and how long its upload took:
-// those lines are how the one bound the Jenkinsfile puts around this script is checked against what the uploads really cost. A release
-// that exists (a rebuild of the tag) is found by its tag: its body is replaced and the files of the same names are replaced, so running it again is safe.
+// After the git tag v<VERSION> is pushed and the release folder (aim-desktop/: the Windows installer and zip, the two Linux AppImages, x64 and arm64, and the three update files the desktop apps read to update themselves) is on the controller, this publishes
+// the release "AIM <VERSION>" of that tag: a body made of the hand-written "what's new" for the minor (docs/release-notes/1.<minor>.md), a download table with the size and SHA-256 of each of the four apps (the update files have no row), the install and upgrade
+// notes, a link to CHANGELOG.md at the tag and the commits since the previous release in a collapsed list, with the seven files and SHA256SUMS attached, in that order. Each attachment says its size and how long its upload took:
+// those lines are how the one bound the Jenkinsfile puts around this script is checked against what the uploads really cost.
+//
+// A new release is made as a DRAFT, which nobody sees and no updater reads, and is published only after every file is on it: a release that people or an updater could find with a file missing would be worse than none. A failure after the draft exists
+// and before the publish deletes the draft (and says so, or says that it could not). A stop of the whole script (the stage's time bound) leaves the draft, and the next run deletes the drafts of its tag before it makes its own. A release of the tag that is already
+// published (a rebuild after a full success) is found by its tag: its body is replaced in place and the files of the same names are replaced, so running it again is safe.
 //
 // Environment: VERSION (what scripts/ci-version.sh printed), GITHUB_TOKEN (a token that may write the repository's releases; read here and never printed), GITHUB_REPOSITORY
 // (owner/name, default hotdog-Studio/aim), BRANCH_NAME (when set, only `main` publishes) and GHCR_IMAGE (the Jenkinsfile sets it to ghcr.io/hotdog-studio/aim:<VERSION> only when scripts/ci-ghcr.mjs
 // published the images for this release: the notes then have a "Docker" section with the pull; any other value is said and ignored, and without it the notes say no image is published).
-// Exit codes: 0 published; 1 failed (the files, the notes or GitHub's answer are wrong: nothing was taken back); 2 a bad command line or VERSION; 3 SKIPPED, with the reason on stdout:
-// no token, or GitHub refused it (401, 403 or 404 before the release was written), or the branch is not main. A refusal after the release was created or updated (a file's upload, say) is a failure (1): a release may exist without its files. A skip is not a failure: the tag, the images and the archive are the release, this is its notice.
+// Exit codes: 0 published; 1 failed (the files, the notes or GitHub's answer are wrong; a draft that was made is deleted); 2 a bad command line or VERSION; 3 SKIPPED, with the reason on stdout:
+// no token, or GitHub refused it (401, 403 or 404 before the release was written), or the branch is not main. A refusal after the release was created or updated (a file's upload, say) is a failure (1). A skip is not a failure: the tag, the images and the archive are the release, this is its notice.
 //
-// The release files are big (about 1.5 GB for the four) and this runs on the build controller, so no release file is ever held whole: each one's size and SHA-256 are taken as a stream before anything is written to GitHub,
-// and each is uploaded from a read stream with its exact Content-Length, one after the other, so the memory it needs is the buffers of a few streams (the four hashes together, then one upload), not the files. Only the notes and SHA256SUMS (small) are read whole.
+// The release files are big (about 1.5 GB for the seven) and this runs on the build controller, so no release file is ever held whole: each one's size and SHA-256 are taken as a stream before anything is written to GitHub,
+// and each is uploaded from a read stream with its exact Content-Length, one after the other, so the memory it needs is the buffers of a few streams (the seven hashes together, then one upload), not the files. Only the notes and SHA256SUMS (small) are read whole.
 //
 // The pure functions (`notesPath`, `fileTable`, `commitLines`, `buildBody`, `sha256Of`, `checksumsText`) are tested without any network; `publish` takes `fetch`, `git`, `readFile` (small files), `disk` (the release files: `size`, `hash`, `open`), `now` and `log`
 // as parameters, so scripts/github-release.test.mjs drives it with fakes: the real GitHub API is never called by a test.
@@ -186,7 +189,7 @@ export function previousReleaseTag(releases, tag) {
 /** The real file system of the release files: a size, a SHA-256 made from a stream, and a read stream. */
 const REAL_DISK = { size: async (file) => (await stat(file)).size, hash: hashFile, open: (file) => createReadStream(file) };
 
-// The four files of the release, from the folder: the installer, the zip and the two AppImages, each with its size and its SHA-256 (taken from a stream: the four hashes run together, each a stream of a few 64 KiB pieces, and nothing of a file is kept), and
+// The seven files of the release, from the folder: the installer, the zip, the two AppImages and the three update files, each with its size and its SHA-256 (taken from a stream: the seven hashes run together, each a stream of a few 64 KiB pieces, and nothing of a file is kept), and
 // SHA256SUMS (the file the archive made, read whole because it is small, or the text made here from those hashes when it is not there).
 async function readFiles({ folder, version, readFile, disk }) {
   const names = artifactNames(version);
@@ -205,7 +208,7 @@ async function readFiles({ folder, version, readFile, disk }) {
   } catch {
     // not there (the archive step did not run): the same text, made from the bytes read above
   }
-  if (sums !== expected) throw new Error(`${SUMS_FILE} does not match the four files in ${folder}`);
+  if (sums !== expected) throw new Error(`${SUMS_FILE} does not match the seven files in ${folder}`);
   return { files, sums: Buffer.from(sums) };
 }
 
@@ -246,17 +249,56 @@ function imageOf({ env, version, log }) {
   return null;
 }
 
-// Creates the release, or replaces the body of the one the tag has; returns it (with its files, if any).
-async function writeRelease({ send, api, tag, fields, log }) {
+// The drafts of this tag in the list of releases: what a run that was stopped before its publish left behind (GitHub never finds a draft by its tag, only in the list).
+const draftsOfTag = (releases, tag) => releases.filter((release) => release.draft === true && release.tag_name === tag);
+
+// Deletes the drafts an earlier run left (deleting a release takes its files with it).
+async function removeStaleDrafts({ send, api, tag, drafts, log }) {
+  await Promise.all(
+    drafts.map(async (draft) => {
+      await send(`${api}/releases/${draft.id}`, { method: 'DELETE' });
+      log(`deleted the draft release ${tag} (${draft.id}) that an earlier run left`);
+    }),
+  );
+}
+
+// Writes the release and attaches every file. A release of the tag that is already published (found by its tag: GitHub never finds a draft that way) is updated in place; otherwise the drafts that an earlier run left are deleted and
+// the release is made through a draft of its own. `wrote` is told once something of the release exists. Returns the release as it is published.
+async function writeRelease({ send, api, tag, fields, drafts, attach, wrote, log }) {
   const existing = await send(`${api}/releases/tags/${tag}`, { allow: [404] });
-  if (existing === null) {
-    const created = await send(`${api}/releases`, { method: 'POST', body: JSON.stringify(fields), type: 'application/json' });
-    log(`created the release ${tag}`);
-    return created;
-  }
+  await removeStaleDrafts({ send, api, tag, drafts, log });
+  if (existing === null) return releaseThroughDraft({ send, api, tag, fields, attach, wrote, log });
+  const release = await updatePublished({ send, api, tag, existing, fields, log });
+  wrote();
+  await attach(release);
+  return release;
+}
+
+// A release that is already published (a rebuild of the tag): its body is replaced in place; it is never made a draft. Returns it (with its files).
+async function updatePublished({ send, api, tag, existing, fields, log }) {
   const updated = await send(`${api}/releases/${existing.id}`, { method: 'PATCH', body: JSON.stringify(fields), type: 'application/json' });
   log(`the release ${tag} exists: its body is replaced and its files are replaced`);
   return updated;
+}
+
+// Makes the release as a draft, attaches every file, and publishes it. A failure after the draft exists (an upload, a refusal, the publish itself) deletes it, says whether that worked, and passes the failure on.
+// `wrote` is told when the draft exists: from then on a refusal is a failure, not a skip. Returns the published release.
+async function releaseThroughDraft({ send, api, tag, fields, attach, wrote, log }) {
+  const draft = await send(`${api}/releases`, { method: 'POST', body: JSON.stringify({ ...fields, draft: true }), type: 'application/json' });
+  wrote();
+  log(`created the draft release ${tag}`);
+  try {
+    await attach(draft);
+    return await send(`${api}/releases/${draft.id}`, { method: 'PATCH', body: JSON.stringify({ draft: false }), type: 'application/json' });
+  } catch (error) {
+    try {
+      await send(`${api}/releases/${draft.id}`, { method: 'DELETE' });
+      log(`the draft release ${tag} was deleted: nothing is published`);
+    } catch (deleteError) {
+      log(`the draft release ${tag} could not be deleted (${deleteError.message}): the next run deletes it`);
+    }
+    throw error;
+  }
 }
 
 // Attaches the files in order; a file of the same name that is already there is deleted just before its replacement goes up. Each upload says its size and how long it took (`now` is a clock in milliseconds).
@@ -292,7 +334,7 @@ export async function publish({ env, root = '.', fetch, git, readFile, disk = RE
   const tag = `v${version}`;
   const api = `https://api.github.com/repos/${repository}`;
   const send = (url, options) => call({ fetch, token: env.GITHUB_TOKEN }, url, options);
-  let written = false; // the release was created or updated: a refusal after that is a failure, not a skip
+  let written = false; // the release (its draft, or the published one) was created or updated: a refusal after that is a failure, not a skip
   try {
     // Everything that can be wrong with what is here comes first, before anything is written to GitHub.
     const whatsNew = Buffer.from(await readFile(path.join(root, notesPath(version)))).toString('utf8');
@@ -306,13 +348,16 @@ export async function publish({ env, root = '.', fetch, git, readFile, disk = RE
     const commits = commitsBetween({ git, previousTag, tag });
     if (commits === null) log(`${previousTag} is not in this checkout: the body links the comparison and lists no commits`);
     const image = imageOf({ env, version, log });
-    const body = buildBody({ repository, version, previousTag, whatsNew, files, commits, image });
+    const apps = artifactNames(version).apps;
+    const body = buildBody({ repository, version, previousTag, whatsNew, files: files.filter((file) => apps.includes(file.name)), commits, image });
     if (body.length > BODY_LIMIT) throw new Error(`the release body is ${body.length} characters, over GitHub's ${BODY_LIMIT}`);
 
     const fields = { tag_name: tag, name: `AIM ${version}`, body, draft: false, prerelease: false };
-    const release = await writeRelease({ send, api, tag, fields, log });
-    written = true;
-    await attachFiles({ send, api, repository, release, files: [...files.map(({ name, bytes, file }) => ({ name, bytes, file })), { name: SUMS_FILE, bytes: sums.length, content: sums }], disk, now, log });
+    const attach = (release) => attachFiles({ send, api, repository, release, files: [...files.map(({ name, bytes, file }) => ({ name, bytes, file })), { name: SUMS_FILE, bytes: sums.length, content: sums }], disk, now, log });
+    const wrote = () => {
+      written = true;
+    };
+    const release = await writeRelease({ send, api, tag, fields, drafts: draftsOfTag(releases, tag), attach, wrote, log });
     const where = release.html_url ?? `https://github.com/${repository}/releases/tag/${tag}`;
     log(`GitHub release published: ${where}`);
     return EXIT_PUBLISHED;

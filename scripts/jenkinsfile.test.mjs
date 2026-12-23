@@ -1,6 +1,6 @@
 // Pins the shape of the Jenkinsfile's platform work: the x64 Linux AppImage lane (built on the node the build holds, its programs checked on six images, stashed, and never beside the code
 // analysis), the Windows app lane (the installer and the zip made on the windows-desktop agent, checked before the tag,
-// archived after it), the two AppImages' hand-over (each lane records its file, the controller checks both before the tag and the four files are archived and attached to the GitHub release) and the two-images release (the arm64 image, built on the build agent: only on main or on request,
+// archived after it), the two AppImages' hand-over (each lane records its two files, the controller checks both lanes' before the tag and the seven files are archived and attached to the GitHub release) and the two-images release (the arm64 image, built on the build agent: only on main or on request,
 // beside the controller's tests, pushed after the quality gate and the tag; the Windows container image is gone): the stage order, what runs only for a build that makes it,
 // the timeouts, the engine check, cleanup by name, and that nothing about the controller's own amd64 build and push changed. Jenkins is not run here, so this reads the file's text; it also checks that every bracket, brace and quote of the Groovy
 // closes (no Groovy is installed on the developer machines or the Jenkins controller's test lanes). A comment or a string cannot satisfy a
@@ -1122,7 +1122,7 @@ describe('the Windows app is handed over, checked before the tag, archived after
     assert.ok(/process\.env\.APPIMAGES\b/.test(images) && /process\.env\.APPIMAGES_DONE\b/.test(images), 'and the AppImages\' two');
   });
 
-  it('archives the four files and SHA256SUMS on the build page after the tag: `sums` first, then archiveArtifacts of the release folder, and an empty archive is a failure', () => {
+  it('archives the seven files and SHA256SUMS on the build page after the tag: `sums` first, then archiveArtifacts of the release folder, and an empty archive is a failure', () => {
     const archive = stageText('Archive desktop apps');
     assert.match(archive, /sh 'node scripts\/ci-desktop\.mjs sums'\s+\}\s+archiveArtifacts artifacts: 'aim-desktop\/\*', allowEmptyArchive: false/);
     assert.ok(at("stage('Archive desktop apps') {") > at("sh 'node scripts/ci-release.mjs'"), 'after the tag is up');
@@ -1131,7 +1131,7 @@ describe('the Windows app is handed over, checked before the tag, archived after
 
   it('the archive and the arm64 push are independent: a failed archive is kept and the push still runs, a failed push is kept and the verdict still says the archive too', () => {
     const archive = stageText('Archive desktop apps');
-    assert.match(archive, /\} catch \(e\) \{\s+archiveFailure = e\s+echo "the Windows installer, the zip, the two Linux AppImages and SHA256SUMS were NOT archived \(\$\{e\}\)/);
+    assert.match(archive, /\} catch \(e\) \{\s+archiveFailure = e\s+echo "the Windows installer, the zip, the two Linux AppImages, the three update files and SHA256SUMS were NOT archived \(\$\{e\}\)/);
     assert.ok(!/throw|error /.test(archive), 'the archive stage ends normally: the push is attempted whatever happened');
     assert.ok(at("stage('Archive desktop apps') {") < at("stage('Push platform images') {") && at("stage('Push platform images') {") < at("stage('Release verdict') {") && at("stage('Release verdict') {") < at("stage('Cleanup') {"));
   });
@@ -1139,8 +1139,8 @@ describe('the Windows app is handed over, checked before the tag, archived after
   it('says ONE RELEASE vN IS INCOMPLETE text in the console and the build description, listing everything missing with the repair, and throws at the end: the archive alone, the push alone, both', () => {
     const verdict = stageText('Release verdict');
     assert.equal(code.split('IS INCOMPLETE').length - 1, 1, 'one text, in one place');
-    assert.match(verdict, /if \(archiveFailure != null\) \{\s+lacking << [^\n]+\n\s+missing << "the Windows installer, the zip, the two Linux AppImages and SHA256SUMS were NOT archived \(\$\{archiveFailure\}\)"\s+repairs << 'makes the desktop apps again and archives them'/);
-    assert.match(verdict, /lacking << 'the desktop apps \(installer, zip, both AppImages, SHA256SUMS\) NOT archived'/);
+    assert.match(verdict, /if \(archiveFailure != null\) \{\s+lacking << [^\n]+\n\s+missing << "the Windows installer, the zip, the two Linux AppImages, the three update files and SHA256SUMS were NOT archived \(\$\{archiveFailure\}\)"\s+repairs << 'makes the desktop apps again and archives them'/);
+    assert.match(verdict, /lacking << 'the desktop apps \(installer, zip, both AppImages, the update files, SHA256SUMS\) NOT archived'/);
     assert.match(verdict, /if \(pushFailure != null && !pushNotPushed\.isEmpty\(\)\) \{\s+lacking << [^\n]+\n\s+missing << "the \$\{pushNotPushed\.join\(' and '\)\} image was NOT pushed \(\$\{pushFailure\}\)"\s+repairs << 'builds the platform image again and pushes it'/);
     assert.match(verdict, /echo "RELEASE v\$\{version\} IS INCOMPLETE: the git tag and the linux\/amd64 image exist; \$\{missing\.join\('; and '\)\}\. To repair: \$\{repair\}\."\s+currentBuild\.description = "v\$\{version\} tagged, \$\{lacking\.join\(' and '\)\}: \$\{repair\}"/);
     assert.match(verdict, /def repair = "run this build again on the SAME commit \(\$\{again\}\): it finds v\$\{version\} on HEAD, treats it as a rebuild, \$\{repairs\.join\(' and '\)\}"/);
@@ -1164,7 +1164,7 @@ describe('the Windows app is handed over, checked before the tag, archived after
     const recordFile = RECORD_FILE.replaceAll('.', String.raw`\.`);
     assert.match(code, new RegExp(`stash name: 'aim-desktop', includes: '${DESKTOP_FOLDER}/\\*,${recordFile}'`));
     assert.match(stageText('Archive desktop apps'), new RegExp(`artifacts: '${DESKTOP_FOLDER}/\\*'`));
-    assert.ok(!/AIM-|win-x64/.test(code), 'the artifact names live in scripts/ci-desktop.mjs alone');
+    assert.ok(!/AIM-|win-x64|latest\.yml|latest-linux/.test(code), 'the artifact names, the update files\' among them, live in scripts/ci-desktop.mjs alone');
   });
 
   it('the job keeps the artifacts of its five newest builds and says in the open that every build record is kept (no count, no age): the property replaces the job\'s whole discarder', () => {
@@ -1238,10 +1238,12 @@ describe('the two AppImages are recorded by their lanes, checked on the controll
     }
   });
 
-  it('archives the folder with all four files and the sums as before, and says in the verdict and the stage list that the archive holds the four', () => {
+  it('archives the folder with all seven files and the sums as before, and says in the verdict and the stage list that the archive holds the seven', () => {
     assert.match(stageText('Archive desktop apps'), new RegExp(`artifacts: '${DESKTOP_FOLDER}/\\*'`));
     assert.ok(!raw.includes('Archive Windows app'), 'the stage has its new name everywhere, comments too');
-    assert.match(raw, /→ Archive desktop apps \(the four files and SHA256SUMS, on the build page\)/);
+    assert.match(raw, /→ Archive desktop apps \(the seven files and SHA256SUMS, on the build page\)/);
+    assert.match(raw, /THE RELEASE OF THE SEVEN FILES/);
+    assert.ok(!/THE RELEASE OF THE FOUR FILES|the four files/.test(raw), 'no text of the Jenkinsfile counts four files of the release');
     assert.match(raw, /→ AppImages ready \(both AppImages checked against their lanes' records\)/);
   });
 
