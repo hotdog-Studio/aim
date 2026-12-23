@@ -18,10 +18,10 @@ import { AppSettingsSchema } from '@aim/core/settings';
 import { configDirOf, defaultImportRoot } from '@aim/core/platform';
 import { CONFIG_DIR_REFUSED, FolderConfigSchema, SKIP_COLLISION_ERROR, cardRootOf, folderExporter, folderRoots, withSuffix } from './folder.ts';
 
-/** The ways any folder is allowed on this machine: `*`, and, on Windows only (the desktop app), an unset list in desktop mode. */
+/** The ways any folder is allowed on this machine: `*`, and, on every system but macOS (where the desktop app does not run), an unset list in desktop mode. */
 const ANY_FOLDER_STUBS = [
   () => vi.stubEnv('AIM_ALLOWED_ROOTS', '*'),
-  ...(process.platform === 'win32' ? [() => { vi.stubEnv('AIM_ALLOWED_ROOTS', ''); vi.stubEnv('AIM_DESKTOP', '1'); }] : []),
+  ...(process.platform === 'darwin' ? [] : [() => { vi.stubEnv('AIM_ALLOWED_ROOTS', ''); vi.stubEnv('AIM_DESKTOP', '1'); }]),
 ];
 
 // Pass-through spies: the serialisation test holds one generation write, and learns when a second job has hashed its file.

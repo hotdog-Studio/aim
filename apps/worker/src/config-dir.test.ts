@@ -1246,9 +1246,10 @@ describe('prepareConfigDir on a Linux desktop: a private config folder and the i
     expect(fs.lines).toEqual([]);
   });
 
-  it('refuses to start with the folder and the reason when chmod fails', async () => {
+  it('refuses to start with the folder and the reason when chmod fails on the default folder', async () => {
     const fs = fakeFolders(0o755, new Error('EPERM: operation not permitted'));
-    const failed = await prepareConfigDir(CONFIG, 'linux', { ...fs.deps, env: HOME_ENV }).then(
+    const reports: string[] = [];
+    const failed = await prepareConfigDir(CONFIG, 'linux', { ...fs.deps, report: (m) => void reports.push(m), env: HOME_ENV }).then(
       () => undefined,
       (e: unknown) => e,
     );
@@ -1257,12 +1258,46 @@ describe('prepareConfigDir on a Linux desktop: a private config folder and the i
     expect((failed as Error).message).toContain(CONFIG);
     expect((failed as Error).message).toContain('EPERM: operation not permitted');
     expect(fs.made.map((m) => m.dir)).toEqual([CONFIG]); // no import folder for a start that is refused
+    expect(reports).toEqual([]);
   });
 
-  it('refuses the same way when the folder\'s mode cannot be read', async () => {
+  it('refuses the same way when the default folder\'s mode cannot be read', async () => {
     const fs = fakeFolders(0o755);
     const statMode = (): Promise<number> => Promise.reject(new Error('EACCES: permission denied'));
     await expect(prepareConfigDir(CONFIG, 'linux', { ...fs.deps, statMode, env: HOME_ENV })).rejects.toThrow(/EACCES: permission denied/);
+  });
+
+  it('a folder chosen with AIM_CONFIG_DIR that cannot be made private is logged and reported once, and the start goes on (the import folder is still made)', async () => {
+    const chosen = '/srv/aim/config';
+    const env = { ...HOME_ENV, AIM_CONFIG_DIR: chosen, AIM_ALLOWED_ROOTS: undefined };
+    const problem = `The AIM config folder ${chosen} could not be made private (EPERM: operation not permitted); other accounts on this computer may be able to read it`;
+    const failing = fakeFolders(0o755, new Error('EPERM: operation not permitted'));
+    const reports: string[] = [];
+    const mkdirChosen = (dir: string, options: { recursive: true; mode?: number }): Promise<string | undefined> =>
+      dir === chosen ? Promise.resolve(undefined).then(() => void failing.made.push({ dir, options })) : failing.deps.mkdir(dir, options);
+    await prepareConfigDir(chosen, 'linux', { ...failing.deps, mkdir: mkdirChosen, statMode: () => Promise.resolve(0o755), report: (m) => void reports.push(m), env });
+    expect(failing.lines).toEqual([problem, 'Created the import folder /home/ana/Pictures/AIM']);
+    expect(reports).toEqual([problem]);
+    expect(failing.made.map((m) => m.dir)).toEqual([chosen, '/home/ana/Pictures/AIM']);
+  });
+
+  it('the same for a chosen folder whose mode cannot be read', async () => {
+    const chosen = '/srv/aim/config';
+    const fs = fakeFolders(0o700);
+    const reports: string[] = [];
+    await prepareConfigDir(chosen, 'linux', {
+      ...fs.deps,
+      statMode: () => Promise.reject(new Error('EACCES: permission denied')),
+      report: (m) => void reports.push(m),
+      env: { ...HOME_ENV, AIM_CONFIG_DIR: chosen },
+    });
+    expect(reports).toEqual([`The AIM config folder ${chosen} could not be made private (EACCES: permission denied); other accounts on this computer may be able to read it`]);
+    expect(fs.lines).toEqual(reports);
+  });
+
+  it('a chosen folder that is the default one spelled differently (a trailing slash, a dot segment) is still the default: refused', async () => {
+    const fs = fakeFolders(0o755, new Error('EPERM: operation not permitted'));
+    await expect(prepareConfigDir(`${CONFIG}/./`, 'linux', { ...fs.deps, env: HOME_ENV })).rejects.toBeInstanceOf(ConfigDirNotPrivate);
   });
 
   it('asks for no icacls or whoami: it is not Windows', async () => {

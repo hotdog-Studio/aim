@@ -145,8 +145,8 @@ describe('any folder allowed', () => {
     const file = path.join(outside, 'b.cube');
     expect(underAllowedFolders(file, ANY)).toBe(true);
     expect(underAllowedFolders(file, { AIM_ALLOWED_ROOTS: ' * ' })).toBe(true);
-    // An unset list is any folder in the desktop app, which is Windows-only.
-    if (process.platform === 'win32') {
+    // An unset list is any folder in the desktop app, which runs on every system but macOS.
+    if (process.platform !== 'darwin') {
       expect(underAllowedFolders(file, { AIM_DESKTOP: '1', ...homeOf(base) })).toBe(true);
       expect(underAllowedFolders(file, { AIM_DESKTOP: '1', AIM_ALLOWED_ROOTS: '', ...homeOf(base) })).toBe(true);
     }
@@ -371,8 +371,8 @@ describe('any folder allowed', () => {
       expect(underAllowedFolders(`${configDir}-backup`, env)).toBe(true);
       expect(underAllowedFolders(path.join(base, 'other'), env)).toBe(true);
       expect(underAllowedFolders(base, env)).toBe(true);
-      // An unset list is any folder in the desktop app, which is Windows-only.
-      if (process.platform === 'win32') expect(underAllowedFolders(configDir, { ...env, AIM_ALLOWED_ROOTS: '', AIM_DESKTOP: '1' })).toBe(false);
+      // An unset list is any folder in the desktop app, which runs on every system but macOS.
+      if (process.platform !== 'darwin') expect(underAllowedFolders(configDir, { ...env, AIM_ALLOWED_ROOTS: '', AIM_DESKTOP: '1' })).toBe(false);
     });
 
     it('underAllowedFolders refuses it through a link into it (a junction on Windows)', async (ctx) => {

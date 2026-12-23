@@ -34,10 +34,10 @@ import {
 } from './restic.ts';
 import type { ResticConfig } from './restic.ts';
 
-/** The ways any folder is allowed on this machine: `*`, and, on Windows only (the desktop app), an unset list in desktop mode. */
+/** The ways any folder is allowed on this machine: `*`, and, on every system but macOS (where the desktop app does not run), an unset list in desktop mode. */
 const ANY_FOLDER_STUBS = [
   () => vi.stubEnv('AIM_ALLOWED_ROOTS', '*'),
-  ...(process.platform === 'win32' ? [() => { vi.stubEnv('AIM_ALLOWED_ROOTS', ''); vi.stubEnv('AIM_DESKTOP', '1'); }] : []),
+  ...(process.platform === 'darwin' ? [] : [() => { vi.stubEnv('AIM_ALLOWED_ROOTS', ''); vi.stubEnv('AIM_DESKTOP', '1'); }]),
 ];
 
 const MTIME = Date.UTC(2026, 9, 23, 14, 30, 12);
@@ -1003,8 +1003,8 @@ describe('restic validate() and test()', () => {
     const elsewhere = path.join(dir, 'elsewhere', 'repo');
     vi.stubEnv('AIM_ALLOWED_ROOTS', '*');
     expect(locationProblem(elsewhere)).toBeUndefined();
-    // An unset list is any folder in the desktop app, which is Windows-only.
-    if (process.platform === 'win32') {
+    // An unset list is any folder in the desktop app, which runs on every system but macOS.
+    if (process.platform !== 'darwin') {
       vi.stubEnv('AIM_ALLOWED_ROOTS', '');
       vi.stubEnv('AIM_DESKTOP', '1');
       expect(locationProblem(elsewhere)).toBeUndefined();

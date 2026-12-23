@@ -770,7 +770,7 @@ describe('the card reader of the volumes type needs only the helper', () => {
   const lsblk = (report: ToolView[]): ToolView | undefined => report.find((t) => t.name === 'lsblk');
   const none = lookupOf({});
 
-  it('is the helper alone, Windows only: no Linux tool is a need of volumes (the desktop app is Windows-only)', () => {
+  it('is the helper alone, Windows only: no Linux tool is a need of volumes', () => {
     const needs = TOOL_NEEDS.source!.filter((need) => need.typeId === 'volumes');
     expect(needs).toEqual([{ kind: 'source', typeId: 'volumes', tools: [HELPER_TOOL], windowsOnly: true }]);
   });

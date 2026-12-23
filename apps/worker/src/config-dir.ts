@@ -160,7 +160,7 @@ const PRIVATE_MODE = 0o700;
  * one `system.error` names any other principal that is allowed in. An existing folder's list is never rewritten, since the owner may have set it on purpose. On Windows
  * the import root (`AIM_IMPORT_ROOT`, else the default) is created when `AIM_ALLOWED_ROOTS` is unset or `*` and it is missing, with no list change.
  * In a Linux desktop install (`AIM_DESKTOP=1`) the folder is created with mode 0700 and one with looser bits is made 0700 (logged); when that cannot be done the start is
- * refused (`ConfigDirNotPrivate`), and the import root is created as on Windows. On a Linux server nothing is made but the config folder (a container's `/import` is the
+ * refused (`ConfigDirNotPrivate`) for the default folder, and reported (log and `report`, the start goes on) for a folder the owner chose; the import root is created as on Windows. On a Linux server nothing is made but the config folder (a container's `/import` is the
  * volume the owner mounted). `AIM_DESKTOP=1` on macOS refuses the start (`DesktopNotSupported`) before any folder is made.
  */
 export async function prepareConfigDir(dir: string, platform: Platform, deps: ConfigDirDeps): Promise<void> {
@@ -189,7 +189,11 @@ async function prepareLinuxDesktop(dir: string, env: NodeJS.ProcessEnv, mkdir: N
       deps.log(`made the config folder private: ${dir}`);
     }
   } catch (e) {
-    throw new ConfigDirNotPrivate(dir, messageOf(e), 'chmod');
+    if (path.posix.resolve(dir) === path.posix.resolve(defaultConfigDirOf('linux', env))) throw new ConfigDirNotPrivate(dir, messageOf(e), 'chmod');
+    // A folder the owner chose is theirs to judge: AIM says what it found and goes on.
+    const problem = `The AIM config folder ${dir} could not be made private (${messageOf(e)}); other accounts on this computer may be able to read it`;
+    deps.log(problem);
+    deps.report?.(problem);
   }
   if (importRootInUse(env, 'linux')) await ensureImportRoot(env, 'linux', mkdir, deps.log);
 }

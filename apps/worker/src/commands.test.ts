@@ -694,8 +694,8 @@ describe('worker commands', { timeout: 20_000 }, () => {
       const any = { AIM_ALLOWED_ROOTS: '*' };
       expect(await commandsFor(any, 'linux').listDirs(undefined)).toMatchObject({ path: '', roots: ['/'], dirs: [{ name: '/', path: '/' }] });
       expect((await commandsFor(any).listDirs(roots)).dirs.map((d) => d.name)).toEqual(['a']);
-      // An unset list is any folder in the desktop app, which is Windows-only.
-      if (process.platform === 'win32') {
+      // An unset list is any folder in the desktop app, which runs on every system but macOS.
+      if (process.platform !== 'darwin') {
         const desktop = { AIM_DESKTOP: '1', HOME: roots, USERPROFILE: roots, LOCALAPPDATA: roots };
         expect((await commandsFor(desktop).listDirs(roots)).dirs.map((d) => d.name)).toEqual(['a']);
       }
