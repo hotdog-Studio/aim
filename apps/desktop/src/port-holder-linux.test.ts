@@ -694,6 +694,17 @@ describe('another namespace is a foreigner', () => {
     expect(h.portHolders.looksOwn(found)).toBe(false);
   });
 
+  it('nothing is own and nothing is ended when neither the shell\'s namespaces nor the holder\'s can be read', async () => {
+    const h = holders([{ ...ORPHAN, nsDenied: true }], { tcp: LISTENING });
+    const read = h.proc.readLink;
+    h.proc.readLink = (file) => (file.startsWith('/proc/self/') ? Promise.reject(errno('EACCES')) : read(file));
+    const found = (await h.portHolders.find(8000)) ?? [];
+    expect(found.map((holder) => holder.pid)).toEqual([4321]);
+    expect(h.portHolders.looksOwn(found)).toBe(false);
+    expect(await h.portHolders.end(found)).toBe(false);
+    expect(h.signals).toEqual([]);
+  });
+
   it('a holder in the shell\'s own namespaces is judged as before, and the end re-reads the namespaces too', async () => {
     const h = holders([ORPHAN], { tcp: LISTENING });
     const found = (await h.portHolders.find(8000)) ?? [];

@@ -100,7 +100,7 @@ interface Spaces {
 }
 
 /** Whether two processes are in the same mount and pid namespaces; a namespace that could not be read is no namespace. */
-const sameSpaces = (own: Spaces | undefined, theirs: Spaces | undefined): boolean => own !== undefined && theirs !== undefined && own.mnt === theirs.mnt && own.pid === theirs.pid;
+const sameSpaces = (own: Spaces | undefined, theirs: Spaces | undefined): boolean => own?.mnt !== undefined && own.mnt === theirs?.mnt && own.pid === theirs.pid;
 
 /** What a read of /proc/<pid>/stat says: `gone` (no such process, a zombie or a dead one), or the start time and the parent that could be parsed (a stat that cannot be parsed leaves them out). */
 type Seen = 'gone' | { started: string | undefined; ppid: number | undefined };
