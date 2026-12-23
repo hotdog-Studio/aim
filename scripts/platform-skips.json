@@ -695,6 +695,12 @@
       "cases": 1
     },
     {
+      "file": "scripts/appimage-anywhere.test.mjs",
+      "title": "the check program over a made-up server folder",
+      "group": "posix-shell",
+      "cases": 6
+    },
+    {
       "file": "scripts/build-app.test.mjs",
       "title": "are cleared on everything under the folder, the execute bits and the other bits kept, a link left alone and nothing followed out of the folder",
       "group": "posix-fs",
