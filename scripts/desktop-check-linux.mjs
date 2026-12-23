@@ -935,17 +935,24 @@ async function stillRunning(world, items) {
  */
 export async function endProcesses(world, items) {
   const how = new Map();
-  let remaining = await stillRunning(world, items);
-  for (const [signal, waitMs] of [['SIGTERM', TERM_WAIT_MS], ['SIGKILL', KILL_WAIT_MS]]) {
-    if (remaining.length === 0) break;
-    for (const item of await stillRunning(world, remaining)) {
-      world.procs.kill(item.pid, signal);
-      how.set(item.pid, signal === 'SIGTERM' ? 'TERM' : 'KILL');
-    }
-    const gone = await pollUntil(world, world.now() + waitMs, async () => ((await stillRunning(world, remaining)).length === 0 ? true : undefined), 200);
-    remaining = gone === true ? [] : await stillRunning(world, remaining);
+  const afterTerm = await endRound(world, await stillRunning(world, items), { signal: 'SIGTERM', waitMs: TERM_WAIT_MS, how });
+  const afterKill = await endRound(world, afterTerm, { signal: 'SIGKILL', waitMs: KILL_WAIT_MS, how });
+  return { ended: [...how].map(([pid, signal]) => ({ pid, how: signal })), stuck: afterKill.map((item) => item.pid) };
+}
+
+/**
+ * One round of `endProcesses`: sends `signal` to each of `remaining` that is still the recorded process (noting it in `how`), waits up to `waitMs` for them to go, and answers what still runs.
+ * Nothing remaining: no signal and no wait.
+ */
+async function endRound(world, remaining, { signal, waitMs, how }) {
+  if (remaining.length === 0) return remaining;
+  const running = await stillRunning(world, remaining);
+  for (const item of running) {
+    world.procs.kill(item.pid, signal);
+    how.set(item.pid, signal === 'SIGTERM' ? 'TERM' : 'KILL');
   }
-  return { ended: [...how].map(([pid, signal]) => ({ pid, how: signal })), stuck: remaining.map((item) => item.pid) };
+  const gone = await pollUntil(world, world.now() + waitMs, async () => ((await stillRunning(world, remaining)).length === 0 ? true : undefined), 200);
+  return gone === true ? [] : stillRunning(world, remaining);
 }
 
 // The steps ---------------------------------------------------------------------------------------------------------------------
@@ -1274,8 +1281,8 @@ async function stepQuit(ctx) {
   need(problems, windows.length === 0, "the windows of the run's processes", 'none left', json(windows.map((w) => w.title)));
   need(problems, (await runMounts(ctx)).length === 0, 'the FUSE mounts of the run', 'none left', json(await runMounts(ctx)));
   need(problems, ctx.first.result()?.code === 0, 'the first start (the app itself)', 'ended with exit 0', json(ctx.first.result() ?? 'still running'));
-  problems.push(...logProblems((await world.fs.read(path.posix.join(places.stateHome, 'AIM', 'logs', 'aim.log'))) ?? '', QUIT_LOG, "the supervisor's log"));
-  problems.push(...realEntryProblems(ctx.realEntries, await readRealEntries(ctx)));
+  const log = (await world.fs.read(path.posix.join(places.stateHome, 'AIM', 'logs', 'aim.log'))) ?? '';
+  problems.push(...logProblems(log, QUIT_LOG, "the supervisor's log"), ...realEntryProblems(ctx.realEntries, await readRealEntries(ctx)));
   if (problems.length > 0) throw new StepFailure(problems);
   return `--quit exited 0 and the app exited 0; none of the ${known.length} processes recorded for the run, none of their windows and none of their FUSE mounts is left; the log shows the orderly stop; the user's own entries are as they were`;
 }
