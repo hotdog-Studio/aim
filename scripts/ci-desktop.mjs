@@ -260,16 +260,23 @@ const firstLineOf = (error) => String(error?.message ?? error).split(/\r?\n/)[0]
 
 const isMapping = (value) => value !== null && typeof value === 'object' && !Array.isArray(value);
 
-/** A value as a message says it: its text, or `missing` when the update file has none. */
-const said = (value) => (value === undefined ? 'missing' : String(value));
+/** A value as a message says it: its text, `missing` when the update file has none, and JSON for an object or a list (never `[object Object]`). */
+function said(value) {
+  if (value === undefined) return 'missing';
+  if (typeof value === 'object' && value !== null) return JSON.stringify(value);
+  return String(value);
+}
+
+/** The messages of the checks that failed: each check is `[failed, message]`. */
+const failed = (checks) => checks.filter(([bad]) => bad).map(([, message]) => message);
 
 /** What is wrong with the one entry of an update file's `files` list against its program (the url, the SHA-512 and the size). */
 function entryProblems(entry, program) {
-  const problems = [];
-  if (entry?.url !== program.name) problems.push(`files[0] url is ${said(entry?.url)}, not ${program.name}`);
-  if (entry?.sha512 !== program.sha512) problems.push(`files[0] sha512 is ${said(entry?.sha512)}, ${program.name} has ${program.sha512}`);
-  if (entry?.size !== program.bytes) problems.push(`files[0] size is ${said(entry?.size)}, ${program.name} has ${program.bytes} bytes`);
-  return problems;
+  return failed([
+    [entry?.url !== program.name, `files[0] url is ${said(entry?.url)}, not ${program.name}`],
+    [entry?.sha512 !== program.sha512, `files[0] sha512 is ${said(entry?.sha512)}, ${program.name} has ${program.sha512}`],
+    [entry?.size !== program.bytes, `files[0] size is ${said(entry?.size)}, ${program.name} has ${program.bytes} bytes`],
+  ]);
 }
 
 /** What is wrong with an update file's `files` list: it is one entry, for the program. */
@@ -293,11 +300,14 @@ export async function updateFileProblems({ version, updateName, text, program })
     return [`${updateName} is not valid YAML (${firstLineOf(error)})`];
   }
   if (!isMapping(data)) return [`${updateName} is not an update file: it is not a YAML mapping`];
-  const problems = [];
-  if (String(data.version) !== version) problems.push(`version is ${said(data.version)}, not ${version}`);
-  if (data.path !== program.name) problems.push(`path is ${said(data.path)}, not ${program.name}`);
-  if (data.sha512 !== program.sha512) problems.push(`sha512 is ${said(data.sha512)}, ${program.name} has ${program.sha512}`);
-  problems.push(...filesProblems(data.files, program));
+  const problems = [
+    ...failed([
+      [String(data.version) !== version, `version is ${said(data.version)}, not ${version}`],
+      [data.path !== program.name, `path is ${said(data.path)}, not ${program.name}`],
+      [data.sha512 !== program.sha512, `sha512 is ${said(data.sha512)}, ${program.name} has ${program.sha512}`],
+    ]),
+    ...filesProblems(data.files, program),
+  ];
   return problems.map((line) => `${updateName}: ${line}`);
 }
 
@@ -368,7 +378,8 @@ async function laneFiles({ root, version, arch, withSha512 = false }) {
   const dir = path.join(root, APPIMAGE_FOLDER);
   const names = laneNames(version, arch);
   const held = await listFolder(dir).catch(() => []);
-  const files = await withHashes(dir, held.filter((file) => names.includes(file.name)), withSha512 ? [names[0]] : []);
+  const present = names.flatMap((name) => held.filter((file) => file.name === name)); // in the lane's own order, not the file system's
+  const files = await withHashes(dir, present, withSha512 ? [names[0]] : []);
   return { names, files, held: held.map((file) => file.name) };
 }
 

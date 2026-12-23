@@ -252,14 +252,15 @@ function imageOf({ env, version, log }) {
 // The drafts of this tag in the list of releases: what a run that was stopped before its publish left behind (GitHub never finds a draft by its tag, only in the list).
 const draftsOfTag = (releases, tag) => releases.filter((release) => release.draft === true && release.tag_name === tag);
 
-// Deletes the drafts an earlier run left (deleting a release takes its files with it).
+// Deletes the drafts an earlier run left (deleting a release takes its files with it). Every outcome is logged in list order; if any delete failed, the first failure in list order is thrown, so the exit code is the one that failure gives.
 async function removeStaleDrafts({ send, api, tag, drafts, log }) {
-  await Promise.all(
-    drafts.map(async (draft) => {
-      await send(`${api}/releases/${draft.id}`, { method: 'DELETE' });
-      log(`deleted the draft release ${tag} (${draft.id}) that an earlier run left`);
-    }),
-  );
+  const results = await Promise.allSettled(drafts.map((draft) => send(`${api}/releases/${draft.id}`, { method: 'DELETE' })));
+  results.forEach((result, index) => {
+    const id = drafts[index].id;
+    log(result.status === 'fulfilled' ? `deleted the draft release ${tag} (${id}) that an earlier run left` : `the draft release ${tag} (${id}) that an earlier run left could not be deleted (${result.reason.message})`);
+  });
+  const failed = results.find((result) => result.status === 'rejected');
+  if (failed !== undefined) throw failed.reason;
 }
 
 // Writes the release and attaches every file. A release of the tag that is already published (found by its tag: GitHub never finds a draft that way) is updated in place; otherwise the drafts that an earlier run left are deleted and
@@ -281,23 +282,50 @@ async function updatePublished({ send, api, tag, existing, fields, log }) {
   return updated;
 }
 
-// Makes the release as a draft, attaches every file, and publishes it. A failure after the draft exists (an upload, a refusal, the publish itself) deletes it, says whether that worked, and passes the failure on.
-// `wrote` is told when the draft exists: from then on a refusal is a failure, not a skip. Returns the published release.
+// Deletes the draft this run made, and says whether that worked (a failed delete is logged: the next run deletes the draft).
+async function takeBackDraft({ send, api, tag, draft, log }) {
+  try {
+    await send(`${api}/releases/${draft.id}`, { method: 'DELETE' });
+    log(`the draft release ${tag} was deleted: nothing is published`);
+  } catch (deleteError) {
+    log(`the draft release ${tag} could not be deleted (${deleteError.message}): the next run deletes it`);
+  }
+}
+
+// The publish failed or its answer was lost: GitHub is asked before anything is deleted. A release that shows published is whole (every file was attached before the publish): it is kept and returned. A draft is deleted, and when GitHub
+// cannot be asked nothing is deleted (the next run deletes the draft if it still is one). Either way the publish's own failure is what is thrown when the release is not kept.
+async function settlePublish({ send, api, tag, draft, error, log }) {
+  let now;
+  try {
+    now = await send(`${api}/releases/${draft.id}`);
+  } catch (checkError) {
+    log(`the draft release ${tag} could not be checked (${checkError.message}): the next run deletes it if it is still a draft`);
+    throw error;
+  }
+  if (now.draft === false) {
+    log(`the publish of the release ${tag} was not answered (${error.message}), but GitHub shows it published`);
+    return now;
+  }
+  await takeBackDraft({ send, api, tag, draft, log });
+  throw error;
+}
+
+// Makes the release as a draft, attaches every file, and publishes it. A failure while the files go up deletes the draft, says whether that worked, and passes the failure on; a failure of the publish itself is settled by asking GitHub
+// (`settlePublish`). `wrote` is told when the draft exists: from then on a refusal is a failure, not a skip. Returns the published release.
 async function releaseThroughDraft({ send, api, tag, fields, attach, wrote, log }) {
   const draft = await send(`${api}/releases`, { method: 'POST', body: JSON.stringify({ ...fields, draft: true }), type: 'application/json' });
   wrote();
   log(`created the draft release ${tag}`);
   try {
     await attach(draft);
+  } catch (error) {
+    await takeBackDraft({ send, api, tag, draft, log });
+    throw error;
+  }
+  try {
     return await send(`${api}/releases/${draft.id}`, { method: 'PATCH', body: JSON.stringify({ draft: false }), type: 'application/json' });
   } catch (error) {
-    try {
-      await send(`${api}/releases/${draft.id}`, { method: 'DELETE' });
-      log(`the draft release ${tag} was deleted: nothing is published`);
-    } catch (deleteError) {
-      log(`the draft release ${tag} could not be deleted (${deleteError.message}): the next run deletes it`);
-    }
-    throw error;
+    return settlePublish({ send, api, tag, draft, error, log });
   }
 }
 

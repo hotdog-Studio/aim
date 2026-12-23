@@ -500,7 +500,7 @@ def appImageStages() {
 // on `windows-desktop` (the smoke needs the real desktop; one executor, 2 cores, 8 GB, so nothing else runs beside it there): the workspace and what `tools:fetch` put in it serve every step. It is
 // asked for through onAgentSoon, ten minutes to START there, then 513 for the work (the wait for the node and the gaps between the stages count against it): the steps' own bounds add up to 498, and with the ten minutes to wait for the node and five for the gaps, 498 + 10 + 5 = 513, the lane's total (an install, the tools' downloads, the Windows tests, the app's
 // smoke and the packager's build are each given what 2 cores need and no more), so a hung step is the one that is reported. Every step is its own stage and a step that fails
-// stops the lane: the stages after it never start, so the stage view does not show them at all. The app stages (the stamp, the smoke, the build, the collect of the two files) run first, right after tools:fetch, so the smoke is reached in minutes; the stamp is UNDONE (unstamp: the manifests go back to
+// stops the lane: the stages after it never start, so the stage view does not show them at all. The app stages (the stamp, the smoke, the build, the collect of the installer, the zip and their update file) run first, right after tools:fetch, so the smoke is reached in minutes; the stamp is UNDONE (unstamp: the manifests go back to
 // what the checkout holds, byte for byte) before the four test stages, because scripts/workspace-packages.test.mjs requires every manifest to carry the root's 1.N.0: no test runs on a stamped
 // tree. The lane counts as done (desktopStashed) only after its LAST stage (the hand-over: the stash, made only when everything before it passed) and the clean-up, so a failure anywhere leaves the build exactly as any failed lane does:
 // the stash is read by one stage only (Windows app ready), which asks for desktopStashed.
@@ -1077,7 +1077,7 @@ def readyStages() {
     }
 
     stage('Windows app ready') {
-        // The last look at the Windows app before a version is consumed. The lane made the installer and the zip up to hours ago on another machine and stashed them; the controller unstashes
+        // The last look at the Windows app before a version is consumed. The lane made the installer, the zip and their update file up to hours ago on another machine and stashed them; the controller unstashes
         // them HERE, before the tag, and `verify` checks them against the lane's record (the version in their names, exactly those three files, none empty, every size and hash, and the update file against the installer), so files that
         // did not make the trip consume no version, and the Release gate below asks for this stage's answer (desktopDone). It unstashes only for a build that will go on to release (green so far on a releasing branch), so a branch build that
         // asked for platform work and does not release moves no file; whatever is wrong with the files fails the build before the tag.

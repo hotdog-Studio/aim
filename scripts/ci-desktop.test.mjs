@@ -4,12 +4,14 @@
 import assert from 'node:assert/strict';
 import { Buffer } from 'node:buffer';
 import { createHash } from 'node:crypto';
-import { spawn } from 'node:child_process';
+import { execFile, spawn } from 'node:child_process';
 import { copyFile, mkdir, mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import process from 'node:process';
+import { pathToFileURL } from 'node:url';
+import { promisify } from 'node:util';
 import { afterEach, beforeEach, describe, it } from 'node:test';
 import { once } from 'node:events';
 
@@ -91,6 +93,15 @@ describe('an update file is checked against the program it names', () => {
   it('fails a files entry whose url is not the program, and a size that is not its bytes', async () => {
     assert.deepEqual(await check(updateYaml({ name: program.name, bytes, url: 'nothing.exe' })), [`${NAMES.updateWindows}: files[0] url is nothing.exe, not ${program.name}`]);
     assert.deepEqual(await check(updateYaml({ name: program.name, bytes, size: 99 })), [`${NAMES.updateWindows}: files[0] size is 99, ${program.name} has ${program.bytes} bytes`]);
+  });
+
+  it('prints a field that holds an object or a list as JSON, not as [object Object]', async () => {
+    const asObject = await check(good.replace(/^version: .*$/m, 'version:\n  a: 1'));
+    assert.deepEqual(asObject, [`${NAMES.updateWindows}: version is {"a":1}, not ${VERSION}`]);
+    const asList = await check(good.replace(/^path: .*$/m, 'path: [one, two]'));
+    assert.deepEqual(asList, [`${NAMES.updateWindows}: path is ["one","two"], not ${program.name}`]);
+    const entry = await check(good.replace(/^ {4}size: .*$/m, '    size:\n      bytes: 1'));
+    assert.deepEqual(entry, [`${NAMES.updateWindows}: files[0] size is {"bytes":1}, ${program.name} has ${program.bytes} bytes`]);
   });
 
   it('fails a version that is not the release\'s', async () => {
@@ -945,11 +956,55 @@ describe('record-appimage: an AppImage lane records its two files right before i
     assert.ok(!(await readdir(path.join(root, APPIMAGE_FOLDER))).includes(appImageRecordFile('arm64')));
   });
 
-  it('fails naming the update file when it is empty, and needs no YAML to say so (the lane has no install)', async () => {
+  it('fails naming the update file when it is empty', async () => {
     await fakeAppImages({ arches: ['x64'], update: () => '' });
     const { code, text } = await recordAppImage('x64');
     assert.equal(code, 1);
     assert.match(text, new RegExp(`${escaped(NAMES.updateX64)} is empty`));
+  });
+
+  describe('on a machine where the yaml package cannot be loaded (the arm64 lane\'s agent has no install)', () => {
+    /**
+     * Runs `record-appimage` for `arch` in a child process whose module loader refuses the specifier yaml, in this test's own folder as the workspace, through a small wrapper that calls the script's own `runCommand`.
+     * `command` is the one to run. Resolves with the wrapper's answer `{ code, lines }` and what the child wrote to stderr.
+     */
+    async function withoutYaml(command, arch) {
+      const dir = path.join(root, 'no-yaml');
+      await mkdir(dir, { recursive: true });
+      const hook = path.join(dir, 'hook.mjs');
+      const wrapper = path.join(dir, 'wrapper.mjs');
+      await writeFile(hook, "import { registerHooks } from 'node:module';\nregisterHooks({\n  resolve(specifier, context, next) {\n    if (specifier === 'yaml') throw new Error('HOOK: yaml was loaded');\n    return next(specifier, context);\n  },\n});\n");
+      const script = pathToFileURL(path.join(import.meta.dirname, 'ci-desktop.mjs')).href;
+      await writeFile(wrapper, `import { runCommand } from '${script}';\nconst lines = [];\nconst code = await runCommand([process.env.TEST_COMMAND], { VERSION: process.env.TEST_VERSION, ARCH: process.env.TEST_ARCH }, { root: process.env.TEST_ROOT, log: (line) => lines.push(line) });\nprocess.stdout.write(JSON.stringify({ code, lines }));\n`);
+      const env = { ...process.env, TEST_COMMAND: command, TEST_VERSION: VERSION, TEST_ARCH: arch, TEST_ROOT: root };
+      const done = await promisify(execFile)(process.execPath, ['--import', pathToFileURL(hook).href, wrapper], { env }).catch((error) => error);
+      return { ...JSON.parse(done.stdout || '{"code":null,"lines":[]}'), stderr: String(done.stderr ?? '') };
+    }
+
+    it('fails an empty update file with its own line and never asks for yaml', async () => {
+      await fakeAppImages({ arches: ['x64'], update: () => '' });
+      const { code, lines, stderr } = await withoutYaml('record-appimage', 'x64');
+      assert.equal(code, 1, stderr);
+      assert.ok(lines.some((line) => line === `ci-desktop: record-appimage failed: ${NAMES.updateX64} is empty`), lines.join('\n'));
+      assert.ok(!`${lines.join('\n')}${stderr}`.includes('HOOK'), 'the hook\'s error never appears');
+    });
+
+    it('records a good AppImage and its update file, and never asks for yaml', async () => {
+      await fakeAppImages({ arches: ['arm64'] });
+      const { code, lines, stderr } = await withoutYaml('record-appimage', 'arm64');
+      assert.equal(code, 0, `${lines.join('\n')}${stderr}`);
+      const record = parseRecord(await readFile(path.join(root, APPIMAGE_FOLDER, appImageRecordFile('arm64')), 'utf8'));
+      assert.deepEqual(record.files.map((file) => file.name), [NAMES.appImageArm64, NAMES.updateArm64]);
+      assert.ok(!`${lines.join('\n')}${stderr}`.includes('HOOK'), 'the hook\'s error never appears');
+    });
+
+    it('is a hook that bites: a command that does check content (collect-appimages) reaches for yaml and is stopped by it', async () => {
+      await fakeAppImages();
+      for (const arch of ['x64', 'arm64']) assert.equal((await recordAppImage(arch)).code, 0);
+      const { code, lines } = await withoutYaml('collect-appimages', 'x64');
+      assert.equal(code, 1);
+      assert.ok(lines.join('\n').includes('HOOK: yaml was loaded'), lines.join('\n'));
+    });
   });
 
   it('names both files when both are missing', async () => {
@@ -958,6 +1013,18 @@ describe('record-appimage: an AppImage lane records its two files right before i
     assert.equal(code, 1);
     assert.match(text, new RegExp(`${escaped(NAMES.appImageX64)} is missing`));
     assert.match(text, new RegExp(`${escaped(NAMES.updateX64)} is missing`));
+  });
+
+  it('lists and logs the lane\'s files in the lane\'s own order (the AppImage, then its update file), whatever order they were made in', async () => {
+    const dir = path.join(root, APPIMAGE_FOLDER);
+    await mkdir(dir, { recursive: true });
+    await writeFile(path.join(dir, NAMES.updateArm64), updateYaml({ name: NAMES.appImageArm64, bytes: 'arm64 appimage bytes' }));
+    await writeFile(path.join(dir, NAMES.appImageArm64), 'arm64 appimage bytes');
+    const { code, said } = await recordAppImage('arm64');
+    assert.equal(code, 0, said.join('\n'));
+    assert.deepEqual(said.map((line) => line.split('  ')[0]), [`recorded ${NAMES.appImageArm64}`, `recorded ${NAMES.updateArm64}`]);
+    const record = parseRecord(await readFile(path.join(dir, appImageRecordFile('arm64')), 'utf8'));
+    assert.deepEqual(record.files.map((file) => file.name), [NAMES.appImageArm64, NAMES.updateArm64]);
   });
 
   it('names the arm64 file for arm64, and the two records sit side by side in one folder without touching each other', async () => {
@@ -1934,8 +2001,8 @@ function staticImports(file, seen = new Map()) {
   const specifiers = [];
   for (const line of readFileSync(file, 'utf8').split('\n')) {
     if (!/^(?:import|export|\})/.test(line)) continue;
-    const named = / from '([^']+)'/.exec(line) ?? /^import '([^']+)'/.exec(line);
-    if (named !== null) specifiers.push(named[1]);
+    const named = / from (['"])([^'"]+)\1/.exec(line) ?? /^import (['"])([^'"]+)\1/.exec(line);
+    if (named !== null) specifiers.push(named[2]);
   }
   seen.set(file, specifiers);
   for (const specifier of specifiers.filter((s) => s.startsWith('.'))) staticImports(path.join(path.dirname(file), specifier), seen);

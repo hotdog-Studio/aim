@@ -283,10 +283,11 @@ async function collect(body) {
 }
 
 /** A fake GitHub: records every request, answers from `state`; `fail` maps `<METHOD> <path>` to a status. */
-function fakeGitHub({ releases = [], tagRelease = null, repo = { permissions: { push: true } }, fail = {} } = {}) {
+function fakeGitHub({ releases = [], tagRelease = null, repo = { permissions: { push: true } }, fail = {}, releaseNow = { id: 77, draft: true } } = {}) {
   const calls = [];
   const state = { created: null, patched: null, published: null, uploads: [], deleted: [], deletedReleases: [] };
   const answer = (status, json = {}) => ({ status, ok: status >= 200 && status < 300, json: async () => json, text: async () => JSON.stringify(json) });
+  const byTag = tagRelease === null ? answer(404) : answer(200, tagRelease);
   const fetch = async (url, { method = 'GET', headers = {}, body, duplex } = {}) => {
     const { pathname, search } = new URL(url);
     const key = `${method} ${pathname}`;
@@ -294,11 +295,12 @@ function fakeGitHub({ releases = [], tagRelease = null, repo = { permissions: { 
     if (fail[key] !== undefined) return answer(fail[key], { message: 'no' });
     if (key === `GET /repos/${REPO}`) return answer(200, repo);
     if (key === `GET /repos/${REPO}/releases`) return answer(200, releases);
-    if (key === `GET /repos/${REPO}/releases/tags/${TAG}`) return tagRelease === null ? answer(404) : answer(200, tagRelease);
+    if (key === `GET /repos/${REPO}/releases/tags/${TAG}`) return byTag;
     if (key === `POST /repos/${REPO}/releases`) {
       state.created = JSON.parse(body);
       return answer(201, { id: 77, draft: true, html_url: `https://github.com/${REPO}/releases/untagged-77`, assets: [] });
     }
+    if (key === `GET /repos/${REPO}/releases/77`) return answer(200, releaseNow);
     if (key === `PATCH /repos/${REPO}/releases/77`) {
       state.published = JSON.parse(body);
       return answer(200, { id: 77, draft: false, html_url: `https://github.com/${REPO}/releases/tag/${TAG}` });
@@ -689,9 +691,51 @@ describe('publish: a draft until every file is on it', () => {
     const { code, lines } = await run({ gh });
     assert.equal(code, 1);
     assert.equal(gh.state.uploads.length, 8, 'every file went up first');
-    assert.deepEqual(keysOf(gh).slice(-2), [`PATCH /repos/${REPO}/releases/77`, `DELETE /repos/${REPO}/releases/77`]);
+    assert.deepEqual(keysOf(gh).slice(-3), [`PATCH /repos/${REPO}/releases/77`, `GET /repos/${REPO}/releases/77`, `DELETE /repos/${REPO}/releases/77`], 'GitHub is asked whether the release is still a draft before it is deleted');
     assert.match(lines.join('\n'), /GitHub release FAILED: GitHub PATCH .*\/releases\/77 answered 500/);
     assert.ok(lines.some((line) => line.startsWith(`the draft release ${TAG} was deleted`)));
+  });
+
+  describe('when the publish\'s own answer is lost', () => {
+    const publishFails = { [`PATCH /repos/${REPO}/releases/77`]: 500 };
+    const tail = (gh, n) => gh.calls.map((call) => call.key).slice(-n);
+
+    it('asks GitHub before it deletes anything: a release that is still a draft is deleted, as when the publish fails for good', async () => {
+      const gh = fakeGitHub({ fail: publishFails, releaseNow: { id: 77, draft: true } });
+      const { code } = await run({ gh });
+      assert.equal(code, 1);
+      assert.deepEqual(tail(gh, 3), [`PATCH /repos/${REPO}/releases/77`, `GET /repos/${REPO}/releases/77`, `DELETE /repos/${REPO}/releases/77`]);
+      assert.deepEqual(gh.state.deletedReleases, ['77']);
+    });
+
+    it('keeps a release that GitHub shows published: every file was attached before the publish, so it logs the link, says the answer was lost, deletes nothing and exits 0', async () => {
+      const html = `https://github.com/${REPO}/releases/tag/${TAG}`;
+      const gh = fakeGitHub({ fail: publishFails, releaseNow: { id: 77, draft: false, html_url: html } });
+      const { code, lines } = await run({ gh });
+      assert.equal(code, 0, lines.join('\n'));
+      assert.deepEqual(tail(gh, 2), [`PATCH /repos/${REPO}/releases/77`, `GET /repos/${REPO}/releases/77`]);
+      assert.equal(gh.state.uploads.length, 8, 'every file was on it');
+      assert.deepEqual(gh.state.deletedReleases, []);
+      const said = lines.findIndex((line) => line.startsWith(`the publish of the release ${TAG} was not answered (GitHub PATCH `) && line.endsWith('but GitHub shows it published'));
+      assert.ok(said >= 0, lines.join('\n'));
+      assert.equal(lines[said + 1], `GitHub release published: ${html}`);
+    });
+
+    it('deletes nothing when it cannot ask: it says so, leaves the draft for the next run, and exits 1 with the publish\'s failure', async () => {
+      const gh = fakeGitHub({ fail: { ...publishFails, [`GET /repos/${REPO}/releases/77`]: 500 } });
+      const { code, lines } = await run({ gh });
+      assert.equal(code, 1);
+      assert.deepEqual(tail(gh, 2), [`PATCH /repos/${REPO}/releases/77`, `GET /repos/${REPO}/releases/77`]);
+      assert.deepEqual(gh.state.deletedReleases, []);
+      assert.ok(lines.some((line) => line.startsWith(`the draft release ${TAG} could not be checked (GitHub GET `) && line.endsWith('the next run deletes it if it is still a draft')), lines.join('\n'));
+      assert.ok(lines.some((line) => /^GitHub release FAILED: GitHub PATCH .*\/releases\/77 answered 500/.test(line)), lines.join('\n'));
+    });
+
+    it('does not ask when an upload failed: that draft is deleted at once, with no look at it', async () => {
+      const gh = fakeGitHub({ fail: { [assets(77)]: 500 } });
+      await run({ gh });
+      assert.ok(!gh.calls.some((call) => call.key === `GET /repos/${REPO}/releases/77`));
+    });
   });
 
   it('says so when the draft cannot be deleted either, and still exits 1', async () => {
@@ -734,6 +778,24 @@ describe('publish: a draft until every file is on it', () => {
     assert.deepEqual(gh.state.deletedReleases, ['31']);
     assert.ok(keysOf(gh).indexOf(`DELETE /repos/${REPO}/releases/31`) < keysOf(gh).indexOf(`PATCH /repos/${REPO}/releases/5`));
     assert.equal(gh.state.created, null);
+  });
+
+  it('logs every stale draft\'s outcome in list order, a refused one with its reason, and keeps the exit code of the first failure', async () => {
+    const releases = [{ id: 31, draft: true, tag_name: TAG }, { id: 33, draft: true, tag_name: TAG }];
+    const refused = fakeGitHub({ releases, fail: { [`DELETE /repos/${REPO}/releases/31`]: 403 } });
+    const first = await run({ gh: refused });
+    assert.equal(first.code, 3, 'a refusal with nothing written is still a skip');
+    assert.deepEqual(refused.state.deletedReleases, ['33']);
+    const lines = first.lines;
+    const refusedAt = lines.findIndex((line) => line.startsWith(`the draft release ${TAG} (31) that an earlier run left could not be deleted (GitHub DELETE `));
+    assert.ok(refusedAt >= 0, lines.join('\n'));
+    assert.equal(lines[refusedAt + 1], `deleted the draft release ${TAG} (33) that an earlier run left`, 'in the order of the list');
+    assert.equal(refused.state.created, null);
+    const broken = fakeGitHub({ releases, fail: { [`DELETE /repos/${REPO}/releases/33`]: 500 } });
+    const second = await run({ gh: broken });
+    assert.equal(second.code, 1, 'a failure that is no refusal is a failure');
+    assert.ok(second.lines.includes(`deleted the draft release ${TAG} (31) that an earlier run left`));
+    assert.ok(second.lines.some((line) => line.startsWith(`the draft release ${TAG} (33) that an earlier run left could not be deleted`)));
   });
 
   it('a refusal to delete a stale draft, before anything was written, is a skip: nothing is created', async () => {
