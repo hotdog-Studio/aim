@@ -8,7 +8,7 @@ import { PassThrough } from 'node:stream';
 import { describe, it } from 'node:test';
 import { setImmediate } from 'node:timers';
 import { appImageImageTag } from './appimage-image.mjs';
-import { appImageFileName, buildAppImage, buildScript, buildSteps, CONTAINER_OUT, optionProblem, parseArgs, removalArgs, runArgs, SECCOMP_FILE, smokeImageTag, smokeName, smokeRunArgs, STEP_EXIT_BASE, updateFileName } from './appimage-build.mjs';
+import { appImageFileName, buildAppImage, buildScript, buildSteps, CONTAINER_OUT, optionProblem, parseArgs, PEAK_FUNCTION, roomProblem, sizeBytes, removalArgs, runArgs, SECCOMP_FILE, smokeImageTag, smokeModes, smokeName, smokeRunArgs, STEP_EXIT_BASE, updateFileName } from './appimage-build.mjs';
 
 const OUT = path.resolve('aim-appimage-out');
 const NAME = 'aim-appimage-test';
@@ -81,6 +81,22 @@ describe('buildSteps and buildScript', () => {
     }
   });
 
+  it('prints the peak memory of the container from its own cgroup at every end, through an EXIT trap (a failed step prints it too), and judges nothing', () => {
+    const script = buildScript({ arch: 'arm64', version: '1.20.0' });
+    assert.ok(script.includes(PEAK_FUNCTION));
+    assert.ok(script.indexOf(PEAK_FUNCTION) < script.indexOf("trap 'peak_line \"the build container\"' EXIT"), 'the function is defined before the trap that calls it');
+    assert.ok(script.indexOf("trap 'peak_line") < script.indexOf("step 20 '"), 'the trap is set before the first step');
+    assert.ok(script.indexOf('exit "$code"') < script.indexOf("trap 'peak_line"), 'the step function that ends the container is defined before the trap, and the trap still runs on its exit');
+  });
+
+  it('reads the cgroup v2 file, else the cgroup v1 file, else says the peak is unknown, in MiB with the file named', () => {
+    assert.ok(PEAK_FUNCTION.indexOf('/sys/fs/cgroup/memory.peak') < PEAK_FUNCTION.indexOf('/sys/fs/cgroup/memory/memory.max_usage_in_bytes'));
+    assert.ok(PEAK_FUNCTION.includes('echo "aim-appimage: peak memory of $1: $((bytes / 1048576)) MiB ($f)" >&2'));
+    assert.ok(PEAK_FUNCTION.includes('echo "aim-appimage: peak memory of $1: unknown" >&2'));
+    assert.ok(PEAK_FUNCTION.startsWith('peak_line() {') && PEAK_FUNCTION.endsWith('return 0; }'), 'the function never fails the container: its status is 0');
+    assert.ok(!PEAK_FUNCTION.includes('\n'), 'one line');
+  });
+
   it('does not run the smoke in the build container: the smoke has containers of its own, made from the built tree', () => {
     assert.ok(!buildScript({ arch: 'x64', version: '1.20.0' }).includes('smoke'));
     assert.ok(!buildSteps({ arch: 'x64', version: '1.20.0' }).some((step) => step.command.includes('preflight')));
@@ -121,6 +137,8 @@ describe('smokeRunArgs', () => {
   const on = smokeArgs('on');
   const off = smokeArgs('off');
   const after = (args, flag) => args[args.indexOf(flag) + 1];
+  /** The smoke's own words: what follows the shell's name (its $0) after the image, the shell and the script. */
+  const wordsOf = (args) => args.slice(args.indexOf(SMOKE_IMAGE) + 5);
 
   it('names the container after the build container and the run, and the image after the build container', () => {
     assert.equal(smokeName(NAME, 'on'), SMOKE_ON);
@@ -132,9 +150,24 @@ describe('smokeRunArgs', () => {
 
   it('starts from the committed image in the tree the build left, with the AppImage it made, under a virtual display, and says which sandbox the run expects', () => {
     const command = ['xvfb-run', '-a', 'node', 'scripts/preflight-app.mjs'];
-    assert.deepEqual(on.slice(on.indexOf(SMOKE_IMAGE)), [SMOKE_IMAGE, ...command, `--appimage=dist/desktop/${APPIMAGE}`, '--expect-sandbox=on']);
-    assert.deepEqual(off.slice(off.indexOf(SMOKE_IMAGE)), [SMOKE_IMAGE, ...command, `--appimage=dist/desktop/${APPIMAGE}`, '--expect-sandbox=off', '--first-start-only']);
+    assert.deepEqual(wordsOf(on), [...command, `--appimage=dist/desktop/${APPIMAGE}`, '--expect-sandbox=on']);
+    assert.deepEqual(wordsOf(off), [...command, `--appimage=dist/desktop/${APPIMAGE}`, '--expect-sandbox=off', '--first-start-only']);
     assert.equal(after(on, '--workdir'), '/home/builder/src');
+  });
+
+  it('starts the smoke through a shell of the image that runs the same words, prints the run\'s own peak memory line naming it, and ends with the smoke\'s own exit code', () => {
+    for (const [args, mode] of [[on, 'on'], [off, 'off']]) {
+      const at = args.indexOf(SMOKE_IMAGE);
+      assert.deepEqual(args.slice(at, at + 3), [SMOKE_IMAGE, 'sh', '-c']);
+      assert.equal(args[at + 4], 'sh', 'the shell\'s own name ($0), so the smoke\'s words are "$@"');
+      const script = args[at + 3];
+      assert.ok(script.startsWith(PEAK_FUNCTION), 'the same function as the build container\'s');
+      assert.ok(script.includes('"$@"'), 'the smoke\'s words run as they are');
+      assert.ok(script.includes(`peak_line "the smoke run with the sandbox ${mode}"`), 'its peak line names the run');
+      const run = script.indexOf('"$@"');
+      assert.ok(run < script.indexOf('peak_line "the smoke run'), 'the line is printed after the smoke ended');
+      assert.match(script.slice(run), /^"\$@"\n(?:status|code)=\$\?\n[^\n]+\nexit "\$(?:status|code)"\n?$/, 'the exit code is read right after the smoke and is what the shell ends with');
+    }
   });
 
   it('takes the arm64 AppImage for arm64', () => {
@@ -173,6 +206,68 @@ describe('smokeRunArgs', () => {
   });
 });
 
+describe('sizeBytes', () => {
+  it('reads a size as docker does: k, m and g are powers of 1024, in either case', () => {
+    assert.equal(sizeBytes('1k'), 1024);
+    assert.equal(sizeBytes('2500m'), 2500 * 1024 ** 2);
+    assert.equal(sizeBytes('10g'), 10 * 1024 ** 3);
+    assert.equal(sizeBytes('10G'), 10 * 1024 ** 3);
+  });
+});
+
+/** A `statfs` of the test's own: the folders that exist answer with `free` bytes in blocks of 4096; any other path is refused as a missing folder. `asked` lists the paths it was asked for. */
+function fakeStatfs({ free, folders }) {
+  const asked = [];
+  const statfs = (folder) => {
+    asked.push(folder);
+    if (!folders.includes(folder)) return Promise.reject(Object.assign(new Error(`ENOENT: no such file or directory, statfs '${folder}'`), { code: 'ENOENT' }));
+    return Promise.resolve({ bavail: free / 4096, bsize: 4096 });
+  };
+  return { statfs, asked };
+}
+const GIB = 1024 ** 3;
+
+describe('roomProblem (the free-space floor of --min-free)', () => {
+  it('is undefined when the filesystem of the output folder has the floor or more: exactly the floor passes, and the free space is available blocks times block size', async () => {
+    const at = fakeStatfs({ free: 10 * GIB, folders: [OUT] });
+    assert.equal(await roomProblem({ out: OUT, minFree: '10g', statfs: at.statfs }), undefined);
+    assert.equal(await roomProblem({ out: OUT, minFree: '10g', statfs: fakeStatfs({ free: 10 * GIB + 4096, folders: [OUT] }).statfs }), undefined);
+    assert.deepEqual(at.asked, [OUT]);
+  });
+
+  it('names the folder, the free space and the floor, and what makes room, when there is one block less than the floor', async () => {
+    const line = await roomProblem({ out: OUT, minFree: '10g', statfs: fakeStatfs({ free: 10 * GIB - 4096, folders: [OUT] }).statfs });
+    assert.equal(line, `not enough room: ${OUT} has 10.0 GiB free and the floor is 10g (10.0 GiB); make room on that machine (on the arm64 agent, the lane's cache trim does)`);
+    const low = await roomProblem({ out: OUT, minFree: '10g', statfs: fakeStatfs({ free: 4.5 * GIB, folders: [OUT] }).statfs });
+    assert.match(low, /has 4\.5 GiB free and the floor is 10g/);
+  });
+
+  it('measures the nearest folder that exists when the output folder does not yet (and says that folder)', async () => {
+    const parent = path.dirname(OUT);
+    const at = fakeStatfs({ free: 1 * GIB, folders: [parent] });
+    const line = await roomProblem({ out: OUT, minFree: '2g', statfs: at.statfs });
+    assert.deepEqual(at.asked, [OUT, parent]);
+    assert.ok(line.startsWith(`not enough room: ${parent} has 1.0 GiB free`));
+    const deep = fakeStatfs({ free: 5 * GIB, folders: [parent] });
+    assert.equal(await roomProblem({ out: path.join(OUT, 'a', 'b'), minFree: '2g', statfs: deep.statfs }), undefined);
+    assert.deepEqual(deep.asked, [path.join(OUT, 'a', 'b'), path.join(OUT, 'a'), OUT, parent]);
+  });
+
+  it('passes on any other error of statfs, and fails when no folder up to the root exists', async () => {
+    const broken = () => Promise.reject(Object.assign(new Error('EACCES: permission denied'), { code: 'EACCES' }));
+    await assert.rejects(() => roomProblem({ out: OUT, minFree: '1g', statfs: broken }), /EACCES/);
+    await assert.rejects(() => roomProblem({ out: OUT, minFree: '1g', statfs: fakeStatfs({ free: 0, folders: [] }).statfs }), /ENOENT/);
+  });
+});
+
+describe('smokeModes', () => {
+  it('is both runs of the smoke, the sandbox on then off, and with a headless start the sandbox-off run alone', () => {
+    assert.deepEqual(smokeModes({}), ['on', 'off']);
+    assert.deepEqual(smokeModes({ headlessStart: false }), ['on', 'off']);
+    assert.deepEqual(smokeModes({ headlessStart: true }), ['off']);
+  });
+});
+
 describe('removalArgs', () => {
   it('removes the smoke containers, then the smoke image, then the build container, and says nothing of what was never made', () => {
     assert.deepEqual(removalArgs({ name: NAME, smokes: ['on', 'off'], image: true }), [['rm', '-f', SMOKE_ON], ['rm', '-f', SMOKE_OFF], ['image', 'rm', '-f', SMOKE_IMAGE], ['rm', '-f', NAME]]);
@@ -197,17 +292,46 @@ describe('optionProblem', () => {
     assert.match(optionProblem({ ...O, name: '-x' }), /name/);
     assert.match(optionProblem({ ...O, name: 'a b' }), /name/);
     assert.match(optionProblem({ ...O, out: '' }), /out/);
+    assert.match(optionProblem({ ...O, minFree: '10' }), /min-free/);
+    assert.equal(optionProblem({ ...O, minFree: '10g' }), undefined);
+    assert.equal(optionProblem({ ...O, minFree: undefined }), undefined);
   });
 });
 
 describe('parseArgs', () => {
   it('reads a full command line, with the defaults for memory', () => {
     assert.deepEqual(parseArgs(['--arch', 'arm64', '--version', '1.20.0', '--out', 'dist/appimage'], '/work'), {
-      options: { arch: 'arm64', version: '1.20.0', out: path.resolve('/work', 'dist/appimage'), memory: '3g', name: undefined },
+      options: { arch: 'arm64', version: '1.20.0', out: path.resolve('/work', 'dist/appimage'), memory: '3g', name: undefined, headlessStart: false, minFree: undefined },
     });
     assert.deepEqual(parseArgs(['--arch', 'x64', '--version', '1.20.0', '--out', OUT, '--memory', '6g', '--name', 'mine'], '/work'), {
-      options: { arch: 'x64', version: '1.20.0', out: OUT, memory: '6g', name: 'mine' },
+      options: { arch: 'x64', version: '1.20.0', out: OUT, memory: '6g', name: 'mine', headlessStart: false, minFree: undefined },
     });
+  });
+
+  it('takes --headless-start, a flag with no value, anywhere among the options, and it is false when the flag is absent', () => {
+    const pairs = ['--arch', 'arm64', '--version', '1.20.0', '--out', OUT, '--memory', '2500m', '--name', 'mine'];
+    const wanted = { arch: 'arm64', version: '1.20.0', out: OUT, memory: '2500m', name: 'mine', headlessStart: true, minFree: undefined };
+    assert.deepEqual(parseArgs([...pairs, '--headless-start'], '/work'), { options: wanted });
+    assert.deepEqual(parseArgs(['--headless-start', ...pairs], '/work'), { options: wanted });
+    assert.deepEqual(parseArgs([...pairs.slice(0, 4), '--headless-start', ...pairs.slice(4)], '/work'), { options: wanted });
+    assert.equal(parseArgs(pairs, '/work').options.headlessStart, false);
+  });
+
+  it('takes --min-free as a size in the syntax of --memory, undefined when it is absent, and refuses a malformed one before anything starts', () => {
+    const base = ['--arch', 'arm64', '--version', '1.20.0', '--out', OUT];
+    assert.equal(parseArgs(base, '/work').options.minFree, undefined);
+    assert.equal(parseArgs([...base, '--min-free', '10g'], '/work').options.minFree, '10g');
+    assert.equal(parseArgs(['--min-free', '512M', ...base, '--headless-start'], '/work').options.minFree, '512M');
+    for (const bad of ['10', '0g', 'lots', '10gb', '-1g', '']) assert.match(parseArgs([...base, '--min-free', bad], '/work').error, /--min-free/, bad);
+    assert.match(parseArgs([...base, '--min-free'], '/work').error, /--min-free needs a value/);
+  });
+
+  it('still refuses an unknown option, a value given to the flag, and what is missing, with the flag given', () => {
+    const base = ['--arch', 'arm64', '--version', '1.20.0', '--out', OUT];
+    assert.match(parseArgs([...base, '--headless-start', '--colour'], '/work').error, /--colour/);
+    assert.match(parseArgs([...base, '--headless-start', 'true'], '/work').error, /true/);
+    assert.match(parseArgs(['--headless-start', '--version', '1.20.0', '--out', OUT], '/work').error, /--arch/);
+    assert.match(parseArgs([...base, '--headless-start', '--memory', 'lots'], '/work').error, /memory/);
   });
 
   it('refuses what is missing or wrong before anything starts', () => {
@@ -457,6 +581,109 @@ describe('buildAppImage', () => {
     await assert.rejects(() => buildAppImage(O, deps), /the step 'build the AppImage' failed/);
     assert.equal(DOCKER_OF(calls, 'commit').length, 0);
     assert.equal(DOCKER_OF(calls, 'run').length, 1);
+  });
+
+  describe('with a headless start (the sandbox-off run alone)', () => {
+    const H = { ...O, arch: 'arm64', memory: '2500m', headlessStart: true };
+    const ARM_FILE = 'AIM-1.20.0-linux-arm64.AppImage';
+    const armOff = smokeRunArgs({ image: SMOKE_IMAGE, ...H, mode: 'off' });
+
+    it('makes one smoke run, the sandbox-off one as it is today, under the build\'s memory cap, then copies out and removes only what it made', async () => {
+      const { calls, deps } = fakeDeps();
+      const result = await buildAppImage(H, deps);
+      assert.deepEqual(result, { appImage: path.join(OUT, ARM_FILE), updateFile: path.join(OUT, 'latest-linux-arm64.yml') });
+      assert.deepEqual(calls, [
+        ['docker', 'image', 'inspect', appImageImageTag('arm64')],
+        ['git', 'archive', '--format=tar', 'HEAD'],
+        ['docker', ...runArgs({ tag: appImageImageTag('arm64'), ...H })],
+        ['docker', 'commit', NAME, SMOKE_IMAGE],
+        ['docker', ...armOff],
+        ['mkdir', OUT],
+        ['docker', 'cp', `${NAME}:/home/builder/src/dist/desktop/${ARM_FILE}`, path.join(OUT, ARM_FILE)],
+        ['docker', 'cp', `${NAME}:/home/builder/src/dist/desktop/latest-linux-arm64.yml`, path.join(OUT, 'latest-linux-arm64.yml')],
+        ['docker', 'rm', '-f', SMOKE_OFF],
+        ['docker', 'image', 'rm', '-f', SMOKE_IMAGE],
+        ['docker', 'rm', '-f', NAME],
+      ]);
+      assert.equal(DOCKER_OF(calls, 'run').filter((call) => call.includes(SMOKE_ON)).length, 0, 'no sandbox-on run is made');
+    });
+
+    it('runs the one smoke under Docker\'s own profile, expecting the sandbox off, for the first start only, with the cap of the build', () => {
+      assert.equal(armOff[armOff.indexOf('--name') + 1], SMOKE_OFF);
+      assert.ok(!armOff.some((arg) => arg.includes('seccomp')));
+      assert.deepEqual(armOff.slice(armOff.indexOf('--memory'), armOff.indexOf('--memory') + 4), ['--memory', '2500m', '--memory-swap', '2500m']);
+      assert.deepEqual(armOff.slice(-3), [`--appimage=dist/desktop/${ARM_FILE}`, '--expect-sandbox=off', '--first-start-only']);
+    });
+
+    it('builds with the same steps and the same build container as a full build', async () => {
+      const full = fakeDeps();
+      await buildAppImage({ ...H, headlessStart: false }, full.deps);
+      const headless = fakeDeps();
+      await buildAppImage(H, headless.deps);
+      const buildRun = (calls) => DOCKER_OF(calls, 'run').find((call) => call[call.indexOf('--name') + 1] === NAME);
+      assert.deepEqual(buildRun(headless.calls), buildRun(full.calls));
+      assert.deepEqual(buildSteps({ arch: 'arm64', version: '1.20.0' }).map((step) => step.name), ['unpack the source', 'stamp the version', 'install the dependencies', 'fetch the tools', 'build the AppImage']);
+    });
+
+    it('copies the logs of a red run, names the run, copies no AppImage and removes only the run it made', async () => {
+      const { calls, deps } = fakeDeps({ smokeExit: { off: 1 } });
+      await assert.rejects(() => buildAppImage(H, deps), (error) => error.message.includes('the smoke with the sandbox off failed (exit 1)') && error.message.includes(LOGS('off')));
+      assert.deepEqual(calls.slice(-4), [
+        ['docker', 'cp', `${SMOKE_OFF}:/home/builder/src/dist/desktop-smoke-logs`, LOGS('off')],
+        ['docker', 'rm', '-f', SMOKE_OFF],
+        ['docker', 'image', 'rm', '-f', SMOKE_IMAGE],
+        ['docker', 'rm', '-f', NAME],
+      ]);
+      assert.equal(DOCKER_OF(calls, 'cp').length, 1, 'only the logs');
+    });
+
+    it('is a full build when the flag is absent: both runs, as before', async () => {
+      const { calls, deps } = fakeDeps();
+      await buildAppImage({ ...H, headlessStart: false }, deps);
+      assert.deepEqual(DOCKER_OF(calls, 'run').filter((call) => call.includes('--network')).map((call) => call[call.indexOf('--name') + 1]), [SMOKE_ON, SMOKE_OFF]);
+    });
+  });
+
+  describe('with a floor of free space (--min-free)', () => {
+    const FLOOR = { ...O, minFree: '10g' };
+
+    it('checks the room before anything starts, then builds as it always does', async () => {
+      const at = fakeStatfs({ free: 11 * GIB, folders: [OUT] });
+      const { calls, deps } = fakeDeps();
+      await buildAppImage(FLOOR, { ...deps, statfs: at.statfs });
+      assert.deepEqual(at.asked, [OUT]);
+      assert.deepEqual(calls[0], ['docker', 'image', 'inspect', TAG], 'the image check is the first command');
+    });
+
+    it('fails at once with the one line when there is no room: nothing is started and nothing is removed (nothing was made)', async () => {
+      const at = fakeStatfs({ free: 4.5 * GIB, folders: [OUT] });
+      const { calls, deps } = fakeDeps();
+      await assert.rejects(() => buildAppImage(FLOOR, { ...deps, statfs: at.statfs }), (error) => error.message === `AppImage build failed: not enough room: ${OUT} has 4.5 GiB free and the floor is 10g (10.0 GiB); make room on that machine (on the arm64 agent, the lane's cache trim does)`);
+      assert.deepEqual(calls, []);
+    });
+
+    it('measures the parent when the output folder is not there yet', async () => {
+      const parent = path.dirname(OUT);
+      const at = fakeStatfs({ free: 2 * GIB, folders: [parent] });
+      const { calls, deps } = fakeDeps();
+      await assert.rejects(() => buildAppImage(FLOOR, { ...deps, statfs: at.statfs }), new RegExp(`not enough room: ${parent.replaceAll('\\', '\\\\')} has 2.0 GiB`));
+      assert.deepEqual(calls, []);
+    });
+
+    it('refuses a malformed floor before it measures or starts anything', async () => {
+      const at = fakeStatfs({ free: 99 * GIB, folders: [OUT] });
+      const { calls, deps } = fakeDeps();
+      await assert.rejects(() => buildAppImage({ ...O, minFree: 'lots' }, { ...deps, statfs: at.statfs }), /min-free/);
+      assert.deepEqual(at.asked, []);
+      assert.deepEqual(calls, []);
+    });
+
+    it('asks statfs nothing at all without the option, whatever the build', async () => {
+      const at = fakeStatfs({ free: 0, folders: [OUT] });
+      const { deps } = fakeDeps();
+      await buildAppImage({ ...O, headlessStart: true }, { ...deps, statfs: at.statfs });
+      assert.deepEqual(at.asked, []);
+    });
   });
 
   it('never starts a privileged container', async () => {

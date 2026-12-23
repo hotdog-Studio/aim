@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // Builds the Linux AppImage in a container of the build image (scripts/appimage-image.mjs: Ubuntu 22.04, so the result runs on Ubuntu 22.04 and newer).
 //
-//   node scripts/appimage-build.mjs --arch x64|arm64 --version <MAJOR.MINOR.PATCH> --out <folder> [--memory 3g] [--name <container name>]
+//   node scripts/appimage-build.mjs --arch x64|arm64 --version <MAJOR.MINOR.PATCH> --out <folder> [--memory 3g] [--name <container name>] [--headless-start] [--min-free <size>]
 //
 // `git archive HEAD` goes into `docker run -i` on stdin; inside, a script unpacks it and runs the steps below in order, each named in the log. A step that fails ends the run with
 // its own exit code (STEP_EXIT_BASE + its place), which says here which step it was. The container is not started with --rm: the copy-out needs it stopped but present, and
@@ -14,11 +14,22 @@
 // mounted, and are never privileged. The AppImage and its update file are copied out of the build container only after both runs passed; a red run's logs are copied into the
 // output folder first. Both smoke containers, the image and the build container are removed in every outcome.
 //
-// Everything that touches the system is injected (`deps`: `start` and `runSync` of scripts/run.mjs, `mkdir`, `log`), so scripts/appimage-build.test.mjs drives it with a fake
+// With --headless-start the build makes ONE smoke run: the sandbox-off one (Docker's own profile, the first start only: the window's page is served and the tray is made or reported absent, then the
+// app is stopped). The sandbox-on run is not made, so the board that builds the arm64 AppImage, which has no desktop and little memory, starts the app once and does not run the whole smoke. Nothing else changes:
+// the steps, the memory cap, the commit, the copy-out only after that run passed, and the removal of what was made.
+//
+// The peak memory of the build container and of each smoke run is printed as a line (aim-appimage: peak memory of ...), read from the container's own cgroup when it ends, whatever the outcome. It is
+// information only: nothing judges it, and a container whose kernel offers neither cgroup file says the peak is unknown.
+//
+// With --min-free <size> (the syntax of --memory) the build first checks that the filesystem holding --out has at least that much free space, and fails at once, before anything is started, with one
+// line that says where, how much is free and what the floor is. A small board whose disk holds the system, Docker's data and the agent's workspace together would otherwise fill the disk in the middle of the
+// build; the check makes that a clear failure of its own. Without the option there is no floor and nothing is measured.
+//
+// Everything that touches the system is injected (`deps`: `start` and `runSync` of scripts/run.mjs, `mkdir`, `statfs`, `log`), so scripts/appimage-build.test.mjs drives it with a fake
 // Docker. `main` wires the real ones. Exit codes: 0 built; 1 the build failed; 2 a bad command line.
 import console from 'node:console';
 import { randomBytes } from 'node:crypto';
-import { mkdir } from 'node:fs/promises';
+import { mkdir, statfs as fsStatfs } from 'node:fs/promises';
 import path from 'node:path';
 import process from 'node:process';
 import { pathToFileURL } from 'node:url';
@@ -42,6 +53,16 @@ export const SECCOMP_FILE = path.join(ROOT, 'scripts', 'seccomp-userns.json');
 
 /** The two runs of the app smoke, in order: the sandbox on (the whole smoke), then off (the first start only). */
 export const SMOKE_MODES = ['on', 'off'];
+
+/** The runs a build makes: both, or with a headless start the sandbox-off run alone. */
+export const smokeModes = ({ headlessStart }) => (headlessStart ? ['off'] : SMOKE_MODES);
+
+/**
+ * The shell function that prints the peak memory of the container it runs in, as one line of its own on stderr, naming `$1`: the cgroup v2 file (kernel 5.19 and newer), else the cgroup v1 file,
+ * else "unknown". It always returns 0, so it never changes what a container ends with. One line, so a test pins it exactly.
+ */
+export const PEAK_FUNCTION =
+  'peak_line() { for f in /sys/fs/cgroup/memory.peak /sys/fs/cgroup/memory/memory.max_usage_in_bytes; do if [ -r "$f" ] && read -r bytes < "$f"; then case "$bytes" in \'\'|*[!0-9]*) ;; *) echo "aim-appimage: peak memory of $1: $((bytes / 1048576)) MiB ($f)" >&2; return 0;; esac; fi; done; echo "aim-appimage: peak memory of $1: unknown" >&2; return 0; }';
 
 /** Where the smoke leaves its logs when it ends red, in its container. */
 const SMOKE_LOGS = path.posix.join(CONTAINER_SRC, 'dist', 'desktop-smoke-logs');
@@ -85,7 +106,8 @@ const toolsDir = (arch) => `${CACHE_DIRS.tools}/linux-${arch}`;
 
 /**
  * The shell script `docker run` runs (`sh -c`). It stands in the folder of the unpacked archive, points the caches at the volumes, and runs each step through `step`, which
- * prints the step's name to stderr and, when the step fails, its name again with the exit code, then ends the container with the step's own code. stdin is the archive.
+ * prints the step's name to stderr and, when the step fails, its name again with the exit code, then ends the container with the step's own code. An EXIT trap prints the container's peak memory
+ * (PEAK_FUNCTION) at every end, a failed step's included. stdin is the archive.
  */
 export function buildScript({ arch, version }) {
   const env = [
@@ -104,6 +126,8 @@ export function buildScript({ arch, version }) {
     'set -u',
     `export ${env.join(' ')}`,
     'step() { code=$1; name=$2; shift 2; echo "aim-appimage: step: $name" >&2; "$@" || { status=$?; echo "aim-appimage: step failed: $name (exit $status)" >&2; exit "$code"; }; }',
+    PEAK_FUNCTION,
+    'trap \'peak_line "the build container"\' EXIT',
     `mkdir -p ${CONTAINER_SRC} "$AIM_BUNDLED_TOOLS_DIR" && cd ${CONTAINER_SRC} || exit 1`,
     ...steps,
     '',
@@ -116,16 +140,22 @@ export function runArgs({ tag, arch, version, memory, name }) {
   return ['run', '-i', '--name', name, '--memory', memory, '--memory-swap', memory, ...volumes, '--user', 'builder', tag, 'sh', '-c', buildScript({ arch, version })];
 }
 
+/** The shell a smoke run goes through (`sh -c`, the smoke's words as its arguments `"$@"`): it runs them, prints the run's peak memory (PEAK_FUNCTION) and ends with the smoke's own exit code, which says whether it passed. */
+function smokeScript(mode) {
+  return [PEAK_FUNCTION, '"$@"', 'status=$?', `peak_line "the smoke run with the sandbox ${mode}"`, 'exit "$status"', ''].join('\n');
+}
+
 /**
  * The arguments of `docker run` for one smoke run, from `image` (the committed build container, whose tree holds the AppImage): the build's memory cap as both limits, no network, the builder user, an
  * init, 1 GiB of shared memory (Chromium's), no new privileges, no capability, at most 2048 processes, the tree's own folder as the working folder, nothing mounted, never privileged and no `--rm` (the
  * logs of a red run are copied out of the stopped container). `mode` 'on' adds the checkout's seccomp profile; 'off' keeps Docker's default and runs the first start only. `name`, `arch`, `version` and `memory` are the build's.
+ * The smoke's words run through `sh -c` (`smokeScript`), which adds the run's peak memory line and ends with the smoke's own exit code.
  */
 export function smokeRunArgs({ image, arch, version, memory, name, mode }) {
   const profile = mode === 'on' ? ['--security-opt', `seccomp=${SECCOMP_FILE}`] : [];
   const only = mode === 'on' ? [] : ['--first-start-only'];
   const smoke = ['xvfb-run', '-a', 'node', 'scripts/preflight-app.mjs', `--appimage=dist/desktop/${appImageFileName(version, arch)}`, `--expect-sandbox=${mode}`, ...only];
-  return ['run', '--name', smokeName(name, mode), '--network', 'none', '--user', 'builder', '--init', '--shm-size=1g', '--security-opt', 'no-new-privileges', ...profile, '--cap-drop', 'ALL', '--pids-limit', '2048', '--memory', memory, '--memory-swap', memory, '--workdir', CONTAINER_SRC, image, ...smoke];
+  return ['run', '--name', smokeName(name, mode), '--network', 'none', '--user', 'builder', '--init', '--shm-size=1g', '--security-opt', 'no-new-privileges', ...profile, '--cap-drop', 'ALL', '--pids-limit', '2048', '--memory', memory, '--memory-swap', memory, '--workdir', CONTAINER_SRC, image, 'sh', '-c', smokeScript(mode), 'sh', ...smoke];
 }
 
 /** The `docker` commands that remove what a build made, in the order they must run: the smoke containers `smokes` (their runs), the smoke image when `image`, and the build container. */
@@ -133,35 +163,78 @@ export function removalArgs({ name, smokes, image }) {
   return [...smokes.map((mode) => ['rm', '-f', smokeName(name, mode)]), ...(image ? [['image', 'rm', '-f', smokeImageTag(name)]] : []), ['rm', '-f', name]];
 }
 
+/** A size as docker writes it: a number and k, m or g (case ignored). */
+const SIZE = /^[1-9]\d*[kmg]$/i;
+
+/** The bytes of a size that passed `SIZE`: k, m and g are powers of 1024, as docker reads them. */
+export function sizeBytes(size) {
+  return Number.parseInt(size, 10) * 1024 ** ('kmg'.indexOf(size.at(-1).toLowerCase()) + 1);
+}
+
 /** The first thing wrong with the options of a build, as a sentence naming the option, or undefined. */
-export function optionProblem({ arch, version, out, memory, name }) {
+export function optionProblem({ arch, version, out, memory, name, minFree }) {
   if (!APPIMAGE_ARCHES.includes(arch)) return `--arch must be ${APPIMAGE_ARCHES.join(' or ')} (got '${arch}')`;
   if (!/^\d+\.\d+\.\d+$/.test(version ?? '')) return `--version must be MAJOR.MINOR.PATCH (got '${version}')`;
   if (typeof out !== 'string' || out === '') return '--out must be a folder';
-  if (!/^[1-9]\d*[kmg]$/i.test(memory ?? '')) return `--memory must be a size such as 3g (got '${memory}')`;
+  if (!SIZE.test(memory ?? '')) return `--memory must be a size such as 3g (got '${memory}')`;
   if (!/^[A-Za-z0-9][A-Za-z0-9_.-]*$/.test(name ?? '')) return `--name must be a container name of letters, digits, '_', '.' and '-' (got '${name}')`;
+  if (minFree !== undefined && !SIZE.test(minFree)) return `--min-free must be a size such as 10g (got '${minFree}')`;
   return undefined;
 }
 
-/** The names of the options the command line takes. */
-const OPTION_NAMES = new Set(['--arch', '--version', '--out', '--memory', '--name']);
+/** The names of the options the command line takes, each with a value. */
+const OPTION_NAMES = new Set(['--arch', '--version', '--out', '--memory', '--name', '--min-free']);
+
+/** The one option that takes no value: the build makes the sandbox-off smoke run alone (`smokeModes`). */
+const HEADLESS_START = '--headless-start';
 
 /**
- * The options of a command line: `{ options }` (`out` resolved against `cwd`, `memory` defaulted, `name` left undefined when not given: `main` makes one) or `{ error }`.
- * The name is checked only when given, the rest always, so that nothing starts on a wrong value.
+ * The options of a command line: `{ options }` (`out` resolved against `cwd`, `memory` defaulted, `name` left undefined when not given: `main` makes one, `minFree` undefined when not given, `headlessStart` false unless the flag is given
+ * anywhere among them) or `{ error }`. The name is checked only when given, the rest always, so that nothing starts on a wrong value.
  */
 export function parseArgs(argv, cwd = process.cwd()) {
+  const headlessStart = argv.includes(HEADLESS_START);
+  const pairs = argv.filter((arg) => arg !== HEADLESS_START);
   const given = {};
-  for (let at = 0; at < argv.length; at += 2) {
-    const option = argv[at];
+  for (let at = 0; at < pairs.length; at += 2) {
+    const option = pairs[at];
     if (!OPTION_NAMES.has(option)) return { error: `unknown option ${option}` };
-    if (argv[at + 1] === undefined) return { error: `${option} needs a value` };
-    given[option.slice(2)] = argv[at + 1];
+    if (pairs[at + 1] === undefined) return { error: `${option} needs a value` };
+    given[option.slice(2)] = pairs[at + 1];
   }
   for (const required of ['arch', 'version', 'out']) if (given[required] === undefined) return { error: `--${required} is required` };
-  const options = { arch: given.arch, version: given.version, out: path.resolve(cwd, given.out), memory: given.memory ?? DEFAULT_MEMORY, name: given.name };
+  const options = { arch: given.arch, version: given.version, out: path.resolve(cwd, given.out), memory: given.memory ?? DEFAULT_MEMORY, name: given.name, headlessStart, minFree: given['min-free'] };
   const problem = optionProblem({ ...options, name: options.name ?? 'placeholder' });
   return problem === undefined ? { options } : { error: problem };
+}
+
+/** Free bytes as GiB with one decimal, for the one line that says there is no room. */
+const gib = (bytes) => `${(bytes / 1024 ** 3).toFixed(1)} GiB`;
+
+/**
+ * The free bytes of the filesystem holding `folder`, or of the nearest folder above it that exists (`out` may not have been made yet): `{ folder, free }`, free being the blocks a user may take
+ * times the block size. Any error of `statfs` but a missing folder is thrown.
+ */
+async function freeSpace(folder, statfs) {
+  try {
+    const stats = await statfs(folder);
+    return { folder, free: Number(stats.bavail) * Number(stats.bsize) };
+  } catch (error) {
+    const parent = path.dirname(folder);
+    if (error.code !== 'ENOENT' || parent === folder) throw error;
+    return freeSpace(parent, statfs);
+  }
+}
+
+/**
+ * The one line that says a build has no room, or undefined when the filesystem holding `out` has `minFree` (a size) or more free. The workspace and Docker's data share one disk on the small board this
+ * is for, so the workspace's filesystem is the one measured.
+ */
+export async function roomProblem({ out, minFree, statfs }) {
+  const { folder, free } = await freeSpace(out, statfs);
+  const floor = sizeBytes(minFree);
+  if (free >= floor) return undefined;
+  return `not enough room: ${folder} has ${gib(free)} free and the floor is ${minFree} (${gib(floor)}); make room on that machine (on the arm64 agent, the lane's cache trim does)`;
 }
 
 /** The sentence for a container that ended with `code`: the step it names, or its own exit code. */
@@ -196,14 +269,14 @@ function copyOut({ name, file, out, deps }) {
 
 /**
  * The smoke of the AppImage the build container made: commits the container to an image (`made.image` says it exists), then runs the sandbox-on and the sandbox-off smoke in containers of their own, one after
- * the other (`made.smokes` lists the ones started). A run that ends red has its logs copied into `out` and ends the build, naming the run; the next run is not started.
+ * the other (`smokeModes`: with a headless start, the sandbox-off run alone; `made.smokes` lists the ones started). A run that ends red has its logs copied into `out` and ends the build, naming the run; the next run is not started.
  */
 async function runSmokes({ o, out, made, deps }) {
   const image = smokeImageTag(o.name);
   const committed = deps.runSync('docker', ['commit', o.name, image]);
   if (committed.status !== 0) throw new Error(`AppImage build failed: docker commit of ${o.name} ended with exit ${committed.status}: ${String(committed.stderr ?? '').trim()}`);
   made.image = true;
-  for (const mode of SMOKE_MODES) {
+  for (const mode of smokeModes(o)) {
     made.smokes.push(mode);
     deps.log(`smoke with the sandbox ${mode} in container ${smokeName(o.name, mode)}`);
     const child = deps.start('docker', smokeRunArgs({ image, ...o, mode }), { stdio: ['ignore', 'inherit', 'inherit'] });
@@ -225,14 +298,19 @@ async function redSmoke({ o, out, mode, code, deps }) {
 
 /**
  * Builds the AppImage of `o.version` for `o.arch` from `git archive HEAD` in a container named `o.name` with `o.memory` as its memory and swap limit, runs the app smoke on it (once with the sandbox
- * on and once with it off, in containers of their own: `runSmokes`), and only when both passed copies it (and its update file, when the build made one) into `o.out`. Resolves with
+ * on and once with it off, in containers of their own: `runSmokes`; with `o.headlessStart`, the sandbox-off run alone), and only when every run passed copies it (and its update file, when the build made one) into `o.out`. Resolves with
  * `{ appImage, updateFile }`, absolute paths (`updateFile` undefined when there is none). Throws, naming the failed step or the failed smoke run, when the build or a smoke run fails or the AppImage
- * is not where the packager writes it; every container this made and the smoke image are removed in every outcome once the build was started.
+ * is not where the packager writes it; every container this made and the smoke image are removed in every outcome once the build was started. With `o.minFree` the room is checked first (`roomProblem`, through `deps.statfs`): too little fails
+ * the build before anything starts.
  */
 export async function buildAppImage(o, deps) {
   const problem = optionProblem(o);
   if (problem !== undefined) throw new Error(problem);
   const out = path.resolve(o.out);
+  if (o.minFree !== undefined) {
+    const noRoom = await roomProblem({ out, minFree: o.minFree, statfs: deps.statfs });
+    if (noRoom !== undefined) throw new Error(`AppImage build failed: ${noRoom}`);
+  }
   const tag = await ensureAppImageImage(o.arch, deps);
   const made = { smokes: [], image: false };
   try {
@@ -260,18 +338,18 @@ async function main() {
   const parsed = parseArgs(process.argv.slice(2));
   if (parsed.error !== undefined) {
     console.error(`appimage-build: ${parsed.error}`);
-    console.error('usage: appimage-build.mjs --arch x64|arm64 --version <MAJOR.MINOR.PATCH> --out <folder> [--memory 3g] [--name <container name>]');
+    console.error('usage: appimage-build.mjs --arch x64|arm64 --version <MAJOR.MINOR.PATCH> --out <folder> [--memory 3g] [--name <container name>] [--headless-start] [--min-free <size>]');
     return 2;
   }
   const options = { ...parsed.options, name: parsed.options.name ?? `aim-appimage-build-${parsed.options.arch}-${randomBytes(4).toString('hex')}` };
   const { start, runSync } = runner(ROOT, process.env);
   // A stop signal removes everything a build may have made, whichever step it was in.
   const remove = () => {
-    for (const args of removalArgs({ name: options.name, smokes: SMOKE_MODES, image: true })) runSync('docker', args, { stdio: 'ignore' });
+    for (const args of removalArgs({ name: options.name, smokes: smokeModes(options), image: true })) runSync('docker', args, { stdio: 'ignore' });
   };
   removeOnSignal({ proc: process, remove, exit: (code) => process.exit(code) });
   try {
-    const built = await buildAppImage(options, { start, runSync, mkdir: (dir) => mkdir(dir, { recursive: true }), log: console.log });
+    const built = await buildAppImage(options, { start, runSync, mkdir: (dir) => mkdir(dir, { recursive: true }), statfs: fsStatfs, log: console.log });
     console.log(`AppImage: ${built.appImage}`);
     if (built.updateFile !== undefined) console.log(`Update file: ${built.updateFile}`);
     return 0;
