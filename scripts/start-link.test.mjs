@@ -779,6 +779,8 @@ describe('the real supervisor under a parent link, over a fake tree (both machin
       const began = Date.now();
       const sup = linked({ FAKE_TOKEN_DELAY_MS: '1500' });
       await waitFor(join(dir, 'w.started'));
+      // The stand-in web takes its stop handler only once it runs: a stop that beats it kills the web by the signal, which is no clean end.
+      await waitFor(join(dir, 'web.ready'));
       sup.child.stdin.write('stop\n');
       const result = await sup.exited;
       assert.equal(result.code, 0, result.stderr);
@@ -793,6 +795,8 @@ describe('the real supervisor under a parent link, over a fake tree (both machin
       const sup = linked({ FAKE_TOKEN_DELAY_MS: '600000', AIM_START_ASK_WAIT_MS: '1500' });
       await waitFor(join(dir, 'w.started'));
       const worker = await readyPid(join(dir, 'w.started'));
+      // As above: the stand-in web must have its stop handler before the stop is sent.
+      await waitFor(join(dir, 'web.ready'));
       sup.child.stdin.write('stop\n');
       const result = await sup.exited;
       assert.ok(Date.now() - began < 25_000, `took ${Date.now() - began} ms: the kill delay is 38 s`);
