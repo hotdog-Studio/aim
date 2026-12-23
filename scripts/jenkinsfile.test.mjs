@@ -72,6 +72,12 @@ describe('the controller\'s own amd64 release is untouched', () => {
   });
 });
 
+/** What the arm64 agent's lane is given: its image's 120 minutes, the AppImage build's 90 and the check's 40, which sum to the lane's one bound. */
+const ARM_IMAGE_MINUTES = 120;
+const ARM_APPIMAGE_BUILD_MINUTES = 90;
+const ARM_APPIMAGE_ANYWHERE_MINUTES = 40;
+const ARM_LANE_MINUTES = ARM_IMAGE_MINUTES + ARM_APPIMAGE_BUILD_MINUTES + ARM_APPIMAGE_ANYWHERE_MINUTES;
+
 /** The text of the platforms' build: the closure the top-level parallel runs beside the controller's stages (up to the parallel that runs it). */
 const platformText = code.slice(at('def platformStages = {'), at('def lanes = '));
 /** The controller's own stages: the closure run alone for a build with no platform images, and beside the platforms' build for the others. */
@@ -173,7 +179,7 @@ describe('the platform image (on main or on request, beside the tests, pushed af
     const plain = [...code.matchAll(/onAgent\('([\w-]+)', (\d+)\)/g)].map((m) => [m[1], Number(m[2])]);
     assert.deepEqual(plain, [['linux-arm64', 30]], 'only the push uses the plain onAgent (the clean helper passes a variable label)');
     const soon = [...code.matchAll(/onAgentSoon\('([\w-]+)', (\d+), (\d+)\)/g)].map((m) => [m[1], Number(m[2]), Number(m[3])]);
-    assert.deepEqual(soon, [['windows-desktop', 10, 513], ['linux-arm64', 10, 120], ['linux-arm64', 10, 30]], 'the Windows app lane, the arm64 build, then the ready look: every agent stage has ten minutes to start');
+    assert.deepEqual(soon, [['windows-desktop', 10, 513], ['linux-arm64', 10, ARM_LANE_MINUTES], ['linux-arm64', 10, 30]], 'the Windows app lane, the arm64 build, then the ready look: every agent stage has ten minutes to start');
     assert.match(code, /echo "agent '\$\{label\}'/, 'the failure line names the agent');
     assert.ok(!/agentBuilds|parallel/.test(platformText), 'one agent: nothing to run beside it');
     assert.ok(!/onAgent\(/.test(platformText), 'no plain onAgent in the build: its wait for the node counts against the long bound');
@@ -213,9 +219,11 @@ describe('the platform image (on main or on request, beside the tests, pushed af
     assert.match(clean, /clean \$\{key\}/);
   });
 
-  it('never switch an engine or context, never prune on an agent, never run a test lane or Sonar there', () => {
+  it('never switch an engine or context, never prune on an agent but the build cache once, never run a test lane or Sonar there', () => {
     const agentCode = platformText + stageText('Push platform images') + code.slice(at('def cleanPlatformImages'), at('def platformsWanted'));
-    assert.ok(!/docker context|DockerCli|--context|prune/.test(agentCode));
+    assert.ok(!/docker context|DockerCli|--context/.test(agentCode));
+    assert.deepEqual(agentCode.split('\n').filter((line) => line.includes('prune')).map((line) => line.trim()), ["sh 'docker builder prune -f --max-used-space 3GB'"], 'the one prune an agent runs: the build cache, trimmed to its recent 3 GB, in the arm64 AppImage stage');
+    assert.ok(!/docker (system|image|volume|container|network) prune/.test(agentCode), 'no other prune');
     assert.ok(!/vitest|cypress|sonar|test:ci|test:scripts|preflight|lint|typecheck/i.test(agentCode), 'no test lane on an agent');
   });
 
@@ -242,8 +250,10 @@ describe('the Windows container image is gone from the pipeline', () => {
     assert.ok(!/stage\('(Windows base|Image|Ready|Push): windows-x64'\)/.test(code));
   });
 
-  it('pnpm install runs nowhere on an agent: the arm64 image is built inside the image, from the repo\'s Dockerfile', () => {
-    assert.ok(!/\bpnpm\s+(?:install|i|add|ci)\b/.test(platformText), 'no install in the platform lane');
+  it('pnpm install runs once on the arm64 agent, with no scripts, in the anywhere stage alone: the arm64 image is built inside the image, from the repo\'s Dockerfile', () => {
+    const installs = platformText.split('\n').filter((line) => /\bpnpm\s+(?:install|i|add|ci)\b/.test(line)).map((line) => line.trim());
+    assert.deepEqual(installs, ["sh 'corepack pnpm install --frozen-lockfile --ignore-scripts'"], 'one install in the platform lane, with both flags');
+    assert.ok(stageText('AppImage anywhere: arm64').includes(installs[0]), 'in the anywhere stage');
     assert.ok(!/tools:fetch|build:app/.test(platformText), 'no tools fetch and no build folder on an agent');
   });
 
@@ -745,7 +755,10 @@ describe('the x64 AppImage lane (on main or on request, beside the tests, never 
     assert.match(anywhere, /\} finally \{\s+sh 'docker ps -aq --filter name=aim-anywhere-x64- \| xargs -r docker rm -f \|\| true'\s+sh 'docker volume ls -q --filter name=aim-anywhere-x64- \| xargs -r docker volume rm -f \|\| true'\s+\}\s+\}$/);
     const { containerNames } = anywhereNames;
     assert.ok(containerNames('x64', 'abcd1234').volume.startsWith('aim-anywhere-x64-'), 'the script\'s own names start with the filter');
-    const laneComment = raw.slice(raw.indexOf('// The x64 AppImage lane, run BESIDE'), raw.indexOf('def appImageStages = {'));
+    const laneStart = raw.indexOf('// The x64 AppImage lane, run BESIDE');
+    const laneEnd = raw.indexOf('def appImageStages = {');
+    assert.ok(laneStart >= 0 && laneEnd > laneStart, 'both ends of the lane\'s comment are there');
+    const laneComment = raw.slice(laneStart, laneEnd);
     assert.ok(laneComment.length > 0 && laneComment.includes('one executor') && laneComment.includes('aim-anywhere-x64-'), 'the comment block of this lane says why no other build\'s name can be there (the Windows lane\'s comment has the same words, and cannot stand for it)');
     assert.ok(appImageText.indexOf('docker ps -aq') < appImageText.indexOf('appImageRunning = false'), 'before the flag is cleared: nothing of the check runs beside the scan');
   });
@@ -753,7 +766,8 @@ describe('the x64 AppImage lane (on main or on request, beside the tests, never 
   it('checks the programs on six images with scripts/appimage-anywhere.mjs, pulling them by digest first, and stashes the AppImage folder only after the check passed', () => {
     const anywhere = stageText('AppImage anywhere: x64');
     assert.ok(anywhere.includes("sh 'node scripts/appimage-anywhere.mjs --appimage aim-appimage/*.AppImage --arch x64 --pull'"));
-    assert.equal(code.split('appimage-anywhere.mjs').length - 1, 1);
+    assert.equal(code.split('appimage-anywhere.mjs').length - 1, 2, 'one per architecture: the x64 stage\'s and the arm64 stage\'s');
+    assert.equal(appImageText.split('appimage-anywhere.mjs').length - 1, 1, 'the x64 lane\'s own');
     assert.ok(anywhere.indexOf('appimage-anywhere.mjs') < anywhere.indexOf("stash name: 'aim-appimage-x64'"), 'after the check');
     assert.match(anywhere, /stash name: 'aim-appimage-x64', includes: 'aim-appimage\/\*'\s+\}\s+\} finally \{/, 'inside the stage\'s bound, the last thing it does before the clean-up');
     assert.equal(code.split("stash name: 'aim-appimage-x64'").length - 1, 1);
@@ -782,7 +796,86 @@ describe('the x64 AppImage lane (on main or on request, beside the tests, never 
 
   it('adds no second docker.build and no new stash script: the stashes before it are the ones of the other lanes', () => {
     assert.equal(code.split('docker.build(').length - 1, 1);
-    assert.deepEqual([...code.matchAll(/stash name: '([^']+)'/g)].map((m) => m[1]), ['aim-ci-images', 'aim-ci-guard', 'aim-appimage-x64', 'aim-desktop']);
+    assert.deepEqual([...code.matchAll(/stash name: '([^']+)'/g)].map((m) => m[1]), ['aim-ci-images', 'aim-ci-guard', 'aim-appimage-x64', 'aim-desktop', 'aim-appimage-arm64']);
+  });
+});
+
+const ARM_BUILD = "sh \"node scripts/appimage-build.mjs --arch arm64 --version ${version} --out aim-appimage --memory 2500m --name ${name} --headless-start --min-free 10g\"";
+
+describe('the arm64 AppImage (built on the arm64 agent after its image, the first start only, checked on three images, stashed)', () => {
+  it('the lane\'s one bound is its image\'s, the build\'s and the check\'s together, and nothing else of the lane has a bound of its own', () => {
+    assert.match(armText, new RegExp(String.raw`^onAgentSoon\('linux-arm64', 10, ${ARM_LANE_MINUTES}\) \{`));
+    assert.equal(ARM_LANE_MINUTES, 250);
+    assert.deepEqual([...armText.matchAll(/stageTimeout\('([^']+)', (\d+)\)/g)].map((m) => [m[1], Number(m[2])]), [['AppImage: arm64', ARM_APPIMAGE_BUILD_MINUTES], ['AppImage anywhere: arm64', ARM_APPIMAGE_ANYWHERE_MINUTES]]);
+    assert.ok(!/\btimeout\(/.test(armText.replace(/stageTimeout\(/g, '')), 'no bare timeout: a bound that runs out names its stage');
+  });
+
+  it('has the build, then the check, after the image stage and inside the same agent block, in this order', () => {
+    inOrder(armText, ["stage('Image: linux-arm64') {", "stage('AppImage: arm64') {", "stage('AppImage anywhere: arm64') {"]);
+    assert.deepEqual([...armText.matchAll(/stage\('([^']+)'\) \{/g)].map((m) => m[1]), ['Image: linux-arm64', 'AppImage: arm64', 'AppImage anywhere: arm64']);
+    assert.ok(armText.indexOf("platformImagesDone << 'arm64'") < armText.indexOf("stage('AppImage: arm64')"), 'after the image\'s start check passed');
+    assert.ok(!/catch|throw|catchError|returnStatus/.test(armText), 'no catch and no throw inside the lane: the lane\'s own catch keeps its failure');
+  });
+
+  it('builds with scripts/appimage-build.mjs: arm64, this build\'s version, into aim-appimage, under a 2500 MB cap, a name from the build number, and the first start only', () => {
+    const build = stageText('AppImage: arm64');
+    assert.ok(build.includes('def name = "aim-appimage-arm64-${env.BUILD_NUMBER}"'));
+    assert.deepEqual([...build.matchAll(/\bsh\b[^\n]*node scripts\/appimage-build\.mjs[^\n]*/g)].map((m) => m[0]), [ARM_BUILD]);
+    assert.ok(build.includes(`stageTimeout('AppImage: arm64', ${ARM_APPIMAGE_BUILD_MINUTES}) {`));
+  });
+
+  it('first sweeps what an earlier build left behind when it died with the agent: the containers and the smoke images of its name, by name filter, each ending in || true', () => {
+    const build = stageText('AppImage: arm64');
+    const sweep = build.slice(0, build.indexOf('stageTimeout('));
+    assert.match(sweep, /sh 'docker ps -aq --filter name=aim-appimage-arm64- \| xargs -r docker rm -f \|\| true'\s+sh 'docker image ls -q --filter "reference=aim-appimage-smoke:aim-appimage-arm64-\*" \| xargs -r docker image rm -f \|\| true'/);
+    assert.ok(sweep.indexOf('docker ps') < sweep.indexOf('docker image ls'), 'the containers first');
+  });
+
+  it('trims the build cache after the sweep and before the build: the cache only (never an image, a container or a volume), keeping the most recently used 3 GB, with no || true so that a trim that cannot run is seen at once', () => {
+    const build = stageText('AppImage: arm64');
+    const trim = "sh 'docker builder prune -f --max-used-space 3GB'";
+    assert.equal(build.split(trim).length - 1, 1);
+    assert.equal(code.split('docker builder prune').length - 1, 1, 'one trim in the pipeline');
+    assert.ok(build.indexOf('docker image ls -q') < build.indexOf(trim) && build.indexOf(trim) < build.indexOf('stageTimeout('), 'between the sweep and the build');
+    assert.ok(!build.split('\n').find((line) => line.includes('builder prune')).includes('||'));
+    assert.ok(!/--keep-storage|--all|-a\b|--filter/.test(trim), 'the flags this docker lists, and only the cap');
+    assert.ok(armText.indexOf("platformImagesDone << 'arm64'") < armText.indexOf(trim), 'after the image stage: the layers it just used are the recent ones that stay');
+  });
+
+  it('removes in a finally, by name, what the build made: the one smoke container, the build container, then the smoke image; the build image and the cache volumes stay', () => {
+    const build = stageText('AppImage: arm64');
+    assert.match(build, /\} finally \{\s+sh "docker rm -f \$\{name\}-smoke-off \|\| true"\s+sh "docker rm -f \$\{name\} \|\| true"\s+sh "docker image rm -f aim-appimage-smoke:\$\{name\} \|\| true"\s+\}\s+\}$/);
+    assert.ok(!/smoke-on/.test(build.slice(build.indexOf('finally'))), 'no sandbox-on run is made, so none is removed');
+    assert.ok(build.indexOf('node scripts/appimage-build.mjs') < build.indexOf('} finally {'));
+    assert.ok(!/docker rmi|aim-appimage-build|aim-appimage-(pnpm|tools|packager)/.test(armText), 'the caches are what makes the next build short');
+    assert.ok(!/prune/.test(build.slice(build.indexOf('} finally {'))), 'the finally prunes nothing');
+  });
+
+  it('installs once with no scripts, then checks the programs on the three arm64 images pulling them, then stashes the AppImage folder: all inside the stage\'s bound, the stash only after the check passed', () => {
+    const anywhere = stageText('AppImage anywhere: arm64');
+    assert.match(anywhere, /^stage\('AppImage anywhere: arm64'\) \{\s+try \{\s+stageTimeout\('AppImage anywhere: arm64', 40\) \{\s+withEnv\(imageEnv\) \{\s+sh 'corepack pnpm install --frozen-lockfile --ignore-scripts'\s+sh 'node scripts\/appimage-anywhere\.mjs --appimage aim-appimage\/\*\.AppImage --arch arm64 --pull'\s+\}\s+stash name: 'aim-appimage-arm64', includes: 'aim-appimage\/\*'\s+\}\s+\} finally \{/);
+    assert.equal(code.split("stash name: 'aim-appimage-arm64'").length - 1, 1);
+    assert.ok(!/waitUntil|dependenciesInstalled/.test(armText), 'the board\'s lane waits for no flag of the controller: it installs its own tree');
+  });
+
+  it('removes what an aborted or timed-out check left, in a finally: its containers and its volume by the name the script gives them, each ending in || true', () => {
+    const anywhere = stageText('AppImage anywhere: arm64');
+    assert.match(anywhere, /\} finally \{\s+sh 'docker ps -aq --filter name=aim-anywhere-arm64- \| xargs -r docker rm -f \|\| true'\s+sh 'docker volume ls -q --filter name=aim-anywhere-arm64- \| xargs -r docker volume rm -f \|\| true'\s+\}\s+\}$/);
+    assert.ok(anywhereNames.containerNames('arm64', 'abcd1234').volume.startsWith('aim-anywhere-arm64-'), 'the script\'s own names start with the filter');
+  });
+
+  it('mounts nothing of the host and names no registry', () => {
+    assert.ok(!/-v |--mount|--volume|--network|registry/.test(armText.replace(/imageEnv/g, '')));
+  });
+});
+
+describe('the whole pipeline has the time of every log line', () => {
+  it('wraps the outer node block in timestamps, on one line so the body keeps its indentation, closed by the last line', () => {
+    assert.match(code, /\nnode \{ timestamps \{\n/);
+    assert.ok(code.trimEnd().endsWith('\n} }'), 'closed with both braces on the last line');
+    assert.equal(code.split('timestamps').length - 1, 1);
+    const above = raw.slice(0, raw.indexOf('\nnode { timestamps {')).split('\n').at(-1);
+    assert.ok(above.startsWith('//') && above.includes('timestamps'), 'a comment says why, just above');
   });
 });
 

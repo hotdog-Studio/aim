@@ -65,6 +65,11 @@
 // installed tree (it builds its own program with the worker's bundler), so it waits for the controller's Install stage; the build needs nothing installed and starts right after Version. A failed AppImage lane is thrown
 // after the join, as the other lanes' failures are: no tag, no version consumed.
 //
+// THE ARM64 APPIMAGE, in the arm64 image's own lane: after its image, on the same agent and in the same workspace, the arm64 AppImage is built by the same script (--arch arm64) in a container of the arm64 build image under a
+// 2500 MB memory cap, and started headless: its smoke makes ONE run, the first start only (--headless-start: the window's page is served, the tray is made or reported absent, the app is stopped), because no machine here has an arm64
+// desktop to test it on and the board has little memory. Its programs are then checked on the three arm64 Linux images (scripts/appimage-anywhere.mjs, which pulls them), and the AppImage's folder is stashed. The check needs the installed
+// tree, and the board's lane installs nothing else: the check's stage runs ONE install there, with no scripts (nothing is compiled and no program is fetched; the check needs neither). The build and the check print their time and peak memory in the log.
+//
 // STAGES, in order: Checkout → Version (also decides whether this build makes platform images, and stashes the script the agents' push and clean steps use) → in PARALLEL when it
 // does: the controller's stages (Install → Lint → Typecheck → Unit & Integration (+ report) → Real-Tool (+ report; rclone, restic, ascmhl, the transforms' tools, ffmpeg and
 // the Immich CLI in a cached lane image) → Loop (only with AIM_ALLOW_LOOP=1) → Build image → Component (+ report) → E2E, the smoke and then Cypress against the
@@ -265,7 +270,8 @@ properties([
     buildDiscarder(logRotator(numToKeepStr: '-1', daysToKeepStr: '-1', artifactNumToKeepStr: '5', artifactDaysToKeepStr: '-1')),
 ])
 
-node {
+// `timestamps` gives every line of the build's log its time (the Timestamper plugin): this Jenkins answers no stage-timing request, so the minutes of each lane are read from the log.
+node { timestamps {
   // Outside the try so the finally can see them: the platforms (arm64) whose images were started on an agent and not yet removed, the
   // environment the agent's scripts read, and whether the Release stage pushed the tag and the amd64 images.
   def platformsBuilt = []
@@ -867,13 +873,21 @@ node {
     // there (offline, or busy with another build: a `main` build and a branch build that asked for the platform image queue for the same executor, and the second fails here after
     // ten minutes, saying which agent did not answer), then the bound on the work itself (the wait for the node counts against it).
     //
+    // The same agent then makes the arm64 AppImage, in two stages after the image. 'AppImage: arm64' sweeps what an earlier build left behind when it died with the agent (its containers and smoke images, by name filter: the board's disk is small),
+    // trims Docker's build cache to its most recently used 3 GB (the board's one disk holds the system, Docker's data and the workspace together, and the build needs 10 to 12 GB at its peak: the trim is the only prune an agent runs, and it removes no image, container or volume),
+    // then builds it with scripts/appimage-build.mjs under a 2500 MB cap, starting it headless (the first start only) and failing at once with one line when the workspace's disk has less than 10 GB free (--min-free). The 3 GB and the 10 GB are provisional like the bounds. 'AppImage anywhere: arm64' installs the tree once with no scripts (the check's host side needs it), checks the programs on three
+    // arm64 images, and stashes the AppImage's folder only after the check passed. The lane's bound is the sum of its three: the image's 120 minutes, 90 for the build (the x64 build's 45, doubled for a board two to three times slower whose first run also
+    // makes the arm64 build image and fills its caches) and 40 for the check (the install, the pulls of three images, the check, and a stash of about 400 MB over the agent's link). All three are provisional: nothing has been measured on the board yet, and
+    // the branch build that first runs them measures them, after which the bounds are set to the measured time plus a third. The build image and the cache volumes stay on the agent: they are what makes the next build short. The lane has no catch of its own
+    // inside: every stage ends in a finally that removes what it made by name, and the one catch below keeps the failure.
+    //
     // It CATCHES its own failure and ends normally, with the error kept in `platformFailure`: the top-level parallel's failFast then stops the platform build when a CONTROLLER stage
     // fails, but a failed platform build does not stop the controller's tests (the build is thrown red after the join, before the Release stage). Either way what the agent made is
     // removed right here by name (scripts/ci-images.mjs clean: the check container first, then the images, never a prune), for the platforms still listed as built.
     def platformStages = {
         try {
             def commit = scmVars.GIT_COMMIT
-            onAgentSoon('linux-arm64', 10, 120) {
+            onAgentSoon('linux-arm64', 10, 250) {
                 stage('Image: linux-arm64') {
                     platformsBuilt << 'arm64'
                     deleteDir()
@@ -888,6 +902,38 @@ node {
                         sh 'node scripts/ci-images.mjs build arm64'
                         sh 'node scripts/ci-images.mjs check arm64'
                         platformImagesDone << 'arm64'
+                    }
+                }
+                stage('AppImage: arm64') {
+                    def name = "aim-appimage-arm64-${env.BUILD_NUMBER}"
+                    // what an earlier build left when it died with the agent: its containers, then its smoke images
+                    sh 'docker ps -aq --filter name=aim-appimage-arm64- | xargs -r docker rm -f || true'
+                    sh 'docker image ls -q --filter "reference=aim-appimage-smoke:aim-appimage-arm64-*" | xargs -r docker image rm -f || true'
+                    // the board's one disk holds the system, Docker's data and this workspace: trim the build cache (only it) to its most recently used 3 GB, which are the layers the image stage just used. No `|| true`: a trim that cannot run is seen at once
+                    sh 'docker builder prune -f --max-used-space 3GB'
+                    try {
+                        stageTimeout('AppImage: arm64', 90) {
+                            sh "node scripts/appimage-build.mjs --arch arm64 --version ${version} --out aim-appimage --memory 2500m --name ${name} --headless-start --min-free 10g"
+                        }
+                    } finally {
+                        sh "docker rm -f ${name}-smoke-off || true"
+                        sh "docker rm -f ${name} || true"
+                        sh "docker image rm -f aim-appimage-smoke:${name} || true"
+                    }
+                }
+                stage('AppImage anywhere: arm64') {
+                    try {
+                        stageTimeout('AppImage anywhere: arm64', 40) {
+                            withEnv(imageEnv) {
+                                // the one install on this agent: no scripts, so nothing is compiled and no program is fetched
+                                sh 'corepack pnpm install --frozen-lockfile --ignore-scripts'
+                                sh 'node scripts/appimage-anywhere.mjs --appimage aim-appimage/*.AppImage --arch arm64 --pull'
+                            }
+                            stash name: 'aim-appimage-arm64', includes: 'aim-appimage/*'
+                        }
+                    } finally {
+                        sh 'docker ps -aq --filter name=aim-anywhere-arm64- | xargs -r docker rm -f || true'
+                        sh 'docker volume ls -q --filter name=aim-anywhere-arm64- | xargs -r docker volume rm -f || true'
                     }
                 }
             }
@@ -1331,4 +1377,4 @@ node {
     cleanPlatformImages(platformsBuilt, imageEnv)
     notifyNtfy()
   }
-}
+} }
