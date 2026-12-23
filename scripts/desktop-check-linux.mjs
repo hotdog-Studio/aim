@@ -5,15 +5,16 @@
 //   node scripts/desktop-check-linux.mjs --clean-up
 //
 // It runs INSIDE the desktop session (DISPLAY, the session bus and XDG_RUNTIME_DIR are the session's), as the user the session belongs to, and touches nothing of that user's own: the app
-// gets its own XDG_DATA_HOME, XDG_CONFIG_HOME, XDG_STATE_HOME and XDG_CACHE_HOME below one check folder of the workspace, and the user's real menu entry and autostart entry are read before
+// gets its own HOME (Chromium makes ~/.pki there), XDG_DATA_HOME, XDG_CONFIG_HOME, XDG_STATE_HOME and XDG_CACHE_HOME below one check folder of the workspace, and the user's real menu entry and autostart entry are read before
 // and after and must be as they were. The AppImage is copied into `<workspace>/Téléchargements/AIM apps/` (a folder with a space and a letter outside ASCII, as a download folder is) and
 // started from there on FUSE, never with the runtime's extract-and-run switch. The steps run in this order, each under its own bound, each printing one line that says what it saw; the
 // first failure ends the run (`--keep-going` goes on, to see the rest, and is for finding what is wrong, never for the lane), and the clean-up runs last:
 //
-//   1  Preconditions: the session is there (DISPLAY, the bus), the tray watcher and the notification service own their names, `ldconfig` knows no libfuse.so.2, `fusermount3` is there, and
-//      every library the app's own programs need is on the system (listed all at once, from a mount of the file the runtime makes for it).
-//   2  Copy and prepare: the two copies (the second in another folder with a space), the check folder made fresh, desktop.json (free loopback ports, start at sign-in on, the window
-//      kept hidden at sign-in, no raise on a card) and an autostart entry for another path, as a user who moved the file has.
+//   1  Preconditions: the session is there (DISPLAY, the bus), the tray watcher and the notification service own their names, `ldconfig` knows no libfuse.so.2, `fusermount3` is there, no process
+//      of an earlier run is left (named, none ended), the check folder is made fresh (the record can then be written), and every library the app's own programs need is on the system (listed
+//      all at once, from a mount of the file the runtime makes for it).
+//   2  Copy and prepare: the two copies (the second in another folder with a space), desktop.json (free loopback ports, start at sign-in on, the window kept hidden at sign-in, no raise
+//      on a card) and an autostart entry for another path, as a user who moved the file has.
 //   3  Watch the bus: dbus-monitor on the notification service's Notify calls and their answers, started before anything can notify.
 //   4  First start, hidden: `<copy> --hidden`; the page is served signed in (the shell's own file), a tray host answered, the window exists and is not viewable.
 //   5  FUSE: the shell runs from a FUSE mount, APPIMAGE names the first copy, nothing asks for extract-and-run.
@@ -156,7 +157,7 @@ export function parseUint32Reply(text) {
 /** Every `string "..."` of a `dbus-send --print-reply` answer, in order (an array of strings, as `Properties.Get` of RegisteredStatusNotifierItems answers). */
 export function parseStringArrayReply(text) {
   return trimmedLines(text)
-    .filter((line) => line.startsWith('string "') && line.endsWith('"') && line.length > 'string ""'.length - 1)
+    .filter((line) => line.startsWith('string "') && line.endsWith('"') && line.length > 'string ""'.length)
     .map((line) => line.slice('string "'.length, -1));
 }
 
@@ -195,6 +196,18 @@ export function parseMountinfo(text) {
 /** The mounts a run made: FUSE mounts of an AppImage that are not among the mount points `before` the run. */
 export function appImageMounts(mounts, before) {
   return mounts.filter((m) => m.fstype.startsWith('fuse') && `${m.fstype} ${m.source}`.includes('AppImage') && !before.has(m.mountPoint));
+}
+
+/**
+ * The mount points of the mounts the run made: the new AppImage mounts (`before` are the ones there when the run began) that a process the run started or one of its descendants runs from
+ * (`list` is a scan, `roots` are `{ pid, started }`), and the mount points `printed` by a runtime the check started. Another program's AppImage, mounted while the run goes, is none of them.
+ */
+export function ownMountPoints({ mounts, before, list, roots, printed }) {
+  const started = runProcessesOf({ list, roots, mounts: [], copies: [] });
+  const under = (exe, point) => exe !== undefined && exe.startsWith(point.endsWith('/') ? point : `${point}/`);
+  return appImageMounts(mounts, before)
+    .map((m) => m.mountPoint)
+    .filter((point) => printed.includes(point) || started.some((p) => under(p.exe, point)));
 }
 
 /** The mount a program lies under (the longest mount point that is a parent of it), or undefined. */
@@ -278,6 +291,7 @@ const json = (value) => JSON.stringify(value);
 export function sessionProblems({ env, watcherOwned, notificationsOwned, libraries, fusermount3 }) {
   const problems = [];
   for (const name of ['DISPLAY', 'DBUS_SESSION_BUS_ADDRESS', 'XDG_RUNTIME_DIR']) need(problems, (env[name] ?? '') !== '', `${name} in the check's environment`, "the signed-in session's value", 'none (the check must run inside the desktop session)');
+  if ((env.XDG_RUNTIME_DIR ?? '') !== '') need(problems, path.posix.isAbsolute(env.XDG_RUNTIME_DIR), "XDG_RUNTIME_DIR in the check's environment", 'an absolute folder', json(env.XDG_RUNTIME_DIR));
   need(problems, watcherOwned === true, `${WATCHER_NAME} on the session bus`, 'an owner (the panel\'s tray)', watcherOwned === undefined ? 'no answer' : 'no owner');
   need(problems, notificationsOwned === true, `${NOTIFICATIONS_NAME} on the session bus`, 'an owner (the notification service)', notificationsOwned === undefined ? 'no answer' : 'no owner');
   need(problems, !libraries.includes(FUSE2_LIBRARY), `ldconfig -p`, `no ${FUSE2_LIBRARY} (a stock desktop has FUSE 3 only, and the AppImage must start on it)`, `${FUSE2_LIBRARY} is listed`);
@@ -413,9 +427,17 @@ export function earlierRunProcesses({ list, mounts, workspace, appImageOf }) {
 /** The words that name a process in a line. */
 export const describeProcess = (p) => `${p.name} (pid ${p.pid})`;
 
-/** The state file: the recorded processes, the run's mount points and its two copies, as JSON. */
-export function stateText({ workspace, known, mounts, copies }) {
-  return `${JSON.stringify({ format: 1, workspace, copies, mounts: [...mounts], processes: [...known.values()] }, undefined, 2)}\n`;
+/** The words that name a process and its program. */
+const describeWithProgram = (p) => `${p.name} (pid ${p.pid}, ${p.exe})`;
+
+/** What a run recorded: the workspace, its two copies, its mount points and the recorded processes. The one place that builds it. */
+export function recordObject({ workspace, known, mounts, copies }) {
+  return { format: 1, workspace, copies, mounts: [...mounts], processes: [...known.values()] };
+}
+
+/** The state file: the record as JSON. */
+export function stateText(input) {
+  return `${JSON.stringify(recordObject(input), undefined, 2)}\n`;
 }
 
 /** The state file read back: the records, or undefined for a text that is not one of ours. */
@@ -497,6 +519,7 @@ function startProgram(file, args, { env, outFile, cwd }) {
   } finally {
     closeSync(out);
   }
+  child.unref(); // a child that will not end must not keep the check open once the run is done
   let result;
   child.on('exit', (code, signal) => {
     result = { code, signal };
@@ -583,6 +606,15 @@ export function createWorld({ env, log = console.log, trace = false }) {
           return await readFile(file, 'utf8');
         } catch {
           return undefined;
+        }
+      },
+      // the text, undefined only when there is no such file; any other error is thrown
+      readStrict: async (file) => {
+        try {
+          return await readFile(file, 'utf8');
+        } catch (error) {
+          if (error?.code === 'ENOENT') return undefined;
+          throw error;
         }
       },
       list: async (folder) => {
@@ -694,6 +726,7 @@ export function placesOf(root, fileName) {
     fakeDir: path.posix.join(check, 'fake'),
     smokeDir: path.posix.join(check, 'smoke'),
     outDir: path.posix.join(check, 'out'),
+    homeDir: path.posix.join(check, 'home'),
   };
 }
 
@@ -704,11 +737,15 @@ export function desktopJsonText({ webPort, workerPort }) {
 
 /** The variables the app is given: the session's own, the four XDG folders of the run, the smoke file, the fake devices and the settings of a run on a desktop. Nothing else of the check's environment. */
 export function appEnvironment({ env, places, smokeFile, user }) {
-  const kept = ['PATH', 'HOME', 'USER', 'LOGNAME', 'LANG', 'LC_ALL', 'SHELL', 'DISPLAY', 'XAUTHORITY', 'DBUS_SESSION_BUS_ADDRESS', 'XDG_RUNTIME_DIR', 'XDG_CURRENT_DESKTOP', 'XDG_SESSION_TYPE', 'XDG_SESSION_DESKTOP', 'DESKTOP_SESSION']
+  const kept = ['PATH', 'USER', 'LOGNAME', 'LANG', 'LC_ALL', 'SHELL', 'DISPLAY', 'XAUTHORITY', 'DBUS_SESSION_BUS_ADDRESS', 'XDG_RUNTIME_DIR', 'XDG_CURRENT_DESKTOP', 'XDG_SESSION_TYPE', 'XDG_SESSION_DESKTOP', 'DESKTOP_SESSION']
     .filter((name) => env[name] !== undefined)
     .map((name) => [name, env[name]]);
+  // the app's HOME is the run's own (Chromium makes ~/.pki there); an X client without XAUTHORITY looks under HOME, so the user's own file is named
+  const authority = env.XAUTHORITY === undefined && (env.HOME ?? '') !== '' ? { XAUTHORITY: path.posix.join(env.HOME, '.Xauthority') } : {};
   return {
     ...Object.fromEntries(kept),
+    ...authority,
+    HOME: places.homeDir,
     XDG_DATA_HOME: places.dataHome,
     XDG_CONFIG_HOME: places.configHome,
     XDG_STATE_HOME: places.stateHome,
@@ -775,7 +812,7 @@ function beginStep(ctx, boundMs) {
 async function track(ctx) {
   const { world, places } = ctx;
   const [list, mountText] = await Promise.all([world.procs.scan(), world.procs.mountinfo()]);
-  for (const m of appImageMounts(parseMountinfo(mountText), ctx.baselineMounts)) ctx.mounts.add(m.mountPoint);
+  for (const point of ownMountPoints({ mounts: parseMountinfo(mountText), before: ctx.baselineMounts, list, roots: ctx.roots, printed: [] })) ctx.mounts.add(point);
   const mine = runProcessesOf({ list, roots: ctx.roots, mounts: [...ctx.mounts], copies: places.copies });
   for (const p of mine) ctx.known.set(processKey(p), { pid: p.pid, started: p.started, name: p.name, exe: p.exe });
   if (ctx.recording) {
@@ -788,6 +825,9 @@ async function track(ctx) {
 /** Removes a record and its folder when that is empty (a folder with anything else in it stays). */
 async function removeRecord(world, record) {
   await world.fs.rm(record.file);
+  const base = path.posix.basename(record.file);
+  const names = await world.fs.list(record.folder);
+  await Promise.all(names.filter((name) => name.startsWith(`${base}.`) && name.endsWith('.tmp') && /^\d+$/.test(name.slice(base.length + 1, -'.tmp'.length))).map((name) => world.fs.rm(path.posix.join(record.folder, name))));
   await world.fs.rmdir(record.folder);
 }
 
@@ -850,6 +890,7 @@ async function missingLibraries(ctx, ldd) {
       return mountPointPrinted((await world.fs.read(mount.outFile)) ?? '');
     });
     if (point === undefined) throw new StepFailure([`the runtime's --appimage-mount: expected a mount point within ${seconds(MOUNT_PRINT_MS)}, observed none`]);
+    ctx.mounts.add(point); // printed by the runtime the check started: the run's own
     await track(ctx);
     const names = await world.fs.list(point);
     const elves = (await Promise.all(names.map(async (name) => ((await world.fs.isElf(path.posix.join(point, name))) ? [name] : [])))).flat();
@@ -903,8 +944,10 @@ async function stepPreconditions(ctx) {
   if (problems.length > 0) throw new StepFailure(problems);
   const recorded = await recordedLeftovers(ctx);
   const unrecorded = (await earlierRun(ctx)).filter((p) => !recorded.some((r) => r.pid === p.pid));
-  const earlier = [...recorded, ...unrecorded];
-  if (earlier.length > 0) throw new StepFailure([`an earlier run's processes are still there: ${earlier.map((p) => describeProcess(p)).join(', ')} (the check ends none of them; the clean-up of the stage that started them does)`]);
+  const leftovers = [];
+  if (recorded.length > 0) leftovers.push(`an earlier run's recorded processes are still there: ${recorded.map((p) => describeProcess(p)).join(', ')}: the check ends none of them, and the stage's clean-up ends them from the record`);
+  if (unrecorded.length > 0) leftovers.push(`processes under this workspace that no record names are still there: ${unrecorded.map((p) => describeWithProgram(p)).join(', ')}: the check cannot tell they are safe to end, so a person ends them`);
+  if (leftovers.length > 0) throw new StepFailure(leftovers);
   ctx.recording = true; // from here this run's record may replace the earlier one: nothing alive is named in it
   // what is mounted now is not the run's: the run's mounts are the new ones
   ctx.baselineMounts = new Set(parseMountinfo(await world.procs.mountinfo()).map((m) => m.mountPoint));
@@ -929,7 +972,12 @@ async function makeExecutable(world, file) {
 /** The processes the session's record names that still run (the same pid AND start time), named and untouched; a record that is not one of ours fails the step and stays. */
 async function recordedLeftovers(ctx) {
   const { world, record } = ctx;
-  const text = await world.fs.read(record.file);
+  let text;
+  try {
+    text = await world.fs.readStrict(record.file);
+  } catch (error) {
+    throw new StepFailure([`the record of an earlier run ${record.file}: expected it readable, observed ${error?.code ?? String(error)}`]);
+  }
   if (text === undefined) return [];
   const state = parseState(text);
   if (state === undefined) throw new StepFailure([`the record of an earlier run ${record.file}: expected a record of this check, observed a text that is not one (a person reads it and removes it)`]);
@@ -952,7 +1000,7 @@ async function prepare(ctx) {
   const { world, places } = ctx;
   await world.fs.rm(places.check);
   await world.fs.rm(places.downloads);
-  const folders = [places.dataHome, places.configHome, places.stateHome, places.cacheHome, places.importRoot, places.fakeDir, places.smokeDir, places.outDir, ...places.copies.map((copy) => path.posix.dirname(copy))];
+  const folders = [places.homeDir, places.dataHome, places.configHome, places.stateHome, places.cacheHome, places.importRoot, places.fakeDir, places.smokeDir, places.outDir, ...places.copies.map((copy) => path.posix.dirname(copy))];
   await Promise.all(folders.map((folder) => world.fs.mkdirp(folder)));
 }
 
@@ -1146,9 +1194,15 @@ async function stepNotification(ctx) {
 /** The Node programs of the app (supervisor, worker, web) under the first copy's mount, from a scan. */
 const serverNodes = (list, mount) => list.filter((p) => p.state !== 'Z' && p.exe !== undefined && p.exe.startsWith(`${mount}/`) && path.posix.basename(p.exe) === 'node');
 
-/** The mount points of the run's FUSE mounts that exist now. */
+/**
+ * The mount points of the run's FUSE mounts that exist now: the ones the run recorded, and any new mount of an AppImage of the run's own file name (one nothing recorded is a leftover too).
+ * Another program's AppImage, mounted while the run goes, is neither.
+ */
 async function runMounts(ctx) {
-  return appImageMounts(parseMountinfo(await ctx.world.procs.mountinfo()), ctx.baselineMounts).map((m) => m.mountPoint);
+  const named = (m) => m.fstype === `fuse.${ctx.fileName}` || m.source === ctx.fileName;
+  return appImageMounts(parseMountinfo(await ctx.world.procs.mountinfo()), ctx.baselineMounts)
+    .filter((m) => ctx.mounts.has(m.mountPoint) || named(m))
+    .map((m) => m.mountPoint);
 }
 
 async function stepSecondLaunch(ctx) {
@@ -1233,7 +1287,24 @@ export function stepsWithRunners() {
 }
 
 /** What a run recorded, as the state file holds it. */
-const recordOf = (ctx) => ({ format: 1, workspace: ctx.world.root, copies: ctx.places.copies, mounts: [...ctx.mounts], processes: [...ctx.known.values()] });
+const recordOf = (ctx) => recordObject({ workspace: ctx.world.root, known: ctx.known, mounts: ctx.mounts, copies: ctx.places.copies });
+
+/** `text` with each of the `secrets` that is in it replaced by three stars. */
+const hidden = (text, secrets) => secrets.filter((secret) => secret !== '').reduce((now, secret) => now.replaceAll(secret, '***'), text);
+
+/** The lines a failed run prints besides its own: the end of each program's output file of the run and of the app's own log. */
+const TAIL_LINES = 60;
+async function printTails(ctx, log) {
+  const { world, places } = ctx;
+  const outputs = (await world.fs.list(places.outDir)).filter((name) => name.endsWith('.out')).sort((a, b) => a.localeCompare(b));
+  const named = [...outputs.map((name) => `out/${name}`), 'state/AIM/logs/aim.log'];
+  const texts = await Promise.all(named.map((relative) => world.fs.read(path.posix.join(places.check, relative))));
+  for (const [index, text] of texts.entries()) {
+    if (text === undefined) continue;
+    log(`${NAME}: the last ${TAIL_LINES} lines of ${named[index]}:`);
+    for (const line of text.split('\n').filter((one, at, all) => !(at === all.length - 1 && one === '')).slice(-TAIL_LINES)) log(`    ${line.slice(0, 500)}`);
+  }
+}
 
 /**
  * The whole check: the steps, then the clean-up of what THIS run recorded (an earlier run's state file is the stage's own clean-up's to read, never this one's).
@@ -1241,15 +1312,22 @@ const recordOf = (ctx) => ({ format: 1, workspace: ctx.world.root, copies: ctx.p
  */
 export async function runCheck({ world, appImage, expectSandbox = 'off', keepGoing = false }) {
   const ctx = createContext({ world, appImage, expectSandbox });
+  const log = (line) => world.log(hidden(line, [ctx.user.password]));
   let outcome;
   try {
-    outcome = await runSteps({ steps: stepsWithRunners(), ctx, log: world.log, keepGoing });
+    outcome = await runSteps({ steps: stepsWithRunners(), ctx, log, keepGoing });
+    if (outcome.results.some((r) => !r.ok)) await printTails(ctx, log);
   } finally {
-    // one last record, so a process that started after the last step's is in it (a run that failed before its first step was through writes none)
-    if (ctx.recording) await track(ctx).catch(() => undefined);
-    ctx.cleanUpResult = await cleanUp({ world, state: recordOf(ctx) });
-    // the record is this run's own: it goes once nothing of it is alive (one that would not end stays, for the stage's clean-up)
-    if (ctx.recording && ctx.cleanUpResult.stuck.length === 0) await removeRecord(world, ctx.record).catch(() => undefined);
+    if (ctx.recording) {
+      // one last record, so a process that started after the last step's is in it
+      await track(ctx).catch(() => undefined);
+      ctx.cleanUpResult = await cleanUp({ world, state: recordOf(ctx) });
+      // the record is this run's own: it goes once nothing of it is alive (one that would not end stays, for the stage's clean-up)
+      if (ctx.cleanUpResult.stuck.length === 0) await removeRecord(world, ctx.record).catch(() => undefined);
+    } else {
+      // a run that failed before its first step was through started nothing, so it has nothing to end: what it found there is an earlier run's
+      ctx.cleanUpResult = await cleanUp({ world, state: undefined });
+    }
   }
   const clean = ctx.cleanUpResult.ended.length === 0 && ctx.cleanUpResult.stuck.length === 0;
   return { ...outcome, ok: outcome.ok && clean, cleanUp: ctx.cleanUpResult };
@@ -1275,8 +1353,17 @@ export async function cleanUp({ world, state }) {
  */
 export async function cleanUpRecorded({ world }) {
   const record = recordPlaceOf(world.env);
-  if (record === undefined) return { lines: [`${NAME}: clean-up: XDG_RUNTIME_DIR is not set, so the record of a run cannot be found and what is left cannot be known`], code: 1 };
-  const text = await world.fs.read(record.file);
+  if (record === undefined) {
+    const runtime = world.env.XDG_RUNTIME_DIR ?? '';
+    const why = runtime === '' ? 'XDG_RUNTIME_DIR is not set' : `XDG_RUNTIME_DIR is ${json(runtime)}, not an absolute folder`;
+    return { lines: [`${NAME}: clean-up: ${why}, so the record of a run cannot be found and what is left cannot be known`], code: 1 };
+  }
+  let text;
+  try {
+    text = await world.fs.readStrict(record.file);
+  } catch (error) {
+    return { lines: [`${NAME}: clean-up: the record ${record.file} cannot be read (${error?.code ?? String(error)}): what is left cannot be known`], code: 1 };
+  }
   const state = text === undefined ? undefined : parseState(text);
   if (text !== undefined && state === undefined) return { lines: [`${NAME}: clean-up: the record ${record.file} is not one of this check's: left in place for a person to read`], code: 1 };
   const result = await cleanUp({ world, state });

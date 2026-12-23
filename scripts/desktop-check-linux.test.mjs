@@ -1,8 +1,13 @@
 // The check of the AppImage on a real Linux desktop (scripts/desktop-check-linux.mjs): its plan of steps, what the system's programs print and how it is read, what each step requires,
 // which processes are the run's and which the clean-up may end. Pure and on fakes: no desktop, no app, no process of the system is touched. The run on a real desktop is the lane's.
 import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import path from 'node:path';
+import process from 'node:process';
 import { describe, it } from 'node:test';
+import { pathToFileURL } from 'node:url';
 import { desktopEntryText } from '../apps/desktop/src/desktop-file.ts';
 import { launchWaitLine } from '../apps/desktop/src/relaunch.ts';
 import { LOCK_REFUSED_LINE } from '../apps/desktop/src/smoke.ts';
@@ -11,8 +16,8 @@ import { NO_TRAY_HOST_LINE, TRAY_HOST_ANSWERED_LINE } from '../apps/desktop/src/
 import { REFUSED } from '../apps/desktop/src/ipc.ts';
 import { BRIDGE_KEYS, QUIT_LOG } from './app-checks.mjs';
 import {
-  BOUNDS_MS, CHECK_FOLDER, DOWNLOADS, FIRST_FOLDER, NOTIFICATIONS_NAME, SECOND_FOLDER, STEPS, StepFailure, WATCHER_NAME,
-  appEnvironment, appImageMounts, cleanUp, cleanUpPlan, cleanUpRecorded, cleanUpReport, desktopJsonText, earlierRunProcesses, endProcesses, entryTextProblems, failedLine, hiddenWindowProblems, isAlive,
+  BOUNDS_MS, CHECK_FOLDER, DOWNLOADS, FIRST_FOLDER, NOTIFICATIONS_NAME, RECORD_FOLDER, SECOND_FOLDER, STEPS, StepFailure, WATCHER_NAME,
+  appEnvironment, appImageMounts, ownMountPoints, recordObject, cleanUp, cleanUpPlan, cleanUpRecorded, cleanUpReport, desktopJsonText, earlierRunProcesses, endProcesses, entryTextProblems, failedLine, hiddenWindowProblems, isAlive,
   itemBusName, librariesProblems, mainWindowsOf, mountOf, mountPointPrinted, notificationProblems, parseArguments, parseBooleanReply, parseLddMissing, parseLdconfig, parseMonitor, parseMountinfo,
   parseState, parseStringArrayReply, parseUint32Reply, parseWmClass, parseXprop, parseXwininfo, passedLine, placesOf, processKey, realEntryPaths, recordPlaceOf, realEntryProblems, revealedWindowProblems,
   runCheck, runProcessesOf, runSteps, serversUnchangedProblems, sessionProblems, stateText, textDifferences, versionOfFile,
@@ -111,7 +116,7 @@ describe('the plan of steps', () => {
   });
 
   it('keeps the run\'s record in the session\'s runtime folder, and has none when the session has no such folder', () => {
-    assert.deepEqual(recordPlaceOf({ XDG_RUNTIME_DIR: '/run/user/1000' }), { folder: RECORD_FOLDER, file: RECORD_FILE });
+    assert.deepEqual(recordPlaceOf({ XDG_RUNTIME_DIR: '/run/user/1000' }), { folder: RECORD_DIR, file: RECORD_FILE });
     assert.equal(recordPlaceOf({}), undefined);
     assert.equal(recordPlaceOf({ XDG_RUNTIME_DIR: '' }), undefined);
     assert.equal(recordPlaceOf({ XDG_RUNTIME_DIR: 'relative/path' }), undefined, 'only an absolute folder is the session\'s');
@@ -133,6 +138,7 @@ describe('what the bus programs print', () => {
   it('RegisteredStatusNotifierItems lists strings in both shapes: a bus name and a path, and a well-known name and a path', () => {
     assert.deepEqual(parseStringArrayReply(ITEMS), [':1.18/StatusNotifierItem', 'org.kde.StatusNotifierItem-4242-1/StatusNotifierItem', '/org/ayatana/NotificationItem/other']);
     assert.deepEqual(parseStringArrayReply(NO_ITEMS), []);
+    assert.deepEqual(parseStringArrayReply('   array [\n      string ""\n      string "a"\n   ]'), ['a'], 'an empty string is not a name');
   });
 
   it('takes the bus name of an item before its first slash, and none from an entry that is only a path', () => {
@@ -241,6 +247,12 @@ describe('the verdict of each step', () => {
     assert.match(sessionProblems({ ...session, notificationsOwned: undefined })[0], new RegExp(`${NOTIFICATIONS_NAME} on the session bus: .*observed no answer`));
     assert.match(sessionProblems({ ...session, libraries: ['libfuse.so.2'] })[0], /ldconfig -p: expected no libfuse\.so\.2 .*observed libfuse\.so\.2 is listed/);
     assert.match(sessionProblems({ ...session, fusermount3: undefined })[0], /fusermount3: expected in .*, observed not found/);
+  });
+
+  it('preconditions: a runtime folder that is not an absolute path is a sentence naming it, never an exception', () => {
+    const [problem, ...others] = sessionProblems({ ...session, env: { ...session.env, XDG_RUNTIME_DIR: 'relative/run' } });
+    assert.match(problem, /XDG_RUNTIME_DIR in the check's environment: expected an absolute folder, observed "relative\/run"/);
+    assert.deepEqual(others, []);
   });
 
   it('libraries: one sentence names every missing one at once, libnotify.so.4 included when ldconfig does not list it', () => {
@@ -387,6 +399,34 @@ describe('the run\'s processes', () => {
     const earlier = earlierRunProcesses({ list, mounts, workspace: WORKSPACE, appImageOf: new Map([[200, FIRST_COPY], [201, FIRST_COPY], [202, '/home/other/AIM.AppImage'], [301, FIRST_COPY]]) });
     assert.deepEqual(earlier.map((p) => p.pid).sort((a, b) => a - b), [200, 201, 300, 301]);
     assert.deepEqual(earlierRunProcesses({ list: [list[0]], mounts, workspace: WORKSPACE, appImageOf: new Map() }), []);
+  });
+});
+
+describe('the mounts of the run', () => {
+  const mountsOf = (...names) => names.map(([point, name]) => ({ mountPoint: point, fstype: `fuse.${name}`, source: name }));
+  const ours = ['/tmp/.mount_AIM-1.AbC123', 'AIM-1.20.4-linux-x86_64.AppImage'];
+  const other = ['/tmp/.mount_Other-2.0.XyZ', 'Other-2.0-x86_64.AppImage'];
+  const proc = (pid, exe, ppid = 1) => ({ pid, ppid, started: String(pid), name: 'p', state: 'S', exe });
+
+  it('are the new AppImage mounts that a process the run started (or one of its descendants) runs from, and the mount point its own runtime printed', () => {
+    const list = [proc(10, '/w/copy.AppImage'), proc(11, `${ours[0]}/aim`, 10), proc(20, `${other[0]}/other`)];
+    const found = ownMountPoints({ mounts: mountsOf(ours, other), before: new Set(), list, roots: [{ pid: 10, started: '10' }], printed: [] });
+    assert.deepEqual(found, [ours[0]]);
+    assert.deepEqual(ownMountPoints({ mounts: mountsOf(ours, other), before: new Set(), list: [], roots: [], printed: [ours[0]] }), [ours[0]], 'a mount nothing runs from yet, printed by the runtime the check started');
+  });
+
+  it('never take another program\'s AppImage that is mounted while the run goes, nor one that was there before it', () => {
+    const list = [proc(20, `${other[0]}/other`)];
+    assert.deepEqual(ownMountPoints({ mounts: mountsOf(other), before: new Set(), list, roots: [{ pid: 10, started: '10' }], printed: [] }), []);
+    assert.deepEqual(ownMountPoints({ mounts: mountsOf(ours), before: new Set([ours[0]]), list: [proc(11, `${ours[0]}/aim`, 10)], roots: [{ pid: 10, started: '10' }], printed: [] }), []);
+  });
+});
+
+describe('the record\'s object and its text', () => {
+  it('are built by one function, so the clean-up\'s state and the file say the same', () => {
+    const input = { workspace: WORKSPACE, known: new Map([['a', { pid: 1, started: '2', name: 'n', exe: '/x' }]]), mounts: new Set([MOUNT]), copies: [FIRST_COPY, SECOND_COPY] };
+    assert.deepEqual(recordObject(input), { format: 1, workspace: WORKSPACE, copies: [FIRST_COPY, SECOND_COPY], mounts: [MOUNT], processes: [{ pid: 1, started: '2', name: 'n', exe: '/x' }] });
+    assert.deepEqual(JSON.parse(stateText(input)), recordObject(input));
   });
 });
 
@@ -549,6 +589,15 @@ describe('what the app is given', () => {
     assert.deepEqual([env.XDG_DATA_HOME, env.XDG_CONFIG_HOME, env.XDG_STATE_HOME, env.XDG_CACHE_HOME], [places.dataHome, places.configHome, places.stateHome, places.cacheHome]);
   });
 
+  it('has a HOME of the run\'s own (Chromium makes ~/.pki there), the real one untouched, and the display\'s authority file still found under the real one', () => {
+    assert.equal(env.HOME, places.homeDir);
+    assert.equal(places.homeDir, `${WORKSPACE}/${CHECK_FOLDER}/home`);
+    assert.equal(session.HOME, '/home/agent', 'the check\'s own environment is not changed');
+    assert.equal(env.XAUTHORITY, '/home/agent/.Xauthority', 'without XAUTHORITY the X client would look under the new HOME');
+    const given = appEnvironment({ env: { ...session, XAUTHORITY: '/run/user/1000/gdm/Xauthority' }, places, smokeFile: 'x', user: { name: 'u', password: 'p' } });
+    assert.equal(given.XAUTHORITY, '/run/user/1000/gdm/Xauthority');
+  });
+
   it('adds the smoke file and what the run needs: the fake devices, the inbox event, the import folder under the check folder', () => {
     assert.equal(env.AIM_DESKTOP_SMOKE, `${places.smokeDir}/first.json`);
     assert.equal(env.AIM_FAKE_DEVICES, places.fakeDir);
@@ -570,8 +619,8 @@ describe('what the app is given', () => {
 const GIVEN = `${WORKSPACE}/aim-appimage/AIM-1.20.4-linux-x86_64.AppImage`;
 const SHELL = 4242;
 /** The run's record lives with the session (its runtime folder), never in the workspace: no build's deleteDir() and no other branch's workspace hides it. */
-const RECORD_FOLDER = '/run/user/1000/aim-desktop-check';
-const RECORD_FILE = `${RECORD_FOLDER}/run-state.json`;
+const RECORD_DIR = `/run/user/1000/${RECORD_FOLDER}`;
+const RECORD_FILE = `${RECORD_DIR}/run-state.json`;
 const ESCAPED_RECORD_FILE = RECORD_FILE.replaceAll('.', String.raw`\.`);
 const OLD_MOUNT = '/tmp/.mount_AIM-1.OldOne';
 const SESSION = { HOME: '/home/agent', DISPLAY: ':0', DBUS_SESSION_BUS_ADDRESS: 'unix:path=/run/user/1000/bus', XDG_RUNTIME_DIR: '/run/user/1000', PATH: '/usr/bin' };
@@ -597,6 +646,8 @@ function fakeDesktop({ flaws = [], extra = {} } = {}) {
   const written = [];
   const procs = new Map([[1, { ppid: 0, started: '1', name: 'init', exe: '/sbin/init', state: 'S' }]]);
   const mounts = new Set();
+  const otherMounts = new Map(); // another program's AppImage, mounted while the run goes: mount point to its file name
+  const kills = [];
   let windows = [];
   let clock = 0;
   const seen = [];
@@ -615,26 +666,37 @@ function fakeDesktop({ flaws = [], extra = {} } = {}) {
   const log = (text) => files.set(`${WORKSPACE}/${CHECK_FOLDER}/state/AIM/logs/aim.log`, text);
   const finish = (name, code) => results.set(name, { code, signal: null });
 
-  const firstStart = () => {
-    add(SHELL, 1, 'aim', `${MOUNT}/aim`);
+  const firstStart = (env = {}) => {
+    add(SHELL, 1, 'aim', has('shell-not-fuse') ? '/opt/aim/aim' : `${MOUNT}/aim`);
     add(SHELL + 1, SHELL, 'node', `${MOUNT}/resources/aim/node/bin/node`);
     add(SHELL + 2, SHELL + 1, 'node', `${MOUNT}/resources/aim/node/bin/node`);
     add(SHELL + 3, SHELL + 1, 'node', `${MOUNT}/resources/aim/node/bin/node`);
     add(4200, 1, 'AIM-1.20.4-lin', FIRST_COPY);
     mounts.add(MOUNT);
+    if (has('other-appimage')) {
+      otherMounts.set('/tmp/.mount_Other-2.0.XyZ', 'Other-2.0-x86_64.AppImage');
+      add(7000, 1, 'other', '/tmp/.mount_Other-2.0.XyZ/other');
+    }
+    if (has('start-at-sign-in-lost')) files.set(`${WORKSPACE}/${CHECK_FOLDER}/data/AIM/desktop.json`, JSON.stringify({ webPort: 18000, workerPort: 18001, startAtSignIn: false }));
     files.set(`${WORKSPACE}/${CHECK_FOLDER}/data/applications/${APP_ID}.desktop`, desktopEntryText({ appImage: FIRST_COPY, autostart: false }).replace(has('old-class') ? `StartupWMClass=${APP_ID}` : '\0', 'StartupWMClass=AIM'));
     files.set(`${WORKSPACE}/${CHECK_FOLDER}/config/autostart/${APP_ID}.desktop`, desktopEntryText({ appImage: FIRST_COPY, autostart: true }).replace(has('old-class') ? `StartupWMClass=${APP_ID}` : '\0', 'StartupWMClass=AIM'));
     windows = [
       { id: '0x1', pid: SHELL, title: 'aim', classes: ['aim', 'Aim'], width: 10, height: 10, viewable: false },
       { id: '0x2', pid: SHELL, title: 'Dashboard · AIM', classes: [APP_ID, APP_ID], width: 1280, height: 800, viewable: has('shown-at-start') },
     ];
+    if (has('first-ends')) {
+      finish('first', 1);
+      out('first', 'aim: cannot open display\n');
+      return;
+    }
     smoke('first', { format: 1, pid: SHELL, stage: 'checked', loads: [`${origin()}/`], shellPages: [], page: PAGE(origin()), sandboxOff: true, tray: has('no-tray') ? 'no tray host' : 'made', secondInstances: 0, openedExternal: [], errors: [] });
-    out('first', `aim smoke: on\n${has('no-tray') ? NO_TRAY_HOST_LINE : TRAY_HOST_ANSWERED_LINE}\n${SANDBOX_OFF_LINE}\n`);
+    out('first', `aim smoke: on\n${has('no-tray') ? NO_TRAY_HOST_LINE : TRAY_HOST_ANSWERED_LINE}\n${SANDBOX_OFF_LINE}\nthe app logged its own login: ${env.AIM_PASSWORD}\n`);
     log('');
   };
   const secondLaunch = () => {
     out('second', `${LOCK_REFUSED_LINE}\n${launchWaitLine({ kind: 'acknowledged' })}\n`);
-    smoke('first', { ...JSON.parse(files.get(`${WORKSPACE}/${CHECK_FOLDER}/smoke/first.json`)), secondInstances: 1 });
+    smoke('first', { ...JSON.parse(files.get(`${WORKSPACE}/${CHECK_FOLDER}/smoke/first.json`)), secondInstances: has('no-second-instance') ? 0 : 1 });
+    if (has('second-mount-left')) mounts.add('/tmp/.mount_AIM-1.SecondLeft');
     windows = windows.map((w) => ({ ...w, viewable: w.width > 100 }));
     if (has('second-server')) add(SHELL + 9, SHELL, 'node', `${MOUNT}/resources/aim/node/bin/node`);
     finish('second', 0);
@@ -643,6 +705,7 @@ function fakeDesktop({ flaws = [], extra = {} } = {}) {
     drop(SHELL, SHELL + 1, SHELL + 2, SHELL + 3, 4200);
     if (has('survivor')) add(SHELL + 5, 1, 'crashpad', `${MOUNT}/chrome_crashpad_handler`);
     windows = has('window-left') ? windows : [];
+    if (has('user-entry-changed')) files.set(`/home/agent/.local/share/applications/${APP_ID}.desktop`, 'somebody changed it');
     if (!has('mount-left')) mounts.delete(MOUNT);
     log(has('no-orderly-stop') ? '' : `${QUIT_LOG.join('\n')}\n`);
     finish('first', 0);
@@ -653,7 +716,7 @@ function fakeDesktop({ flaws = [], extra = {} } = {}) {
     out('monitor', [NOTIFY_CALL('AIM: ' + card + ' detected'), NOTIFY_RETURN(), ''].join('\n'));
   };
 
-  const start = (file, args, { outFile }) => {
+  const start = (file, args, { outFile, env }) => {
     const name = path.posix.basename(outFile, '.out');
     seen.push([path.posix.basename(file), ...args]);
     const pid = 6000 + seen.length;
@@ -662,9 +725,12 @@ function fakeDesktop({ flaws = [], extra = {} } = {}) {
       add(pid, 1, 'AIM-1.20.4-lin', file);
       files.set(outFile, `${MOUNT}\n`);
       mounts.add(MOUNT);
-    } else if (path.posix.basename(file) === 'dbus-monitor') add(pid, 1, 'dbus-monitor', file);
+    } else if (path.posix.basename(file) === 'dbus-monitor') {
+      add(pid, 1, 'dbus-monitor', file);
+      if (has('monitor-ends')) finish('monitor', 1);
+    }
     else if (args[0] === '--hidden') {
-      firstStart();
+      firstStart(env);
       return { pid: SHELL, result: () => results.get('first') };
     } else if (file === SECOND_COPY) {
       secondLaunch();
@@ -750,12 +816,17 @@ function fakeDesktop({ flaws = [], extra = {} } = {}) {
         return Promise.resolve();
       },
       read: (file) => Promise.resolve(files.get(file)),
-      list: () => Promise.resolve(['aim', 'libffmpeg.so', 'LICENSE', 'resources']),
+      readStrict: (file) => (has('unreadable-record') && file === RECORD_FILE ? Promise.reject(Object.assign(new Error(`EACCES: permission denied, open '${file}'`), { code: 'EACCES' })) : Promise.resolve(files.get(file))),
+      list: (folder) => {
+        // the files of a folder the run made; the mount's top (nothing was written there) is the app's own
+        const inside = [...files.keys()].filter((key) => key.startsWith(`${folder}/`)).map((key) => key.slice(folder.length + 1));
+        return Promise.resolve(inside.length > 0 ? inside : ['aim', 'libffmpeg.so', 'LICENSE', 'resources']);
+      },
       isElf: (file) => Promise.resolve(/\/(aim|libffmpeg\.so)$/.test(file)),
     },
     procs: {
       stat: (pid) => Promise.resolve(procs.has(pid) ? { started: procs.get(pid).started, state: procs.get(pid).state } : undefined),
-      mountinfo: () => Promise.resolve([...mounts].map((m) => `36 25 0:32 / ${m} ro,nosuid shared:12 - fuse.AIM-1.20.4-linux-x86_64.AppImage AIM-1.20.4-linux-x86_64.AppImage ro`).join('\n')),
+      mountinfo: () => Promise.resolve([...[...mounts].map((m) => [m, 'AIM-1.20.4-linux-x86_64.AppImage']), ...otherMounts].map(([m, name]) => `36 25 0:32 / ${m} ro,nosuid shared:12 - fuse.${name} ${name} ro`).join('\n')),
       environ: (pid) => {
         const named = has('wrong-appimage') ? SECOND_COPY : FIRST_COPY;
         // like the real browser process, whose environment block Chromium overwrites with NULs; the embedded node it started keeps its own
@@ -767,13 +838,14 @@ function fakeDesktop({ flaws = [], extra = {} } = {}) {
       cmdline: () => Promise.resolve(`${MOUNT}/aim --no-sandbox --hidden`),
       exe: (pid) => Promise.resolve(procs.get(pid)?.exe),
       scan: () => Promise.resolve([...procs].map(([pid, p]) => ({ pid, ...p }))),
-      kill: (pid) => {
+      kill: (pid, signal) => {
+        kills.push([pid, signal]);
         drop(pid);
       },
     },
     windows: () => Promise.resolve(windows),
   };
-  return { world, lines, seen, files, procs, folders, modes, written, add };
+  return { world, lines, seen, files, procs, folders, modes, written, add, kills, otherMounts, mounts };
 }
 
 describe('the run, step by step, on a desktop that goes right', () => {
@@ -808,9 +880,9 @@ describe('the run, step by step, on a desktop that goes right', () => {
     assert.deepEqual(state.copies, [FIRST_COPY, SECOND_COPY]);
     assert.ok(state.processes.some((p) => p.pid === SHELL && p.started === String(SHELL * 10)));
     assert.deepEqual(state.mounts, [MOUNT]);
-    assert.equal(desktop.modes.get(RECORD_FOLDER), 0o700, 'the folder is the user\'s alone');
+    assert.equal(desktop.modes.get(RECORD_DIR), 0o700, 'the folder is the user\'s alone');
     assert.deepEqual([...desktop.files.keys()].filter((file) => file.endsWith('run-state.json')), [], 'nothing of the record is left, in the runtime folder or in the workspace');
-    assert.equal(desktop.folders.has(RECORD_FOLDER), false, 'the empty folder is removed');
+    assert.equal(desktop.folders.has(RECORD_DIR), false, 'the empty folder is removed');
   });
 
   it('keeps the record when something would not end, for the stage\'s clean-up to read', async () => {
@@ -836,12 +908,37 @@ describe('the record of an earlier run, which the session keeps', () => {
     const { desktop, record } = withLeftovers();
     const outcome = await runCheck({ world: desktop.world, appImage: GIVEN });
     assert.deepEqual(outcome.results.map((r) => [r.id, r.ok]), [['preconditions', false]]);
-    assert.match(outcome.results[0].line, /an earlier run's processes are still there: aim \(pid 5000\), node \(pid 5001\) \(the check ends none of them/);
+    assert.match(outcome.results[0].line, /an earlier run's recorded processes are still there: aim \(pid 5000\), node \(pid 5001\): the check ends none of them, and the stage's clean-up ends them from the record/);
     assert.ok(!/dead/.test(outcome.results[0].line), 'a recorded process that is gone is not named');
     assert.ok(desktop.procs.has(5000) && desktop.procs.has(5001), 'none was ended');
     assert.equal(desktop.files.get(RECORD_FILE), record, 'a start that failed never overwrites it');
     assert.deepEqual(desktop.written, []);
     assert.deepEqual(outcome.cleanUp.ended, []);
+  });
+
+  it('ends nothing of an earlier run when its first step fails on it, not even the earlier run\'s FUSE server whose program is one of the two copies; the workspace scan names it, and says a person ends it', async () => {
+    const { desktop, record } = withLeftovers();
+    desktop.add(5002, 1, 'AIM-1.20.4-lin', FIRST_COPY);
+    const outcome = await runCheck({ world: desktop.world, appImage: GIVEN });
+    const line = outcome.results[0].line;
+    assert.deepEqual(outcome.results.map((r) => r.id), ['preconditions']);
+    assert.ok(line.includes('an earlier run\'s recorded processes are still there: aim (pid 5000), node (pid 5001): the check ends none of them, and the stage\'s clean-up ends them from the record'), line);
+    assert.ok(line.includes(`processes under this workspace that no record names are still there: AIM-1.20.4-lin (pid 5002, ${FIRST_COPY}): the check cannot tell they are safe to end, so a person ends them`), line);
+    assert.deepEqual(desktop.kills, [], 'nothing was signalled');
+    assert.ok(desktop.procs.has(5002), 'the earlier run\'s FUSE server survives');
+    assert.deepEqual(outcome.cleanUp, { recorded: false, ended: [], stuck: [], windows: [] }, 'a run that recorded nothing ends nothing');
+    assert.equal(desktop.files.get(RECORD_FILE), record);
+  });
+
+  it('finds a leftover that no record names by the workspace scan alone, names it with its pid and program, and the stage\'s clean-up has nothing to end for it', async () => {
+    const desktop = fakeDesktop();
+    desktop.add(5002, 1, 'AIM-1.20.4-lin', FIRST_COPY);
+    const outcome = await runCheck({ world: desktop.world, appImage: GIVEN });
+    assert.deepEqual(outcome.results.map((r) => r.id), ['preconditions']);
+    assert.ok(!outcome.results[0].line.includes('recorded processes'), 'nothing was recorded');
+    assert.ok(outcome.results[0].line.includes(`no record names are still there: AIM-1.20.4-lin (pid 5002, ${FIRST_COPY}): the check cannot tell they are safe to end, so a person ends them`));
+    assert.deepEqual(await cleanUpRecorded({ world: desktop.world }), { lines: ['desktop-check: clean-up: no run recorded, nothing to end'], code: 0 });
+    assert.ok(desktop.procs.has(5002));
   });
 
   it('does not take a recorded pid that now belongs to another process for the run\'s, and replaces a record of dead processes with its own', async () => {
@@ -883,10 +980,54 @@ describe('the record of an earlier run, which the session keeps', () => {
     assert.match(report.lines.join('\n'), /ended aim \(pid 5000, TERM\), node \(pid 5001, TERM\)/);
     assert.equal(desktop.procs.has(5000) || desktop.procs.has(5001), false);
     assert.equal(desktop.files.has(RECORD_FILE), false, 'the record is removed');
-    assert.equal(desktop.folders.has(RECORD_FOLDER), false);
+    assert.equal(desktop.folders.has(RECORD_DIR), false);
     const again = await runCheck({ world: desktop.world, appImage: GIVEN });
     assert.equal(again.ok, true);
     assert.deepEqual(again.results.map((r) => r.ok), STEPS.map(() => true));
+  });
+});
+
+describe('the runtime folder and the record that cannot be read', () => {
+  it('fails the first step with a sentence, never an exception, when the runtime folder is not an absolute path, and the clean-up names it', async () => {
+    const desktop = fakeDesktop({ extra: { XDG_RUNTIME_DIR: 'relative/run' } });
+    const outcome = await runCheck({ world: desktop.world, appImage: GIVEN });
+    assert.deepEqual(outcome.results.map((r) => r.id), ['preconditions']);
+    assert.match(outcome.results[0].line, /XDG_RUNTIME_DIR in the check's environment: expected an absolute folder, observed "relative\/run"/);
+    assert.ok(!/TypeError|Cannot read/.test(outcome.results[0].line));
+    assert.deepEqual(await cleanUpRecorded({ world: desktop.world }), { lines: ['desktop-check: clean-up: XDG_RUNTIME_DIR is "relative/run", not an absolute folder, so the record of a run cannot be found and what is left cannot be known'], code: 1 });
+  });
+
+  it('fails the first step on a record that exists but cannot be read, naming the error, and the clean-up exits 1 with a line naming the record and the error; an unreadable record is never taken for none', async () => {
+    const desktop = fakeDesktop({ flaws: ['unreadable-record'] });
+    desktop.files.set(RECORD_FILE, '{}');
+    desktop.add(5000, 1, 'aim', `${OLD_MOUNT}/aim`);
+    const outcome = await runCheck({ world: desktop.world, appImage: GIVEN });
+    assert.deepEqual(outcome.results.map((r) => r.id), ['preconditions']);
+    assert.match(outcome.results[0].line, new RegExp(`the record of an earlier run ${ESCAPED_RECORD_FILE}: expected it readable, observed EACCES`));
+    const report = await cleanUpRecorded({ world: desktop.world });
+    assert.equal(report.code, 1);
+    assert.match(report.lines[0], new RegExp(`^desktop-check: clean-up: the record ${ESCAPED_RECORD_FILE} cannot be read \\(EACCES\\): what is left cannot be known`));
+    assert.equal(desktop.files.get(RECORD_FILE), '{}', 'left in place');
+    assert.deepEqual(desktop.kills, []);
+  });
+});
+
+describe('the temporary files of the record', () => {
+  it('go with the record, in a run that ended clean and in the clean-up, so the folder goes when it is empty', async () => {
+    const desktop = fakeDesktop();
+    desktop.files.set(`${RECORD_FILE}.123.tmp`, '{ half');
+    desktop.folders.set(RECORD_DIR, 0o700);
+    const outcome = await runCheck({ world: desktop.world, appImage: GIVEN });
+    assert.equal(outcome.ok, true);
+    assert.deepEqual([...desktop.files.keys()].filter((file) => file.startsWith(RECORD_DIR)), []);
+    assert.equal(desktop.folders.has(RECORD_DIR), false);
+    const after = fakeDesktop();
+    after.files.set(RECORD_FILE, stateText({ workspace: WORKSPACE, known: new Map(), mounts: [], copies: [] }));
+    after.files.set(`${RECORD_FILE}.987.tmp`, '{ half');
+    after.folders.set(RECORD_DIR, 0o700);
+    assert.equal((await cleanUpRecorded({ world: after.world })).code, 0);
+    assert.deepEqual([...after.files.keys()].filter((file) => file.startsWith(RECORD_DIR)), []);
+    assert.equal(after.folders.has(RECORD_DIR), false);
   });
 });
 
@@ -909,10 +1050,10 @@ describe('the clean-up that reads the record where the session keeps it', () => 
   it('exits 0, whatever the workspace is, and removes the record and the empty folder when nothing it records is still alive', async () => {
     const desktop = fakeDesktop();
     desktop.files.set(RECORD_FILE, record([{ pid: 5000, started: 'gone', name: 'aim', exe: '/x' }]));
-    desktop.folders.set(RECORD_FOLDER, 0o700);
+    desktop.folders.set(RECORD_DIR, 0o700);
     assert.deepEqual(await cleanUpRecorded({ world: desktop.world }), { lines: ['desktop-check: clean-up: nothing of the run is left'], code: 0 });
     assert.equal(desktop.files.has(RECORD_FILE), false);
-    assert.equal(desktop.folders.has(RECORD_FOLDER), false);
+    assert.equal(desktop.folders.has(RECORD_DIR), false);
   });
 
   it('exits 1 naming a record it cannot parse, and leaves it in place for a person to read', async () => {
@@ -1026,5 +1167,140 @@ describe('the run on a desktop that goes wrong', () => {
     assert.match((await failing(['window-left'])).failed[0].line, /the windows of the run's processes: expected none left, observed \["aim","Dashboard · AIM"\]/);
     assert.match((await failing(['mount-left'])).failed[0].line, /the FUSE mounts of the run: expected none left, observed \["\/tmp\/\.mount_AIM-1\.AbC123"\]/);
     assert.match((await failing(['no-orderly-stop'])).failed[0].line, /expected the line "start: stop: the line "stop" on stdin" in the log/);
+  });
+});
+
+describe('the rest of what the run judges', () => {
+  const failing = async (flaws, options = {}) => {
+    const desktop = fakeDesktop({ flaws });
+    const outcome = await runCheck({ world: desktop.world, appImage: GIVEN, ...options });
+    return { desktop, outcome, failed: outcome.results.filter((r) => !r.ok), ids: outcome.results.map((r) => r.id) };
+  };
+
+  it('fails the sandbox step when the expectation is on and the system runs with it off', async () => {
+    const { failed } = await failing([], { expectSandbox: 'on' });
+    assert.deepEqual(failed.map((r) => r.id), ['sandbox']);
+    assert.match(failed[0].line, /Sandbox: FAILED/);
+  });
+
+  it('fails the bus step when dbus-monitor ends early', async () => {
+    const { failed, ids } = await failing(['monitor-ends']);
+    assert.deepEqual(ids, ['preconditions', 'copy', 'watch']);
+    assert.match(failed[0].line, /dbus-monitor: expected it to keep watching, observed it ended/);
+  });
+
+  it('fails the first start that ends before its file says checked', async () => {
+    const { failed } = await failing(['first-ends']);
+    assert.deepEqual(failed.map((r) => r.id), ['first-start']);
+    assert.match(failed[0].line, /the app ended while starting: expected it to run, observed .*cannot open display/);
+  });
+
+  it('fails a shell whose program does not lie under a FUSE mount', async () => {
+    const { failed } = await failing(['shell-not-fuse']);
+    assert.deepEqual(failed.map((r) => r.id), ['fuse']);
+    assert.match(failed[0].line, /the program of the shell \(pid 4242\): expected one that lies under a FUSE mount, observed "\/opt\/aim\/aim"/);
+  });
+
+  it('fails a second launch that the first instance did not count, and one whose own mount is left', async () => {
+    const counted = await failing(['no-second-instance']);
+    assert.deepEqual(counted.failed.map((r) => r.id), ['second-launch']);
+    assert.match(counted.failed[0].line, /the first instance's file: expected secondInstances 1, observed 0/);
+    const mount = await failing(['second-mount-left']);
+    assert.deepEqual(mount.failed.map((r) => r.id), ['second-launch']);
+    assert.match(mount.failed[0].line, /the second launch's own FUSE mount: expected gone with it, observed \["\/tmp\/\.mount_AIM-1\.SecondLeft"\]/);
+  });
+
+  it('fails the entries when desktop.json lost startAtSignIn, and the quit when the user\'s own entries changed', async () => {
+    const lost = await failing(['start-at-sign-in-lost']);
+    assert.deepEqual(lost.failed.map((r) => r.id), ['entries']);
+    assert.match(lost.failed[0].line, /startAtSignIn in .*desktop\.json: expected still true, observed false/);
+    const changed = await failing(['user-entry-changed']);
+    assert.deepEqual(changed.failed.map((r) => r.id), ['quit']);
+    assert.match(changed.failed[0].line, /the user's own \/home\/agent\/\.local\/share\/applications\/.*\.desktop: expected it as it was before the run \(absent\), observed changed/);
+  });
+
+  it('takes no other program\'s AppImage for the run\'s: one mounted while the run goes is not recorded, not ended, and fails neither the second launch nor the quit', async () => {
+    const { desktop, outcome } = await failing(['other-appimage']);
+    assert.equal(outcome.ok, true);
+    assert.deepEqual(outcome.results.map((r) => r.ok), STEPS.map(() => true));
+    assert.ok(desktop.written.length > 0 && desktop.written.every((text) => !text.includes('mount_Other') && !text.includes('other')), 'no record names it');
+    assert.ok(desktop.procs.has(7000), 'its process is still there');
+    assert.ok(!desktop.kills.some(([pid]) => pid === 7000), 'and was never signalled');
+    assert.deepEqual(outcome.cleanUp.ended, []);
+  });
+});
+
+describe('what a failed run prints besides its lines', () => {
+  const run = async (flaws) => {
+    const desktop = fakeDesktop({ flaws });
+    const outcome = await runCheck({ world: desktop.world, appImage: GIVEN });
+    return { desktop, outcome };
+  };
+
+  it('prints nothing more on a pass', async () => {
+    const { desktop } = await run([]);
+    assert.equal(desktop.lines.length, STEPS.length);
+    assert.ok(!desktop.lines.some((line) => line.includes('the last 60 lines of')));
+  });
+
+  it('prints, on a failure, the last 60 lines of each program\'s output and of the app\'s own log, each under a header naming the file, and the password of the run nowhere', async () => {
+    const noisy = Array.from({ length: 100 }, (_, i) => `app line ${i + 1}`).join('\n');
+    const desktop = fakeDesktop({ flaws: ['no-notification'] });
+    const start = desktop.world.start;
+    desktop.world.start = (file, args, options) => {
+      const handle = start(file, args, options);
+      if (args[0] === '--hidden') {
+        desktop.files.set(options.outFile, `${noisy}\n${desktop.files.get(options.outFile)}`);
+        desktop.files.set(`${WORKSPACE}/${CHECK_FOLDER}/state/AIM/logs/aim.log`, 'start: the supervisor is up\n');
+      }
+      return handle;
+    };
+    const outcome = await runCheck({ world: desktop.world, appImage: GIVEN });
+    assert.equal(outcome.ok, false);
+    const lines = desktop.lines;
+    const header = lines.indexOf('desktop-check: the last 60 lines of out/first.out:');
+    assert.ok(header > 0, 'the header names the file');
+    assert.ok(lines.includes('    app line 100') && lines.includes('    app line 50'), 'the last lines are there');
+    assert.ok(!lines.includes('    app line 40'), 'and no more than the last 60');
+    assert.ok(lines.includes('desktop-check: the last 60 lines of out/monitor.out:'));
+    assert.ok(lines.includes('desktop-check: the last 60 lines of state/AIM/logs/aim.log:'));
+    assert.ok(lines.includes('    start: the supervisor is up'));
+    assert.ok(lines.includes('    the app logged its own login: ***'), 'a value the app printed is hidden');
+    assert.ok(!lines.some((line) => /check-[0-9a-f]{16}/.test(line)), 'the run\'s password is in no line');
+  });
+
+  it('prints the tails once, after the step lines and before it says the check failed', async () => {
+    const { desktop } = await run(['no-notification']);
+    const lastStep = desktop.lines.findIndex((line) => line.startsWith('desktop-check: step 9/11'));
+    const tails = desktop.lines.findIndex((line) => line.startsWith('desktop-check: the last 60 lines of'));
+    assert.ok(lastStep >= 0 && tails > lastStep);
+    assert.equal(desktop.lines.filter((line) => line === 'desktop-check: the last 60 lines of out/first.out:').length, 1);
+  });
+});
+
+describe('the programs the check starts', () => {
+  it('never keep the check open: a child that will not end does not stop the process from ending once the run is done', () => {
+    const dir = mkdtempSync(path.join(tmpdir(), 'desktop-check-test-'));
+    const script = pathToFileURL(path.join(import.meta.dirname, 'desktop-check-linux.mjs')).href;
+    const program = [
+      `import { createWorld } from ${JSON.stringify(script)};`,
+      'const world = createWorld({ env: process.env, log: () => {} });',
+      `const child = world.start(process.execPath, ['-e', 'setTimeout(() => {}, 90000)'], { env: process.env, outFile: ${JSON.stringify(path.join(dir, 'child.out'))}, cwd: ${JSON.stringify(dir)} });`,
+      'console.log(child.pid);',
+    ].join('\n');
+    let pid;
+    try {
+      pid = Number(execFileSync(process.execPath, ['--input-type=module', '-e', program], { encoding: 'utf8', timeout: 15_000 }).trim());
+      assert.ok(Number.isInteger(pid) && pid > 0, 'the child was started and the process ended');
+    } finally {
+      if (Number.isInteger(pid)) {
+        try {
+          process.kill(pid);
+        } catch {
+          // already gone
+        }
+      }
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 });
