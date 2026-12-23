@@ -40,6 +40,12 @@ describe('aimDesktop', () => {
     expect(aimDesktop()).toBe(found);
   });
 
+  it('is the bridge of the Linux app too', () => {
+    const found = bridge({ platform: 'linux' });
+    holder.aimDesktop = found;
+    expect(aimDesktop()).toBe(found);
+  });
+
   it('is the same object every time, so a component that reads it twice sees no change', () => {
     holder.aimDesktop = bridge();
     expect(aimDesktop()).toBe(aimDesktop());
@@ -51,6 +57,9 @@ describe('aimDesktop', () => {
     ['an element that has the id aimDesktop (the browser names an element on window)', { nodeType: 1, id: 'aimDesktop' }],
     ['a bridge with no version', bridge({ version: undefined })],
     ['a bridge on a platform the app is not built for', bridge({ platform: 'darwin' })],
+    ['a bridge on freebsd', bridge({ platform: 'freebsd' })],
+    ['a bridge with an empty platform', bridge({ platform: '' })],
+    ['a bridge whose platform is a number', bridge({ platform: 7 })],
     ['a bridge whose note is a number', bridge({ importFolderNote: 7 })],
     ['a bridge with no folder picker', bridge({ pickFolder: undefined })],
     ['a bridge whose file picker is not a function', bridge({ pickFile: 'yes' })],

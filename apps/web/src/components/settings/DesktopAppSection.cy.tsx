@@ -47,6 +47,16 @@ describe('<DesktopAppSection> in the app window', () => {
     pane().find('section#other-devices + div').contains('button', 'Open the log folder').should('be.visible');
   });
 
+  it('on Linux shows the same three switches and no line that names Windows, a firewall or OneDrive', () => {
+    installBridge({ platform: 'linux', note: null });
+    mount();
+    toggle('Start when I sign in').should('exist');
+    toggle('Show the window at sign-in').should('exist');
+    toggle('Open when a card is plugged in').should('exist');
+    pane().find('section#other-devices').should('exist');
+    cy.get('section#desktop-app').invoke('text').should('not.match', /Windows|firewall|OneDrive/i);
+  });
+
   it('shows each switch as the shell holds it', () => {
     installBridge({ settings: { startAtSignIn: true, showWindowAtSignIn: true, openOnCard: false } });
     mount();

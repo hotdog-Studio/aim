@@ -19,9 +19,21 @@ describe('the information the window starts with', () => {
     expect(parseInfo(['--other'])).toBeNull();
     expect(parseInfo([`${INFO_ARGUMENT}%E0%A4%A`])).toBeNull();
     expect(parseInfo([`${INFO_ARGUMENT}not-json`])).toBeNull();
-    for (const bad of [null, 5, [], 'x', { version: 1, platform: 'win32', importFolderNote: null }, { version: '1', platform: 'darwin', importFolderNote: null }, { version: '1', platform: 'linux', importFolderNote: 7 }, { version: '1', platform: 'linux' }]) {
+    for (const bad of [null, 5, [], 'x', { version: 1, platform: 'win32', importFolderNote: null }, { version: '1', platform: 'darwin', importFolderNote: null }, { version: '1', platform: 'freebsd', importFolderNote: null }, { version: '1', platform: '', importFolderNote: null }, { version: '1', platform: 7, importFolderNote: null }, { version: '1', platform: 'linux', importFolderNote: 7 }, { version: '1', platform: 'linux' }]) {
       expect(parseInfo([`${INFO_ARGUMENT}${encodeURIComponent(JSON.stringify(bad))}`]), JSON.stringify(bad)).toBeNull();
     }
+  });
+});
+
+describe('the platforms the information accepts', () => {
+  it('takes a Linux info whole, with no import folder note', () => {
+    const info: AimDesktopInfo = { version: '1.20.0', platform: 'linux', importFolderNote: null };
+    expect(parseInfo([infoArgument(info)])).toEqual(info);
+  });
+
+  it('carries the platform the shell gave into the bridge', () => {
+    const bridge = createBridge({ version: '1.20.0', platform: 'linux', importFolderNote: null }, vi.fn(), vi.fn());
+    expect(bridge.platform).toBe('linux');
   });
 });
 

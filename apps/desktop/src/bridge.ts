@@ -125,7 +125,7 @@ export function parseInfo(argv: readonly string[]): AimDesktopInfo | null {
   }
   if (!isRecord(parsed)) return null;
   const { version, platform, importFolderNote } = parsed;
-  if (typeof version !== 'string' || platform !== 'win32') return null;
+  if (typeof version !== 'string' || (platform !== 'win32' && platform !== 'linux')) return null;
   if (importFolderNote !== null && typeof importFolderNote !== 'string') return null;
   return { version, platform, importFolderNote };
 }

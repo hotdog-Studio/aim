@@ -3,7 +3,7 @@
 import path from 'node:path';
 
 /** The operating system the app runs on: Windows only (the core's `Platform` has more). The web mirrors this type (`apps/web/src/lib/desktop.ts`, pinned by `web-mirror.test.ts`). */
-export type DesktopPlatform = 'win32';
+export type DesktopPlatform = 'win32' | 'linux';
 
 export interface DesktopPaths {
   /** The shell's own data: its settings file and its logs. `%LOCALAPPDATA%\AIM`. */
