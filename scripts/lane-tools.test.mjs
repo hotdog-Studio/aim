@@ -677,7 +677,7 @@ describe('the probes a host is asked for: heif-enc, which only makes the lane’
   });
 });
 
-describe('the probes only a bundled folder is asked for: gphoto2, which ships in the Linux app and which the lane image and Windows do not have', () => {
+describe('the probes only a bundled folder is asked for: gphoto2 and perl, which ship in the Linux app and which the lane image and Windows do not have', () => {
   const GOOD = [
     'Devices found: 4',
     '',
@@ -740,6 +740,40 @@ describe('the probes only a bundled folder is asked for: gphoto2, which ships in
       const keys = ['win32-x64', 'linux-x64', 'linux-arm64'].filter((key) => fetchedToolsFor(key).includes(cmd));
       assert.deepEqual(keys, ['linux-x64', 'linux-arm64'], `${cmd} is fetched by the Linux keys only`);
     }
+  });
+});
+
+describe("the Perl probe of a bundled folder: perl 5.34.0 with two compiled modules loaded, which the lane image's own Perl (Debian 12's 5.36) cannot answer", () => {
+  const probe = () => probesForBundle(PINS, 'linux').find((p) => p.name === 'perl');
+  const verdict = (out, status = 0) => checkTools([probe()], () => answers(out, status))[0];
+
+  it('starts perl itself, loading Encode and Digest::MD5 (both are compiled modules of libperl5.34\'s folder) and printing its version', () => {
+    assert.equal(probe().cmd, 'perl');
+    assert.deepEqual(probe().args, ['-MEncode', '-MDigest::MD5', '-e', 'print "perl $^V\\n"']);
+  });
+
+  it('accepts the version of the packages, perl v5.34.0', () => {
+    assert.equal(verdict('perl v5.34.0\n').ok, true);
+  });
+
+  it("refuses another Perl's version, as the lane image's own (v5.36.0) and a newer one", () => {
+    for (const out of ['perl v5.36.0\n', 'perl v5.38.2\n', 'perl v5.30.0\n', '']) {
+      const result = verdict(out);
+      assert.equal(result.ok, false, out);
+      assert.match(result.problem, /answered something else than expected/, out);
+    }
+  });
+
+  it('refuses a perl that cannot load the compiled modules (a wrong PERL5LIB or library path), which exits 2 without its version', () => {
+    const result = verdict("Can't load '/x/auto/Digest/MD5/MD5.so' for module Digest::MD5: libperl.so.5.34: cannot open shared object file\n", 2);
+    assert.equal(result.ok, false);
+  });
+
+  it('is asked of a bundled folder on Linux only, never of the image by its PATH or of a host', () => {
+    assert.ok(BUNDLE_ONLY_PROBES.has('perl'));
+    assert.ok(!probesFor(PINS).some((p) => p.name === 'perl'));
+    for (const platform of ['linux', 'win32', 'darwin']) assert.ok(!probesForHost(PINS, platform).some((p) => p.name === 'perl'), platform);
+    for (const platform of ['win32', 'darwin']) assert.ok(!probesForBundle(PINS, platform).some((p) => p.name === 'perl'), platform);
   });
 });
 

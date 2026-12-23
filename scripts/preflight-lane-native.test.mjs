@@ -46,6 +46,7 @@ const HEALTHY = {
   ascmhl: `ascmhl, version ${PINS.ascmhl}`,
   'ascmhl-debug': 'usage',
   gphoto2: 'Devices found: 4\nptpip:   PTP/IP Connection\nusb:     Universal Serial Bus\nNumber of supported cameras: 2562\n\t"USB PTP Class Camera" (TESTING)',
+  perl: 'perl v5.34.0\n',
 };
 
 describe('the stage (a fake world)', () => {
@@ -323,7 +324,7 @@ describe('the Linux mode: the fetched tools in a bundled folder (a fake world)',
     assert.equal(w.errs.length, 1, 'one message, not one per tool');
     const message = w.errs[0];
     for (const one of bad) assert.ok(message.includes(one.name), `${one.name} is not named`);
-    assert.match(message, /3 of 19 tools are not ready/);
+    assert.match(message, /3 of 20 tools are not ready/);
     assert.ok(message.includes(DIR));
     assert.match(message, /No suite was run/);
     assert.ok(!message.includes('restic'), 'a tool that answers is not in the message');
@@ -414,8 +415,8 @@ describe('the tools check in a bundled folder, with PATH empty for the question 
     ...over,
   });
 
-  it('knows which programs the manifest carries for a Linux key: the 15 of its tools, and not the four the lane makes or installs itself', () => {
-    assert.deepEqual([...provided].toSorted((a, b) => a.localeCompare(b)), ['align_image_stack', 'autooptimiser', 'cpclean', 'cpfind', 'dnglab', 'enblend', 'enfuse', 'ffmpeg', 'ffprobe', 'gphoto2', 'hugin_executor', 'pano_modify', 'pto_gen', 'rclone', 'restic'].toSorted((a, b) => a.localeCompare(b)));
+  it('knows which programs the manifest carries for a Linux key: the 16 of its tools, and not the four the lane makes or installs itself', () => {
+    assert.deepEqual([...provided].toSorted((a, b) => a.localeCompare(b)), ['align_image_stack', 'autooptimiser', 'cpclean', 'cpfind', 'dnglab', 'enblend', 'enfuse', 'ffmpeg', 'ffprobe', 'gphoto2', 'hugin_executor', 'pano_modify', 'perl', 'pto_gen', 'rclone', 'restic'].toSorted((a, b) => a.localeCompare(b)));
     for (const name of ['heif-enc', 'ascmhl', 'ascmhl-debug', 'immich']) assert.equal(provided.has(name), false, name);
     for (const key of ['linux-x64', 'linux-arm64']) {
       for (const program of bundledProgramNames(manifest, key)) assert.ok(probes.some((p) => p.cmd === program), `the manifest carries ${program} for ${key} and no probe asks for it`);

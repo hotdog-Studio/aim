@@ -183,6 +183,7 @@ describe('featureName', () => {
     expect(featureName(plugins, need('exporter', 'rclone'))).toBe('rclone');
     expect(featureName(plugins, need('transform', 'gone'))).toBe('gone');
     expect(featureName(plugins, need('core', 'thumbnails'))).toBe('Thumbnails');
+    expect(featureName(plugins, need('core', 'exiftool'))).toBe('ExifTool');
     expect(featureName(plugins, need('core', 'other'))).toBe('other');
   });
 });
@@ -232,6 +233,21 @@ describe('toolLine (a row of the Tools section)', () => {
     expect(toolLine(shim('immich', need('exporter', 'immich-cli')), names)).toBe(
       'immich was found at C:\\npm\\immich.cmd, but it is a .cmd shim AIM cannot run. Install the program itself or put its .exe in the tools folder. Needed by exporter:immich-cli',
     );
+  });
+});
+
+describe("ExifTool's own Perl on a Linux desktop that has lost it", () => {
+  const perl: ToolView = { ...missing('perl', need('core', 'exiftool')), shipped: true };
+  const names = (n: ToolView['neededBy'][number]): string => featureName([], n);
+
+  it('shows the Tools page a row that names ExifTool, says Perl came with AIM and to install AIM again, and offers no system Perl', () => {
+    const line = toolLine(perl, names);
+    expect(line).toBe('Missing from this AIM install: it came with AIM, so install AIM again, or put the program in the tools folder — needed by ExifTool');
+    expect(line).not.toMatch(/apt|sudo|To install:/);
+  });
+
+  it('is counted as missing', () => {
+    expect(missingCount([perl])).toBe(1);
   });
 });
 

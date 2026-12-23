@@ -841,14 +841,15 @@ describe('the list of the programs a build ships (tools/<platform>-<arch>/shippe
     assert.equal(listOf(out), 'rclone\n');
   });
 
-  it('holds, for each key of today\'s manifest, exactly the programs of the tools the build ships (gphoto2 on the Linux keys only)', () => {
+  it('holds, for each key of today\'s manifest, exactly the programs of the tools the build ships (gphoto2 and perl on the Linux keys only)', () => {
     const real = loadManifest();
     const everywhere = ['align_image_stack', 'autooptimiser', 'cpclean', 'cpfind', 'dnglab', 'enblend', 'enfuse', 'ffmpeg', 'ffprobe'];
-    const rest = ['hugin_executor', 'nona', 'pano_modify', 'pto_gen', 'rclone', 'restic'];
+    const rest = ['hugin_executor', 'nona', 'pano_modify'];
+    const last = ['pto_gen', 'rclone', 'restic'];
     const expected = {
-      'win32-x64': [...everywhere, ...rest],
-      'linux-x64': [...everywhere, 'gphoto2', ...rest],
-      'linux-arm64': [...everywhere, 'gphoto2', ...rest],
+      'win32-x64': [...everywhere, ...rest, ...last],
+      'linux-x64': [...everywhere, 'gphoto2', ...rest, 'perl', ...last],
+      'linux-arm64': [...everywhere, 'gphoto2', ...rest, 'perl', ...last],
     };
     assert.deepEqual(Object.keys(real.platforms), Object.keys(expected));
     for (const key of Object.keys(expected)) {

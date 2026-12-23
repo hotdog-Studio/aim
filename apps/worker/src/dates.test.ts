@@ -4,7 +4,8 @@ import { join } from 'node:path';
 import type { Tags } from 'exiftool-vendored';
 import { afterAll, afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { writeTinyJpeg, writeTinyM4a, writeTinyMp4, writeTinyWav } from '../../../test/helpers/media.ts';
-import { applyOffset, bracketOf, endExiftool, getExiftool, isSuspiciousDate, readDates, wallClockFromExif } from './dates.ts';
+import { applyOffset, bracketOf, endExiftool, getExiftool, isSuspiciousDate, readDates, setExiftoolDesktop, setExiftoolSetup, wallClockFromExif } from './dates.ts';
+import { ShippedPerlMissing } from './exiftool-options.ts';
 
 let dir: string;
 beforeEach(async () => {
@@ -297,6 +298,68 @@ describe('endExiftool', () => {
     expect(r?.source).toBe('exif');
     expect(r?.taken?.hour).toBe(14);
   }, 20_000); // two real exiftool starts under the lane's load (1.7 s measured)
+});
+
+describe('getExiftool on a Linux desktop: only ever the app\'s own Perl', () => {
+  const OPTIONS = { exiftoolPath: '/opt/aim/tools/perl/usr/bin/perl', ignoreShebang: false, checkPerl: false, exiftoolArgs: ['/opt/aim/exiftool', '-stay_open', 'True', '-@', '-'], exiftoolEnv: { PERL5LIB: '/opt/aim/tools/perl/usr/share/perl/5.34' } };
+
+  beforeEach(async () => {
+    await endExiftool();
+    setExiftoolDesktop(true);
+  });
+  afterEach(async () => {
+    await endExiftool();
+    setExiftoolDesktop(undefined);
+    setExiftoolSetup(undefined);
+  });
+
+  it('builds with the options the worker set at start, over its four processes, and nothing else of the defaults that name a Perl', () => {
+    setExiftoolSetup(OPTIONS);
+    const { options } = getExiftool();
+    expect(options.maxProcs).toBe(4);
+    expect(options).toMatchObject(OPTIONS);
+  });
+
+  it('keeps the one instance, and builds a new one with the same options after endExiftool', async () => {
+    setExiftoolSetup(OPTIONS);
+    const first = getExiftool();
+    expect(getExiftool()).toBe(first);
+    await endExiftool();
+    expect(getExiftool()).not.toBe(first);
+    expect(getExiftool().options.exiftoolPath).toBe(OPTIONS.exiftoolPath);
+  });
+
+  it('throws the missing-Perl error, and builds nothing, when the worker found no shipped perl', () => {
+    const missing = new ShippedPerlMissing();
+    setExiftoolSetup(missing);
+    expect(() => getExiftool()).toThrow(missing);
+    expect(() => getExiftool()).toThrow(/app's own Perl is missing/);
+  });
+
+  it('throws that error too, and never builds with the defaults, before the worker has set anything', () => {
+    expect(() => getExiftool()).toThrow(ShippedPerlMissing);
+    expect(() => getExiftool()).toThrow(/ExifTool cannot start/);
+  });
+
+  it('lets the error through readDates, so the run fails with its words and no file is given its modified time', async () => {
+    setExiftoolSetup(new ShippedPerlMissing());
+    await expect(readDates([{ path: join(dir, 'a.jpg'), mtime: MTIME_2024 }], { clockOffsetMs: 0, tz: 'UTC' })).rejects.toThrow(/app's own Perl is missing/);
+  });
+
+  it('also lets it through when a stand-in read raises it, but still falls back to the modified time for any other read error', async () => {
+    const file = [{ path: 'x', mtime: MTIME_2024 }];
+    const raised = new ShippedPerlMissing();
+    await expect(readDates(file, { clockOffsetMs: 0, tz: 'UTC', read: () => Promise.reject(raised) })).rejects.toBe(raised);
+    const [other] = await readDates(file, { clockOffsetMs: 0, tz: 'UTC', read: () => Promise.reject(new Error('corrupt')) });
+    expect(other?.source).toBe('mtime');
+  });
+
+  it('does not touch anything that is not a Linux desktop: the options are not used there, the defaults are', () => {
+    setExiftoolDesktop(false);
+    setExiftoolSetup(new ShippedPerlMissing());
+    expect(getExiftool().options.maxProcs).toBe(4);
+    expect(getExiftool().options.exiftoolPath).not.toBe(OPTIONS.exiftoolPath);
+  });
 });
 
 describe('bracketOf', () => {

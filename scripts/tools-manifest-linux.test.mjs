@@ -202,10 +202,10 @@ describe('the Linux entries of the real manifest (every pinned value: versions, 
     'linux-arm64': { node: '261af2af250dfd7e9f25cf151d1b2713a0adf8f10a9ad116c4947f68627affe8', ffmpeg: '6cad88ae5bcec356cfc5d7979a036cc4007128201928a0cf243df3db483276cc', rclone: '7e1e8d69654941b7b7df84ee74c5f7fb09cce7d5496947fb7bf16b55ff427d10' },
   };
 
-  it('is sound, has the same six tools on both architectures, and keeps Node beside them as the platform\'s own entry', () => {
+  it('is sound, has the same seven tools on both architectures, and keeps Node beside them as the platform\'s own entry', () => {
     assert.deepEqual(manifestProblems(real), []);
     for (const key of KEYS) {
-      assert.deepEqual(Object.keys(tools(key)), ['ffmpeg', 'rclone', 'restic', 'dnglab', 'hugin', 'gphoto2'], key);
+      assert.deepEqual(Object.keys(tools(key)), ['ffmpeg', 'rclone', 'restic', 'dnglab', 'hugin', 'gphoto2', 'perl'], key);
       assert.equal(real.platforms[key].node.provides[0], 'node');
       assert.ok(!Object.hasOwn(tools(key), 'node'));
     }
@@ -451,6 +451,100 @@ describe('the Linux entries of the real manifest (every pinned value: versions, 
         assert.match(gphoto2.builtByNote, /CAMLIBS and IOLIBS/);
         assert.match(gphoto2.builtByNote, /libncurses6 has no copyright file of its own/);
       }
+    });
+  });
+
+  describe("perl: the Ubuntu 22.04 packages of Perl, which run ExifTool in the Linux app, one set per Linux key", () => {
+    const SNAPSHOT = 'https://snapshot.ubuntu.com/ubuntu/20261222T000000Z/';
+    const SIZES = { 'linux-x64': 10_418_758, 'linux-arm64': 10_263_376 };
+    const LARGEST = { 'linux-x64': 4_796_988, 'linux-arm64': 4_696_038 };
+    const PACKAGES = ['libbz2-1.0', 'libcrypt1', 'libdb5.3', 'libgdbm-compat4', 'libgdbm6', 'libperl5.34', 'perl-base', 'perl-modules-5.34'];
+    const dir = '$' + '{dir}';
+    const parts = (key) => tools(key).perl.parts;
+
+    it('provides perl only, as a set of version 5.34.0-3ubuntu1.13 with a per-part cap above its largest part (libperl5.34)', () => {
+      for (const key of KEYS) {
+        const { perl } = tools(key);
+        assert.deepEqual(perl.provides, ['perl'], key);
+        assert.equal(perl.version, '5.34.0-3ubuntu1.13');
+        assert.equal(perl.kind, 'deb-set');
+        assert.equal(perl.maxBytes, 8_388_608);
+        assert.equal(Math.max(...perl.parts.map((p) => p.size)), LARGEST[key]);
+        assert.equal(perl.parts.find((p) => p.size === LARGEST[key]).name, 'libperl5.34');
+        assert.ok(LARGEST[key] <= perl.maxBytes);
+        assert.equal(perl.ships, true);
+      }
+    });
+
+    it('carries eight packages as pinned by the resolved set of each key: every URL on snapshot.ubuntu.com at one stamp, no two parts alike, the three of Perl at one version', () => {
+      for (const key of KEYS) {
+        assert.deepEqual(parts(key).map((p) => p.name), PACKAGES, key);
+        assert.equal(parts(key).reduce((sum, p) => sum + p.size, 0), SIZES[key], key);
+        assert.ok(parts(key).every((p) => p.url.startsWith(`${SNAPSHOT}pool/`) && p.url.endsWith(p.file.replaceAll('+', '%2B'))), 'every part is a snapshot URL');
+        assert.ok(parts(key).every((p) => p.file.endsWith(p.name === 'perl-modules-5.34' ? '_all.deb' : `_${arch[key][1]}.deb`)), 'the files of this architecture, and the modules, which are the same for all');
+        assert.equal(new Set(parts(key).map((p) => p.sha256)).size, parts(key).length, 'no two parts share a hash');
+        for (const name of ['perl-base', 'perl-modules-5.34', 'libperl5.34']) assert.equal(parts(key).find((p) => p.name === name).version, '5.34.0-3ubuntu1.13', name);
+        assert.equal(parts(key).find((p) => p.name === 'libcrypt1').version, '1:4.4.27-1');
+      }
+    });
+
+    it('has the same versions on both keys, and the one file of the modules package (the same file and hash on both)', () => {
+      const versions = (key) => parts(key).map((p) => `${p.name}@${p.version}`);
+      assert.deepEqual(versions('linux-x64'), versions('linux-arm64'));
+      const modules = (key) => parts(key).find((p) => p.name === 'perl-modules-5.34');
+      assert.deepEqual(modules('linux-x64'), modules('linux-arm64'));
+    });
+
+    it("puts the set's three module folders ahead of the ones built into perl (PERL5LIB, below the folder of the tool), the library folders before the system's and usr/bin on PATH", () => {
+      for (const key of KEYS) {
+        const triplet = arch[key][3];
+        assert.deepEqual(tools(key).perl.run, {
+          libraryPath: [`usr/lib/${triplet}`, `lib/${triplet}`],
+          path: ['usr/bin'],
+          env: { PERL5LIB: `${dir}/usr/lib/${triplet}/perl-base:${dir}/usr/lib/${triplet}/perl/5.34:${dir}/usr/share/perl/5.34` },
+        });
+      }
+    });
+
+    it("drops doc, man and locale and keeps each copyright file, with Hugin's limits and no program checked beyond the one it provides", () => {
+      for (const key of KEYS) {
+        const { perl, hugin } = tools(key);
+        assert.deepEqual(perl.drop, ['usr/share/doc', 'usr/share/man', 'usr/share/locale']);
+        assert.equal(perl.keepCopyright, true);
+        assert.deepEqual(perl.limits, hugin.limits);
+        assert.equal(Object.hasOwn(perl, 'alsoChecks'), false);
+      }
+    });
+
+    it('names its licences, its builder and its source, reads the six indexes of its key, and says in its note how the set was made', () => {
+      const IMAGES = [
+        'ubuntu:22.04@sha256:f8094bc50f643efc04935a4bc01e4050c7e117cfaefc6653c8215aa876f7762f',
+        'ubuntu:24.04@sha256:541f4bc68ba6724c7bbf055e3f8e9fd1be134f690a5521a22e7904249ed82f09',
+        'debian:12@sha256:b67460dbc208490b4a9bc304fbf64bdbba683ac535343686e2fe5639eeffd9e6',
+        'debian:13@sha256:db311a288aef4e4e0a3c2c1de9a948150774c7a16ac449fc117c899faff8902c',
+        'fedora@sha256:a7d72ba2745b100a3351087472e5ee7b2450af7cf331e7673007e3817612839c',
+      ];
+      const ARCH = 'archlinux@sha256:ff915a70e9b20e35d4bd0b596df4d5955ad252c3df03b9fcc8f71890ea5ae334';
+      for (const key of KEYS) {
+        const { perl } = tools(key);
+        assert.equal(perl.licence, 'GPL-1.0-or-later OR Artistic-1.0-Perl');
+        assert.deepEqual(perl.builtBy, { name: 'Ubuntu (the Ubuntu 22.04 packages of Perl)', thirdParty: true, url: 'https://launchpad.net/ubuntu/+source/perl' });
+        assert.equal(perl.sourceUrl, `${SNAPSHOT}pool/main/p/perl/perl_5.34.0-3ubuntu1.13.dsc`);
+        assert.equal(perl.readOn, '2026-12-23');
+        assert.deepEqual(perl.sources, ['jammy', 'jammy-updates', 'jammy-security'].flatMap((suite) => ['main', 'universe'].map((component) => `${SNAPSHOT}dists/${suite}/${component}/binary-${arch[key][1]}/Packages.xz`)));
+        assert.match(perl.builtByNote, new RegExp(`^8 Ubuntu 22\\.04 \\(jammy\\) packages for ${arch[key][1]}, `));
+        for (const image of IMAGES) assert.ok(perl.builtByNote.includes(image), `${key}: the note names ${image}`);
+        assert.equal(perl.builtByNote.includes(ARCH), key === 'linux-x64', `${key}: archlinux is named for x64 only`);
+        assert.match(perl.builtByNote, /ldd of perl and of every compiled module the packages install \(64 files\) lists 8 libraries/);
+        assert.match(perl.builtByNote, /libc\.so\.6, libm\.so\.6 and libz\.so\.1/);
+        assert.match(perl.builtByNote, /GLIBC_2\.35/);
+        assert.match(perl.builtByNote, /PERL5LIB/);
+        assert.match(perl.builtByNote, /a Perl of the system is never mixed in/);
+      }
+    });
+
+    it('says nothing in its note that a public file may not say: no number of a decision, a task or a sprint', () => {
+      for (const key of KEYS) assert.doesNotMatch(tools(key).perl.builtByNote, /\b(?:R\d{3,4}|D\d{2,3}|Task \d+|[Ss]print \d+)\b/);
     });
   });
 

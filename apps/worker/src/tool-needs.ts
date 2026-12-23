@@ -49,11 +49,16 @@ export interface ToolNeed {
 }
 
 /**
- * Every program AIM starts, by the kind of feature that starts it. exiftool is not here: it comes inside the install. restic also
+ * Every program AIM starts, by the kind of feature that starts it. exiftool itself is not here: it comes inside the install, as a Perl script; what a Linux desktop
+ * needs for it is the app's own Perl, the `exiftool` core need (never a Perl of the system: `exiftool-options.ts`). restic also
  * starts rclone, but only for an `rclone:` repository: that is its second entry, with `when`.
  */
 export const TOOL_NEEDS: Record<string, ToolNeed[]> = {
-  core: [{ kind: 'core', typeId: 'thumbnails', tools: ['ffmpeg'] }],
+  core: [
+    { kind: 'core', typeId: 'thumbnails', tools: ['ffmpeg'] },
+    // ExifTool reads every file's capture date. On a Linux desktop it runs on the Perl the app ships; without it every read fails and says so.
+    { kind: 'core', typeId: 'exiftool', tools: ['perl'], windows: false, desktopOnly: true },
+  ],
   transform: [
     { kind: 'transform', typeId: 'video', tools: ['ffmpeg', 'ffprobe'] },
     { kind: 'transform', typeId: 'dng', tools: ['dnglab'] },
@@ -101,8 +106,8 @@ const FETCHED_ON_EVERY_KEY: readonly string[] = [
   'align_image_stack', 'enfuse', 'pto_gen', 'cpfind', 'cpclean', 'autooptimiser', 'pano_modify', 'hugin_executor',
 ];
 
-/** The Linux keys also fetch gphoto2, which the Linux app ships (Windows has no gphoto2 build). A set added later for Linux joins here. */
-const FETCHED_ON_LINUX: readonly string[] = [...FETCHED_ON_EVERY_KEY, 'gphoto2'];
+/** The Linux keys also fetch gphoto2 and perl, which the Linux app ships (Windows has no build of either: its ExifTool is a program of its own). A set added later for Linux joins here. */
+const FETCHED_ON_LINUX: readonly string[] = [...FETCHED_ON_EVERY_KEY, 'gphoto2', 'perl'];
 
 const FETCHED_BY_KEY: Readonly<Record<string, readonly string[]>> = {
   'win32-x64': FETCHED_ON_EVERY_KEY,

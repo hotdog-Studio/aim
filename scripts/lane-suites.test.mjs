@@ -54,6 +54,24 @@ describe('the real-tool lane suites', () => {
   });
 });
 
+describe("the suite of ExifTool on the app's own Perl", () => {
+  const SUITE = 'apps/worker/src/exiftool-options.lane.test.ts';
+
+  it('is a lane suite, so both passes of the Linux lane run it and a Linux lane that cannot find the Perl set fails instead of skipping', () => {
+    assert.ok(LANE_SUITES.includes(SUITE));
+    const source = readFileSync(join(ROOT, SUITE), 'utf8');
+    assert.doesNotMatch(source, /commandExists\(/, 'it finds the set by the fetched folder, not by a program on PATH');
+    assert.ok(!LANE_ALLOWED_SKIPS.some((re) => re.test(`${SUITE} ExifTool on the shipped Perl, with a perl that fails first on PATH > reads`)), 'no Linux skip is allowed for it');
+  });
+
+  it('may skip on Windows only, whole, for the reason that no Perl is fetched there', () => {
+    const entries = WINDOWS_ALLOWED_SKIPS.filter((entry) => entry.suite === SUITE);
+    assert.equal(entries.length, 1);
+    assert.ok(entries[0].title.test('ExifTool on the shipped Perl, with a perl that fails first on PATH > writes a capture date'));
+    assert.match(entries[0].reason, /no Perl is fetched/);
+  });
+});
+
 describe('the Windows allow-list: what can NOT exist on Windows, each with its reason', () => {
   it('gives every entry a suite of the lane, a title pattern, and a reason of its own', () => {
     assert.ok(WINDOWS_ALLOWED_SKIPS.length > 0);

@@ -10,8 +10,8 @@ const manifest = loadManifest();
 const sorted = (list) => [...list].toSorted((a, b) => a.localeCompare(b));
 /** What the executor of a Hugin program starts by name: not provided by the manifest as a program of its own. */
 const STARTED_BY_HUGIN = ['nona'];
-/** The tools only the Linux keys ship: gphoto2 has no Windows build, and only the Windows installer has a record of what a person left out, so it has no key. */
-const LINUX_ONLY_TOOLS = ['gphoto2'];
+/** The tools only the Linux keys ship: gphoto2 and perl have no Windows build, and only the Windows installer has a record of what a person left out, so they have no key. */
+const LINUX_ONLY_TOOLS = ['gphoto2', 'perl'];
 
 describe('the left-out record', () => {
   it('has a key for every tool of every platform the manifest ships, and for no other (bar a Linux-only tool, which no Windows installer leaves out)', async () => {

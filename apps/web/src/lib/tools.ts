@@ -95,7 +95,7 @@ function leftOutNote(items: readonly string[]): string {
     : `Needs ${listed(items)}, which were left out when AIM was installed. ${ADD_THEM_AGAIN}`;
 }
 
-const CORE_NAMES: Readonly<Record<string, string>> = { thumbnails: 'Thumbnails' };
+const CORE_NAMES: Readonly<Record<string, string>> = { thumbnails: 'Thumbnails', exiftool: 'ExifTool' };
 const PLUGIN_KIND = { transform: 'transformer', exporter: 'exporter', source: 'source' } as const;
 
 /** What a feature is called: its plugin's display name, the type id for one no plugin describes, a name for a part of AIM itself. */

@@ -168,15 +168,18 @@ export function probesForHost(pins, platform) {
 }
 
 /**
- * The probes asked of a bundled folder of fetched tools and of nothing else: the Linux app ships gphoto2, but the lane image installs none (its own tools are the distribution's
- * packages and the lane's installs) and Windows has no build, so no host's check on its PATH can ask for it. A program may be bundle-only when every need of the worker that names it
- * is Linux-only (`windows: false`) and only the Linux keys of the manifest fetch it (`scripts/lane-tools.test.mjs` checks the rule for each).
+ * The probes asked of a bundled folder of fetched tools and of nothing else: the Linux app ships gphoto2 and the Perl that runs ExifTool, but the lane image installs neither of its own
+ * kind (its tools are the distribution's packages and the lane's installs; its own Perl is Debian's and is not the app's) and Windows has no build of either, so no host's check on its PATH can
+ * ask for them. A program may be bundle-only when every need of the worker that names it is Linux-only (`windows: false`) and only the Linux keys of the manifest fetch it (`scripts/lane-tools.test.mjs` checks the rule for each).
  * gphoto2 exits 0 even when its drivers are not found, so the exit code proves nothing: one call lists the ports and the cameras, and the answer must name a port of each kind the
  * port drivers serve (`ptpip:`, `usb:`) and the camera class every PTP camera falls back on. With a wrong `IOLIBS` it says "Devices found: -2" and lists no port; with a wrong
  * `CAMLIBS` it says "Number of supported cameras: 0" and lists no camera. The three strings therefore prove that both variables of the set's run settings reach the program.
+ * perl loads two compiled modules (Encode and Digest::MD5, both in libperl5.34's folder, which `PERL5LIB` and the library path must reach) and prints its version, which must be the packages'
+ * 5.34.0: a wrong `PERL5LIB` or library path makes the load fail with no version, and the lane image's own Perl answers 5.36, so a Perl of the machine cannot pass for the app's own.
  */
 const BUNDLE_ONLY = [
   { name: 'gphoto2', cmd: 'gphoto2', args: ['--list-ports', '--list-cameras'], expect: (out) => ['ptpip:', 'usb:', '"USB PTP Class Camera"'].every((text) => out.includes(text)) },
+  { name: 'perl', cmd: 'perl', args: ['-MEncode', '-MDigest::MD5', '-e', String.raw`print "perl $^V\n"`], expect: (out) => out.includes('perl v5.34.0') },
 ];
 
 /** The names of the bundle-only probes. */

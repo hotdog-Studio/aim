@@ -1,13 +1,16 @@
+import { exiftoolPath } from 'exiftool-vendored';
 import { createWorker } from './app.ts';
 import type { WorkerHandle } from './app.ts';
 import { startFailure } from './config-dir.ts';
-import { allowedRootsOf, configDirOf, currentPlatform } from '@aim/core/platform';
+import { allowedRootsOf, configDirOf, currentPlatform, isDesktop } from '@aim/core/platform';
+import { setExiftoolSetup } from './dates.ts';
+import { prepareExiftool } from './exiftool-options.ts';
 import { stopSignalsOf, workerPortOf } from './entry-config.ts';
 import { finishingSender } from './finishing.ts';
 import { installStopHandlers, watchParentPipe } from './lifecycle.ts';
 import type { StopHandlers } from './lifecycle.ts';
 import { NO_TIME_LIMIT, PARENT_GONE_QUIT_MS } from './timing.ts';
-import { bundledDirOf, checkoutHasFetch, configureTools } from './tools.ts';
+import { bundledDirOf, checkoutHasFetch, configureTools, resolveTool } from './tools.ts';
 import { appDirOf, helperPathOf } from './win-helper.ts';
 
 const platform = currentPlatform();
@@ -17,6 +20,8 @@ allowedRootsOf(process.env, platform);
 const configDir = configDirOf(process.env, platform);
 // Every tool name resolves through the tools folder (`AIM_TOOLS_DIR`, else `<config folder>/tools`) before PATH.
 configureTools({ configDir, env: process.env, platform });
+// A Linux desktop runs ExifTool on the app's own Perl, found once here; without it ExifTool is reported missing and a read says so (exiftool-options.ts). Elsewhere this sets nothing.
+await prepareExiftool({ platform, desktop: isDesktop(process.env), resolveTool, script: () => exiftoolPath(), apply: setExiftoolSetup });
 
 // The stop handlers are installed once the worker exists; `POST /shutdown` goes through them, so the route and the signals share
 // one "already stopping" state. The API only starts answering inside createWorker's last step, and the handlers go in before

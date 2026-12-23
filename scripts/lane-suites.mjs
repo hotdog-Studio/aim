@@ -5,6 +5,7 @@
 
 /** Paths from the repo root. */
 export const LANE_SUITES = [
+  'apps/worker/src/exiftool-options.lane.test.ts',
   'apps/worker/src/exporters/ascmhl.test.ts',
   'apps/worker/src/exporters/folder.test.ts',
   'apps/worker/src/exporters/immich-cli.lane.test.ts',
@@ -93,6 +94,11 @@ export const WINDOWS_ALLOWED_SKIPS = [
     suite: 'apps/worker/src/exporters/restic.lane.test.ts',
     title: /fails a file restic cannot read with its message/,
     reason: 'This case makes the file unreadable with mode 000, which Windows does not have. So this case has no Windows form, and no Windows case stands in for it: a file restic cannot read does exist there (a deny entry, an exclusive lock), but nothing here asserts the message restic gives for one.',
+  },
+  {
+    suite: 'apps/worker/src/exiftool-options.lane.test.ts',
+    title: /ExifTool on the shipped Perl, with a perl that fails first on PATH/,
+    reason: "The suite starts ExifTool on the Perl that the Linux app ships, found in the folder of the Linux tools that the lane image fetched; the Windows app's ExifTool is a program of its own, no Perl is fetched there, and the Windows lane has no such folder, so the suite has no Windows form. It skips whole where the folder has no Perl set, and a Linux lane that skips it fails.",
   },
 ];
 

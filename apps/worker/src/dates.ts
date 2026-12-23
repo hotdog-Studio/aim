@@ -1,9 +1,12 @@
 import type { WallClock } from '@aim/core/layout';
 import { wallClockFromEpoch } from '@aim/core/layout';
 import type { MediaBracket } from '@aim/core/plugins';
+import { currentPlatform, isDesktop } from '@aim/core/platform';
 import { ExifTool } from 'exiftool-vendored';
 import type { ExifDateTime, Tags } from 'exiftool-vendored';
 import pLimit from 'p-limit';
+import { ShippedPerlMissing } from './exiftool-options.ts';
+import type { ExiftoolSetup } from './exiftool-options.ts';
 
 export interface FileDates {
   taken?: WallClock;
@@ -60,12 +63,41 @@ export function isSuspiciousDate(w: WallClock): boolean {
 
 let instance: ExifTool | null = null;
 
+/** What the worker set at start for a Linux desktop (`prepareExiftool`): the options of the app's own Perl, or why there are none. Unset until it has. */
+let setup: ExiftoolSetup | undefined;
+/** Test seam: whether this is a Linux desktop, in place of the platform and `AIM_DESKTOP`. */
+let desktopOverride: boolean | undefined;
+
+/** Sets the options the next ExifTool is built with on a Linux desktop (`undefined` clears them). Called once, at start, by `prepareExiftool`'s caller. */
+export function setExiftoolSetup(next: ExiftoolSetup | undefined): void {
+  setup = next;
+}
+
+/** Test seam: makes `getExiftool` treat this machine as a Linux desktop (`true`), or as anything else (`false`); `undefined` goes back to the platform and `AIM_DESKTOP`. */
+export function setExiftoolDesktop(value: boolean | undefined): void {
+  desktopOverride = value;
+}
+
+const onLinuxDesktop = (): boolean => desktopOverride ?? (currentPlatform() === 'linux' && isDesktop(process.env));
+
+/**
+ * What ExifTool is built with besides `maxProcs`. A Linux desktop starts the app's own Perl and nothing else: until the worker has set the options, or when it found no
+ * shipped perl, this throws `ShippedPerlMissing` and never builds an ExifTool that would look for a Perl of the system. Elsewhere ExifTool's own defaults.
+ */
+function exiftoolOptions(): Exclude<ExiftoolSetup, Error> {
+  if (!onLinuxDesktop()) return {};
+  if (setup === undefined) throw new ShippedPerlMissing('the worker has not looked for it yet');
+  if (setup instanceof ShippedPerlMissing) throw setup;
+  return setup;
+}
+
 /**
  * The worker's exiftool, created on first use and again after endExiftool(). Four processes
- * whatever the CPU count; exiftool-vendored's default is a quarter of the CPUs.
+ * whatever the CPU count; exiftool-vendored's default is a quarter of the CPUs. On a Linux desktop it runs on the app's own Perl, or
+ * throws `ShippedPerlMissing` (see `exiftoolOptions`).
  */
 export function getExiftool(): ExifTool {
-  instance ??= new ExifTool({ maxProcs: 4 });
+  instance ??= new ExifTool({ maxProcs: 4, ...exiftoolOptions() });
   return instance;
 }
 
@@ -218,7 +250,7 @@ export function bracketOf(tags: Tags): MediaBracket | undefined {
   return Object.keys(bracket).length === 0 ? undefined : bracket;
 }
 
-/** Capture dates and camera info per file, in input order. A file exiftool cannot read falls back to mtime. */
+/** Capture dates and camera info per file, in input order. A file exiftool cannot read falls back to mtime; a Linux desktop without the app's own Perl rejects instead. */
 export async function readDates(
   files: Array<{ path: string; mtime: number }>,
   opts: ReadDatesOptions,
@@ -231,7 +263,9 @@ export async function readDates(
         let tags: Tags = {} as Tags;
         try {
           tags = await read(file.path);
-        } catch {
+        } catch (e) {
+          // No Perl to read with is no fact about this file: the run fails with its words instead of giving every file its modified time.
+          if (e instanceof ShippedPerlMissing) throw e;
           // corrupt or unreadable: use the mtime path below
         }
         const camera = text(tags.Model);

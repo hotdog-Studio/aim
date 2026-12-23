@@ -24,6 +24,9 @@ function lookupOf(found: Record<string, string>, shims: string[] = []): ToolLook
   };
 }
 
+/** The programs only a Linux desktop's report names: the report of any other system leaves them out. */
+const DESKTOP_TOOLS = ['udisksctl', 'perl'];
+
 /** The keys of the manifest, which the worker's lists of fetched programs are per. */
 const KEYS = ['win32-x64', 'linux-x64', 'linux-arm64'];
 
@@ -52,6 +55,7 @@ describe('TOOL_NEEDS', () => {
         'immich',
         'rclone',
         'gphoto2',
+        'perl',
         'lsblk',
         'blkid',
         'mount',
@@ -61,7 +65,10 @@ describe('TOOL_NEEDS', () => {
         HELPER_TOOL,
       ]),
     );
-    expect(TOOL_NEEDS.core).toEqual([{ kind: 'core', typeId: 'thumbnails', tools: ['ffmpeg'] }]);
+    expect(TOOL_NEEDS.core).toEqual([
+      { kind: 'core', typeId: 'thumbnails', tools: ['ffmpeg'] },
+      { kind: 'core', typeId: 'exiftool', tools: ['perl'], windows: false, desktopOnly: true },
+    ]);
   });
 
   it('keys each list by the kind its entries carry, and no entry is empty', () => {
@@ -240,8 +247,8 @@ describe('toolsReport', () => {
 
   it('lists every tool once, missing ones included, in the registry order', async () => {
     const report = await toolsReport(doc({}), all, 'win32');
-    // udisksctl is a Linux desktop's tool: the report of any other system leaves it out.
-    expect(report.map((t) => t.name)).toEqual(toolNames().filter((name) => name !== 'udisksctl'));
+    // udisksctl and perl are a Linux desktop's tools: the report of any other system leaves them out.
+    expect(report.map((t) => t.name)).toEqual(toolNames().filter((name) => !DESKTOP_TOOLS.includes(name)));
     expect(new Set(report.map((t) => t.name)).size).toBe(report.length);
     expect(report.every((t) => !t.found)).toBe(true);
   });
@@ -299,7 +306,7 @@ describe('toolsReport', () => {
       },
       'win32',
     );
-    expect(asked.toSorted()).toEqual(toolNames().filter((name) => name !== 'udisksctl').toSorted());
+    expect(asked.toSorted()).toEqual(toolNames().filter((name) => !DESKTOP_TOOLS.includes(name)).toSorted());
   });
 });
 
@@ -311,8 +318,8 @@ describe('tools with no Windows build (windows: false)', () => {
 
   it("marks the Linux device sources (a Linux desktop's card reader too) and nothing else", () => {
     const flagged = allNeeds().filter((need) => need.windows === false);
-    expect(flagged.map((need) => `${need.kind}:${need.typeId}`)).toEqual(['source:block', 'source:ptp', 'source:volumes', 'source:volumes']);
-    expect([...new Set(flagged.flatMap((need) => need.tools))].toSorted()).toEqual([...DEVICE_TOOLS, 'udisksctl'].toSorted());
+    expect(flagged.map((need) => `${need.kind}:${need.typeId}`)).toEqual(['core:exiftool', 'source:block', 'source:ptp', 'source:volumes', 'source:volumes']);
+    expect([...new Set(flagged.flatMap((need) => need.tools))].toSorted()).toEqual([...DEVICE_TOOLS, 'perl', 'udisksctl'].toSorted());
   });
 
   it('on win32 with the default settings and nothing installed: the six device tools are unavailable, only ffmpeg is counted', async () => {
@@ -402,7 +409,7 @@ describe("Hugin's tools on Windows: 'Not available on Windows' only when its ins
     const conditional = allNeeds().filter((need) => need.windows === 'when-found');
     expect(conditional.map((need) => need.typeId)).toEqual(['hdr', 'focus-stack', 'panorama']);
     expect(conditional.every((need) => need.fetchedBy === 'hugin')).toBe(true);
-    expect(allNeeds().filter((need) => need.windows === false).map((need) => need.typeId)).toEqual(['block', 'ptp', 'volumes', 'volumes']);
+    expect(allNeeds().filter((need) => need.windows === false).map((need) => need.typeId)).toEqual(['exiftool', 'block', 'ptp', 'volumes', 'volumes']);
   });
 
   it('NEVER fetched (no record that the installer failed): the eight tools are missing, counted, warned about and say they can be fetched: nothing reads "Not available"', async () => {
@@ -473,13 +480,15 @@ describe("Hugin's tools on Windows: 'Not available on Windows' only when its ins
   it('is exactly the programs the fetch command provides for each key that AIM starts (a script test pins the same lists against the manifest)', () => {
     const everywhere = ['cpclean', 'cpfind', 'dnglab', 'enfuse', 'ffmpeg', 'ffprobe', 'hugin_executor', 'pano_modify', 'pto_gen', 'rclone', 'restic', 'autooptimiser', 'align_image_stack'];
     expect([...fetchedToolsFor('win32-x64')].toSorted()).toEqual(everywhere.toSorted());
-    for (const key of ['linux-x64', 'linux-arm64']) expect([...fetchedToolsFor(key)].toSorted(), key).toEqual([...everywhere, 'gphoto2'].toSorted());
+    for (const key of ['linux-x64', 'linux-arm64']) expect([...fetchedToolsFor(key)].toSorted(), key).toEqual([...everywhere, 'gphoto2', 'perl'].toSorted());
   });
 
-  it('fetches gphoto2 for both Linux keys and not for win32-x64, and nothing for a key the manifest has not', () => {
-    expect(fetchedToolsFor('linux-x64')).toContain('gphoto2');
-    expect(fetchedToolsFor('linux-arm64')).toContain('gphoto2');
-    expect(fetchedToolsFor('win32-x64')).not.toContain('gphoto2');
+  it('fetches gphoto2 and perl for both Linux keys and not for win32-x64, and nothing for a key the manifest has not', () => {
+    for (const program of ['gphoto2', 'perl']) {
+      expect(fetchedToolsFor('linux-x64'), program).toContain(program);
+      expect(fetchedToolsFor('linux-arm64'), program).toContain(program);
+      expect(fetchedToolsFor('win32-x64'), program).not.toContain(program);
+    }
     for (const key of ['darwin-arm64', 'linux-riscv64', 'win32-arm64', 'toString', '']) expect(fetchedToolsFor(key), key).toEqual([]);
   });
 });
@@ -574,8 +583,8 @@ describe('toolsReport on Linux: what is fetched, what a person installs', () => 
     expect(tools.find((t) => t.name === 'lsblk')).not.toHaveProperty('fetchable');
   });
 
-  it('has a text for every tool the table names but the helper, the Immich CLI and udisksctl (a desktop never shows an install text, and udisksctl is a desktop tool), and for nothing else (ascmhl is a checker the tests start, not a tool of the product)', () => {
-    const named = toolNames().filter((name) => name !== HELPER_TOOL && name !== 'immich' && name !== 'udisksctl');
+  it('has a text for every tool the table names but the helper, the Immich CLI, udisksctl and perl (a desktop never shows an install text, and those two are desktop tools), and for nothing else (ascmhl is a checker the tests start, not a tool of the product)', () => {
+    const named = toolNames().filter((name) => name !== HELPER_TOOL && name !== 'immich' && !DESKTOP_TOOLS.includes(name));
     for (const name of named) expect(INSTALL_ON_LINUX[name], name).toBeTruthy();
     expect(Object.keys(INSTALL_ON_LINUX).toSorted()).toEqual(named.toSorted());
     expect(installText('ascmhl', 'linux')).toBeUndefined();
@@ -635,6 +644,7 @@ describe('every tool the product source runs is in TOOL_NEEDS', () => {
     'sources/camera/gphoto2-transport.ts': ['gphoto2'],
     'sources/camera/usb-access-linux.ts': ['gio'],
     'sources/index.ts': ['gphoto2'],
+    'exiftool-options.ts': ['perl'],
   };
 
   it('picks product files only: no tests, no test seams, none of the resolver itself', () => {
@@ -755,7 +765,7 @@ describe('the Windows helper as a need of the Windows sources', () => {
 
   it.each(['linux', 'darwin'] as const)('on %s shows nothing new: no helper in the report, no warning for a stored Windows source', async (platform) => {
     const report = await toolsReport(sources('volumes', 'wpd'), lookupOf({}), platform);
-    expect(report.map((t) => t.name)).toEqual(toolNames().filter((name) => name !== HELPER_TOOL && name !== 'udisksctl'));
+    expect(report.map((t) => t.name)).toEqual(toolNames().filter((name) => name !== HELPER_TOOL && !DESKTOP_TOOLS.includes(name)));
     expect(helper(report)).toBeUndefined();
     expect(await missingToolWarnings(sources('volumes', 'wpd'), lookupOf({}), platform)).toEqual([]);
   });
@@ -915,6 +925,58 @@ describe('gphoto2 on a Linux desktop and on a Linux server', () => {
     for (const desktop of [false, true]) {
       const report = await toolsReport(cameras, none, 'linux', new Set(), undefined, new Set(), desktop);
       expect(report.find((t) => t.name === 'gphoto2')?.neededBy).toEqual([{ kind: 'source', typeId: 'ptp', enabled: true }]);
+    }
+  });
+});
+
+describe("ExifTool on a Linux desktop: it runs on the app's own Perl, which the Tools page lists", () => {
+  const empty = doc({});
+  const none = lookupOf({});
+  const exiftool = { kind: 'core', typeId: 'exiftool', enabled: true };
+  const perlOf = (tools: ToolView[]): ToolView | undefined => tools.find((t) => t.name === 'perl');
+
+  it('is a need of the app itself, always on, of the Linux desktop only and with no Windows build', () => {
+    expect(TOOL_NEEDS.core?.find((need) => need.typeId === 'exiftool')).toEqual({ kind: 'core', typeId: 'exiftool', tools: ['perl'], windows: false, desktopOnly: true });
+  });
+
+  it('lists perl as missing and shipped when an installed Linux app of either architecture has lost it, so the page says to install AIM again', async () => {
+    for (const arch of ['x64', 'arm64']) {
+      const tools = await toolsReport(empty, none, 'linux', new Set(), { arch, checkout: false, bundled: true }, new Set(), true);
+      expect(perlOf(tools), arch).toEqual({ name: 'perl', found: false, shipped: true, neededBy: [exiftool] });
+    }
+  });
+
+  it('offers the fetch from a checkout and gives no install sentence on a desktop, which carries its Perl itself', async () => {
+    const tools = await toolsReport(empty, none, 'linux', new Set(), { arch: 'x64', checkout: true }, new Set(), true);
+    expect(perlOf(tools)).toEqual({ name: 'perl', found: false, fetchable: true, neededBy: [exiftool] });
+    expect(perlOf(tools)).not.toHaveProperty('install');
+  });
+
+  it('shows the program as found, and as shipped with the app, when it is in the app\'s own folder', async () => {
+    const bundled = async (name: string): Promise<ResolvedTool | undefined> => (name === 'perl' ? { name, path: '/opt/aim/tools/perl/usr/bin/perl', via: 'bundled', runnable: true } : undefined);
+    const tools = await toolsReport(empty, bundled, 'linux', new Set(), { arch: 'x64', checkout: false, bundled: true }, new Set(), true);
+    expect(perlOf(tools)).toEqual({ name: 'perl', found: true, path: '/opt/aim/tools/perl/usr/bin/perl', bundled: true, neededBy: [exiftool] });
+  });
+
+  it('is not in the report of a Linux server, the Docker image, Windows or macOS, and never looked up there', async () => {
+    for (const platform of ['linux', 'win32', 'darwin'] as const) {
+      const asked: string[] = [];
+      const lookup: ToolLookup = (name) => {
+        asked.push(name);
+        return Promise.resolve(undefined);
+      };
+      const tools = await toolsReport(empty, lookup, platform, new Set(), { arch: 'x64', checkout: true, bundled: true }, new Set(), false);
+      expect(perlOf(tools), platform).toBeUndefined();
+      expect(asked, platform).not.toContain('perl');
+    }
+    expect(perlOf(await toolsReport(empty, none, 'win32', new Set(), undefined, new Set(), true))).toBeUndefined();
+  });
+
+  it('is a need of no instance, so it adds no warning to a settings save', async () => {
+    const everything = doc({ transforms: [instance('v', 'video')], sources: [instance('g', 'ptp')] });
+    for (const lookup of [none, lookupOf({ perl: '/opt/aim/tools/perl/usr/bin/perl' })]) {
+      const warnings = await missingToolWarnings(everything, lookup, 'linux', new Set(), new Set(), true);
+      expect(warnings.join('\n')).not.toContain('perl');
     }
   });
 });
