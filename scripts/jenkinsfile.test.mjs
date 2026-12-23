@@ -62,6 +62,22 @@ const CODE_BUDGET_BYTES = 12_000;
 /** The header of a top-level function at the first column, with any return type (`def name(...) {`, `String name(...) {`, `void name(...) {`, `List<String> name(...) {`): its type, its name and its parameters. */
 const FUNCTION_HEADER = /^(?:(?:public|private|protected|static|final)\s+)*([A-Za-z_][\w.<>[\]]*)\s+(\w+)\(([^)]*)\)\s*\{$/gm;
 
+/** The first line of a top-level function at the first column, whatever the rest of its signature: its type and its name, then `(`. A call (`properties([`), a block (`node {`) and a field (`@Field def x = f(`) are not. */
+const FUNCTION_START = /^(?:(?:public|private|protected|static|final)\s+)*[A-Za-z_][\w.<>[\]]*\s+(\w+)\(/gm;
+
+/** The names of the top-level functions in `text` that FUNCTION_HEADER does not read whole (a signature that spans several lines): the budget and the count above would pass them by, so they are named. */
+function unmeasuredHeaders(text) {
+  const measured = new Set([...text.matchAll(FUNCTION_HEADER)].map((found) => found.index));
+  return [...text.matchAll(FUNCTION_START)].filter((found) => !measured.has(found.index)).map((found) => found[1]);
+}
+
+/** Where the first-column blocks other than the main one open: a line that ends in `{`, and the first line of a function whose signature goes on over several lines (which ends in no `{`). */
+function blockOpeners(text) {
+  const opens = new Set([...text.matchAll(/^\S.*\{$/gm)].filter((line) => !line[0].startsWith('node {')).map((line) => line.index));
+  for (const found of text.matchAll(FUNCTION_START)) opens.add(found.index);
+  return opens;
+}
+
 /** The bytes of code in `text`: its non-blank lines (a comment is blank in `code`), leading spaces stripped, joined by one newline each. */
 function codeBytes(text) {
   const lines = text
@@ -107,12 +123,14 @@ describe('the Jenkinsfile stays within the size Java allows one method (each pie
 
   it('measures every top-level function there is, and each lane and the stage groups are among them (so the check above cannot pass by finding nothing)', () => {
     const named = compiledPieces().map((piece) => piece.name);
-    const openers = code.split('\n').filter((line) => /^\S.*\{$/.test(line) && !line.startsWith('node {'));
-    assert.equal(named.length, 1 + openers.length, 'every line at the first column that opens a block (but the main block) is a function header this test measures, whatever its return type');
+    assert.equal(named.length, 1 + blockOpeners(code).size, 'every line at the first column that opens a block (but the main block) is a function header this test measures, whatever its return type');
     assert.equal(new Set(named).size, named.length, 'one piece for each function');
     for (const lane of ['appImageStages', 'desktopStages', 'controllerStages', 'platformStages']) {
       assert.ok(named.includes(`def ${lane}`), `${lane} is a function of its own`);
     }
+    assert.deepEqual(unmeasuredHeaders(code), [], 'every function the file starts at the first column is read whole by FUNCTION_HEADER: one it cannot read (a `)` inside its parameters, say) would escape the budget above and is named here');
+    assert.deepEqual(unmeasuredHeaders('def a(String x = f(),\n      int y) {\n  1\n}\nvoid b() {\n}\nString c(int z,\n         int w) {\n}\nproperties([\nnode {\n'), ['a'], 'a header FUNCTION_HEADER cannot read is named; a signature over several lines it reads, a one-line header and a call are not');
+    assert.equal(blockOpeners('def a(int x,\n      int y) {\n}\nvoid b() {\n}\nnode { timestamps {\nproperties([\n').size, 2, 'a function whose signature spans several lines is one opener, as a one-line header is; the main block and a call are none');
     assert.ok(codeBytes('  a\n\n   \n    b\n') === 3, 'blank lines and leading spaces are not counted');
     assert.deepEqual(
       [...'String a(int x) {\nvoid b() {\nboolean c(String s, List l) {\nList<String> d() {\ndef e(x) {\nnode { timestamps {\nproperties([\n'.matchAll(FUNCTION_HEADER)].map((found) => found[2]),
@@ -137,10 +155,10 @@ const names = segments(raw)
 /** The script fields: every `@Field def name` at the first column. */
 const FIELDS = [...code.matchAll(/^@Field def (\w+)/gm)].map((found) => found[1]);
 
-/** The names a piece changes with a bare name (no dot before it): `=`, a compound assignment (`+=`, `-=`, `*=`, `/=`, `%=`, `&=`, `|=`, `^=`, `<<=`, `>>=`, `>>>=`, `**=`), `++`/`--` and `<<` (an append). */
+/** The names a piece changes with a bare name (no dot before it): `=`, a compound assignment (`+=`, `-=`, `*=`, `/=`, `%=`, `&=`, `|=`, `^=`, `<<=`, `>>=`, `>>>=`, `**=`), the elvis assignment `?=`, `++`/`--` and `<<` (an append). */
 function assignedNames(body) {
   const forms = [
-    /(?<![\w.$])(\w+)\s*(?:\*\*|<<|>>>|>>|[-+*/%&|^])?=(?![=~])/g,
+    /(?<![\w.$])(\w+)\s*(?:\*\*|<<|>>>|>>|\?|[-+*/%&|^])?=(?![=~])/g,
     /(?<![\w.$])(\w+)\s*(?:\+\+|--)/g,
     /(?:\+\+|--)\s*(\w+)\b/g,
     /(?<![\w.$])(\w+)\s*<<(?!=)/g,
@@ -184,8 +202,8 @@ describe('the run\'s shared values are script fields: a function sees and assign
       assert.deepEqual(loose, [], `${piece.name} assigns a name that is no local, no parameter and no field`);
     }
     // the checker itself sees every form: a made-up piece is reported for each name it changes, and for none it only reads or compares
-    const sample = 'a = 1\nb += 2\nc -= 3\nd *= 4\ne /= 5\nf %= 6\ng <<= 7\nh >>= 8\ni >>>= 9\nj **= 10\nk |= 1\nl &= 1\nm ^= 1\nn++\n--o\np << 1\nq.r = 1\ns == 1\nt != 1\nu <= 1\nv >= 1\nw =~ /x/\nx ==~ /y/\n';
-    assert.deepEqual([...new Set(assignedNames(sample))].sort(), ['a', 'b', 'c', 'd', 'e', 'f', 'g', 'h', 'i', 'j', 'k', 'l', 'm', 'n', 'o', 'p']);
+    const sample = 'a = 1\nb += 2\nc -= 3\nd *= 4\ne /= 5\nf %= 6\ng <<= 7\nh >>= 8\ni >>>= 9\nj **= 10\nk |= 1\nl &= 1\nm ^= 1\nn++\n--o\np << 1\nq.r = 1\ns == 1\nt != 1\nu <= 1\nv >= 1\nw =~ /x/\nx ==~ /y/\nz ?= 1\naa = bb ?: 2\n';
+    assert.deepEqual([...new Set(assignedNames(sample))].sort(), ['a', 'aa', 'b', 'c', 'd', 'e', 'f', 'g', 'h', 'i', 'j', 'k', 'l', 'm', 'n', 'o', 'p', 'z'], 'the elvis assignment `z ?= 1` changes z, and `bb ?: 2` (the elvis operator) changes nothing');
   });
 
   it('runs the stage functions from the main block in the order they are defined in the file (the order tests below read the positions of the definitions), and nothing else is in the main block but the try, its catch and its finally', () => {
