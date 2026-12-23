@@ -4,6 +4,7 @@ import { fileURLToPath } from 'node:url';
 import { describe, expect, it, vi } from 'vitest';
 import { APP_USER_MODEL_ID, MAX_HELD_NOTIFICATIONS, PRODUCT_NAME, applyAppUserModelId, createNotifier, hasStartMenuEntry, startMenuShortcutFile } from './notify.ts';
 import type { NotifierDeps } from './notify.ts';
+import type { DesktopPlatform } from './paths.ts';
 
 const NOTICE = { title: 'AIM is still running', body: 'AIM stays in the tray.' };
 const CONFIG = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'electron-builder.config.mjs');
@@ -11,7 +12,7 @@ const CONFIG = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'el
 type Listener = (...args: unknown[]) => void;
 
 /** A system notification the test can click, close or fail, and the notifier over them. */
-function notifier(options: { entry?: boolean; supported?: boolean; showThrows?: boolean } = {}) {
+function notifier(options: { platform?: DesktopPlatform; entry?: boolean; supported?: boolean; showThrows?: boolean } = {}) {
   const shown: Array<{ notice: typeof NOTICE; listeners: Map<string, Listener>; show: ReturnType<typeof vi.fn> }> = [];
   const log = vi.fn();
   const makeNotification = vi.fn<NotifierDeps['makeNotification']>((notice) => {
@@ -22,7 +23,7 @@ function notifier(options: { entry?: boolean; supported?: boolean; showThrows?: 
     shown.push({ notice, listeners, show });
     return { on: (event, listener) => listeners.set(event, listener), show };
   });
-  const deps: NotifierDeps = { isSupported: () => options.supported ?? true, makeNotification, startMenuEntry: () => options.entry ?? false, log };
+  const deps: NotifierDeps = { platform: options.platform ?? 'win32', isSupported: () => options.supported ?? true, makeNotification, startMenuEntry: () => options.entry ?? false, log };
   const balloon = vi.fn();
   const made = createNotifier(deps);
   return {
@@ -76,6 +77,50 @@ describe('the Start menu entry the installer writes', () => {
   });
 });
 
+describe('showing a notice on Linux', () => {
+  it('is a system notification, never the balloon, with a tray or without one', () => {
+    const n = notifier({ platform: 'linux' });
+    n.notify(NOTICE, n.tray);
+    n.notify(NOTICE);
+    expect(n.makeNotification).toHaveBeenCalledTimes(2);
+    expect(n.makeNotification).toHaveBeenCalledWith(NOTICE);
+    expect(n.shows()).toBe(2);
+    expect(n.tray.balloon).not.toHaveBeenCalled();
+  });
+
+  it('never asks whether there is a Start menu entry: that is Windows\'', () => {
+    const startMenuEntry = vi.fn(() => false);
+    const made = createNotifier({ platform: 'linux', isSupported: () => true, makeNotification: () => ({ on: vi.fn(), show: vi.fn() }), startMenuEntry, log: vi.fn() });
+    made.notify(NOTICE, { balloon: vi.fn() });
+    expect(startMenuEntry).not.toHaveBeenCalled();
+  });
+
+  it('a click runs what the notice asked for', () => {
+    const n = notifier({ platform: 'linux' });
+    const onClick = vi.fn();
+    n.notify(NOTICE, n.tray, onClick);
+    n.click();
+    expect(onClick).toHaveBeenCalledTimes(1);
+  });
+
+  it('where the system has no notification service, says so once in the log and drops every notice', () => {
+    const n = notifier({ platform: 'linux', supported: false });
+    n.notify(NOTICE, n.tray);
+    n.notify(NOTICE);
+    n.notify({ title: 'Another', body: 'notice' }, n.tray);
+    expect(n.makeNotification).not.toHaveBeenCalled();
+    expect(n.tray.balloon).not.toHaveBeenCalled();
+    expect(n.log).toHaveBeenCalledTimes(1);
+    expect((n.log.mock.calls[0]?.[0] as Error).message).toContain('notification');
+  });
+
+  it('says nothing in the log while the system does show notifications', () => {
+    const n = notifier({ platform: 'linux' });
+    n.notify(NOTICE);
+    expect(n.log).not.toHaveBeenCalled();
+  });
+});
+
 describe('showing a notice', () => {
   it('With a Start menu entry: a system notification (a toast)', () => {
     const n = notifier({ entry: true });
@@ -99,7 +144,7 @@ describe('showing a notice', () => {
     expect(n.shows()).toBe(1);
   });
 
-  it('shows nothing where the system cannot', () => {
+  it('Windows shows nothing where the system cannot, and says nothing about it', () => {
     const n = notifier({ entry: true, supported: false });
     n.notify(NOTICE, n.tray);
     expect(n.makeNotification).not.toHaveBeenCalled();

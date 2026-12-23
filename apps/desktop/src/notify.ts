@@ -2,9 +2,10 @@
 // `Notification`, the tray and the file system come in as parameters, and nothing here loads Electron.
 //
 // Windows shows a toast only for an app that has a Start menu entry (the installer writes one; the
-// portable zip has none), so without one the tray icon's own balloon is used. A click on either runs what the notice asked for. WHEN a notice is
+// portable zip has none), so without one the tray icon's own balloon is used. Linux shows the system's notification and never a balloon. A click on either runs what the notice asked for. WHEN a notice is
 // shown (not while the window is in front, once per id, at most a few a minute) is `page-notices.ts`'s; this module only chooses HOW.
 import path from 'node:path';
+import type { DesktopPlatform } from './paths.ts';
 
 /**
  * The Windows application user model id: Windows groups an app's notifications and finds its Start menu entry by it. It is the packager's
@@ -54,11 +55,13 @@ export interface SystemNotification {
 export const MAX_HELD_NOTIFICATIONS = 20;
 
 export interface NotifierDeps {
+  /** The system the notices are shown on: only Windows has a Start menu entry to ask about and a balloon to fall back to. */
+  platform: DesktopPlatform;
   /** Electron's `Notification.isSupported()`. */
   isSupported: () => boolean;
   /** Makes a system notification (Electron's `new Notification({ title, body })`); it is shown by `show()` after its listeners are on. */
   makeNotification: (notice: Notice) => SystemNotification;
-  /** `hasStartMenuEntry` over the real environment and file system; read at each notice, as the install may be moved. */
+  /** `hasStartMenuEntry` over the real environment and file system; read at each notice, as the install may be moved. Windows only: never asked on Linux. */
   startMenuEntry: () => boolean;
   log: (error: unknown) => void;
 }
@@ -75,6 +78,7 @@ export interface Notifier {
 
 export function createNotifier(deps: NotifierDeps): Notifier {
   const live = new Set<SystemNotification>();
+  let saidNoService = false;
 
   /** Holds `shown` so Electron's garbage collector cannot take it before it has been clicked or closed. */
   const hold = (shown: SystemNotification): void => {
@@ -86,7 +90,14 @@ export function createNotifier(deps: NotifierDeps): Notifier {
   };
 
   const system = (notice: Notice, onClick: (() => void) | undefined): void => {
-    if (!deps.isSupported()) return;
+    if (!deps.isSupported()) {
+      // A Linux desktop with no notification service shows nothing: that is said once, and each notice is dropped.
+      if (deps.platform === 'linux' && !saidNoService) {
+        saidNoService = true;
+        deps.log(new Error('This desktop has no notification service, so AIM shows no notices'));
+      }
+      return;
+    }
     const shown = deps.makeNotification(notice);
     shown.on('click', () => {
       live.delete(shown);
@@ -108,7 +119,7 @@ export function createNotifier(deps: NotifierDeps): Notifier {
   return {
     notify: (notice, tray, onClick) => {
       try {
-        if (tray !== undefined && !deps.startMenuEntry()) tray.balloon(notice, onClick);
+        if (deps.platform === 'win32' && tray !== undefined && !deps.startMenuEntry()) tray.balloon(notice, onClick);
         else system(notice, onClick);
       } catch (error) {
         deps.log(error);

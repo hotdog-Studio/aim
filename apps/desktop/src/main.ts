@@ -19,7 +19,9 @@ import { ACK_FOLDER, LAUNCH_FIELD, createAckFiles, nodeAckIo } from './launch-ac
 import { readLogTail } from './log-tail.ts';
 import { applyAppUserModelId, createNotifier, hasStartMenuEntry } from './notify.ts';
 import { createProgramsRunning } from './install-programs.ts';
+import type { DesktopPlatform } from './paths.ts';
 import { lockReadersFor, runTool, systemPortHolders } from './port-holder-system.ts';
+import { isExecutableFile, programOnPath } from './program-path.ts';
 import { askProof, newNonce } from './proof.ts';
 import { exemptLoopback } from './proxy-env.ts';
 import { isBoundedQuit, waitForOtherInstance } from './quit-request.ts';
@@ -33,6 +35,7 @@ import type { AppFacts } from './smoke.ts';
 import { readSettings, writeSettings } from './settings.ts';
 import { createShell } from './shell.ts';
 import { STILL_CLOSING_CANCEL, STILL_CLOSING_DETAIL, STILL_CLOSING_MESSAGE, STILL_CLOSING_TITLE } from './texts.ts';
+import { NO_TRAY_HOST_LINE, TRAY_HOST_ANSWERED_LINE, trayHostPresent, waitForTrayHost } from './tray-host-linux.ts';
 import { createTray } from './tray.ts';
 import { createShellWindow, declineClientCertificate, windowOptions } from './window.ts';
 
@@ -70,8 +73,33 @@ function smokeAppFacts(): AppFacts {
   };
 }
 
-/** The shell, built from a plan that works, with Electron's events registered. Wiring only. */
+/**
+ * Whether the desktop has a tray to put AIM's icon in. Only Linux asks (the session bus, `tray-host-linux.ts`); Windows always has one. A start the sign-in entry made asks
+ * for up to 20 seconds, because the panel may start after AIM does; any other start asks once.
+ */
+function findTrayHost(platform: DesktopPlatform): Promise<boolean> {
+  if (platform !== 'linux') return Promise.resolve(true);
+  return waitForTrayHost(() => trayHostPresent(runTool, (name) => programOnPath(name, process.env, isExecutableFile)), {
+    hidden: isHiddenStart(process.argv),
+    sleep: (ms) => sleep(ms),
+    now: () => performance.now(),
+  });
+}
+
+/** Asks for the tray host, then builds the shell. The wait never throws; a shell that cannot be built ends the launch as `enter` does when it cannot. */
 function runShell(plan: Extract<BootPlan, { ok: true }>): void {
+  void findTrayHost(plan.platform)
+    .then((trayHost) => startShell(plan, trayHost))
+    .catch((error: unknown) => {
+      const message = `AIM could not start: ${error instanceof Error ? error.message : String(error)}`;
+      smoke?.launchFailed('run', message);
+      dialog.showErrorBox('AIM', message);
+      app.exit(1);
+    });
+}
+
+/** The shell, built from a plan that works, with Electron's events registered. Wiring only. `trayHost`: a tray is made only when the desktop has one. */
+function startShell(plan: Extract<BootPlan, { ok: true }>, trayHost: boolean): void {
   const settingsFile = plan.paths.settingsFile;
   const settings = { read: () => readSettings(settingsFile), write: (next: Parameters<typeof writeSettings>[1]) => writeSettings(settingsFile, next) };
   const info = { version: app.getVersion(), platform: plan.platform, importFolderNote: plan.importFolderNote };
@@ -82,15 +110,21 @@ function runShell(plan: Extract<BootPlan, { ok: true }>): void {
     console.error('aim: something failed and AIM went on:', error);
     shellLog.failure('aim: something failed and AIM went on', error);
   };
+  // What was found of the tray host is told once, in the shell's own log too (Linux only: Windows always has a tray).
+  if (plan.platform === 'linux') {
+    const line = trayHost ? TRAY_HOST_ANSWERED_LINE : NO_TRAY_HOST_LINE;
+    console.error(line);
+    shellLog.line(line);
+  }
   const notifier = createNotifier({
+    platform: plan.platform,
     isSupported: () => Notification.isSupported(),
     makeNotification: (notice) => {
       const made = new Notification(notice);
       // Electron's `on` is one overload for each event; the notifier asks for the three it uses by name.
       return { on: (event, listener) => made.on(event as 'click', listener), show: () => made.show() };
     },
-    // The Start menu is Windows'. Elsewhere the system's own notification is the one shown, never the tray's balloon.
-    startMenuEntry: () => plan.platform !== 'win32' || hasStartMenuEntry(process.env, existsSync),
+    startMenuEntry: () => hasStartMenuEntry(process.env, existsSync),
     log,
   });
   // Windows finds the app's notifications and Start menu entry by this id: it is set before anything is shown. Only Windows has the call.
@@ -195,15 +229,21 @@ function runShell(plan: Extract<BootPlan, { ok: true }>): void {
     // The token of this config folder's lock: a start's web is not taken for AIM until its worker has taken the folder (worker-lock.ts).
     lockToken: locks.lockToken,
     openPath: (folder) => electronShell.openPath(folder),
-    createTray: (control) =>
-      createTray({
-        iconsDir: plan.iconsDir,
-        loadIcon: (file) => nativeImage.createFromPath(file),
-        makeTray: (image) => new Tray(image),
-        buildMenu: (template) => Menu.buildFromTemplate(template),
-        log,
-        ...control,
-      }),
+    // No tray where the desktop has no tray host: the shell then closes as it does without one (the window's close quits).
+    ...(trayHost
+      ? {
+          createTray: (control) =>
+            createTray({
+              platform: plan.platform,
+              iconsDir: plan.iconsDir,
+              loadIcon: (file) => nativeImage.createFromPath(file),
+              makeTray: (image) => new Tray(image),
+              buildMenu: (template) => Menu.buildFromTemplate(template),
+              log,
+              ...control,
+            }),
+        }
+      : {}),
     notify: (notice, tray, onClick) => notifier.notify(notice, tray, onClick),
     startHidden: isHiddenStart(process.argv),
     // Start at sign-in. An unpackaged run (`electron .`) would name Electron's own program, so it writes no entry; nor does Linux for now: the switch is only stored there, and the log says so.

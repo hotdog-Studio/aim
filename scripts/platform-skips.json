@@ -73,6 +73,12 @@
   },
   "skips": [
     {
+      "file": "apps/desktop/src/program-path.test.ts",
+      "title": "the real check for an executable file (Linux only: mode bits)",
+      "group": "posix-modes",
+      "cases": 4
+    },
+    {
       "file": "apps/desktop/src/proc-linux.test.ts",
       "title": "the real /proc (Linux only: this process's own files; Windows has no /proc)",
       "group": "posix-processes",

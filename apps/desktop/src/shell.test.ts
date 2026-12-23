@@ -324,6 +324,44 @@ describe('the shell on Linux', () => {
   });
 });
 
+describe('the shell on a Linux desktop with no tray', () => {
+  it('a start the sign-in entry made shows the window, as there is no other way in', async () => {
+    const h = await running({ platform: 'linux', startHidden: true });
+    expect(h.windowOptions).toEqual([{ hidden: true }]);
+    expect(h.window.reveal).toHaveBeenCalledTimes(1);
+    expect(h.shell.windowHidden()).toBe(false);
+  });
+
+  it('a close with nothing running ends AIM: the close is allowed and nothing is hidden', async () => {
+    const h = await running({ platform: 'linux' });
+    h.server.exit(5);
+    await flush();
+    expect(h.handlers().mayClose()).toBe(true);
+    expect(h.window.hide).not.toHaveBeenCalled();
+    expect(h.shell.windowHidden()).toBe(false);
+  });
+
+  it('a close while an import may run asks the usual stop instead of hiding the window', async () => {
+    const h = await running({ platform: 'linux' });
+    expect(h.handlers().mayClose()).toBe(false);
+    expect(h.window.hide).not.toHaveBeenCalled();
+    expect(h.shell.state()).toBe('stopping');
+    expect(h.server.stop).toHaveBeenCalledTimes(1);
+    h.server.exit(0);
+    await flush();
+    expect(h.quits()).toBe(1);
+  });
+
+  it('a tray that was found keeps the window hidden on a start the sign-in entry made, and a close hides it', async () => {
+    const h = await running({ platform: 'linux', startHidden: true, tray: true });
+    expect(h.window.reveal).not.toHaveBeenCalled();
+    expect(h.shell.windowHidden()).toBe(true);
+    expect(h.handlers().mayClose()).toBe(false);
+    expect(h.window.hide).toHaveBeenCalledTimes(1);
+    expect(h.server.stop).not.toHaveBeenCalled();
+  });
+});
+
 describe('closing the window stops AIM, visibly', () => {
   it('keeps the window and says it is stopping; the app quits when the supervisor has exited, not before', async () => {
     const h = await running();
