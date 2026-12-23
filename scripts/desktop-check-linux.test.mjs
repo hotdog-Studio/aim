@@ -728,7 +728,11 @@ function fakeDesktop({ flaws = [], extra = {} } = {}) {
       mountinfo: () => Promise.resolve([...mounts].map((m) => `36 25 0:32 / ${m} ro,nosuid shared:12 - fuse.AIM-1.20.4-linux-x86_64.AppImage AIM-1.20.4-linux-x86_64.AppImage ro`).join('\n')),
       environ: (pid) => {
         const named = has('wrong-appimage') ? SECOND_COPY : FIRST_COPY;
-        return Promise.resolve(pid === SHELL ? `APPIMAGE=${named}\0HOME=/home/agent\0` : undefined);
+        // like the real browser process, whose environment block Chromium overwrites with NULs; the embedded node it started keeps its own
+        if (pid === SHELL) return Promise.resolve('\0'.repeat(300));
+        if (pid !== SHELL + 1) return Promise.resolve(undefined);
+        const appImage = has('no-appimage') ? '' : `APPIMAGE=${named}\0`;
+        return Promise.resolve(`${appImage}HOME=/home/agent\0`);
       },
       cmdline: () => Promise.resolve(`${MOUNT}/aim --no-sandbox --hidden`),
       exe: (pid) => Promise.resolve(procs.get(pid)?.exe),
@@ -840,6 +844,12 @@ describe('the run on a desktop that goes wrong', () => {
     const { failed } = await failing(['wrong-appimage']);
     assert.deepEqual(failed.map((r) => r.id), ['fuse']);
     assert.match(failed[0].line, /APPIMAGE in the environment of the shell \(pid 4242\): expected .*AIM apps.*, observed .*Autre copie/);
+  });
+
+  it('reads APPIMAGE from the shell\'s processes when the browser process\'s own environment is blanked, and fails when none carries it', async () => {
+    const none = await failing(['no-appimage']);
+    assert.deepEqual(none.failed.map((r) => r.id), ['fuse']);
+    assert.match(none.failed[0].line, /APPIMAGE in the environment of the shell \(pid 4242\): expected .*AIM apps.*, observed not set/);
   });
 
   it('fails a tray whose list holds no item of the shell', async () => {

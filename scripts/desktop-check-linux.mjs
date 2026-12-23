@@ -35,6 +35,7 @@
 import { Buffer } from 'node:buffer';
 import { execFile, spawn } from 'node:child_process';
 import console from 'node:console';
+import { randomBytes } from 'node:crypto';
 import { closeSync, existsSync, openSync } from 'node:fs';
 import { chmod, copyFile, mkdir, readFile, readdir, readlink, rm, writeFile } from 'node:fs/promises';
 import net from 'node:net';
@@ -724,7 +725,7 @@ export function createContext({ world, appImage, expectSandbox = 'off' }) {
     roots: [],
     baselineMounts: new Set(),
     deadline: 0,
-    user: { name: 'check', password: `check-${Math.random().toString(16).slice(2)}` },
+    user: { name: 'check', password: `check-${randomBytes(8).toString('hex')}` },
     ports: undefined,
     shell: undefined,
     first: undefined,
@@ -877,7 +878,7 @@ async function stepPreconditions(ctx) {
 /** Makes the file executable; a file in a read-only place (a bind-mounted folder) is run as it is, and the first start says if it cannot be. */
 async function makeExecutable(world, file) {
   try {
-    await world.fs.chmod(file, 0o755);
+    await world.fs.chmod(file, 0o755); // NOSONAR S2612: an AppImage is a program, and the mode is the usual one for it
   } catch (error) {
     if (error?.code !== 'EROFS') throw error;
   }
@@ -909,7 +910,7 @@ async function stepCopy(ctx) {
   const { world, places } = ctx;
   for (const copy of places.copies) {
     await world.fs.copy(ctx.appImage, copy); // NOSONAR S9382: two copies of a large file, one after the other, so the disk is not asked twice at once
-    await world.fs.chmod(copy, 0o755); // NOSONAR S9382: the same
+    await world.fs.chmod(copy, 0o755); // NOSONAR S9382 S2612: the same
   }
   ctx.ports = await world.freePorts(2);
   const settings = path.posix.join(places.dataHome, 'AIM', 'desktop.json');
@@ -969,11 +970,24 @@ async function stepFirstStart(ctx) {
   return `the page is served signed in on ${LOOPBACK}:${ctx.ports[0]} (version ${ctx.version}), a tray host answered, and the window of pid ${report.pid} exists and is not viewable`;
 }
 
+/**
+ * The variables the shell was started with. Chromium overwrites the environment block of its browser process (the shell's own `environ` reads as NULs), so the shell's and
+ * its descendants' are read, the shell's first: the embedded node it starts keeps the environment it was given.
+ */
+async function variablesOfShell(world, pid) {
+  const list = await world.procs.scan();
+  const shell = list.find((p) => p.pid === pid);
+  const tree = shell === undefined ? [] : runProcessesOf({ list, roots: [{ pid, started: shell.started }], mounts: [], copies: [] });
+  const ordered = [...tree.filter((p) => p.pid === pid), ...tree.filter((p) => p.pid !== pid).sort((a, b) => a.pid - b.pid)];
+  const texts = await Promise.all(ordered.map((p) => world.procs.environ(p.pid)));
+  return texts.flatMap((text) => parseEnviron(text ?? ''));
+}
+
 async function stepFuse(ctx) {
   const { world, places } = ctx;
   const pid = ctx.shell.pid;
-  const [exe, environ, mountText] = await Promise.all([world.procs.exe(pid), world.procs.environ(pid), world.procs.mountinfo()]);
-  const variables = parseEnviron(environ ?? '');
+  const [exe, mountText] = await Promise.all([world.procs.exe(pid), world.procs.mountinfo()]);
+  const variables = await variablesOfShell(world, pid);
   const problems = [];
   const mount = exe === undefined ? undefined : mountOf(exe, parseMountinfo(mountText));
   const under = mount === undefined ? 'no mount' : mount.mountPoint + ' (' + mount.fstype + ')';
@@ -1054,7 +1068,7 @@ async function startAtSignInOf(world, file) {
 /** A card under the fake devices: a folder with a DCIM folder and one small photo, under a name that is this run's alone. */
 async function makeCard(ctx) {
   const { world, places } = ctx;
-  ctx.card = `Check-${Math.random().toString(16).slice(2, 8)}`;
+  ctx.card = `Check-${randomBytes(3).toString('hex')}`;
   const folder = path.posix.join(places.fakeDir, ctx.card, 'DCIM', '100AIM');
   await world.fs.mkdirp(folder);
   await world.fs.write(path.posix.join(folder, 'IMG_0001.JPG'), Buffer.from([0xff, 0xd8, 0xff, 0xd9]));
