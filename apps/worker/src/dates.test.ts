@@ -5,7 +5,7 @@ import type { Tags } from 'exiftool-vendored';
 import { afterAll, afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { writeTinyJpeg, writeTinyM4a, writeTinyMp4, writeTinyWav } from '../../../test/helpers/media.ts';
 import { applyOffset, bracketOf, endExiftool, getExiftool, isSuspiciousDate, readDates, setExiftoolDesktop, setExiftoolSetup, wallClockFromExif } from './dates.ts';
-import { ShippedPerlMissing } from './exiftool-options.ts';
+import { ExiftoolCannotStart, ShippedPerlMissing } from './exiftool-options.ts';
 
 let dir: string;
 beforeEach(async () => {
@@ -344,6 +344,14 @@ describe('getExiftool on a Linux desktop: only ever the app\'s own Perl', () => 
   it('lets the error through readDates, so the run fails with its words and no file is given its modified time', async () => {
     setExiftoolSetup(new ShippedPerlMissing());
     await expect(readDates([{ path: join(dir, 'a.jpg'), mtime: MTIME_2024 }], { clockOffsetMs: 0, tz: 'UTC' })).rejects.toThrow(/app's own Perl is missing/);
+  });
+
+  it('builds nothing and lets through, as the missing Perl does, the error of a script that cannot be found', async () => {
+    const error = new ExiftoolCannotStart('its script could not be found (Cannot find exiftool-vendored.pl)');
+    setExiftoolSetup(error);
+    expect(() => getExiftool()).toThrow(error);
+    await expect(readDates([{ path: join(dir, 'a.jpg'), mtime: MTIME_2024 }], { clockOffsetMs: 0, tz: 'UTC' })).rejects.toThrow(/Cannot find exiftool-vendored\.pl/);
+    await expect(readDates([{ path: 'x', mtime: MTIME_2024 }], { clockOffsetMs: 0, tz: 'UTC', read: () => Promise.reject(error) })).rejects.toBe(error);
   });
 
   it('also lets it through when a stand-in read raises it, but still falls back to the modified time for any other read error', async () => {

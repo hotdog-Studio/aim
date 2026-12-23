@@ -2,23 +2,37 @@
 // Perl, and the Linux desktop app carries its own, a set of Ubuntu 22.04 packages (`scripts/tools-manifest.json`, the `perl` entry). A Linux desktop
 // never falls back to a Perl of the system: its modules and version are not the ones ExifTool was proven on, and a wrong one can read a date
 // wrongly without a word. Without the app's own Perl, ExifTool is reported missing (the Tools page, `tool-needs.ts`) and an import that needs it fails
-// with the words of `ShippedPerlMissing`.
+// with the words of `ExiftoolCannotStart` (`ShippedPerlMissing` when the Perl is what is missing).
 import { DefaultExiftoolArgs } from 'exiftool-vendored';
 import type { ExifToolOptions } from 'exiftool-vendored';
 import type { Platform } from '@aim/core/platform';
 import { withRunSettings } from './tools.ts';
 import type { ResolvedTool, RunnableTool } from './tools.ts';
 
-/** ExifTool cannot start on a Linux desktop because the app's own Perl is not there. The words are shown to the person as they are. */
-export class ShippedPerlMissing extends Error {
+/** ExifTool cannot start on a Linux desktop, and why. The words are shown to the person as they are; `readDates` lets every one of them through. */
+export class ExiftoolCannotStart extends Error {
+  constructor(reason: string) {
+    super(`ExifTool cannot start: ${reason}`);
+    this.name = 'ExiftoolCannotStart';
+  }
+}
+
+/** ExifTool cannot start on a Linux desktop because the app's own Perl is not there (or could not be looked for). */
+export class ShippedPerlMissing extends ExiftoolCannotStart {
   constructor(detail = 'perl was not found among the programs of the app') {
-    super(`ExifTool cannot start: the app's own Perl is missing (${detail}). A Perl of the system is never used.`);
+    super(`the app's own Perl is missing (${detail}). A Perl of the system is never used.`);
     this.name = 'ShippedPerlMissing';
   }
 }
 
 /** What the worker hands `dates.ts` for the ExifTool it builds: the options, or the reason there are none. */
-export type ExiftoolSetup = Partial<ExifToolOptions> | ShippedPerlMissing;
+export type ExiftoolSetup = Partial<ExifToolOptions> | ExiftoolCannotStart;
+
+/** The first line of what went wrong, whatever was thrown: a stack or a long message is not one line of words for a person. */
+function firstLine(reason: unknown): string {
+  const text = reason instanceof Error ? reason.message : String(reason);
+  return text.split('\n', 1)[0]?.trim() || 'no reason given';
+}
 
 /** The answer of the resolver when it is a program of the app (found in the tools folder or the app's own place, no package entry), else why it is not, in words. */
 function shippedPerl(perl: ResolvedTool | undefined): RunnableTool | string {
@@ -55,8 +69,9 @@ export function exiftoolOptionsFor(o: {
 
 /**
  * The worker's one call at start, after the tools are configured: on a Linux desktop it asks the resolver for `perl` and for the path of
- * the ExifTool script, and hands `apply` the options, or the `ShippedPerlMissing` that explains why there are none (the worker still starts, and says it on the Tools page).
- * Elsewhere it sets nothing and looks nothing up. A script that cannot be found rejects: the package ships with the worker, so only a broken install lacks it.
+ * the ExifTool script, and hands `apply` the options, or the `ExiftoolCannotStart` that says why there are none (the worker still starts, and says it on the Tools page).
+ * It never throws, on any system: a perl that is missing, found on PATH or not runnable, a lookup that rejects and a script that cannot be found each become that error with
+ * the reason cut to its first line, so a broken ExifTool costs the app nothing but ExifTool. The perl is judged first. Elsewhere it sets nothing and looks nothing up.
  */
 export async function prepareExiftool(o: {
   platform: Platform;
@@ -66,13 +81,25 @@ export async function prepareExiftool(o: {
   apply: (setup: ExiftoolSetup) => void;
 }): Promise<void> {
   if (o.platform !== 'linux' || !o.desktop) return;
-  const [perl, script] = await Promise.all([o.resolveTool('perl'), o.script()]);
-  let setup: ExiftoolSetup;
-  try {
-    setup = exiftoolOptionsFor({ platform: o.platform, desktop: o.desktop, resolve: () => perl, script });
-  } catch (e) {
-    if (!(e instanceof ShippedPerlMissing)) throw e;
-    setup = e;
+  const [perl, script] = await Promise.allSettled([o.resolveTool('perl'), o.script()]);
+  o.apply(setupFrom(o, perl, script));
+}
+
+/** The setup for the two settled lookups of `prepareExiftool`. */
+function setupFrom(
+  o: { platform: Platform; desktop: boolean },
+  perl: PromiseSettledResult<ResolvedTool | undefined>,
+  script: PromiseSettledResult<string>,
+): ExiftoolSetup {
+  if (perl.status === 'rejected') return new ShippedPerlMissing(`looking for it failed: ${firstLine(perl.reason)}`);
+  if (script.status === 'rejected') {
+    // The perl is judged first: a script that cannot be found is the reason only when there is a perl to start it.
+    const problem = shippedPerl(perl.value);
+    return typeof problem === 'string' ? new ShippedPerlMissing(problem) : new ExiftoolCannotStart(`its script could not be found (${firstLine(script.reason)})`);
   }
-  o.apply(setup);
+  try {
+    return exiftoolOptionsFor({ ...o, resolve: () => perl.value, script: script.value });
+  } catch (e) {
+    return e instanceof ExiftoolCannotStart ? e : new ExiftoolCannotStart(firstLine(e));
+  }
 }

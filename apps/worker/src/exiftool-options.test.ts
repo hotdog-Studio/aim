@@ -2,7 +2,7 @@ import path from 'node:path';
 import { DefaultExiftoolArgs } from 'exiftool-vendored';
 import { describe, expect, it } from 'vitest';
 import type { Platform } from '@aim/core/platform';
-import { ShippedPerlMissing, exiftoolOptionsFor, prepareExiftool } from './exiftool-options.ts';
+import { ExiftoolCannotStart, ShippedPerlMissing, exiftoolOptionsFor, prepareExiftool } from './exiftool-options.ts';
 import type { ExiftoolSetup } from './exiftool-options.ts';
 import type { ResolvedTool, RunnableTool } from './tools.ts';
 
@@ -169,15 +169,54 @@ describe('prepareExiftool: the one call the worker makes at start', () => {
     expect(scripts).toBe(0);
   });
 
-  it('lets a script that cannot be found fail the start, which only a broken install has (the package ships with the worker)', async () => {
-    await expect(
-      prepareExiftool({
-        platform: 'linux',
-        desktop: true,
-        resolveTool: () => Promise.resolve(perl()),
-        script: () => Promise.reject(new Error('no exiftool script')),
-        apply: () => undefined,
-      }),
-    ).rejects.toThrow('no exiftool script');
+  /** `prepareExiftool` with a lookup of the perl and a script that may reject; what it handed over, and whether it resolved. */
+  async function prepareWith(resolveTool: () => Promise<ResolvedTool | undefined>, script: () => Promise<string>) {
+    const handed: ExiftoolSetup[] = [];
+    await expect(prepareExiftool({ platform: 'linux', desktop: true, resolveTool, script, apply: (setup) => handed.push(setup) })).resolves.toBeUndefined();
+    return handed;
+  }
+
+  it('never throws for a script that cannot be found: it hands over the named error with its reason, cut to the first line', async () => {
+    const handed = await prepareWith(
+      () => Promise.resolve(perl()),
+      () => Promise.reject(new Error('Cannot find exiftool-vendored.pl\n    at somewhere (a long stack)')),
+    );
+    expect(handed).toHaveLength(1);
+    expect(handed[0]).toBeInstanceOf(ExiftoolCannotStart);
+    expect((handed[0] as Error).message).toMatch(/^ExifTool cannot start: .*Cannot find exiftool-vendored\.pl/);
+    expect((handed[0] as Error).message).not.toContain('a long stack');
+  });
+
+  it('never throws for a lookup of the perl that rejects: it hands over the named error with its reason', async () => {
+    const handed = await prepareWith(
+      () => Promise.reject(new Error('EACCES: permission denied, scandir /opt/aim/tools\n    at x')),
+      () => Promise.resolve(SCRIPT),
+    );
+    expect(handed).toHaveLength(1);
+    expect(handed[0]).toBeInstanceOf(ShippedPerlMissing);
+    expect(handed[0]).toBeInstanceOf(ExiftoolCannotStart);
+    expect((handed[0] as Error).message).toMatch(/^ExifTool cannot start: .*EACCES: permission denied, scandir \/opt\/aim\/tools\)/);
+    expect((handed[0] as Error).message).not.toContain('at x');
+  });
+
+  it('says the perl first when both the perl and the script fail, and takes a thrown value that is no Error for a reason too', async () => {
+    const both = await prepareWith(
+      () => Promise.resolve(undefined),
+      () => Promise.reject(new Error('no script')),
+    );
+    expect(both[0]).toBeInstanceOf(ShippedPerlMissing);
+    const odd = await prepareWith(
+      () => Promise.resolve(perl()),
+      () => Promise.reject('plain text'), // NOSONAR: a value that is no Error is the case under test
+    );
+    expect(odd[0]).toBeInstanceOf(ExiftoolCannotStart);
+    expect((odd[0] as Error).message).toContain('plain text');
+  });
+
+  it('is an Error of a name of its own for a script, and the missing-Perl error is one of the same kind', () => {
+    const error = new ExiftoolCannotStart('its script was not found');
+    expect(error.name).toBe('ExiftoolCannotStart');
+    expect(error.message).toBe('ExifTool cannot start: its script was not found');
+    expect(new ShippedPerlMissing()).toBeInstanceOf(ExiftoolCannotStart);
   });
 });

@@ -5,7 +5,7 @@ import { currentPlatform, isDesktop } from '@aim/core/platform';
 import { ExifTool } from 'exiftool-vendored';
 import type { ExifDateTime, Tags } from 'exiftool-vendored';
 import pLimit from 'p-limit';
-import { ShippedPerlMissing } from './exiftool-options.ts';
+import { ExiftoolCannotStart, ShippedPerlMissing } from './exiftool-options.ts';
 import type { ExiftoolSetup } from './exiftool-options.ts';
 
 export interface FileDates {
@@ -82,12 +82,12 @@ const onLinuxDesktop = (): boolean => desktopOverride ?? (currentPlatform() === 
 
 /**
  * What ExifTool is built with besides `maxProcs`. A Linux desktop starts the app's own Perl and nothing else: until the worker has set the options, or when it found no
- * shipped perl, this throws `ShippedPerlMissing` and never builds an ExifTool that would look for a Perl of the system. Elsewhere ExifTool's own defaults.
+ * shipped perl or no script, this throws the error that says why (`ExiftoolCannotStart`) and never builds an ExifTool that would look for a Perl of the system. Elsewhere ExifTool's own defaults.
  */
 function exiftoolOptions(): Exclude<ExiftoolSetup, Error> {
   if (!onLinuxDesktop()) return {};
   if (setup === undefined) throw new ShippedPerlMissing('the worker has not looked for it yet');
-  if (setup instanceof ShippedPerlMissing) throw setup;
+  if (setup instanceof ExiftoolCannotStart) throw setup;
   return setup;
 }
 
@@ -264,8 +264,8 @@ export async function readDates(
         try {
           tags = await read(file.path);
         } catch (e) {
-          // No Perl to read with is no fact about this file: the run fails with its words instead of giving every file its modified time.
-          if (e instanceof ShippedPerlMissing) throw e;
+          // No ExifTool to read with is no fact about this file: the run fails with its words instead of giving every file its modified time.
+          if (e instanceof ExiftoolCannotStart) throw e;
           // corrupt or unreadable: use the mtime path below
         }
         const camera = text(tags.Model);
