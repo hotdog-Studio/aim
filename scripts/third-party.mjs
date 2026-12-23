@@ -411,13 +411,22 @@ export const exiftoolPerlVersionOf = (lockfileText) => /^ {2}exiftool-vendored\.
  * Matthew McEachen's npm packaging (MIT, as the lockfile's licence map says). The package is in the worker's `node_modules` in the app.
  */
 const exiftoolPerlRow = (version) =>
-  `| ExifTool (the \`exiftool-vendored.pl\` package: Phil Harvey's ExifTool, a Perl program, as the Linux app runs it) | ${version} | the same terms as Perl itself (Perl's Artistic License or the GPL); the npm packaging is MIT | the package's own files: \`resources/aim/worker/node_modules/exiftool-vendored.pl/\` | Phil Harvey (ExifTool), packaged for npm by Matthew McEachen | https://exiftool.org/ (the package: https://github.com/photostructure/exiftool-vendored.pl) |`;
+  `| ExifTool (the \`exiftool-vendored.pl\` package: Phil Harvey's ExifTool, a Perl program, as the Linux app runs it) | ${version} | the same terms as Perl itself (Perl's Artistic License or the GPL); the npm packaging is MIT | the package's own \`LICENSE\`: \`resources/aim/worker/node_modules/exiftool-vendored.pl/LICENSE\` | Phil Harvey (ExifTool), packaged for npm by Matthew McEachen | https://exiftool.org/ (the package: https://github.com/photostructure/exiftool-vendored.pl) |`;
 
-/** Where the licence texts of a shipped Linux program lie in the app: a set that keeps copyright files has them in its folder; for the rest the source has the text. */
-const linuxLicenceText = (name, tool) =>
-  tool.keepCopyright === true
+/** The first file a tool keeps (its `files`, by destination) whose name is a licence (`LICENSE*` or `COPYING*`, any case), or undefined. */
+const keptLicenceFile = (tool) => (tool.files ?? []).map((file) => file.to).find((to) => /^(?:license|copying)/i.test(path.posix.basename(to)));
+
+/**
+ * Where the licence text of a shipped Linux program lies in the app, from what the tool keeps: a licence file it keeps is named with its place; else a set that keeps
+ * copyright files has them in its folder; for the rest the source has the text.
+ */
+const linuxLicenceText = (name, tool) => {
+  const kept = keptLicenceFile(tool);
+  if (kept !== undefined) return `\`resources/aim/tools/linux-<arch>/${name}/${kept}\``;
+  return tool.keepCopyright === true
     ? `each package's \`usr/share/doc/<package>/copyright\` in \`resources/aim/tools/linux-<arch>/${name}/\` (a package whose doc folder is a link has none of its own: the set's note in the manifest names them)`
     : 'not carried in the app (the source has it)';
+};
 
 /**
  * The notices section for the Linux desktop app, as lines: what the AppImage carries besides the packages above. Electron (with Chromium), Node (AIM's own, from the x64 key,

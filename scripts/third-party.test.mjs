@@ -431,6 +431,7 @@ describe("the Linux app's notices: the programs the Linux build fetches, and wha
   const lockfile = readFileSync(path.join(root, 'pnpm-lock.yaml'), 'utf8');
   const notices = current(root);
   const { structuredClone } = globalThis;
+  const KEYS = ['linux-x64', 'linux-arm64'];
   const cellsOf = (row) => row.split(' | ').map((c) => c.replace(/^\| /, '').replace(/ \|$/, ''));
   const rowsIn = (text) => text.split('\n').filter((l) => l.startsWith('| ') && !l.startsWith('| ---'));
   const fetched = notices.slice(notices.indexOf(LINUX_FETCHED_TITLE), notices.indexOf(LINUX_APP_TITLE));
@@ -557,7 +558,7 @@ describe("the Linux app's notices: the programs the Linux build fetches, and wha
       assert.ok(cells[0].includes('exiftool-vendored.pl') && !cells[0].includes('exiftool-vendored.exe'), cells[0]);
       assert.equal(cells[1], version);
       assert.ok(cells[2].startsWith('the same terms as Perl itself'), cells[2]);
-      assert.ok(cells[3].includes('resources/aim/worker/node_modules/exiftool-vendored.pl/'), cells[3]);
+      assert.ok(cells[3].includes('`resources/aim/worker/node_modules/exiftool-vendored.pl/LICENSE`'), cells[3]);
       assert.ok(cells[4].includes('Phil Harvey'), cells[4]);
       assert.equal(exiftoolPerlVersionOf('no such package'), undefined);
       assert.equal(exiftoolPerlVersionOf('  exiftool-vendored.exe@1.2.3:\n'), undefined, 'the Windows package is not this one');
@@ -572,13 +573,38 @@ describe("the Linux app's notices: the programs the Linux build fetches, and wha
         assert.equal(cells[2], tool.licence, name);
         assert.equal(cells[5], tool.sourceUrl, name);
         for (const provided of tool.provides) assert.ok(cells[0].includes(provided), `${name} provides ${provided}`);
-        if (tool.keepCopyright) {
+        const licenceFile = (tool.files ?? []).map((f) => f.to).find((to) => /^(?:license|copying)/i.test(path.posix.basename(to)));
+        if (licenceFile !== undefined) {
+          assert.ok(cells[3].includes(`resources/aim/tools/linux-<arch>/${name}/${licenceFile}`), `${name}: ${cells[3]}`);
+        } else if (tool.keepCopyright) {
           assert.ok(cells[3].includes('usr/share/doc/<package>/copyright') && cells[3].includes(`resources/aim/tools/linux-<arch>/${name}/`), `${name}: ${cells[3]}`);
         } else {
           assert.equal(cells[3], 'not carried in the app (the source has it)', name);
         }
       }
       for (const [name] of tools.filter(([, tool]) => !tool.ships)) assert.equal(rowOf(`${name} (`), undefined, `${name} is not shipped and is not listed`);
+    });
+
+    it('names the licence file ffmpeg keeps (LICENSE.txt) with its place in the app, and a tool that keeps none still reads "not carried"', () => {
+      assert.ok(tools.find(([name]) => name === 'ffmpeg')[1].files.some((f) => f.to === 'LICENSE.txt'), 'the Linux ffmpeg keeps LICENSE.txt');
+      assert.equal(cellsOf(rowOf('ffmpeg ('))[3], '`resources/aim/tools/linux-<arch>/ffmpeg/LICENSE.txt`');
+      assert.equal(cellsOf(rowOf('rclone ('))[3], 'not carried in the app (the source has it)');
+      assert.equal(cellsOf(rowOf('dnglab ('))[3], 'not carried in the app (the source has it)');
+    });
+
+    it('takes a kept file whose name is a licence (LICENSE or COPYING, any case, any folder) as the licence text, before the copyright files of a set, and no other file', () => {
+      const cellOf = (change) => {
+        const changed = copy();
+        for (const key of KEYS) change(changed.platforms[key].tools);
+        const row = linuxDesktopAppSection(changed, '1.0.0', undefined).find((line) => line.startsWith('| rclone ('));
+        return cellsOf(row)[3];
+      };
+      const keeps = (...names) => (tools) => (tools.rclone.files = names.map((to) => ({ from: `x/${to}`, to })));
+      assert.equal(cellOf(keeps('rclone', 'doc/copying.md')), '`resources/aim/tools/linux-<arch>/rclone/doc/copying.md`');
+      assert.equal(cellOf(keeps('rclone', 'Licence-of-things.txt', 'COPYING')), '`resources/aim/tools/linux-<arch>/rclone/COPYING`');
+      assert.equal(cellOf(keeps('rclone', 'NOTICE', 'README')), 'not carried in the app (the source has it)', 'a notice or a readme is no licence file');
+      assert.match(cellOf((tools) => { tools.rclone.files = [{ from: 'x/LICENSE', to: 'LICENSE' }]; tools.rclone.keepCopyright = true; }), /^`resources\/aim\/tools\/linux-<arch>\/rclone\/LICENSE`/);
+      assert.match(cellOf((tools) => { tools.rclone.keepCopyright = true; }), /^each package's `usr\/share\/doc\/<package>\/copyright` in/);
     });
 
     it('gives the AppImage\'s own runtime no row yet, and no row for a Windows runtime', () => {
