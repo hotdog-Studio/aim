@@ -12,9 +12,9 @@ import { REFUSED } from '../apps/desktop/src/ipc.ts';
 import { BRIDGE_KEYS, QUIT_LOG } from './app-checks.mjs';
 import {
   BOUNDS_MS, CHECK_FOLDER, DOWNLOADS, FIRST_FOLDER, NOTIFICATIONS_NAME, SECOND_FOLDER, STEPS, StepFailure, WATCHER_NAME,
-  appEnvironment, appImageMounts, cleanUp, cleanUpPlan, cleanUpReport, desktopJsonText, earlierRunProcesses, endProcesses, entryTextProblems, failedLine, hiddenWindowProblems, isAlive,
+  appEnvironment, appImageMounts, cleanUp, cleanUpPlan, cleanUpRecorded, cleanUpReport, desktopJsonText, earlierRunProcesses, endProcesses, entryTextProblems, failedLine, hiddenWindowProblems, isAlive,
   itemBusName, librariesProblems, mainWindowsOf, mountOf, mountPointPrinted, notificationProblems, parseArguments, parseBooleanReply, parseLddMissing, parseLdconfig, parseMonitor, parseMountinfo,
-  parseState, parseStringArrayReply, parseUint32Reply, parseWmClass, parseXprop, parseXwininfo, passedLine, placesOf, processKey, realEntryPaths, realEntryProblems, revealedWindowProblems,
+  parseState, parseStringArrayReply, parseUint32Reply, parseWmClass, parseXprop, parseXwininfo, passedLine, placesOf, processKey, realEntryPaths, recordPlaceOf, realEntryProblems, revealedWindowProblems,
   runCheck, runProcessesOf, runSteps, serversUnchangedProblems, sessionProblems, stateText, textDifferences, versionOfFile,
 } from './desktop-check-linux.mjs';
 
@@ -104,9 +104,17 @@ describe('the plan of steps', () => {
     const places = placesOf(WORKSPACE, 'AIM-1.20.4-linux-x86_64.AppImage');
     assert.deepEqual(places.copies, [FIRST_COPY, SECOND_COPY]);
     assert.ok(FIRST_COPY.includes(' ') && FIRST_COPY.includes('é'), 'a space and a letter outside ASCII');
-    for (const key of ['dataHome', 'configHome', 'stateHome', 'cacheHome', 'importRoot', 'fakeDir', 'smokeDir', 'outDir', 'stateFile']) {
+    for (const key of ['dataHome', 'configHome', 'stateHome', 'cacheHome', 'importRoot', 'fakeDir', 'smokeDir', 'outDir']) {
       assert.ok(places[key].startsWith(`${WORKSPACE}/${CHECK_FOLDER}/`), `${key} is below the check folder`);
     }
+    assert.equal(places.stateFile, undefined, 'the run\'s record is not in the workspace');
+  });
+
+  it('keeps the run\'s record in the session\'s runtime folder, and has none when the session has no such folder', () => {
+    assert.deepEqual(recordPlaceOf({ XDG_RUNTIME_DIR: '/run/user/1000' }), { folder: RECORD_FOLDER, file: RECORD_FILE });
+    assert.equal(recordPlaceOf({}), undefined);
+    assert.equal(recordPlaceOf({ XDG_RUNTIME_DIR: '' }), undefined);
+    assert.equal(recordPlaceOf({ XDG_RUNTIME_DIR: 'relative/path' }), undefined, 'only an absolute folder is the session\'s');
   });
 });
 
@@ -561,6 +569,11 @@ describe('what the app is given', () => {
 
 const GIVEN = `${WORKSPACE}/aim-appimage/AIM-1.20.4-linux-x86_64.AppImage`;
 const SHELL = 4242;
+/** The run's record lives with the session (its runtime folder), never in the workspace: no build's deleteDir() and no other branch's workspace hides it. */
+const RECORD_FOLDER = '/run/user/1000/aim-desktop-check';
+const RECORD_FILE = `${RECORD_FOLDER}/run-state.json`;
+const ESCAPED_RECORD_FILE = RECORD_FILE.replaceAll('.', String.raw`\.`);
+const OLD_MOUNT = '/tmp/.mount_AIM-1.OldOne';
 const SESSION = { HOME: '/home/agent', DISPLAY: ':0', DBUS_SESSION_BUS_ADDRESS: 'unix:path=/run/user/1000/bus', XDG_RUNTIME_DIR: '/run/user/1000', PATH: '/usr/bin' };
 
 /** The page's side of the shell's file of a right start (the shape the real one has, cut down to what the judges read). */
@@ -579,6 +592,9 @@ const PAGE = (origin) => ({
  */
 function fakeDesktop({ flaws = [], extra = {} } = {}) {
   const files = new Map([[GIVEN, 'appimage']]);
+  const folders = new Map();
+  const modes = new Map(); // the mode every folder was made with, kept when the folder is removed
+  const written = [];
   const procs = new Map([[1, { ppid: 0, started: '1', name: 'init', exe: '/sbin/init', state: 'S' }]]);
   const mounts = new Set();
   let windows = [];
@@ -699,7 +715,21 @@ function fakeDesktop({ flaws = [], extra = {} } = {}) {
         for (const key of files.keys()) if (key === target || key.startsWith(`${target}/`)) files.delete(key);
         return Promise.resolve();
       },
-      mkdirp: () => Promise.resolve(),
+      mkdirp: (folder, mode) => {
+        folders.set(folder, mode);
+        modes.set(folder, mode);
+        return Promise.resolve();
+      },
+      rmdir: (folder) => {
+        // like the real one, it removes an EMPTY folder and says nothing when it is not
+        if (![...files.keys()].some((key) => key.startsWith(`${folder}/`))) folders.delete(folder);
+        return Promise.resolve();
+      },
+      replace: (file, text) => {
+        files.set(file, text);
+        if (file === RECORD_FILE) written.push(text);
+        return Promise.resolve();
+      },
       copy: (from, to) => {
         files.set(to, files.get(from));
         return Promise.resolve();
@@ -743,7 +773,7 @@ function fakeDesktop({ flaws = [], extra = {} } = {}) {
     },
     windows: () => Promise.resolve(windows),
   };
-  return { world, lines, seen, files, procs };
+  return { world, lines, seen, files, procs, folders, modes, written, add };
 }
 
 describe('the run, step by step, on a desktop that goes right', () => {
@@ -771,13 +801,138 @@ describe('the run, step by step, on a desktop that goes right', () => {
     assert.match(desktop.lines[9], /Second launch: passed: the second launch exited 0 once the running AIM acknowledged it/);
   });
 
-  it('records the processes of the run with their start times, in the state file', async () => {
+  it('records the processes of the run with their start times in the session\'s runtime folder (made private), never in the workspace, and removes the record and its folder when the run ended clean', async () => {
     const desktop = fakeDesktop();
     await runCheck({ world: desktop.world, appImage: GIVEN });
-    const state = parseState(desktop.files.get(`${WORKSPACE}/${CHECK_FOLDER}/run-state.json`));
+    const state = parseState(desktop.written.at(-1));
     assert.deepEqual(state.copies, [FIRST_COPY, SECOND_COPY]);
     assert.ok(state.processes.some((p) => p.pid === SHELL && p.started === String(SHELL * 10)));
     assert.deepEqual(state.mounts, [MOUNT]);
+    assert.equal(desktop.modes.get(RECORD_FOLDER), 0o700, 'the folder is the user\'s alone');
+    assert.deepEqual([...desktop.files.keys()].filter((file) => file.endsWith('run-state.json')), [], 'nothing of the record is left, in the runtime folder or in the workspace');
+    assert.equal(desktop.folders.has(RECORD_FOLDER), false, 'the empty folder is removed');
+  });
+
+  it('keeps the record when something would not end, for the stage\'s clean-up to read', async () => {
+    const desktop = fakeDesktop({ flaws: ['survivor'] });
+    desktop.world.procs.kill = () => undefined; // nothing ends
+    await runCheck({ world: desktop.world, appImage: GIVEN });
+    assert.ok(desktop.files.has(RECORD_FILE));
+  });
+});
+
+describe('the record of an earlier run, which the session keeps', () => {
+  /** A desktop with the leftovers of an earlier run: a recorded process that still runs, and the record in the runtime folder (its workspace is gone). */
+  const withLeftovers = (options = {}) => {
+    const desktop = fakeDesktop(options);
+    desktop.add(5000, 1, 'aim', `${OLD_MOUNT}/aim`);
+    desktop.add(5001, 5000, 'node', `${OLD_MOUNT}/resources/aim/node/bin/node`);
+    const record = stateText({ workspace: '/home/agent/workspace/another-branch', known: new Map([['a', { pid: 5000, started: '50000', name: 'aim', exe: `${OLD_MOUNT}/aim` }], ['b', { pid: 5001, started: '50010', name: 'node', exe: '/x' }], ['c', { pid: 5002, started: 'gone', name: 'dead', exe: '/y' }]]), mounts: [], copies: [] });
+    desktop.files.set(RECORD_FILE, record);
+    return { desktop, record };
+  };
+
+  it('fails the first step naming each recorded process that still runs (the same pid and start time), ends none, and leaves the record as it was', async () => {
+    const { desktop, record } = withLeftovers();
+    const outcome = await runCheck({ world: desktop.world, appImage: GIVEN });
+    assert.deepEqual(outcome.results.map((r) => [r.id, r.ok]), [['preconditions', false]]);
+    assert.match(outcome.results[0].line, /an earlier run's processes are still there: aim \(pid 5000\), node \(pid 5001\) \(the check ends none of them/);
+    assert.ok(!/dead/.test(outcome.results[0].line), 'a recorded process that is gone is not named');
+    assert.ok(desktop.procs.has(5000) && desktop.procs.has(5001), 'none was ended');
+    assert.equal(desktop.files.get(RECORD_FILE), record, 'a start that failed never overwrites it');
+    assert.deepEqual(desktop.written, []);
+    assert.deepEqual(outcome.cleanUp.ended, []);
+  });
+
+  it('does not take a recorded pid that now belongs to another process for the run\'s, and replaces a record of dead processes with its own', async () => {
+    const { desktop } = withLeftovers();
+    desktop.procs.get(5000).started = 'reused';
+    desktop.procs.delete(5001);
+    const outcome = await runCheck({ world: desktop.world, appImage: GIVEN });
+    assert.equal(outcome.ok, true);
+    assert.ok(desktop.written.length > 0, 'the run wrote its own record once its first step passed');
+    assert.ok(desktop.procs.has(5000), 'the reused pid was never signalled');
+  });
+
+  it('fails the first step on a record it cannot read, naming the file, and leaves it', async () => {
+    const desktop = fakeDesktop();
+    desktop.files.set(RECORD_FILE, '{ half a record');
+    const outcome = await runCheck({ world: desktop.world, appImage: GIVEN });
+    assert.deepEqual(outcome.results.map((r) => r.id), ['preconditions']);
+    assert.match(outcome.results[0].line, new RegExp(`the record of an earlier run ${ESCAPED_RECORD_FILE}: expected a record of this check, observed a text that is not one`));
+    assert.equal(desktop.files.get(RECORD_FILE), '{ half a record');
+  });
+
+  it('is never overwritten or removed by a start that fails before its first step is through, whatever the cause', async () => {
+    const { desktop, record } = withLeftovers({ flaws: ['no-watcher'] });
+    desktop.procs.delete(5000);
+    desktop.procs.delete(5001);
+    const outcome = await runCheck({ world: desktop.world, appImage: GIVEN });
+    assert.deepEqual(outcome.results.map((r) => r.id), ['preconditions']);
+    assert.equal(desktop.files.get(RECORD_FILE), record);
+    assert.deepEqual(desktop.written, []);
+  });
+
+  it('after a crash: the next run fails its first step naming the leftovers, its stage\'s clean-up ends them from the record and removes it (exit 1), and the run after that passes', async () => {
+    const { desktop } = withLeftovers();
+    const failed = await runCheck({ world: desktop.world, appImage: GIVEN });
+    assert.deepEqual(failed.results.map((r) => r.id), ['preconditions']);
+    assert.match(failed.results[0].line, /pid 5000/);
+    const report = await cleanUpRecorded({ world: desktop.world });
+    assert.equal(report.code, 1);
+    assert.match(report.lines.join('\n'), /ended aim \(pid 5000, TERM\), node \(pid 5001, TERM\)/);
+    assert.equal(desktop.procs.has(5000) || desktop.procs.has(5001), false);
+    assert.equal(desktop.files.has(RECORD_FILE), false, 'the record is removed');
+    assert.equal(desktop.folders.has(RECORD_FOLDER), false);
+    const again = await runCheck({ world: desktop.world, appImage: GIVEN });
+    assert.equal(again.ok, true);
+    assert.deepEqual(again.results.map((r) => r.ok), STEPS.map(() => true));
+  });
+});
+
+describe('the clean-up that reads the record where the session keeps it', () => {
+  const record = (processes) => stateText({ workspace: WORKSPACE, known: new Map(processes.map((p, i) => [String(i), p])), mounts: [], copies: [] });
+
+  it('says on one line that it cannot know what is left, and exits 1, when the session has no runtime folder', async () => {
+    const desktop = fakeDesktop({ extra: { XDG_RUNTIME_DIR: undefined } });
+    const report = await cleanUpRecorded({ world: desktop.world });
+    assert.deepEqual(report, { lines: ['desktop-check: clean-up: XDG_RUNTIME_DIR is not set, so the record of a run cannot be found and what is left cannot be known'], code: 1 });
+  });
+
+  it('exits 0 with nothing to end when no run was recorded, and ends nothing of what it did not record', async () => {
+    const desktop = fakeDesktop();
+    desktop.add(7000, 1, 'bystander', '/usr/bin/other');
+    assert.deepEqual(await cleanUpRecorded({ world: desktop.world }), { lines: ['desktop-check: clean-up: no run recorded, nothing to end'], code: 0 });
+    assert.ok(desktop.procs.has(7000));
+  });
+
+  it('exits 0, whatever the workspace is, and removes the record and the empty folder when nothing it records is still alive', async () => {
+    const desktop = fakeDesktop();
+    desktop.files.set(RECORD_FILE, record([{ pid: 5000, started: 'gone', name: 'aim', exe: '/x' }]));
+    desktop.folders.set(RECORD_FOLDER, 0o700);
+    assert.deepEqual(await cleanUpRecorded({ world: desktop.world }), { lines: ['desktop-check: clean-up: nothing of the run is left'], code: 0 });
+    assert.equal(desktop.files.has(RECORD_FILE), false);
+    assert.equal(desktop.folders.has(RECORD_FOLDER), false);
+  });
+
+  it('exits 1 naming a record it cannot parse, and leaves it in place for a person to read', async () => {
+    const desktop = fakeDesktop();
+    desktop.files.set(RECORD_FILE, 'not json');
+    const report = await cleanUpRecorded({ world: desktop.world });
+    assert.equal(report.code, 1);
+    assert.match(report.lines[0], new RegExp(`the record ${ESCAPED_RECORD_FILE} is not one of this check's`));
+    assert.equal(desktop.files.get(RECORD_FILE), 'not json');
+  });
+
+  it('keeps the record when a process would not end', async () => {
+    const desktop = fakeDesktop();
+    desktop.add(5000, 1, 'aim', `${OLD_MOUNT}/aim`);
+    desktop.files.set(RECORD_FILE, record([{ pid: 5000, started: '50000', name: 'aim', exe: `${OLD_MOUNT}/aim` }]));
+    desktop.world.procs.kill = () => undefined;
+    const report = await cleanUpRecorded({ world: desktop.world });
+    assert.equal(report.code, 1);
+    assert.match(report.lines.join('\n'), /still running after the kill: pids 5000/);
+    assert.ok(desktop.files.has(RECORD_FILE));
   });
 });
 

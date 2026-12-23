@@ -645,8 +645,8 @@ const appImageText = code.slice(at('def appImageStages = {'), at('def desktopSta
 /** What the build stage is given: 45 minutes, and the anywhere stage 15 (the wait for the controller's install counts against it); the analysis waits for both. */
 const APPIMAGE_BUILD_MINUTES = 45;
 const APPIMAGE_ANYWHERE_MINUTES = 15;
-/** The stage on the Linux desktop agent: 40 minutes for the lane (ten of them may be spent waiting for the agent), and inside it the checkout's 5, the install's 15 and the check's 15. */
-const DESKTOP_CHECK_LANE_MINUTES = 40;
+/** The stage on the Linux desktop agent: 50 minutes for the lane (the wait for the agent, up to ten, counts against it), and inside it the checkout's 5, the install's 15 and the check's 15. */
+const DESKTOP_CHECK_LANE_MINUTES = 50;
 const DESKTOP_CHECK_BOUNDS = [['AppImage desktop: x64 checkout', 5], ['AppImage desktop: x64 install', 15], ['AppImage desktop: x64 check', 15]];
 /** The lane's closure up to the stage on the desktop agent: what runs on the node the build holds. */
 const nodeLaneText = appImageText.slice(0, appImageText.indexOf('def commit = scmVars.GIT_COMMIT'));
@@ -798,14 +798,14 @@ describe('the x64 AppImage lane (on main or on request, beside the tests, never 
   });
 
   it('starts the stashed AppImage on the Linux desktop agent after the flag is cleared and inside the lane\'s outer try, so its failure is the lane\'s and the join throws it', () => {
-    assert.match(linuxDesktopText, /^def commit = scmVars\.GIT_COMMIT\s+onAgentSoon\('linux-desktop', 10, 40\) \{\s+stage\('AppImage desktop: x64'\) \{/);
-    assert.equal(DESKTOP_CHECK_LANE_MINUTES, 40, 'the plan\'s 30 and ten for a cold first install');
+    assert.match(linuxDesktopText, /^def commit = scmVars\.GIT_COMMIT\s+onAgentSoon\('linux-desktop', 10, 50\) \{\s+stage\('AppImage desktop: x64'\) \{/);
+    assert.equal(DESKTOP_CHECK_LANE_MINUTES, 50, 'ten minutes of waiting for the agent and the three bounds');
     assert.ok(appImageText.indexOf('appImageRunning = false') < appImageText.indexOf("onAgentSoon('linux-desktop'"), 'after the flag is cleared');
     assert.ok(appImageText.indexOf("onAgentSoon('linux-desktop'") < appImageText.lastIndexOf('} catch (e) {'), 'before the lane\'s catch');
     assert.equal(appImageText.split("onAgentSoon('linux-desktop'").length - 1, 1, 'the one agent stage of the lane');
     assert.equal(appImageText.split('onAgentSoon(').length - 1, 1);
     const bounds = DESKTOP_CHECK_BOUNDS.map(([, minutes]) => minutes);
-    assert.ok(Math.max(...bounds) < DESKTOP_CHECK_LANE_MINUTES && bounds.reduce((a, b) => a + b, 0) <= DESKTOP_CHECK_LANE_MINUTES, 'each bound is inside the lane\'s, and together they fit without the wait for the agent');
+    assert.ok(10 + bounds.reduce((a, b) => a + b, 0) <= DESKTOP_CHECK_LANE_MINUTES, 'a full ten-minute wait for the agent, then the three bounds, fit inside the lane\'s: the outer timeout never cuts the check or its clean-up before the check\'s own bound speaks');
   });
 
   it('on the desktop agent: deletes the workspace, checks out the commit that was built and fails on another, runs the one install with no scripts, unstashes the AppImage, then runs the check on it, each under its own named bound', () => {

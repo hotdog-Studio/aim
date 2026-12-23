@@ -26,9 +26,14 @@
 //   11 Quit: `<copy> --quit` exits 0; no process of the run, no window of those processes and no FUSE mount of the run is left.
 //
 // The run's processes are every process the check started and their descendants, every process whose program lies under one of the run's FUSE mounts, and the FUSE servers whose program
-// is one of the two copies. Each is recorded with its start time (so a pid the system reuses is never taken) in `desktop-check/run-state.json` of the workspace, and `--clean-up` ends exactly
-// the recorded ones that still run (TERM, then KILL), names them, checks that no window of theirs is left, and exits 1 when it had to end anything. The check runs the same clean-up itself
-// when it ends. At its start it fails, naming them, on an earlier run's processes (an AIM running from a FUSE mount of an AppImage under this workspace), and ends none.
+// is one of the two copies. Each is recorded with its start time (so a pid the system reuses is never taken) in the run's RECORD, `$XDG_RUNTIME_DIR/aim-desktop-check/run-state.json`: the
+// session's own folder (made private, mode 0700), which lives exactly as long as the session whose processes it names, so no build's workspace delete and no other branch's workspace hides it.
+// Only a run whose first step got past the earlier leftovers writes it, so a start that fails never overwrites an earlier run's record. `--clean-up` reads the record there, whatever the workspace
+// is: it ends exactly the recorded processes that still run (TERM, then KILL), names them, checks that no window of theirs is left, removes the record (and its folder when empty) once nothing
+// of it is alive, and exits 1 when it had to end anything. Without XDG_RUNTIME_DIR it cannot know what is left, says so on one line and exits 1; a record it cannot parse is named, left in
+// place for a person to read, and exits 1. The check runs the same clean-up of its own record when it ends. At its start it fails, naming them, on the processes an earlier run recorded that
+// still run (the same pid and start time) and on an AIM running from a FUSE mount of an AppImage under this workspace that no record names, and ends none: the stage's own `--clean-up` does.
+// After a crash the next build therefore fails its first step naming the leftovers, its clean-up ends them from the record, and the build after that starts clean.
 //
 // The orchestration (`runCheck`, `cleanUp`) takes everything that touches the machine as one `world`; scripts/desktop-check-linux.test.mjs drives it on a fake one, and the parsers and
 // judges are pure. `main` wires the real world and runs only when this file is the entry point.
@@ -37,7 +42,7 @@ import { execFile, spawn } from 'node:child_process';
 import console from 'node:console';
 import { randomBytes } from 'node:crypto';
 import { closeSync, existsSync, openSync } from 'node:fs';
-import { chmod, copyFile, mkdir, readFile, readdir, readlink, rm, writeFile } from 'node:fs/promises';
+import { chmod, copyFile, mkdir, readFile, readdir, readlink, rename, rm, rmdir, writeFile } from 'node:fs/promises';
 import net from 'node:net';
 import path from 'node:path';
 import process from 'node:process';
@@ -65,6 +70,17 @@ export const DOWNLOADS = 'Téléchargements';
 export const FIRST_FOLDER = 'AIM apps';
 export const SECOND_FOLDER = 'Autre copie';
 export const CHECK_FOLDER = 'desktop-check';
+
+/** The folder of the run's record, below the session's runtime folder. */
+export const RECORD_FOLDER = 'aim-desktop-check';
+
+/** Where the run's record is kept: below the session's runtime folder (`$XDG_RUNTIME_DIR`), or undefined when the session names none (an absolute folder only). */
+export function recordPlaceOf(env) {
+  const runtime = env.XDG_RUNTIME_DIR;
+  if (runtime === undefined || !path.posix.isAbsolute(runtime)) return undefined;
+  const folder = path.posix.join(runtime, RECORD_FOLDER);
+  return { folder, file: path.posix.join(folder, 'run-state.json') };
+}
 
 /** The bounds of the steps, in milliseconds: the check's own total stays inside the lane's fifteen minutes. */
 export const BOUNDS_MS = {
@@ -543,8 +559,21 @@ export function createWorld({ env, log = console.log, trace = false }) {
     systemProgram: (name) => systemProgram(name, exists),
     fs: {
       rm: (target) => rm(target, { recursive: true, force: true }),
-      mkdirp: async (folder) => {
-        await mkdir(folder, { recursive: true });
+      mkdirp: async (folder, mode) => {
+        await mkdir(folder, { recursive: true, ...(mode === undefined ? {} : { mode }) });
+      },
+      rmdir: async (folder) => {
+        try {
+          await rmdir(folder);
+        } catch {
+          // not empty, or not there: it stays
+        }
+      },
+      // written beside, then renamed over: a record is never half written
+      replace: async (file, text) => {
+        const beside = `${file}.${process.pid}.tmp`;
+        await writeFile(beside, text, { mode: 0o600 });
+        await rename(beside, file);
       },
       copy: (from, to) => copyFile(from, to),
       chmod: (file, mode) => chmod(file, mode),
@@ -665,7 +694,6 @@ export function placesOf(root, fileName) {
     fakeDir: path.posix.join(check, 'fake'),
     smokeDir: path.posix.join(check, 'smoke'),
     outDir: path.posix.join(check, 'out'),
-    stateFile: path.posix.join(check, 'run-state.json'),
   };
 }
 
@@ -720,6 +748,8 @@ export function createContext({ world, appImage, expectSandbox = 'off' }) {
     version: versionOfFile(appImage),
     expectSandbox,
     places,
+    record: recordPlaceOf(world.env),
+    recording: false, // set once the first step is through the earlier leftovers: only then may this run write the record
     known: new Map(),
     mounts: new Set(),
     roots: [],
@@ -741,15 +771,24 @@ function beginStep(ctx, boundMs) {
   ctx.deadline = ctx.world.now() + boundMs;
 }
 
-/** Records the run's processes and mounts (and writes the state file): what a clean-up needs if the check is cut off right after this. */
+/** Records the run's processes and mounts (and writes the record, once the run may): what a clean-up needs if the check is cut off right after this. */
 async function track(ctx) {
   const { world, places } = ctx;
   const [list, mountText] = await Promise.all([world.procs.scan(), world.procs.mountinfo()]);
   for (const m of appImageMounts(parseMountinfo(mountText), ctx.baselineMounts)) ctx.mounts.add(m.mountPoint);
   const mine = runProcessesOf({ list, roots: ctx.roots, mounts: [...ctx.mounts], copies: places.copies });
   for (const p of mine) ctx.known.set(processKey(p), { pid: p.pid, started: p.started, name: p.name, exe: p.exe });
-  await world.fs.write(places.stateFile, stateText({ workspace: world.root, known: ctx.known, mounts: ctx.mounts, copies: places.copies }));
+  if (ctx.recording) {
+    await world.fs.mkdirp(ctx.record.folder, 0o700);
+    await world.fs.replace(ctx.record.file, stateText({ workspace: world.root, known: ctx.known, mounts: ctx.mounts, copies: places.copies }));
+  }
   return list;
+}
+
+/** Removes a record and its folder when that is empty (a folder with anything else in it stays). */
+async function removeRecord(world, record) {
+  await world.fs.rm(record.file);
+  await world.fs.rmdir(record.folder);
 }
 
 /** Starts a program of the run and records it as a root of the run's processes. */
@@ -862,8 +901,11 @@ async function stepPreconditions(ctx) {
   const problems = sessionProblems({ env: world.env, watcherOwned, notificationsOwned, libraries, fusermount3 });
   need(problems, world.exists(ctx.appImage), 'the AppImage', `the file ${ctx.appImage}`, 'none');
   if (problems.length > 0) throw new StepFailure(problems);
-  const earlier = await earlierRun(ctx);
+  const recorded = await recordedLeftovers(ctx);
+  const unrecorded = (await earlierRun(ctx)).filter((p) => !recorded.some((r) => r.pid === p.pid));
+  const earlier = [...recorded, ...unrecorded];
   if (earlier.length > 0) throw new StepFailure([`an earlier run's processes are still there: ${earlier.map((p) => describeProcess(p)).join(', ')} (the check ends none of them; the clean-up of the stage that started them does)`]);
+  ctx.recording = true; // from here this run's record may replace the earlier one: nothing alive is named in it
   // what is mounted now is not the run's: the run's mounts are the new ones
   ctx.baselineMounts = new Set(parseMountinfo(await world.procs.mountinfo()).map((m) => m.mountPoint));
   await prepare(ctx);
@@ -882,6 +924,17 @@ async function makeExecutable(world, file) {
   } catch (error) {
     if (error?.code !== 'EROFS') throw error;
   }
+}
+
+/** The processes the session's record names that still run (the same pid AND start time), named and untouched; a record that is not one of ours fails the step and stays. */
+async function recordedLeftovers(ctx) {
+  const { world, record } = ctx;
+  const text = await world.fs.read(record.file);
+  if (text === undefined) return [];
+  const state = parseState(text);
+  if (state === undefined) throw new StepFailure([`the record of an earlier run ${record.file}: expected a record of this check, observed a text that is not one (a person reads it and removes it)`]);
+  const list = await world.procs.scan();
+  return state.processes.filter((rec) => isAlive(list, rec)).map((rec) => list.find((p) => p.pid === rec.pid));
 }
 
 /** The processes of an earlier run on this machine, named and untouched. */
@@ -1192,9 +1245,11 @@ export async function runCheck({ world, appImage, expectSandbox = 'off', keepGoi
   try {
     outcome = await runSteps({ steps: stepsWithRunners(), ctx, log: world.log, keepGoing });
   } finally {
-    // one last record, so a process that started after the last step's is in it (the check folder may not exist when the run failed at its very start)
-    await track(ctx).catch(() => undefined);
+    // one last record, so a process that started after the last step's is in it (a run that failed before its first step was through writes none)
+    if (ctx.recording) await track(ctx).catch(() => undefined);
     ctx.cleanUpResult = await cleanUp({ world, state: recordOf(ctx) });
+    // the record is this run's own: it goes once nothing of it is alive (one that would not end stays, for the stage's clean-up)
+    if (ctx.recording && ctx.cleanUpResult.stuck.length === 0) await removeRecord(world, ctx.record).catch(() => undefined);
   }
   const clean = ctx.cleanUpResult.ended.length === 0 && ctx.cleanUpResult.stuck.length === 0;
   return { ...outcome, ok: outcome.ok && clean, cleanUp: ctx.cleanUpResult };
@@ -1214,10 +1269,19 @@ export async function cleanUp({ world, state }) {
   return { recorded: true, ended: ended.map((e) => ({ ...e, name: names.get(e.pid) ?? 'process' })), stuck, windows: leftWindows };
 }
 
-/** The state file of the workspace, read: the record, or undefined when there is none or it is not ours. */
-export async function readRecord({ world, stateFile }) {
-  const text = await world.fs.read(stateFile);
-  return text === undefined ? undefined : parseState(text);
+/**
+ * `--clean-up`: reads the run's record where the session keeps it (whatever the workspace is), ends what it names that still runs, and removes it (and its folder when empty) once nothing of
+ * it is alive. Answers `{ lines, code }`: 1 when it ended anything, when the session names no runtime folder (it cannot know what is left), or when the record is not one of ours (named, left in place).
+ */
+export async function cleanUpRecorded({ world }) {
+  const record = recordPlaceOf(world.env);
+  if (record === undefined) return { lines: [`${NAME}: clean-up: XDG_RUNTIME_DIR is not set, so the record of a run cannot be found and what is left cannot be known`], code: 1 };
+  const text = await world.fs.read(record.file);
+  const state = text === undefined ? undefined : parseState(text);
+  if (text !== undefined && state === undefined) return { lines: [`${NAME}: clean-up: the record ${record.file} is not one of this check's: left in place for a person to read`], code: 1 };
+  const result = await cleanUp({ world, state });
+  if (state !== undefined && result.stuck.length === 0) await removeRecord(world, record);
+  return cleanUpReport(result);
 }
 
 /** The windows that belong to `pids` (a failing X query is none: the clean-up must still end the processes). */
@@ -1282,7 +1346,7 @@ export async function main(argv, env = process.env, platform = process.platform)
   }
   const world = createWorld({ env, trace: options.trace });
   if (options.cleanUp) {
-    const report = cleanUpReport(await cleanUp({ world, state: await readRecord({ world, stateFile: placesOf(world.root, 'x').stateFile }) }));
+    const report = await cleanUpRecorded({ world });
     for (const line of report.lines) console.log(line);
     return report.code;
   }
