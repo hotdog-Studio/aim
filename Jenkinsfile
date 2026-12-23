@@ -25,7 +25,7 @@
 //                          and a kernel with the exfat and ntfs3 drivers); anything else skips it, and a
 //                          skip on a releasing branch (or a loop case that skipped itself, HFS+ without
 //                          a driver) makes the build UNSTABLE, which also holds back the release
-// Build parameter: BUILD_PLATFORMS, a boolean, default false. Ticked, a build of ANY branch makes the arm64 image beside its tests, as main does
+// Build parameter: BUILD_PLATFORMS, a boolean, default false. Ticked, a build of ANY branch makes the arm64 image and AppImage beside its tests, as main does
 // (so one branch build can prove a platform change before it merges), but never pushes a :latest* tag; a branch that does not release pushes nothing of it at all. A pipeline
 // learns its parameters only once a build has run: the first build of a branch after this was added has none and takes the default (false); `buildWithParameters` works from the second.
 // Credentials: Secret text `ntfy-ci-token` (shared with the other jobs).
@@ -73,7 +73,7 @@
 // STAGES, in order: Checkout → Version (also decides whether this build makes platform images, and stashes the script the agents' push and clean steps use) → in PARALLEL when it
 // does: the controller's stages (Install → Lint → Typecheck → Unit & Integration (+ report) → Real-Tool (+ report; rclone, restic, ascmhl, the transforms' tools, ffmpeg and
 // the Immich CLI in a cached lane image) → Loop (only with AIM_ALLOW_LOOP=1) → Build image → Component (+ report) → E2E, the smoke and then Cypress against the
-// image (+ report) → SonarQube analysis → quality gate) and, beside them, the platform build (the arm64 image on `linux-arm64`, and its start check) and the Windows app lane (on
+// image (+ report) → SonarQube analysis → quality gate) and, beside them, the platform build (the arm64 image and its AppImage on `linux-arm64`, and their start checks) and the Windows app lane (on
 // `windows-desktop`) → Platform agents ready (a last look at the agent right before the tag) → Windows app ready (the lane's files checked against its record) → Release (main and the current
 // sprint's branch only) → Archive Windows app (the two files and SHA256SUMS, on the build page) → Push platform images (a failed push says in the console and the build
 // description that the release is incomplete, and how to repair it) → GitHub images (main only: the multi-arch image on ghcr.io/hotdog-studio/aim by scripts/ci-ghcr.mjs; UNSTABLE, not failed, when it cannot publish) → GitHub release (main only: the release "AIM <version>" on GitHub with the notes, the downloads and the commits; skipped, not failed, without a credential: docs/versioning.md) → Wiki (main only: the GitHub wiki rebuilt from docs/ by scripts/wiki.mjs; skipped, not failed, without a credential) → Release verdict (what the archive and the push did not deliver, told once, with the repair; the build fails if either failed) → Cleanup. A build with no platform image runs the controller's stages alone, in the order above, and the stages
@@ -263,7 +263,7 @@ def releasesNow(scmVars, gitCred, String version) {
 properties([
     disableConcurrentBuilds(),
     parameters([booleanParam(name: 'BUILD_PLATFORMS', defaultValue: false,
-        description: 'Build the linux/arm64 image, the Windows app (installer and zip) and the x64 Linux AppImage beside the tests, as main does (main always does). On a branch that does not release nothing of them is pushed or archived; a branch never moves a latest tag.')]),
+        description: 'Build the linux/arm64 image, the Windows app (installer and zip), the x64 Linux AppImage and the arm64 AppImage beside the tests, as main does (main always does). On a branch that does not release nothing of them is pushed or archived; a branch never moves a latest tag.')]),
     // The installers are kept on the build page, and a build's artifacts are big. This sets the job's WHOLE build discarder (it replaces any the job had): the artifacts of the five newest builds are
     // kept, and every build record is kept (no count and no age limit: the job has none today). The build that archives the Windows app is marked to be kept (keepLog, in the
     // Archive Windows app stage), which exempts it from this, so a release keeps its installers.
@@ -360,6 +360,7 @@ node { timestamps {
             def why = env.BRANCH_NAME == 'main' ? 'main always makes them' : 'BUILD_PLATFORMS was ticked for this build'
             echo "platform images: ${why}; it is built on the agent beside the tests and pushed only after the quality gate and the tag"
             echo "the Windows app: ${why}; its installer and zip are made on the Windows build agent beside the tests, checked before the tag and archived on the build page after it"
+            echo "the arm64 AppImage: ${why}; it is built on the arm64 agent after its image, started headless (the first start only), its programs are checked on three arm64 images, and its folder is stashed"
             echo "the x64 AppImage: ${why}; it is built on this node beside the tests (never beside the code analysis), its programs are checked on six Linux images, and its folder is stashed"
         } else if (platformImages != 'off') {
             if (releasingBranch(version)) {
@@ -407,6 +408,7 @@ node { timestamps {
                         sh "docker rm -f ${name}-smoke-on || true"
                         sh "docker rm -f ${name}-smoke-off || true"
                         sh "docker rm -f ${name} || true"
+                        sh "docker rm -f ${name}-copy || true"
                         sh "docker image rm -f aim-appimage-smoke:${name} || true"
                     }
                 }
@@ -873,13 +875,13 @@ node { timestamps {
     // there (offline, or busy with another build: a `main` build and a branch build that asked for the platform image queue for the same executor, and the second fails here after
     // ten minutes, saying which agent did not answer), then the bound on the work itself (the wait for the node counts against it).
     //
-    // The same agent then makes the arm64 AppImage, in two stages after the image. 'AppImage: arm64' sweeps what an earlier build left behind when it died with the agent (its containers and smoke images, by name filter: the board's disk is small),
+    // The same agent then makes the arm64 AppImage, in two stages after the image. 'AppImage: arm64' sweeps what an earlier build left behind when it died with the agent (its containers and smoke images, and its check's containers and volume, by name filter: the board's disk is small),
     // trims Docker's build cache to its most recently used 3 GB (the board's one disk holds the system, Docker's data and the workspace together, and the build needs 10 to 12 GB at its peak: the trim is the only prune an agent runs, and it removes no image, container or volume),
     // then builds it with scripts/appimage-build.mjs under a 2500 MB cap, starting it headless (the first start only) and failing at once with one line when the workspace's disk has less than 10 GB free (--min-free). The 3 GB and the 10 GB are provisional like the bounds. 'AppImage anywhere: arm64' installs the tree once with no scripts (the check's host side needs it), checks the programs on three
     // arm64 images, and stashes the AppImage's folder only after the check passed. The lane's bound is the sum of its three: the image's 120 minutes, 90 for the build (the x64 build's 45, doubled for a board two to three times slower whose first run also
     // makes the arm64 build image and fills its caches) and 40 for the check (the install, the pulls of three images, the check, and a stash of about 400 MB over the agent's link). All three are provisional: nothing has been measured on the board yet, and
     // the branch build that first runs them measures them, after which the bounds are set to the measured time plus a third. The build image and the cache volumes stay on the agent: they are what makes the next build short. The lane has no catch of its own
-    // inside: every stage ends in a finally that removes what it made by name, and the one catch below keeps the failure.
+    // inside: the two AppImage stages end in a finally that removes what they made by name (the image stage is cleaned by the catch below and cleanPlatformImages), and that one catch keeps the failure.
     //
     // It CATCHES its own failure and ends normally, with the error kept in `platformFailure`: the top-level parallel's failFast then stops the platform build when a CONTROLLER stage
     // fails, but a failed platform build does not stop the controller's tests (the build is thrown red after the join, before the Release stage). Either way what the agent made is
@@ -909,6 +911,9 @@ node { timestamps {
                     // what an earlier build left when it died with the agent: its containers, then its smoke images
                     sh 'docker ps -aq --filter name=aim-appimage-arm64- | xargs -r docker rm -f || true'
                     sh 'docker image ls -q --filter "reference=aim-appimage-smoke:aim-appimage-arm64-*" | xargs -r docker image rm -f || true'
+                    // and what an earlier build's check left: its containers, then its volume
+                    sh 'docker ps -aq --filter name=aim-anywhere-arm64- | xargs -r docker rm -f || true'
+                    sh 'docker volume ls -q --filter name=aim-anywhere-arm64- | xargs -r docker volume rm -f || true'
                     // the board's one disk holds the system, Docker's data and this workspace: trim the build cache (only it) to its most recently used 3 GB, which are the layers the image stage just used. No `|| true`: a trim that cannot run is seen at once
                     sh 'docker builder prune -f --max-used-space 3GB'
                     try {
@@ -918,6 +923,7 @@ node { timestamps {
                     } finally {
                         sh "docker rm -f ${name}-smoke-off || true"
                         sh "docker rm -f ${name} || true"
+                        sh "docker rm -f ${name}-copy || true"
                         sh "docker image rm -f aim-appimage-smoke:${name} || true"
                     }
                 }
@@ -938,15 +944,15 @@ node { timestamps {
                 }
             }
         } catch (e) {
-            echo "platform images: the build ended early: ${e}"
+            echo "the arm64 lane (its image, then its AppImage): the build ended early: ${e}"
             platformFailure = e
             // an aborted or failed agent step never ran its own cleanup: remove its check container and images now, from here
             cleanPlatformImages(platformsBuilt, imageEnv)
             // show it in the stage view: this lane ends normally (the failure is thrown after the join), so a red marker stage says it. buildResult 'SUCCESS' never changes the build
             // result (a result is only ever made worse); the marker's own `error` is caught here, never thrown, so the failure semantics stay as they are.
-            stage('Platform images failed') {
+            stage('arm64 lane failed') {
                 catchError(buildResult: 'SUCCESS', stageResult: 'FAILURE') {
-                    error "the platform images did not get built: ${e}"
+                    error "the arm64 lane (its image, then its AppImage) did not get built: ${e}"
                 }
             }
         }
@@ -965,7 +971,7 @@ node { timestamps {
             throw e
         }
         if (platformFailure != null) {
-            echo 'the platform images could not be built (the failure is above): no tag, no version is consumed'
+            echo 'the arm64 lane (its image, then its AppImage) could not be built (the failure is above): no tag, no version is consumed'
             throw platformFailure
         }
         if (desktopFailure != null) {

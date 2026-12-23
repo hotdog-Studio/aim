@@ -148,12 +148,12 @@ describe('the platform image (on main or on request, beside the tests, pushed af
     // the controller's failure: parallel throws it, the catch cleans by name and throws it again
     assert.match(code, /\} catch \(e\) \{\s+echo "[^"]*"\s+cleanPlatformImages\(platformsBuilt, imageEnv\)\s+throw e\s+\}\s+if \(platformFailure != null\) \{/);
     // the platforms' failure: caught inside their own branch (so failFast is not triggered by it), kept, cleaned
-    assert.match(platformText, /\} catch \(e\) \{\s+echo "platform images: the build ended early: \$\{e\}"\s+platformFailure = e\s+cleanPlatformImages\(platformsBuilt, imageEnv\)\s+stage\('Platform images failed'\) \{\s+catchError\(buildResult: 'SUCCESS', stageResult: 'FAILURE'\) \{\s+error "[^"]*"\s+\}\s+\}\s+\}\s+\}/);
+    assert.match(platformText, /\} catch \(e\) \{\s+echo "the arm64 lane \(its image, then its AppImage\): the build ended early: \$\{e\}"\s+platformFailure = e\s+cleanPlatformImages\(platformsBuilt, imageEnv\)\s+stage\('arm64 lane failed'\) \{\s+catchError\(buildResult: 'SUCCESS', stageResult: 'FAILURE'\) \{\s+error "the arm64 lane \(its image, then its AppImage\) did not get built: \$\{e\}"\s+\}\s+\}\s+\}\s+\}/);
     // the stage view shows the failure, and the marker never touches the build result (a result is only ever made worse): the failure is still thrown after the join
     assert.ok(!/buildResult: '(FAILURE|UNSTABLE)'/.test(platformText));
     assert.ok(!/throw/.test(platformText), 'the platforms\' branch never throws: only the join does');
     // the join throws it before anything is released
-    assert.match(code, /if \(platformFailure != null\) \{\s+echo '[^']*'\s+throw platformFailure\s+\}/);
+    assert.match(code, /if \(platformFailure != null\) \{\s+echo 'the arm64 lane \(its image, then its AppImage\) could not be built \(the failure is above\): no tag, no version is consumed'\s+throw platformFailure\s+\}/);
     assert.ok(at('throw platformFailure') < at("stage('Platform agents ready') {"));
   });
 
@@ -684,12 +684,12 @@ describe('the x64 AppImage lane (on main or on request, beside the tests, never 
     assert.ok(!/\bnode\(|onAgent|label|linux-arm64|windows|agent/.test(appImageText.replace(/appimage/gi, '')), 'no agent: it runs on the node the build holds');
   });
 
-  it('removes in a finally, by name, whatever the script did: both smoke containers, the build container, then the smoke image, each docker command ending in || true; the cache volumes and the build image stay', () => {
+  it('removes in a finally, by name, whatever the script did: both smoke containers, the build container, the copy-out container, then the smoke image, each docker command ending in || true; the cache volumes and the build image stay', () => {
     const build = stageText('AppImage: x64');
-    assert.match(build, /\} finally \{\s+sh "docker rm -f \$\{name\}-smoke-on \|\| true"\s+sh "docker rm -f \$\{name\}-smoke-off \|\| true"\s+sh "docker rm -f \$\{name\} \|\| true"\s+sh "docker image rm -f aim-appimage-smoke:\$\{name\} \|\| true"\s+\}/);
+    assert.match(build, /\} finally \{\s+sh "docker rm -f \$\{name\}-smoke-on \|\| true"\s+sh "docker rm -f \$\{name\}-smoke-off \|\| true"\s+sh "docker rm -f \$\{name\} \|\| true"\s+sh "docker rm -f \$\{name\}-copy \|\| true"\s+sh "docker image rm -f aim-appimage-smoke:\$\{name\} \|\| true"\s+\}/);
     assert.ok(build.indexOf('node scripts/appimage-build.mjs') < build.indexOf('} finally {'));
     assert.ok(!/prune|docker rmi|aim-appimage-build|aim-appimage-(pnpm|tools|packager)/.test(appImageText), 'the caches are what makes the next build fast');
-    assert.deepEqual([...appImageText.matchAll(/\bdocker\b[^\n'"|]*/g)].map((m) => m[0].trim()), ['docker rm -f ${name}-smoke-on', 'docker rm -f ${name}-smoke-off', 'docker rm -f ${name}', 'docker image rm -f aim-appimage-smoke:${name}', 'docker ps -aq --filter name=aim-anywhere-x64-', 'docker rm -f', 'docker volume ls -q --filter name=aim-anywhere-x64-', 'docker volume rm -f'], 'docker is named by the removals of the two stages only');
+    assert.deepEqual([...appImageText.matchAll(/\bdocker\b[^\n'"|]*/g)].map((m) => m[0].trim()), ['docker rm -f ${name}-smoke-on', 'docker rm -f ${name}-smoke-off', 'docker rm -f ${name}', 'docker rm -f ${name}-copy', 'docker image rm -f aim-appimage-smoke:${name}', 'docker ps -aq --filter name=aim-anywhere-x64-', 'docker rm -f', 'docker volume ls -q --filter name=aim-anywhere-x64-', 'docker volume rm -f'], 'docker is named by the removals of the two stages only');
   });
 
   it('sets the flag the code analysis waits for true before the build starts and clears it in a finally that closes the whole lane: after the check and its stash, and on any failure or abort', () => {
@@ -824,11 +824,12 @@ describe('the arm64 AppImage (built on the arm64 agent after its image, the firs
     assert.ok(build.includes(`stageTimeout('AppImage: arm64', ${ARM_APPIMAGE_BUILD_MINUTES}) {`));
   });
 
-  it('first sweeps what an earlier build left behind when it died with the agent: the containers and the smoke images of its name, by name filter, each ending in || true', () => {
+  it('first sweeps what an earlier build left behind when it died with the agent: the build\'s containers and smoke images, then the check\'s containers and volume, by name filter, each ending in || true', () => {
     const build = stageText('AppImage: arm64');
     const sweep = build.slice(0, build.indexOf('stageTimeout('));
     assert.match(sweep, /sh 'docker ps -aq --filter name=aim-appimage-arm64- \| xargs -r docker rm -f \|\| true'\s+sh 'docker image ls -q --filter "reference=aim-appimage-smoke:aim-appimage-arm64-\*" \| xargs -r docker image rm -f \|\| true'/);
     assert.ok(sweep.indexOf('docker ps') < sweep.indexOf('docker image ls'), 'the containers first');
+    assert.match(sweep, /xargs -r docker image rm -f \|\| true'\s+sh 'docker ps -aq --filter name=aim-anywhere-arm64- \| xargs -r docker rm -f \|\| true'\s+sh 'docker volume ls -q --filter name=aim-anywhere-arm64- \| xargs -r docker volume rm -f \|\| true'/, 'then what an earlier check left: its containers, then its volume, by the name the script gives them');
   });
 
   it('trims the build cache after the sweep and before the build: the cache only (never an image, a container or a volume), keeping the most recently used 3 GB, with no || true so that a trim that cannot run is seen at once', () => {
@@ -836,15 +837,17 @@ describe('the arm64 AppImage (built on the arm64 agent after its image, the firs
     const trim = "sh 'docker builder prune -f --max-used-space 3GB'";
     assert.equal(build.split(trim).length - 1, 1);
     assert.equal(code.split('docker builder prune').length - 1, 1, 'one trim in the pipeline');
-    assert.ok(build.indexOf('docker image ls -q') < build.indexOf(trim) && build.indexOf(trim) < build.indexOf('stageTimeout('), 'between the sweep and the build');
+    assert.ok(build.indexOf('docker volume ls -q') < build.indexOf(trim) && build.indexOf(trim) < build.indexOf('stageTimeout('), 'after the whole sweep and before the build');
     assert.ok(!build.split('\n').find((line) => line.includes('builder prune')).includes('||'));
-    assert.ok(!/--keep-storage|--all|-a\b|--filter/.test(trim), 'the flags this docker lists, and only the cap');
+    const prunes = code.split('\n').filter((line) => line.includes('docker builder prune'));
+    assert.equal(prunes.length, 1);
+    assert.ok(!/--keep-storage|--all|\s-a\b|--filter/.test(prunes[0]), 'the flags this docker lists, and only the cap: the Jenkinsfile\'s own line has no other');
     assert.ok(armText.indexOf("platformImagesDone << 'arm64'") < armText.indexOf(trim), 'after the image stage: the layers it just used are the recent ones that stay');
   });
 
-  it('removes in a finally, by name, what the build made: the one smoke container, the build container, then the smoke image; the build image and the cache volumes stay', () => {
+  it('removes in a finally, by name, what the build made: the one smoke container, the build container, the copy-out container, then the smoke image; the build image and the cache volumes stay', () => {
     const build = stageText('AppImage: arm64');
-    assert.match(build, /\} finally \{\s+sh "docker rm -f \$\{name\}-smoke-off \|\| true"\s+sh "docker rm -f \$\{name\} \|\| true"\s+sh "docker image rm -f aim-appimage-smoke:\$\{name\} \|\| true"\s+\}\s+\}$/);
+    assert.match(build, /\} finally \{\s+sh "docker rm -f \$\{name\}-smoke-off \|\| true"\s+sh "docker rm -f \$\{name\} \|\| true"\s+sh "docker rm -f \$\{name\}-copy \|\| true"\s+sh "docker image rm -f aim-appimage-smoke:\$\{name\} \|\| true"\s+\}\s+\}$/);
     assert.ok(!/smoke-on/.test(build.slice(build.indexOf('finally'))), 'no sandbox-on run is made, so none is removed');
     assert.ok(build.indexOf('node scripts/appimage-build.mjs') < build.indexOf('} finally {'));
     assert.ok(!/docker rmi|aim-appimage-build|aim-appimage-(pnpm|tools|packager)/.test(armText), 'the caches are what makes the next build short');
@@ -866,6 +869,23 @@ describe('the arm64 AppImage (built on the arm64 agent after its image, the firs
 
   it('mounts nothing of the host and names no registry', () => {
     assert.ok(!/-v |--mount|--volume|--network|registry/.test(armText.replace(/imageEnv/g, '')));
+  });
+});
+
+describe('the arm64 lane is named wherever the work of the lane is listed, and its comment says which stages remove what', () => {
+  it('names the arm64 AppImage in the description of the build parameter, its header paragraph, the stage list and the announcement of the Version stage', () => {
+    const parameter = raw.slice(raw.indexOf("booleanParam(name: 'BUILD_PLATFORMS'"), raw.indexOf("')]),"));
+    assert.match(parameter, /the arm64 AppImage/);
+    const header = raw.slice(raw.indexOf('// Build parameter: BUILD_PLATFORMS'), raw.indexOf('// Credentials:'));
+    assert.match(header, /arm64 image and AppImage/);
+    const stages = raw.slice(raw.indexOf('// STAGES, in order:'), raw.indexOf('// Every stage\'s inputs are in the repo'));
+    assert.match(stages, /the arm64 image and its AppImage on `linux-arm64`/);
+    assert.match(stageText('Version'), /echo "the arm64 AppImage: \$\{why\}; [^"]*"/);
+  });
+
+  it('says that the two AppImage stages remove what they made by name, not every stage of the lane (the image stage is cleaned by the catch of the lane)', () => {
+    assert.ok(!raw.includes('every stage ends in a finally'));
+    assert.match(raw, /the two AppImage stages end in a finally that removes what they made by name/);
   });
 });
 
