@@ -8,7 +8,7 @@ import { PassThrough } from 'node:stream';
 import { describe, it } from 'node:test';
 import { setImmediate } from 'node:timers';
 import { appImageImageTag } from './appimage-image.mjs';
-import { appImageFileName, buildAppImage, buildScript, buildSteps, CONTAINER_OUT, optionProblem, parseArgs, PEAK_FUNCTION, roomProblem, sizeBytes, removalArgs, runArgs, SECCOMP_FILE, smokeImageTag, smokeModes, smokeName, smokeRunArgs, STEP_EXIT_BASE, updateFileName } from './appimage-build.mjs';
+import { appImageFileName, buildAppImage, buildScript, buildSteps, CONTAINER_OUT, optionProblem, parseArgs, PEAK_FUNCTION, roomProblem, sizeBytes, removalArgs, runArgs, SECCOMP_FILE, smokeImageTag, smokeModes, smokeName, smokeRunArgs, STEP_EXIT_BASE, stopRemovals, updateFileName } from './appimage-build.mjs';
 
 const OUT = path.resolve('aim-appimage-out');
 const NAME = 'aim-appimage-test';
@@ -18,6 +18,7 @@ const DOCKER_OF = (calls, verb) => calls.filter((call) => call[0] === 'docker' &
 const SMOKE_IMAGE = `aim-appimage-smoke:${NAME}`;
 const SMOKE_ON = `${NAME}-smoke-on`;
 const SMOKE_OFF = `${NAME}-smoke-off`;
+const COPY = `${NAME}-copy`;
 const APPIMAGE = 'AIM-1.20.0-linux-x86_64.AppImage';
 const smokeArgs = (mode) => smokeRunArgs({ image: SMOKE_IMAGE, ...O, mode });
 const LOGS = (mode) => path.join(OUT, `smoke-logs-sandbox-${mode}`);
@@ -91,7 +92,7 @@ describe('buildSteps and buildScript', () => {
 
   it('reads the cgroup v2 file, else the cgroup v1 file, else says the peak is unknown, in MiB with the file named', () => {
     assert.ok(PEAK_FUNCTION.indexOf('/sys/fs/cgroup/memory.peak') < PEAK_FUNCTION.indexOf('/sys/fs/cgroup/memory/memory.max_usage_in_bytes'));
-    assert.ok(PEAK_FUNCTION.includes('echo "aim-appimage: peak memory of $1: $((bytes / 1048576)) MiB ($f)" >&2'));
+    assert.ok(PEAK_FUNCTION.includes('echo "aim-appimage: peak memory of $1, page cache included (an upper bound): $((bytes / 1048576)) MiB ($f)" >&2'));
     assert.ok(PEAK_FUNCTION.includes('echo "aim-appimage: peak memory of $1: unknown" >&2'));
     assert.ok(PEAK_FUNCTION.startsWith('peak_line() {') && PEAK_FUNCTION.endsWith('return 0; }'), 'the function never fails the container: its status is 0');
     assert.ok(!PEAK_FUNCTION.includes('\n'), 'one line');
@@ -237,9 +238,10 @@ describe('roomProblem (the free-space floor of --min-free)', () => {
 
   it('names the folder, the free space and the floor, and what makes room, when there is one block less than the floor', async () => {
     const line = await roomProblem({ out: OUT, minFree: '10g', statfs: fakeStatfs({ free: 10 * GIB - 4096, folders: [OUT] }).statfs });
-    assert.equal(line, `not enough room: ${OUT} has 10.0 GiB free and the floor is 10g (10.0 GiB); make room on that machine (on the arm64 agent, the lane's cache trim does)`);
+    assert.equal(line, `not enough room: ${OUT} has 10.0 GiB (${10 * GIB - 4096} bytes) free and the floor is 10g (10.0 GiB, ${10 * GIB} bytes); make room on that disk`, 'the two numbers differ in bytes even when they read alike in GiB');
     const low = await roomProblem({ out: OUT, minFree: '10g', statfs: fakeStatfs({ free: 4.5 * GIB, folders: [OUT] }).statfs });
-    assert.match(low, /has 4\.5 GiB free and the floor is 10g/);
+    assert.ok(low.includes('has 4.5 GiB (4831838208 bytes) free and the floor is 10g (10.0 GiB, 10737418240 bytes)'));
+    assert.ok(!low.includes('trim'), 'no word of a cache trim: where it matters the trim has already run');
   });
 
   it('measures the nearest folder that exists when the output folder does not yet (and says that folder)', async () => {
@@ -247,7 +249,7 @@ describe('roomProblem (the free-space floor of --min-free)', () => {
     const at = fakeStatfs({ free: 1 * GIB, folders: [parent] });
     const line = await roomProblem({ out: OUT, minFree: '2g', statfs: at.statfs });
     assert.deepEqual(at.asked, [OUT, parent]);
-    assert.ok(line.startsWith(`not enough room: ${parent} has 1.0 GiB free`));
+    assert.ok(line.startsWith(`not enough room: ${parent} has 1.0 GiB (${GIB} bytes) free`));
     const deep = fakeStatfs({ free: 5 * GIB, folders: [parent] });
     assert.equal(await roomProblem({ out: path.join(OUT, 'a', 'b'), minFree: '2g', statfs: deep.statfs }), undefined);
     assert.deepEqual(deep.asked, [path.join(OUT, 'a', 'b'), path.join(OUT, 'a'), OUT, parent]);
@@ -270,9 +272,25 @@ describe('smokeModes', () => {
 
 describe('removalArgs', () => {
   it('removes the smoke containers, then the smoke image, then the build container, and says nothing of what was never made', () => {
-    assert.deepEqual(removalArgs({ name: NAME, smokes: ['on', 'off'], image: true }), [['rm', '-f', SMOKE_ON], ['rm', '-f', SMOKE_OFF], ['image', 'rm', '-f', SMOKE_IMAGE], ['rm', '-f', NAME]]);
-    assert.deepEqual(removalArgs({ name: NAME, smokes: ['on'], image: true }), [['rm', '-f', SMOKE_ON], ['image', 'rm', '-f', SMOKE_IMAGE], ['rm', '-f', NAME]]);
-    assert.deepEqual(removalArgs({ name: NAME, smokes: [], image: false }), [['rm', '-f', NAME]]);
+    assert.deepEqual(removalArgs({ name: NAME, smokes: ['on', 'off'], copy: true, image: true }), [['rm', '-f', SMOKE_ON], ['rm', '-f', SMOKE_OFF], ['rm', '-f', COPY], ['image', 'rm', '-f', SMOKE_IMAGE], ['rm', '-f', NAME]]);
+    assert.deepEqual(removalArgs({ name: NAME, smokes: ['on'], copy: false, image: true }), [['rm', '-f', SMOKE_ON], ['image', 'rm', '-f', SMOKE_IMAGE], ['rm', '-f', NAME]]);
+    assert.deepEqual(removalArgs({ name: NAME, smokes: [], copy: false, image: false }), [['rm', '-f', NAME]]);
+  });
+
+  it('removes the copy-out container after the smoke containers and before the image it was made from', () => {
+    const list = removalArgs({ name: NAME, smokes: ['off'], copy: true, image: true }).map((args) => args.join(' '));
+    assert.ok(list.indexOf(`rm -f ${SMOKE_OFF}`) < list.indexOf(`rm -f ${COPY}`) && list.indexOf(`rm -f ${COPY}`) < list.indexOf(`image rm -f ${SMOKE_IMAGE}`));
+  });
+});
+
+describe('stopRemovals (what a stop signal removes, from the options of the build)', () => {
+  it('is everything a build may have made: both smoke containers, the copy-out container, the smoke image and the build container, in the order of the removals', () => {
+    assert.deepEqual(stopRemovals({ name: NAME, headlessStart: false }), [['rm', '-f', SMOKE_ON], ['rm', '-f', SMOKE_OFF], ['rm', '-f', COPY], ['image', 'rm', '-f', SMOKE_IMAGE], ['rm', '-f', NAME]]);
+  });
+
+  it('leaves the sandbox-on container out of a headless start, which never makes it', () => {
+    assert.deepEqual(stopRemovals({ name: NAME, headlessStart: true }), [['rm', '-f', SMOKE_OFF], ['rm', '-f', COPY], ['image', 'rm', '-f', SMOKE_IMAGE], ['rm', '-f', NAME]]);
+    assert.deepEqual(stopRemovals({ name: NAME }), stopRemovals({ name: NAME, headlessStart: false }));
   });
 });
 
@@ -346,13 +364,34 @@ describe('parseArgs', () => {
   });
 });
 
+const answer = (status, stderr = '') => ({ status, stdout: '', stderr: status === 0 ? '' : stderr });
+const NO_SPACE = 'Error response from daemon: no space left on device';
+
+/** What `docker cp` answers: the logs of a red smoke run (unless `noLogs`), or a file of the container's tree (unless it is one of `missing`). */
+function copyAnswer(args, { noLogs, missing }) {
+  if (args[1].includes('desktop-smoke-logs')) return noLogs ? answer(1, 'Error: No such container:path') : answer(0);
+  const source = args[1].slice(args[1].indexOf(':') + 1);
+  return missing.includes(source) ? answer(1, `Error: No such container:path: ${args[1]}`) : answer(0);
+}
+
+/** What a synchronous `docker` command answers in the tests: the options of `fakeDeps` say which ones end badly. */
+function dockerAnswer(args, options) {
+  const [verb, second, third] = args;
+  if (verb === 'image' && second === 'inspect') return answer(options.imageHere ? 0 : 1);
+  if (verb === 'create') return answer(options.createCode, NO_SPACE);
+  if (verb === 'commit') return answer(options.commitCode, NO_SPACE);
+  if (verb === 'rm' && options.failRm.includes(third)) return answer(1, 'Error: removal of container is already in progress');
+  if (verb === 'cp') return copyAnswer(args, options);
+  return answer(0);
+}
+
 /**
  * Stand-ins for the runner. `runExit` is the exit code `docker run` ends with; `missing` lists the container paths `docker cp` cannot find; `imageHere` is whether the image is
- * cached; `archiveCode` is git archive's exit code; `buildCode` is `docker build`'s; `cannotStart` makes `docker run` fail to start; `commitCode` is `docker commit`'s; `smokeExit` maps the run (`on`, `off`)
+ * cached; `archiveCode` is git archive's exit code; `buildCode` is `docker build`'s; `cannotStart` makes `docker run` fail to start; `commitCode` is `docker commit`'s; `createCode` is `docker create`'s (the copy-out container); `failRm` lists the containers `docker rm` cannot remove; `smokeExit` maps the run (`on`, `off`)
  * to the exit code its container ends with; `noLogs` makes `docker cp` of a red run's logs fail. `calls` holds every command in order
  * (`[command, ...args]`), `stdin` what the container's stdin received, `dirs` the folders made.
  */
-function fakeDeps({ runExit = 0, missing = [], imageHere = true, archiveCode = 0, buildCode = 0, cannotStart = false, commitCode = 0, smokeExit = {}, noLogs = false } = {}) {
+function fakeDeps({ runExit = 0, missing = [], imageHere = true, archiveCode = 0, buildCode = 0, cannotStart = false, commitCode = 0, smokeExit = {}, noLogs = false, createCode = 0, failRm = [] } = {}) {
   const calls = [];
   const logs = [];
   const dirs = [];
@@ -366,14 +405,7 @@ function fakeDeps({ runExit = 0, missing = [], imageHere = true, archiveCode = 0
     },
     runSync: (command, args) => {
       calls.push([command, ...args]);
-      if (args[0] === 'image' && args[1] === 'inspect') return { status: imageHere ? 0 : 1, stdout: '', stderr: '' };
-      if (args[0] === 'commit') return { status: commitCode, stdout: '', stderr: commitCode === 0 ? '' : 'Error response from daemon: no space left on device' };
-      if (args[0] === 'cp' && args[1].includes('desktop-smoke-logs')) return noLogs ? { status: 1, stdout: '', stderr: 'Error: No such container:path' } : { status: 0, stdout: '', stderr: '' };
-      if (args[0] === 'cp') {
-        const source = args[1].slice(args[1].indexOf(':') + 1);
-        return missing.includes(source) ? { status: 1, stdout: '', stderr: `Error: No such container:path: ${args[1]}` } : { status: 0, stdout: '', stderr: '' };
-      }
-      return { status: 0, stdout: '', stderr: '' };
+      return dockerAnswer(args, { imageHere, commitCode, createCode, failRm, noLogs, missing });
     },
     start: (command, args) => {
       calls.push([command, ...args]);
@@ -418,13 +450,16 @@ describe('buildAppImage', () => {
       ['git', 'archive', '--format=tar', 'HEAD'],
       ['docker', ...runArgs({ tag: TAG, ...O })],
       ['docker', 'commit', NAME, SMOKE_IMAGE],
+      ['docker', 'rm', '-f', NAME],
       ['docker', ...smokeArgs('on')],
       ['docker', ...smokeArgs('off')],
       ['mkdir', OUT],
-      ['docker', 'cp', `${NAME}:/home/builder/src/dist/desktop/${appImage}`, path.join(OUT, appImage)],
-      ['docker', 'cp', `${NAME}:/home/builder/src/dist/desktop/latest-linux.yml`, path.join(OUT, 'latest-linux.yml')],
+      ['docker', 'create', '--name', COPY, SMOKE_IMAGE],
+      ['docker', 'cp', `${COPY}:/home/builder/src/dist/desktop/${appImage}`, path.join(OUT, appImage)],
+      ['docker', 'cp', `${COPY}:/home/builder/src/dist/desktop/latest-linux.yml`, path.join(OUT, 'latest-linux.yml')],
       ['docker', 'rm', '-f', SMOKE_ON],
       ['docker', 'rm', '-f', SMOKE_OFF],
+      ['docker', 'rm', '-f', COPY],
       ['docker', 'image', 'rm', '-f', SMOKE_IMAGE],
       ['docker', 'rm', '-f', NAME],
     ]);
@@ -437,7 +472,7 @@ describe('buildAppImage', () => {
     assert.deepEqual(result, { appImage: path.join(OUT, 'AIM-1.21.3-linux-arm64.AppImage'), updateFile: path.join(OUT, 'latest-linux-arm64.yml') });
     assert.deepEqual(
       DOCKER_OF(calls, 'cp').map((call) => call[2]),
-      [`${NAME}:/home/builder/src/dist/desktop/AIM-1.21.3-linux-arm64.AppImage`, `${NAME}:/home/builder/src/dist/desktop/latest-linux-arm64.yml`],
+      [`${COPY}:/home/builder/src/dist/desktop/AIM-1.21.3-linux-arm64.AppImage`, `${COPY}:/home/builder/src/dist/desktop/latest-linux-arm64.yml`],
     );
   });
 
@@ -543,7 +578,7 @@ describe('buildAppImage', () => {
       ['docker', 'rm', '-f', NAME],
     ]);
     assert.equal(DOCKER_OF(calls, 'run').length, 2, 'the build and the first smoke run: the second is not started');
-    assert.ok(!calls.some((call) => call[0] === 'docker' && call.includes(`${NAME}:/home/builder/src/dist/desktop/${APPIMAGE}`)));
+    assert.ok(!calls.some((call) => call[0] === 'docker' && call.includes(`${COPY}:/home/builder/src/dist/desktop/${APPIMAGE}`) || call[1] === 'create'));
     assert.ok(logs.some((line) => line.includes(LOGS('on'))), 'the path of the logs is printed');
   });
 
@@ -597,11 +632,14 @@ describe('buildAppImage', () => {
         ['git', 'archive', '--format=tar', 'HEAD'],
         ['docker', ...runArgs({ tag: appImageImageTag('arm64'), ...H })],
         ['docker', 'commit', NAME, SMOKE_IMAGE],
+        ['docker', 'rm', '-f', NAME],
         ['docker', ...armOff],
         ['mkdir', OUT],
-        ['docker', 'cp', `${NAME}:/home/builder/src/dist/desktop/${ARM_FILE}`, path.join(OUT, ARM_FILE)],
-        ['docker', 'cp', `${NAME}:/home/builder/src/dist/desktop/latest-linux-arm64.yml`, path.join(OUT, 'latest-linux-arm64.yml')],
+        ['docker', 'create', '--name', COPY, SMOKE_IMAGE],
+        ['docker', 'cp', `${COPY}:/home/builder/src/dist/desktop/${ARM_FILE}`, path.join(OUT, ARM_FILE)],
+        ['docker', 'cp', `${COPY}:/home/builder/src/dist/desktop/latest-linux-arm64.yml`, path.join(OUT, 'latest-linux-arm64.yml')],
         ['docker', 'rm', '-f', SMOKE_OFF],
+        ['docker', 'rm', '-f', COPY],
         ['docker', 'image', 'rm', '-f', SMOKE_IMAGE],
         ['docker', 'rm', '-f', NAME],
       ]);
@@ -658,7 +696,7 @@ describe('buildAppImage', () => {
     it('fails at once with the one line when there is no room: nothing is started and nothing is removed (nothing was made)', async () => {
       const at = fakeStatfs({ free: 4.5 * GIB, folders: [OUT] });
       const { calls, deps } = fakeDeps();
-      await assert.rejects(() => buildAppImage(FLOOR, { ...deps, statfs: at.statfs }), (error) => error.message === `AppImage build failed: not enough room: ${OUT} has 4.5 GiB free and the floor is 10g (10.0 GiB); make room on that machine (on the arm64 agent, the lane's cache trim does)`);
+      await assert.rejects(() => buildAppImage(FLOOR, { ...deps, statfs: at.statfs }), (error) => error.message === `AppImage build failed: not enough room: ${OUT} has 4.5 GiB (${4.5 * GIB} bytes) free and the floor is 10g (10.0 GiB, ${10 * GIB} bytes); make room on that disk`);
       assert.deepEqual(calls, []);
     });
 
@@ -666,7 +704,7 @@ describe('buildAppImage', () => {
       const parent = path.dirname(OUT);
       const at = fakeStatfs({ free: 2 * GIB, folders: [parent] });
       const { calls, deps } = fakeDeps();
-      await assert.rejects(() => buildAppImage(FLOOR, { ...deps, statfs: at.statfs }), new RegExp(`not enough room: ${parent.replaceAll('\\', '\\\\')} has 2.0 GiB`));
+      await assert.rejects(() => buildAppImage(FLOOR, { ...deps, statfs: at.statfs }), (error) => error.message.includes(`not enough room: ${parent} has 2.0 GiB`));
       assert.deepEqual(calls, []);
     });
 
@@ -683,6 +721,68 @@ describe('buildAppImage', () => {
       const { deps } = fakeDeps();
       await buildAppImage({ ...O, headlessStart: true }, { ...deps, statfs: at.statfs });
       assert.deepEqual(at.asked, []);
+    });
+  });
+
+  describe('the build container goes after its commit, and the copy-out reads a container made from the committed image', () => {
+    it('removes the build container right after the commit succeeded, before the first smoke run, and not before', async () => {
+      const { calls, deps } = fakeDeps();
+      await buildAppImage(O, deps);
+      const at = (match) => calls.findIndex(match);
+      const commit = at((call) => call[1] === 'commit');
+      const removed = at((call) => call[1] === 'rm' && call[3] === NAME);
+      assert.equal(removed, commit + 1, 'the very next command');
+      assert.ok(removed < at((call) => call[1] === 'run' && call.includes(SMOKE_ON)));
+    });
+
+    it('logs a failed removal of the build container and goes on: the build still passes and the finally tries again', async () => {
+      const { calls, deps, logs } = fakeDeps({ failRm: [NAME] });
+      const result = await buildAppImage(O, deps);
+      assert.equal(result.appImage, path.join(OUT, APPIMAGE));
+      assert.equal(logs.filter((line) => line === `docker rm -f ${NAME} ended with exit 1`).length, 2, 'once after the commit, once in the finally');
+      assert.equal(calls.filter((call) => call[1] === 'rm' && call[3] === NAME).length, 2);
+    });
+
+    it('does not remove the build container after a failed commit (the finally does)', async () => {
+      const { calls, deps } = fakeDeps({ commitCode: 1 });
+      await assert.rejects(() => buildAppImage(O, deps), /docker commit/);
+      assert.equal(calls.filter((call) => call[1] === 'rm' && call[3] === NAME).length, 1, 'the finally\'s alone');
+    });
+
+    it('makes the copy-out container with docker create from the smoke image, only after every smoke run passed, and copies from it', async () => {
+      const { calls, deps } = fakeDeps();
+      await buildAppImage(O, deps);
+      const at = (match) => calls.findIndex(match);
+      assert.deepEqual(calls[at((call) => call[1] === 'create')], ['docker', 'create', '--name', COPY, SMOKE_IMAGE]);
+      assert.ok(at((call) => call[1] === 'create') > at((call) => call[1] === 'run' && call.includes(SMOKE_OFF)), 'after the last smoke run');
+      assert.ok(at((call) => call[1] === 'create') < at((call) => call[1] === 'cp'), 'before the first copy');
+      assert.ok(DOCKER_OF(calls, 'cp').every((call) => call[2].startsWith(`${COPY}:`)), 'every copy reads the copy-out container');
+    });
+
+    it('does not make it when a smoke run failed: only the logs are copied, from the smoke container', async () => {
+      const { calls, deps } = fakeDeps({ smokeExit: { off: 1 } });
+      await assert.rejects(() => buildAppImage(O, deps), /smoke with the sandbox off failed/);
+      assert.equal(DOCKER_OF(calls, 'create').length, 0);
+      assert.ok(!calls.some((call) => call.includes(COPY)), 'no removal of a container that was never made');
+    });
+
+    it('throws naming the container and docker\'s words when docker create fails, copies nothing, and removes what was made (the copy-out container was not)', async () => {
+      const { calls, deps } = fakeDeps({ createCode: 1 });
+      await assert.rejects(() => buildAppImage(O, deps), (error) => error.message === `AppImage build failed: docker create of ${COPY} ended with exit 1: Error response from daemon: no space left on device`);
+      assert.equal(DOCKER_OF(calls, 'cp').length, 0);
+      assert.deepEqual(calls.slice(-4), [['docker', 'rm', '-f', SMOKE_ON], ['docker', 'rm', '-f', SMOKE_OFF], ['docker', 'image', 'rm', '-f', SMOKE_IMAGE], ['docker', 'rm', '-f', NAME]]);
+    });
+
+    it('removes, once the build is over: the smoke containers, then the copy-out container, then the image, then the build container', async () => {
+      const { calls, deps } = fakeDeps();
+      await buildAppImage(O, deps);
+      assert.deepEqual(calls.slice(-5), [['docker', 'rm', '-f', SMOKE_ON], ['docker', 'rm', '-f', SMOKE_OFF], ['docker', 'rm', '-f', COPY], ['docker', 'image', 'rm', '-f', SMOKE_IMAGE], ['docker', 'rm', '-f', NAME]]);
+    });
+
+    it('removes the copy-out container when a copy fails after it was made', async () => {
+      const { calls, deps } = fakeDeps({ missing: [`${CONTAINER_OUT}/${APPIMAGE}`] });
+      await assert.rejects(() => buildAppImage(O, deps), /no AppImage at/);
+      assert.ok(calls.some((call) => call[1] === 'rm' && call[3] === COPY));
     });
   });
 
