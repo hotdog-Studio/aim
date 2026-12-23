@@ -4,8 +4,8 @@
 //
 // After the git tag v<VERSION> is pushed and the release folder (aim-desktop/: the Windows installer and zip and the two Linux AppImages, x64 and arm64) is on the controller, this publishes the release "AIM <VERSION>" of that tag:
 // a body made of the hand-written "what's new" for the minor (docs/release-notes/1.<minor>.md), a download table with each file's size and SHA-256, the install and upgrade
-// notes, a link to CHANGELOG.md at the tag and the commits since the previous release in a collapsed list, with the four files and SHA256SUMS attached, in that order. Each attachment says its size and how long its upload took
-// (the first main release with the AppImages measures the one bound the Jenkinsfile puts around this script). A release
+// notes, a link to CHANGELOG.md at the tag and the commits since the previous release in a collapsed list, with the four files and SHA256SUMS attached, in that order. Each attachment says its size and how long its upload took:
+// those lines are how the one bound the Jenkinsfile puts around this script is checked against what the uploads really cost. A release
 // that exists (a rebuild of the tag) is found by its tag: its body is replaced and the files of the same names are replaced, so running it again is safe.
 //
 // Environment: VERSION (what scripts/ci-version.sh printed), GITHUB_TOKEN (a token that may write the repository's releases; read here and never printed), GITHUB_REPOSITORY
@@ -14,17 +14,22 @@
 // Exit codes: 0 published; 1 failed (the files, the notes or GitHub's answer are wrong: nothing was taken back); 2 a bad command line or VERSION; 3 SKIPPED, with the reason on stdout:
 // no token, or GitHub refused it (401, 403 or 404 before the release was written), or the branch is not main. A refusal after the release was created or updated (a file's upload, say) is a failure (1): a release may exist without its files. A skip is not a failure: the tag, the images and the archive are the release, this is its notice.
 //
-// The pure functions (`notesPath`, `fileTable`, `commitLines`, `buildBody`, `sha256Of`, `checksumsText`) are tested without any network; `publish` takes `fetch`, `git`, `readFile`, `now` and `log`
+// The release files are big (about 1.5 GB for the four) and this runs on the build controller, so no release file is ever held whole: each one's size and SHA-256 are taken as a stream before anything is written to GitHub,
+// and each is uploaded from a read stream with its exact Content-Length, one after the other, so the memory it needs is the buffers of one stream, not the files. Only the notes and SHA256SUMS (small) are read whole.
+//
+// The pure functions (`notesPath`, `fileTable`, `commitLines`, `buildBody`, `sha256Of`, `checksumsText`) are tested without any network; `publish` takes `fetch`, `git`, `readFile` (small files), `disk` (the release files: `size`, `hash`, `open`), `now` and `log`
 // as parameters, so scripts/github-release.test.mjs drives it with fakes: the real GitHub API is never called by a test.
 import { Buffer } from 'node:buffer';
 import { createHash } from 'node:crypto';
 import console from 'node:console';
-import { readFile as readFileFromDisk } from 'node:fs/promises';
+import { createReadStream } from 'node:fs';
+import { readFile as readFileFromDisk, stat } from 'node:fs/promises';
 import path from 'node:path';
 import process from 'node:process';
 import { pathToFileURL } from 'node:url';
 import { git as runGit } from './git.mjs';
 import { artifactNames, DESKTOP_FOLDER, SUMS_FILE, sumsText } from './ci-desktop.mjs';
+import { hashFile } from './tools-download.mjs';
 
 export const DEFAULT_REPOSITORY = 'hotdog-Studio/aim';
 /** The tag whose commits a first release lists from: the last version `main` carried before 1.19 (used only when GitHub has no earlier release). */
@@ -148,9 +153,12 @@ export function buildBody({ repository, version, previousTag, whatsNew, files, c
   return `${frame}${open(commits.length)}${kept.join('\n')}${kept.length > 0 ? '\n' : ''}${close(commits.length - kept.length)}`;
 }
 
+/** A body that is a stream (a Buffer, a string or nothing is not). */
+const isStream = (body) => body !== undefined && body !== null && typeof body !== 'string' && !Buffer.isBuffer(body) && typeof body[Symbol.asyncIterator] === 'function';
+
 // One call of GitHub's REST API. `allow` lists statuses that are an answer (null is returned); 401, 403 and 404 otherwise mean the token cannot do this (RefusedError); any other
 // status that is not a success is a failure. The token is in the header only: no message names it.
-async function call({ fetch, token }, url, { method = 'GET', body, type, allow = [] } = {}) {
+async function call({ fetch, token }, url, { method = 'GET', body, type, length, allow = [] } = {}) {
   const headers = {
     Authorization: `Bearer ${token}`,
     Accept: 'application/vnd.github+json',
@@ -158,7 +166,9 @@ async function call({ fetch, token }, url, { method = 'GET', body, type, allow =
     'User-Agent': 'aim-ci',
   };
   if (type) headers['Content-Type'] = type;
-  const answer = await fetch(url, { method, headers, body });
+  // a body with a length is sent as that many bytes, not chunked (GitHub's upload wants it); a stream is sent half-duplex, as fetch requires
+  if (length !== undefined) headers['Content-Length'] = String(length);
+  const answer = await fetch(url, { method, headers, body, ...(isStream(body) ? { duplex: 'half' } : {}) });
   if (allow.includes(answer.status)) return null;
   if (!answer.ok) {
     const where = `GitHub ${method} ${url.split('?')[0]} answered ${answer.status}`;
@@ -173,15 +183,21 @@ export function previousReleaseTag(releases, tag) {
   return releases.find((release) => !release.draft && release.tag_name !== tag)?.tag_name ?? null;
 }
 
-// The four files of the release, read from the folder: the installer, the zip and the two AppImages with their hashes, and SHA256SUMS (the file the archive made, or the text made here when it is not there).
-async function readFiles({ folder, version, readFile }) {
+/** The real file system of the release files: a size, a SHA-256 made from a stream, and a read stream. */
+const REAL_DISK = { size: async (file) => (await stat(file)).size, hash: hashFile, open: (file) => createReadStream(file) };
+
+// The four files of the release, from the folder: the installer, the zip and the two AppImages, each with its size and its SHA-256 (taken from a stream, one file's buffers at a time: nothing of a file is kept), and
+// SHA256SUMS (the file the archive made, read whole because it is small, or the text made here from those hashes when it is not there).
+async function readFiles({ folder, version, readFile, disk }) {
   const names = artifactNames(version);
-  const contents = await Promise.all(names.all.map(async (name) => Buffer.from(await readFile(path.join(folder, name)))));
-  const files = names.all.map((name, index) => {
-    const bytes = contents[index];
-    if (bytes.length === 0) throw new Error(`${name} is empty`);
-    return { name, bytes: bytes.length, content: bytes, sha256: sha256Of(bytes) };
-  });
+  const files = await Promise.all(
+    names.all.map(async (name) => {
+      const file = path.join(folder, name);
+      const bytes = await disk.size(file);
+      if (bytes === 0) throw new Error(`${name} is empty`);
+      return { name, bytes, file, sha256: await disk.hash(file) };
+    }),
+  );
   const expected = checksumsText(files);
   let sums = expected;
   try {
@@ -244,23 +260,26 @@ async function writeRelease({ send, api, tag, fields, log }) {
 }
 
 // Attaches the files in order; a file of the same name that is already there is deleted just before its replacement goes up. Each upload says its size and how long it took (`now` is a clock in milliseconds).
-async function attachFiles({ send, api, repository, release, files, now, log }) {
+async function attachFiles({ send, api, repository, release, files, disk, now, log }) {
   const attached = new Map((release.assets ?? []).map((asset) => [asset.name, asset.id]));
   const upload = `https://uploads.github.com/repos/${repository}/releases/${release.id}/assets`;
   for (const file of files) {
     const old = attached.get(file.name);
     if (old !== undefined) await send(`${api}/releases/assets/${old}`, { method: 'DELETE' }); // NOSONAR S9382: the old file goes just before its replacement, one file at a time
     const started = now();
-    await send(`${upload}?name=${encodeURIComponent(file.name)}`, { method: 'POST', body: file.content, type: 'application/octet-stream' }); // NOSONAR S9382: in order, one upload at a time
-    log(`attached ${file.name} (${megabytes(file.content.length)} in ${((now() - started) / 1000).toFixed(1)} s)`);
+    // a release file's stream is opened here, when its turn comes (after the old file of its name is gone), and ends with its upload; a small body (SHA256SUMS) is sent as it is
+    const body = file.content ?? disk.open(file.file);
+    await send(`${upload}?name=${encodeURIComponent(file.name)}`, { method: 'POST', body, length: file.bytes, type: 'application/octet-stream' }); // NOSONAR S9382: in order, one upload at a time
+    log(`attached ${file.name} (${megabytes(file.bytes)} in ${((now() - started) / 1000).toFixed(1)} s)`);
   }
 }
 
 /**
  * Publishes the release of v<VERSION>. Returns the exit code (0, 1, 2 or 3) and says what happened through `log`.
- * `readFile(path)` returns bytes, `git(args)` the output of a git command, `fetch` is `globalThis.fetch`'s shape, `now()` the clock in milliseconds.
+ * `readFile(path)` returns the bytes of a small file (the notes, SHA256SUMS), `disk` has `size(path)`, `hash(path)` and `open(path)` (a read stream) for the release files, `git(args)` the output of a git command, `fetch` is
+ * `globalThis.fetch`'s shape, `now()` the clock in milliseconds.
  */
-export async function publish({ env, root = '.', fetch, git, readFile, now = Date.now, log }) {
+export async function publish({ env, root = '.', fetch, git, readFile, disk = REAL_DISK, now = Date.now, log }) {
   const stopped = precheck(env, log);
   if (stopped !== null) return stopped;
   const version = env.VERSION;
@@ -273,7 +292,7 @@ export async function publish({ env, root = '.', fetch, git, readFile, now = Dat
     // Everything that can be wrong with what is here comes first, before anything is written to GitHub.
     const whatsNew = Buffer.from(await readFile(path.join(root, notesPath(version)))).toString('utf8');
     if (whatsNew.trim() === '') throw new Error(`${notesPath(version)} is empty`);
-    const { files, sums } = await readFiles({ folder: path.join(root, DESKTOP_FOLDER), version, readFile });
+    const { files, sums } = await readFiles({ folder: path.join(root, DESKTOP_FOLDER), version, readFile, disk });
 
     const repo = await send(api);
     if (repo.permissions?.push === false) throw new RefusedError(`the token cannot write to ${repository}`);
@@ -288,7 +307,7 @@ export async function publish({ env, root = '.', fetch, git, readFile, now = Dat
     const fields = { tag_name: tag, name: `AIM ${version}`, body, draft: false, prerelease: false };
     const release = await writeRelease({ send, api, tag, fields, log });
     written = true;
-    await attachFiles({ send, api, repository, release, files: [...files.map(({ name, content }) => ({ name, content })), { name: SUMS_FILE, content: sums }], now, log });
+    await attachFiles({ send, api, repository, release, files: [...files.map(({ name, bytes, file }) => ({ name, bytes, file })), { name: SUMS_FILE, bytes: sums.length, content: sums }], disk, now, log });
     const where = release.html_url ?? `https://github.com/${repository}/releases/tag/${tag}`;
     log(`GitHub release published: ${where}`);
     return EXIT_PUBLISHED;

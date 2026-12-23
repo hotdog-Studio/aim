@@ -1318,7 +1318,7 @@ node { timestamps {
         // It is the NOTICE, not the release: the tag, the images and the archive are the release. A credential that is missing or that GitHub refuses (401, 403, 404) SKIPS it with a line in the console and in the
         // build description and the build stays green; a failure (GitHub down, a file that is not right) makes the build UNSTABLE, says so, and takes nothing back. The stage never throws, so it cannot hide what
         // the Release verdict reports, except for an abort by a person, which goes on as an abort. The token reaches the script as the environment variable GITHUB_TOKEN only: it is never in a command line and the script never prints it.
-        // The upload is about 1.5 GB (the Windows files alone were about 650 MB, under a bound of 1800 seconds): its bound is 4200 seconds, the same margin per byte. The script prints each attachment's size and seconds, so the first release with the AppImages measures it.
+        // The upload is about 1.5 GB (the Windows files alone were about 650 MB, under a bound of 1800 seconds): its bound is 4200 seconds, the same margin per byte. The script prints each attachment's size and seconds, and those lines are how the bound is checked against what the uploads cost.
         def githubNote = null
         if (released && platformsNow && env.BRANCH_NAME == 'main') {
             if (archiveFailure != null || pushFailure != null) {

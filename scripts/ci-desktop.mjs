@@ -92,7 +92,7 @@ export function artifactNames(version) {
 const hasBytes = (file) => Number.isFinite(file.bytes) && file.bytes > 0;
 
 /** How many files a set has, in a word for the message that names a file that is not one of them. */
-const COUNT_WORDS = { 1: 'one', 2: 'two', 4: 'four' };
+const COUNT_WORDS = { 2: 'two', 4: 'four' };
 
 /**
  * What is wrong with a folder's `files` (`{ name, bytes }` each) for this version: a file missing, one that is empty, one that is not an artifact. `names` is the set the folder must hold,

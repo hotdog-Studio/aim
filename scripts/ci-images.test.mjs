@@ -5,8 +5,10 @@ import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import { setImmediate as nextTurn } from 'node:timers/promises';
 
+import { APPIMAGE_ARCHES as NAMED_ARCHES } from './appimage-names.mjs';
 import { plan } from './ci-release.mjs';
 import {
+  APPIMAGE_ARCHES,
   PLATFORMS,
   buildArgs,
   checkEngine,
@@ -996,6 +998,18 @@ describe('the Release stage\'s gate for the Linux AppImages (no tag unless both 
   it('asks nothing when it is off (a build with no platform work), or from a caller that does not pass it, whatever was delivered', () => {
     for (const done of [[], ['x64'], ['x64', 'arm64']]) assert.deepEqual(releaseGate({ mode: 'off', done: [], appImages: { mode: 'off', done } }), { ok: true });
     assert.deepEqual(releaseGate({ mode: 'on', done: ['arm64'] }), { ok: true });
+  });
+
+  it('asks for the architectures the AppImage names are made for: the gate keeps no list of its own that could drift (this file may import only node modules and the release rules, so the list is copied and pinned here)', () => {
+    assert.deepEqual(APPIMAGE_ARCHES, NAMED_ARCHES);
+  });
+
+  it('a caller that passes the AppImages\' mode but no list of what was delivered gets the same answer as an empty list, not a throw', () => {
+    const missing = releaseGate({ mode: 'on', done: ['arm64'], appImages: { mode: 'on' } });
+    assert.equal(missing.ok, false);
+    assert.match(missing.message, /missing: x64 and arm64\): not tagging/);
+    assert.deepEqual(releaseGate({ mode: 'on', done: ['arm64'], appImages: { mode: 'off' } }), { ok: true });
+    assert.deepEqual(releaseGate({ mode: 'on', done: ['arm64'], appImages: {} }), { ok: true });
   });
 
   it('an architecture the gate has never heard of does not stand in for one it asks for, and one it has never heard of is not asked for', () => {

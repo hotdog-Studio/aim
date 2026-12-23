@@ -2,9 +2,14 @@
 // Run with `node --test scripts/github-release.test.mjs` (`corepack pnpm test:scripts` runs every scripts/*.test.mjs).
 import assert from 'node:assert/strict';
 import { Buffer } from 'node:buffer';
+import { createHash, randomBytes } from 'node:crypto';
+import { mkdtemp, mkdir, readFile as readFromDisk, rm, writeFile } from 'node:fs/promises';
 import { readFileSync } from 'node:fs';
+import http from 'node:http';
+import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { describe, it } from 'node:test';
+import { Readable } from 'node:stream';
 import { URL } from 'node:url';
 
 import {
@@ -254,12 +259,20 @@ describe('which release came before', () => {
   });
 });
 
+/** What an upload body holds, read to its end: a Buffer or a string whole, a stream chunk by chunk (`chunks` says how many came). */
+async function collect(body) {
+  if (body === undefined || typeof body === 'string' || Buffer.isBuffer(body)) return { bytes: Buffer.from(body ?? ''), chunks: 1 };
+  const parts = [];
+  for await (const part of body) parts.push(Buffer.from(part));
+  return { bytes: Buffer.concat(parts), chunks: parts.length };
+}
+
 /** A fake GitHub: records every request, answers from `state`; `fail` maps `<METHOD> <path>` to a status. */
 function fakeGitHub({ releases = [], tagRelease = null, repo = { permissions: { push: true } }, fail = {} } = {}) {
   const calls = [];
   const state = { created: null, patched: null, uploads: [], deleted: [] };
   const answer = (status, json = {}) => ({ status, ok: status >= 200 && status < 300, json: async () => json, text: async () => JSON.stringify(json) });
-  const fetch = async (url, { method = 'GET', headers = {}, body } = {}) => {
+  const fetch = async (url, { method = 'GET', headers = {}, body, duplex } = {}) => {
     const { pathname, search } = new URL(url);
     const key = `${method} ${pathname}`;
     calls.push({ key, url, headers, body, search });
@@ -280,7 +293,8 @@ function fakeGitHub({ releases = [], tagRelease = null, repo = { permissions: { 
       return answer(204);
     }
     if (method === 'POST' && pathname.endsWith('/assets')) {
-      state.uploads.push({ name: new URL(url).searchParams.get('name'), bytes: body, host: new URL(url).host });
+      const received = await collect(body);
+      state.uploads.push({ name: new URL(url).searchParams.get('name'), bytes: received.bytes, chunks: received.chunks, length: headers['Content-Length'], duplex, host: new URL(url).host });
       return answer(201);
     }
     return answer(500, { message: `unexpected ${key}` });
@@ -296,11 +310,47 @@ function fakeDisk({ sums = true, notes = '## AIM 1.19\n\nHand-written.\n', witho
     ...artifacts.filter(([name]) => !without.includes(name)).map(([name, bytes]) => [path.join('.', 'aim-desktop', name), empty.includes(name) ? Buffer.alloc(0) : bytes]),
   ]);
   if (sums !== false) files.set(path.join('.', 'aim-desktop', 'SHA256SUMS'), Buffer.from(typeof sums === 'string' ? sums : checksumsText(FILES)));
-  return async (file) => {
+  const artifactPaths = new Set(artifacts.map(([name]) => path.join('.', 'aim-desktop', name)));
+  const bytesOf = (file) => {
     const bytes = files.get(path.normalize(file));
     if (bytes === undefined) throw new Error(`ENOENT ${file}`);
     return bytes;
   };
+  /** What the code did with the release files: the paths it measured, hashed and opened, and how many streams were open at once, at most. */
+  const touched = { sized: [], hashed: [], opened: [], open: 0, maxOpen: 0 };
+  /** The release files are never read whole: a whole-file read of one of the four is refused, so a release that still held them in memory fails here. */
+  const readFile = async (file) => {
+    if (artifactPaths.has(path.normalize(file))) throw new Error(`a whole-file read of ${path.basename(file)}: a release file is only ever streamed`);
+    return bytesOf(file);
+  };
+  readFile.touched = touched;
+  readFile.disk = {
+    size: async (file) => {
+      touched.sized.push(path.normalize(file));
+      return bytesOf(file).length;
+    },
+    hash: async (file) => {
+      touched.hashed.push(path.normalize(file));
+      return createHash('sha256').update(bytesOf(file)).digest('hex');
+    },
+    open: (file) => {
+      const bytes = bytesOf(file);
+      touched.opened.push(path.normalize(file));
+      // two or three chunks of a file, so that a consumer that wants it whole has to put them together
+      async function* chunks() {
+        touched.open += 1;
+        touched.maxOpen = Math.max(touched.maxOpen, touched.open);
+        try {
+          const step = Math.max(1, Math.ceil(bytes.length / 3));
+          for (let at = 0; at < bytes.length; at += step) yield bytes.subarray(at, at + step);
+        } finally {
+          touched.open -= 1;
+        }
+      }
+      return Readable.from(chunks());
+    },
+  };
+  return readFile;
 }
 
 const fakeGit = ({ have = true, log = 'aaaaaaa\tfeat(app): one\nbbbbbbb\tfix(app): two\n' } = {}) => {
@@ -330,6 +380,7 @@ const run = async ({ env = {}, gh = fakeGitHub(), git = fakeGit(), disk = fakeDi
     fetch: gh.fetch,
     git: git.git,
     readFile: disk,
+    disk: disk.disk,
     now,
     log: (line) => lines.push(line),
   });
@@ -379,6 +430,53 @@ describe('publish: a new release', () => {
     const { lines } = await run({ now });
     assert.ok(lines.includes(`attached ${INSTALLER} (0.0 MB in 41.2 s)`), lines.join('\n'));
     assert.ok(lines.includes(`attached ${ZIP} (0.0 MB in 0.0 s)`));
+  });
+
+  it('uploads each release file from a stream with its exact length, and SHA256SUMS from its own bytes with its length too', async () => {
+    const { gh, code, lines } = await run();
+    assert.equal(code, 0, lines.join('\n'));
+    const expected = [installerBytes, zipBytes, x64Bytes, arm64Bytes, Buffer.from(checksumsText(FILES))];
+    assert.deepEqual(gh.state.uploads.map((u) => u.length), expected.map((bytes) => String(bytes.length)), 'Content-Length is the exact size of each body');
+    assert.deepEqual(gh.state.uploads.map((u) => u.bytes.length), expected.map((bytes) => bytes.length));
+    assert.ok(gh.state.uploads.slice(0, 4).every((u) => u.chunks > 1), 'a release file arrives in pieces: a stream, never one Buffer');
+    assert.ok(gh.state.uploads.slice(0, 4).every((u) => u.duplex === 'half'), 'the stream body of a release file is sent half-duplex, as fetch requires');
+  });
+
+  it('never reads a release file whole: it measures and hashes each by itself, opens one stream after the other, and only the notes and SHA256SUMS are read', async () => {
+    const disk = fakeDisk();
+    const { code, lines } = await run({ disk });
+    assert.equal(code, 0, lines.join('\n'));
+    const aimDesktop = (name) => path.join('.', 'aim-desktop', name);
+    const names = [INSTALLER, ZIP, APPIMAGE_X64, APPIMAGE_ARM64].map(aimDesktop);
+    assert.deepEqual(disk.touched.sized.toSorted(), names.toSorted(), 'each size is asked of the file system');
+    assert.deepEqual(disk.touched.hashed.toSorted(), names.toSorted(), 'each hash is made from its stream');
+    assert.deepEqual(disk.touched.opened, names, 'one stream per release file, in the order of the uploads');
+    assert.equal(disk.touched.maxOpen, 1, 'at most one release file is being read at a time: its buffers are all the memory a file costs');
+    assert.equal(disk.touched.open, 0, 'and every stream is finished');
+  });
+
+  it('the fake file system refuses a whole read of a release file, so the test above would fail on code that held one', async () => {
+    const disk = fakeDisk();
+    await assert.rejects(() => disk(path.join('.', 'aim-desktop', APPIMAGE_X64)), /a release file is only ever streamed/);
+    assert.ok((await disk(path.join('.', 'aim-desktop', 'SHA256SUMS'))).length > 0, 'SHA256SUMS is small and read whole');
+  });
+
+  it('opens a file\'s stream only when its turn comes: after the old file of that name is deleted, and not before the file before it was uploaded', async () => {
+    const existing = { id: 5, html_url: 'https://github.com/x/y', assets: [{ name: ZIP, id: 21 }] };
+    const disk = fakeDisk();
+    const gh = fakeGitHub({ tagRelease: existing });
+    const seen = [];
+    const fetch = async (url, init) => {
+      seen.push(`${init?.method ?? 'GET'} ${new URL(url).searchParams.get('name') ?? new URL(url).pathname.split('/').at(-1)} opened=${disk.touched.opened.length}`);
+      return gh.fetch(url, init);
+    };
+    const { code } = await run({ gh: { ...gh, fetch }, disk });
+    assert.equal(code, 0);
+    const mark = (prefix) => seen.findIndex((entry) => entry.startsWith(prefix));
+    assert.ok(mark('DELETE 21') >= 0 && mark('DELETE 21') < mark(`POST ${ZIP}`), 'the old zip is deleted before the new one goes up');
+    assert.match(seen[mark('DELETE 21')], /opened=1$/, 'the old zip goes before the zip\'s own stream is opened: only the installer\'s has been');
+    assert.match(seen[mark(`POST ${INSTALLER}`)], /opened=1$/, 'the installer\'s stream is open when its upload starts, and no other');
+    assert.match(seen[mark(`POST ${APPIMAGE_ARM64}`)], /opened=4$/);
   });
 
   it('makes SHA256SUMS from the bytes when the archive step did not leave one', async () => {
@@ -551,17 +649,60 @@ describe('publish: failed', () => {
       assert.equal(code, 1);
       assert.equal(gh.calls.length, 0, 'GitHub was not called');
     }
-    const noInstaller = async (file) => {
-      if (String(file).includes('setup')) throw new Error('ENOENT');
-      return fakeDisk()(file);
-    };
     const gh = fakeGitHub();
-    assert.equal((await run({ gh, disk: noInstaller })).code, 1);
+    assert.equal((await run({ gh, disk: fakeDisk({ without: [INSTALLER] }) })).code, 1);
     assert.equal(gh.calls.length, 0);
   });
 
   it('a bad VERSION is a usage error (exit 2)', async () => {
     assert.equal((await run({ env: { VERSION: '1.19' } })).code, 2);
     assert.equal((await run({ env: { VERSION: '' } })).code, 2);
+  });
+});
+
+describe('publish: with the real file system and a real fetch, the upload of a release file is a stream with its exact length', () => {
+  // Nothing of GitHub is called: the API answers come from the fake, and the upload host is replaced by a server of this test on the loopback address (the real fetch sends the real request to it).
+  const LOOPBACK = '127.0.0.1'; // NOSONAR S1313: the loopback address of the test's own server, never an address the code connects to
+
+  it('sends each file with Content-Length of its size, the bytes it has, and SHA256SUMS from the same hashes', async () => {
+    const root = await mkdtemp(path.join(tmpdir(), 'aim-github-release-'));
+    const received = [];
+    const server = http.createServer((request, response) => {
+      const parts = [];
+      request.on('data', (part) => parts.push(part));
+      request.on('end', () => {
+        received.push({ name: new URL(request.url, 'http://upload.test').searchParams.get('name'), length: request.headers['content-length'], chunked: request.headers['transfer-encoding'], bytes: Buffer.concat(parts) });
+        response.writeHead(201, { 'content-type': 'application/json' });
+        response.end('{}');
+      });
+    });
+    try {
+      await mkdir(path.join(root, 'aim-desktop'), { recursive: true });
+      await mkdir(path.join(root, 'docs', 'release-notes'), { recursive: true });
+      await writeFile(path.join(root, 'docs', 'release-notes', '1.19.md'), '## AIM 1.19\n\nHand-written.\n');
+      // sizes that are not a multiple of a stream's chunk (64 KiB), the biggest a few chunks long
+      const real = new Map([[INSTALLER, randomBytes(150_000)], [ZIP, randomBytes(70_001)], [APPIMAGE_X64, randomBytes(3)], [APPIMAGE_ARM64, randomBytes(200_000)]]);
+      for (const [name, bytes] of real) await writeFile(path.join(root, 'aim-desktop', name), bytes);
+      await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve)); // NOSONAR S1313: the test's own loopback server
+      const { port } = server.address();
+      const gh = fakeGitHub();
+      const fetch = (url, init) => (new URL(url).host === 'uploads.github.com' ? globalThis.fetch(`http://${LOOPBACK}:${port}${new URL(url).pathname}${new URL(url).search}`, init) : gh.fetch(url, init));
+      const lines = [];
+      const code = await publish({ env: { VERSION, GITHUB_TOKEN: TOKEN, BRANCH_NAME: 'main' }, root, fetch, git: fakeGit().git, readFile: readFromDisk, log: (line) => lines.push(line) });
+      assert.equal(code, 0, lines.join('\n'));
+      assert.deepEqual(received.map((r) => r.name), [INSTALLER, ZIP, APPIMAGE_X64, APPIMAGE_ARM64, 'SHA256SUMS']);
+      for (const r of received.slice(0, 4)) {
+        assert.ok(r.bytes.equals(real.get(r.name)), `${r.name}: the bytes the server got are the file's`);
+        assert.equal(r.length, String(real.get(r.name).length), `${r.name}: Content-Length is the file's size`);
+        assert.equal(r.chunked, undefined, `${r.name}: not sent chunked`);
+      }
+      const sums = received[4];
+      assert.equal(sums.length, String(sums.bytes.length));
+      assert.equal(sums.bytes.toString(), checksumsText([...real].map(([name, bytes]) => ({ name, sha256: sha256Of(bytes) }))));
+      assert.ok(lines.some((line) => line.startsWith(`attached ${APPIMAGE_ARM64} (0.2 MB in `)), lines.join('\n'));
+    } finally {
+      await new Promise((resolve) => server.close(resolve));
+      await rm(root, { recursive: true, force: true });
+    }
   });
 });

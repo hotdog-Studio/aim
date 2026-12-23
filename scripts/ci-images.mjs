@@ -495,7 +495,7 @@ const IMAGE_LABELS = { arm64: 'linux/arm64 (:<version>-arm64)' };
 const DESKTOP_LABEL = 'the Windows app (the installer and the zip, from the windows-desktop lane)';
 
 /** The architectures an AppImage is delivered for, one lane each, as a release's gate asks for them. */
-const APPIMAGE_ARCHES = ['x64', 'arm64'];
+export const APPIMAGE_ARCHES = ['x64', 'arm64'];
 
 /**
  * The Release stage's rule, as a decision: with the platform image on, no tag is made for a release unless the image was built and started (`done`
@@ -505,7 +505,8 @@ const APPIMAGE_ARCHES = ['x64', 'arm64'];
  * `appImages.mode` on, no tag unless `appImages.done` lists both architectures (each lane recorded its AppImage, and the controller checked both against the records). Returns
  * `{ ok: true }` or `{ ok: false, message }` naming each thing that is missing.
  */
-export function releaseGate({ mode, done, desktop = { mode: 'off', done: false }, appImages = { mode: 'off', done: [] } }) {
+export function releaseGate({ mode, done, desktop = { mode: 'off', done: false }, appImages = {} }) {
+  const { mode: appImagesOn = 'off', done: appImagesDone = [] } = appImages;
   const refusals = [];
   const missing = mode === 'off' ? [] : Object.keys(IMAGE_LABELS).filter((key) => !done.includes(key));
   if (missing.length > 0) {
@@ -514,7 +515,7 @@ export function releaseGate({ mode, done, desktop = { mode: 'off', done: false }
   if (desktop.mode === 'on' && !desktop.done) {
     refusals.push(`${DESKTOP_LABEL} was not delivered for this release (DESKTOP_APP is on): not tagging, no version is consumed`);
   }
-  const lacking = appImages.mode === 'on' ? APPIMAGE_ARCHES.filter((arch) => !appImages.done.includes(arch)) : [];
+  const lacking = appImagesOn === 'on' ? APPIMAGE_ARCHES.filter((arch) => !appImagesDone.includes(arch)) : [];
   if (lacking.length > 0) {
     refusals.push(`the Linux AppImages (${APPIMAGE_ARCHES.join(' and ')}, from their two lanes) were not both delivered for this release (APPIMAGES is on; missing: ${lacking.join(' and ')}): not tagging, no version is consumed`);
   }

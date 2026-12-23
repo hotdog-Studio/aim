@@ -63,7 +63,7 @@ describe('the controller\'s own amd64 release is untouched', () => {
     assert.equal(code.split("sh 'node scripts/ci-release.mjs'").length - 1, 1);
     const release = stageText('Release');
     assert.ok(release.includes("sh 'node scripts/ci-release.mjs'"));
-    assert.ok(!/arm64|-win|windows/.test(release.replace(/released/g, '')), 'the Release stage knows nothing of the agents');
+    assert.ok(!/arm64|-win|windows/.test(release), 'the Release stage knows nothing of the agents');
   });
 
   it('keeps the one blanket prune where it was: the controller\'s Cleanup stage', () => {
@@ -1107,7 +1107,7 @@ describe('the two AppImages are recorded by their lanes, checked on the controll
     const release = stageText('Release');
     assert.ok(release.indexOf('APPIMAGES_DONE') < release.indexOf("sh 'node scripts/ci-images.mjs gate'"));
     assert.ok(at("stage('AppImages ready') {") < at('APPIMAGES_DONE'));
-    assert.ok(!/arm64|-win|windows/.test(release.replace(/released/g, '')), 'the Release stage still knows nothing of the agents');
+    assert.ok(!/arm64|-win|windows/.test(release), 'the Release stage still knows nothing of the agents');
   });
 
   it('names the same commands the script knows: every ci-desktop command of the Jenkinsfile is one it answers', async () => {
