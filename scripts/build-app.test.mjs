@@ -1064,7 +1064,7 @@ describe('a build never places a Windows program the guard refuses (build:app ru
     }
     writeFileSync(path.join(vendor(), name, '.aim-tool.json'), '{}');
   };
-  const build = (options = {}) => buildApp({ root, out, platform: 'win32', arch: 'x64', manifest, run: fakeRun([]), buildHelper: fakeHelper, log: () => undefined, ...options });
+  const build = (options = {}) => buildApp({ root, out, platform: 'win32', arch: 'x64', manifest, run: fakeRun([]), buildHelper: fakeHelper, log: () => undefined, env: {}, ...options });
 
   it('passes, and says so, when every program it placed meets its imports (a runtime DLL beside it counts)', async () => {
     fetched('ffmpeg', { 'bin/ffmpeg.exe': ['kernel32.dll'] });
