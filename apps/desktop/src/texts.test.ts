@@ -1,53 +1,75 @@
 import { describe, expect, it } from 'vitest';
 import { READY_TIMEOUT_MS, ServerStartError } from './server.ts';
 import { ProofError } from './proof.ts';
-import { CLEAR_FAILED_TEXT, ClearStateError, IMPORT_FOLDER_NOTE, PROOF_FAILED_TEXT, PROOF_NO_ANSWER_TEXT, RELAUNCH_FAILED_TEXT, STARTING_HEADING, STOPPING_HEADING, UNEXPECTED_EXIT_HEADING, failureText, relaunchFailedText, unexpectedExitText } from './texts.ts';
+import { SettingsReadError } from './settings.ts';
+import * as texts from './texts.ts';
+import {
+  CLEAR_FAILED_TEXT,
+  ClearStateError,
+  IMPORT_FOLDER_NOTE,
+  PROOF_FAILED_TEXT,
+  PROOF_NO_ANSWER_TEXT,
+  RELAUNCH_FAILED_TEXT,
+  RELAUNCH_UNRESPONSIVE_LINUX,
+  RELAUNCH_UNRESPONSIVE_WINDOWS,
+  SETTINGS_UNREADABLE_TEXT,
+  SETTINGS_UNREADABLE_TEXT_LINUX,
+  START_ENTRY_REFUSED,
+  START_ENTRY_REFUSED_LINUX,
+  STARTING_HEADING,
+  STOPPING_HEADING,
+  UNEXPECTED_EXIT_HEADING,
+  failureText,
+  relaunchFailedText,
+  startEntryRefusedText,
+  unexpectedExitText,
+} from './texts.ts';
 
 describe('failureText', () => {
   it('names the config folder when another AIM holds it (exit code 3)', () => {
-    const text = failureText(new ServerStartError('already-running', 'AIM is already running on this config folder', 3));
+    const text = failureText(new ServerStartError('already-running', 'AIM is already running on this config folder', 3), 'win32');
     expect(text).toMatch(/^AIM is already running on this config folder\./);
     expect(text).toContain('Close that one');
   });
 
   it('gives the exit code of a supervisor that ended before the web answered', () => {
-    expect(failureText(new ServerStartError('exited', 'x', 1))).toBe('AIM stopped while it was starting (exit code 1).');
-    expect(failureText(new ServerStartError('exited', 'x', -1))).toBe('AIM stopped while it was starting.');
-    expect(failureText(new ServerStartError('exited', 'x'))).toBe('AIM stopped while it was starting.');
+    expect(failureText(new ServerStartError('exited', 'x', 1), 'win32')).toBe('AIM stopped while it was starting (exit code 1).');
+    expect(failureText(new ServerStartError('exited', 'x', -1), 'win32')).toBe('AIM stopped while it was starting.');
+    expect(failureText(new ServerStartError('exited', 'x'), 'win32')).toBe('AIM stopped while it was starting.');
   });
 
   it('says that a start that did not answer is being stopped, with the wait in seconds', () => {
-    const text = failureText(new ServerStartError('timeout', 'x'));
+    const text = failureText(new ServerStartError('timeout', 'x'), 'win32');
     expect(text).toContain(`${READY_TIMEOUT_MS / 1000} seconds`);
     expect(text).toContain('being stopped');
   });
 
   it('says that another program is answering on the port, when the web could not prove it is AIM\'s', () => {
-    expect(failureText(new ProofError('wrong'))).toBe(PROOF_FAILED_TEXT);
+    expect(failureText(new ProofError('wrong'), 'win32')).toBe(PROOF_FAILED_TEXT);
     expect(PROOF_FAILED_TEXT).toContain('Another program is answering on AIM\'s port');
   });
 
   it('says that the web gave no proof in time, in words of its own that do not accuse another program', () => {
-    expect(failureText(new ProofError('none'))).toBe(PROOF_NO_ANSWER_TEXT);
+    expect(failureText(new ProofError('none'), 'win32')).toBe(PROOF_NO_ANSWER_TEXT);
     expect(PROOF_NO_ANSWER_TEXT).not.toContain('Another program');
   });
 
   it('says what could not be cleared from the window before its page was opened', () => {
-    expect(failureText(new ClearStateError())).toBe(CLEAR_FAILED_TEXT);
+    expect(failureText(new ClearStateError(), 'win32')).toBe(CLEAR_FAILED_TEXT);
     expect(CLEAR_FAILED_TEXT).toContain('delete the window folder');
   });
 
   it('gives the reason a program could not be started, and any other error as it is said', () => {
-    expect(failureText(new ServerStartError('spawn-failed', 'AIM could not be started: spawn ENOENT', -1))).toBe('AIM could not be started: spawn ENOENT');
-    expect(failureText(new ServerStartError('stopped', 'x'))).toBe('AIM was stopped while it started.');
-    expect(failureText(new Error('No free pair of ports between 8000 and 8099: another program holds them.'))).toBe('AIM could not start: No free pair of ports between 8000 and 8099: another program holds them.');
-    expect(failureText('plain string')).toBe('AIM could not start: plain string');
+    expect(failureText(new ServerStartError('spawn-failed', 'AIM could not be started: spawn ENOENT', -1), 'win32')).toBe('AIM could not be started: spawn ENOENT');
+    expect(failureText(new ServerStartError('stopped', 'x'), 'win32')).toBe('AIM was stopped while it started.');
+    expect(failureText(new Error('No free pair of ports between 8000 and 8099: another program holds them.'), 'win32')).toBe('AIM could not start: No free pair of ports between 8000 and 8099: another program holds them.');
+    expect(failureText('plain string', 'win32')).toBe('AIM could not start: plain string');
   });
 });
 
 describe('relaunchFailedText (the error box of a launch that waited 90 seconds for an AIM that did not end)', () => {
   it('says the wait and what to do, and for a window that does not respond the way to end AIM', () => {
-    const windows = relaunchFailedText();
+    const windows = relaunchFailedText('win32');
     expect(windows).toBe(`${RELAUNCH_FAILED_TEXT} If AIM's window does not respond, end AIM in Task Manager.`);
     expect(windows).toContain('90 seconds');
     expect(windows).not.toContain('system monitor');
@@ -175,5 +197,71 @@ describe('portTakenText (the failed page when another program holds AIM\'s web p
     expect(text.endsWith(SENTENCE)).toBe(true);
     const quoted = portTakenText(8000, [{ pid: 5, name: 'a" and "b' }]);
     expect(quoted).toContain('(the program "a\' and \'b", process 5)');
+  });
+});
+
+/** The words that name a Windows thing: none may reach a person on Linux. */
+const WINDOWS_WORDS = /windows|task manager|onedrive|firewall/i;
+
+describe('the texts on Linux', () => {
+  it('the relaunch box says the wait and how to end a hung AIM in the system monitor', () => {
+    const linux = relaunchFailedText('linux');
+    expect(RELAUNCH_UNRESPONSIVE_LINUX).toBe("If AIM's window does not respond, end the program aim in your system monitor.");
+    expect(linux).toBe(`${RELAUNCH_FAILED_TEXT} ${RELAUNCH_UNRESPONSIVE_LINUX}`);
+    expect(linux).toContain('90 seconds');
+    expect(linux).not.toContain('Task Manager');
+  });
+
+  it('the relaunch box on Windows is the same as ever', () => {
+    expect(RELAUNCH_UNRESPONSIVE_WINDOWS).toBe("If AIM's window does not respond, end AIM in Task Manager.");
+    expect(relaunchFailedText('win32')).toBe(`${RELAUNCH_FAILED_TEXT} ${RELAUNCH_UNRESPONSIVE_WINDOWS}`);
+  });
+
+  it('a window that could not be cleared has the one text on both systems: the window\'s storage is in AIM\'s data folder on both', () => {
+    expect(failureText(new ClearStateError(), 'linux')).toBe(CLEAR_FAILED_TEXT);
+    expect(failureText(new ClearStateError(), 'win32')).toBe(CLEAR_FAILED_TEXT);
+  });
+
+  it('an unreadable settings file names no virus scanner on Linux, and Windows keeps its sentence', () => {
+    const error = new SettingsReadError('/home/anna/.local/share/AIM/desktop.json', new Error('EACCES'));
+    expect(failureText(error, 'win32')).toBe(SETTINGS_UNREADABLE_TEXT);
+    expect(failureText(error, 'linux')).toBe(SETTINGS_UNREADABLE_TEXT_LINUX);
+    expect(SETTINGS_UNREADABLE_TEXT_LINUX).toContain('Nothing was changed');
+    expect(SETTINGS_UNREADABLE_TEXT_LINUX).not.toContain('virus scanner');
+  });
+
+  it('a refused start entry has its own sentence on Linux, and Windows keeps its own', () => {
+    expect(startEntryRefusedText('win32')).toBe(START_ENTRY_REFUSED);
+    expect(startEntryRefusedText('linux')).toBe(START_ENTRY_REFUSED_LINUX);
+    expect(START_ENTRY_REFUSED).toContain('Windows');
+  });
+
+  it('no text a person on Linux can be shown names Windows, Task Manager, OneDrive or a firewall', () => {
+    // Windows only by what they say: the OneDrive note (the OneDrive rule is Windows' alone), the Windows relaunch sentence and the Windows start-entry sentence.
+    const windowsOnly = new Set<string>(['IMPORT_FOLDER_NOTE', 'RELAUNCH_UNRESPONSIVE_WINDOWS', 'START_ENTRY_REFUSED']);
+    const shown: Array<[string, string]> = [];
+    for (const [name, value] of Object.entries(texts)) {
+      if (typeof value === 'string' && !windowsOnly.has(name)) shown.push([name, value]);
+    }
+    shown.push(
+      ['relaunchFailedText', relaunchFailedText('linux')],
+      ['startEntryRefusedText', startEntryRefusedText('linux')],
+      ['portTakenText', texts.portTakenText(8000, [{ pid: 12, name: 'nginx' }])],
+      ['declinedSentence', texts.declinedSentence(3)],
+      ['warningAnotherProgram', texts.warningAnotherProgram('http://192.168.1.5:8000')],
+      ['unexpectedExitText', unexpectedExitText(9)],
+    );
+    for (const error of [
+      new ProofError('wrong'),
+      new ProofError('none'),
+      new ClearStateError(),
+      new SettingsReadError('/x', new Error('EACCES')),
+      new Error('plain'),
+      ...(['already-running', 'exited', 'timeout', 'spawn-failed', 'stopped'] as const).map((reason) => new ServerStartError(reason, 'x', 1)),
+    ]) {
+      shown.push([`failureText(${error.name})`, failureText(error, 'linux')]);
+    }
+    expect(shown.length).toBeGreaterThan(40);
+    for (const [name, value] of shown) expect(value, name).not.toMatch(WINDOWS_WORDS);
   });
 });

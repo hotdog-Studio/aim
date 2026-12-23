@@ -5,7 +5,8 @@
 // that cannot open there opens at the system's own place) and, for a file, a kind from the fixed list below. It never supplies a
 // filter, a title or the dialog's properties, so a page cannot make a dialog that offers every file, or one that picks many. What a
 // call returns is what the user chose in the dialog, or null when they cancelled. The starting folder is passed on only when it is a plain
-// local absolute path (`isLocalAbsolutePath`): a hint may not point the system at a network host.
+// local absolute path of the system the shell runs on (`isLocalAbsolutePath`): a hint may not point the system at a network host.
+import type { DesktopPlatform } from './paths.ts';
 
 
 /** The kinds of file the page may ask for. The page names one of these, never an extension of its own. */
@@ -22,7 +23,7 @@ export const FILE_KINDS: Readonly<Record<FileKind, FileKindFilter>> = Object.fre
   lut: Object.freeze({ name: 'LUT files', extensions: Object.freeze(['cube']) }),
 });
 
-/** The longest starting folder a page may name (longer is a malformed call). A Windows path is at most about 32,000 characters; AIM's own are far shorter. */
+/** The longest starting folder a page may name (longer is a malformed call). A Windows path is at most about 32,000 characters and a Linux one 4,096 bytes; AIM's own are far shorter. */
 export const MAX_START_LENGTH = 4096;
 
 /** The options of Electron's `showOpenDialog` that the shell uses. */
@@ -52,13 +53,16 @@ const isPlainRecord = (value: unknown): value is Record<string, unknown> => {
   return prototype === Object.prototype || prototype === null;
 };
 
+/** What a plain local absolute path starts with, by system: a drive letter and a separator on Windows, a single slash on Linux. */
+const LOCAL_ABSOLUTE: Readonly<Record<DesktopPlatform, RegExp>> = { win32: /^[A-Za-z]:[\\/]/, linux: /^\/(?!\/)/ };
+
 /**
- * Whether `value` is a plain local absolute path: a drive letter and a separator (`C:\Photos`, `C:/Photos`). A UNC path (`\\host\share`, `//host/share`), a device path (`\\?\`, `\\.\`), a URL
- * or anything with a scheme (`rest:https://host/`), and a relative path are not: the dialog is never started at a place that may be on
+ * Whether `value` is a plain local absolute path of `platform`. Windows: a drive letter and a separator (`C:\Photos`, `C:/Photos`). Linux: a path that starts with one slash (`/home/ana`). A UNC path (`\\host\share`,
+ * `//host/share`), a device path (`\\?\`, `\\.\`), a URL or anything with a scheme (`rest:https://host/`), and a relative path are not: the dialog is never started at a place that may be on
  * another computer, which would make the system contact that host because the page said so.
  */
-export function isLocalAbsolutePath(value: string): boolean {
-  return /^[A-Za-z]:[\\/]/.test(value);
+export function isLocalAbsolutePath(value: string, platform: DesktopPlatform): boolean {
+  return LOCAL_ABSOLUTE[platform].test(value);
 }
 
 /**
@@ -66,31 +70,31 @@ export function isLocalAbsolutePath(value: string): boolean {
  * path (dropped, not refused: the call still opens the dialog, at the system's own place), the text for one that is, and
  * `false` for a value that is not text, is too long or has a NUL (a malformed call).
  */
-function startOf(value: unknown): string | undefined | false {
+function startOf(value: unknown, platform: DesktopPlatform): string | undefined | false {
   if (value === undefined || value === '') return undefined;
   if (typeof value !== 'string' || value.length > MAX_START_LENGTH || value.includes('\0')) return false;
-  return isLocalAbsolutePath(value) ? value : undefined;
+  return isLocalAbsolutePath(value, platform) ? value : undefined;
 }
 
 /** `payload`'s own keys are all in `allowed`, and its starting folder is the one `startOf` accepts. */
-function parseStart(payload: Record<string, unknown>, allowed: readonly string[]): { defaultPath?: string } | undefined {
+function parseStart(payload: Record<string, unknown>, allowed: readonly string[], platform: DesktopPlatform): { defaultPath?: string } | undefined {
   if (!Object.keys(payload).every((key) => allowed.includes(key))) return undefined;
-  const start = startOf(payload['defaultPath']);
+  const start = startOf(payload['defaultPath'], platform);
   if (start === false) return undefined;
   return start === undefined ? {} : { defaultPath: start };
 }
 
 /** What the page asked of the folder dialog, checked: an object with at most a starting folder. Anything else is `undefined`. */
-export function parseFolderRequest(payload: unknown): FolderRequest | undefined {
-  return isPlainRecord(payload) ? parseStart(payload, ['defaultPath']) : undefined;
+export function parseFolderRequest(payload: unknown, platform: DesktopPlatform): FolderRequest | undefined {
+  return isPlainRecord(payload) ? parseStart(payload, ['defaultPath'], platform) : undefined;
 }
 
 /** What the page asked of the file dialog, checked: a kind from `FILE_KINDS`, and at most a starting folder. Anything else is `undefined`. */
-export function parseFileRequest(payload: unknown): FileRequest | undefined {
+export function parseFileRequest(payload: unknown, platform: DesktopPlatform): FileRequest | undefined {
   if (!isPlainRecord(payload)) return undefined;
   const kind = payload['kind'];
   if (typeof kind !== 'string' || !Object.hasOwn(FILE_KINDS, kind)) return undefined;
-  const start = parseStart(payload, ['kind', 'defaultPath']);
+  const start = parseStart(payload, ['kind', 'defaultPath'], platform);
   return start === undefined ? undefined : { kind: kind as FileKind, ...start };
 }
 

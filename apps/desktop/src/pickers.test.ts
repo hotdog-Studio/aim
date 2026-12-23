@@ -1,6 +1,11 @@
 import { describe, expect, it, vi } from 'vitest';
-import { FILE_KINDS, MAX_START_LENGTH, fileDialogOptions, folderDialogOptions, isLocalAbsolutePath, parseFileRequest, parseFolderRequest, pickFile, pickFolder } from './pickers.ts';
+import { FILE_KINDS, MAX_START_LENGTH, fileDialogOptions, folderDialogOptions, isLocalAbsolutePath as isLocalAbsolutePathOn, parseFileRequest as parseFileRequestOn, parseFolderRequest as parseFolderRequestOn, pickFile, pickFolder } from './pickers.ts';
 import type { OpenDialogOptions, PickerDialog } from './pickers.ts';
+
+/** The checks as Windows has them: the cases below that name no system are these. The Linux cases pass 'linux' to the `...On` functions. */
+const isLocalAbsolutePath = (value: string): boolean => isLocalAbsolutePathOn(value, 'win32');
+const parseFolderRequest = (payload: unknown) => parseFolderRequestOn(payload, 'win32');
+const parseFileRequest = (payload: unknown) => parseFileRequestOn(payload, 'win32');
 
 /** A fake system dialog: it records the options it was opened with and answers with what the "user" chose. */
 function fakeDialog(answer: { canceled: boolean; filePaths: string[] }) {
@@ -164,5 +169,33 @@ describe('pickFolder and pickFile', () => {
   it('lets a failure of the dialog through, for the handler to answer in a fixed sentence', async () => {
     const dialog: PickerDialog = { showOpenDialog: vi.fn(() => Promise.reject(new Error('the window is gone'))) };
     await expect(pickFolder(dialog, {})).rejects.toThrow('the window is gone');
+  });
+});
+
+describe('the pickers on Linux: a starting folder is a plain POSIX absolute path', () => {
+  it('isLocalAbsolutePath takes /home/ana and a name with a space and an accent, and refuses a Windows path, a double slash, a relative path and a URL', () => {
+    for (const path of ['/home/ana', '/', '/home/José Müller/Bilder', '/mnt/usb/DCIM']) expect(isLocalAbsolutePathOn(path, 'linux'), path).toBe(true);
+    const refused = [String.raw`C:\x`, 'C:/x', String.raw`\\server\share`, '//server/share', '///x', 'photos', './photos', '~', '~/Pictures', 'rest:https://host:8000/repo', 'smb://host/share', 'file:///home/x', ''];
+    for (const path of refused) expect(isLocalAbsolutePathOn(path, 'linux'), path).toBe(false);
+  });
+
+  it('a Windows path is no starting folder on Linux, and a POSIX path is none on Windows', () => {
+    expect(isLocalAbsolutePathOn('/home/ana', 'win32')).toBe(false);
+    expect(isLocalAbsolutePathOn(String.raw`C:\Users\ana`, 'linux')).toBe(false);
+  });
+
+  it('the folder request keeps a POSIX hint and drops, without refusing, one that is not', () => {
+    expect(parseFolderRequestOn({ defaultPath: '/home/ana' }, 'linux')).toEqual({ defaultPath: '/home/ana' });
+    expect(parseFolderRequestOn({ defaultPath: String.raw`C:\x` }, 'linux')).toEqual({});
+    expect(parseFolderRequestOn({ defaultPath: '//server/share' }, 'linux')).toEqual({});
+    expect(parseFolderRequestOn({}, 'linux')).toEqual({});
+    expect(parseFolderRequestOn({ defaultPath: 5 }, 'linux')).toBeUndefined();
+    expect(parseFolderRequestOn({ title: 'x' }, 'linux')).toBeUndefined();
+  });
+
+  it('the file request keeps a POSIX hint and its kind', () => {
+    expect(parseFileRequestOn({ kind: 'lut', defaultPath: '/home/ana/luts' }, 'linux')).toEqual({ kind: 'lut', defaultPath: '/home/ana/luts' });
+    expect(parseFileRequestOn({ kind: 'lut', defaultPath: String.raw`D:\luts` }, 'linux')).toEqual({ kind: 'lut' });
+    expect(parseFileRequestOn({ kind: 'exe' }, 'linux')).toBeUndefined();
   });
 });

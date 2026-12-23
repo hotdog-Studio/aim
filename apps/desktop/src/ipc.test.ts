@@ -114,13 +114,13 @@ describe('validatePatch', () => {
 describe('the handlers', () => {
   it('reads the settings for the window\'s own page', async () => {
     const settings = fakeSettings({ ...DEFAULT_SETTINGS, trayHintShown: true });
-    const handlers = createHandlers({ rule, settings, dialog: noDialog() });
+    const handlers = createHandlers({ platform: 'win32', rule, settings, dialog: noDialog() });
     await expect(handlers[CHANNELS.getSettings](good)).resolves.toEqual({ ...DEFAULT_SETTINGS, trayHintShown: true, revision: REVISION });
   });
 
   it('changes the settings: merges the patch into what is stored, writes it and answers with it', async () => {
     const settings = fakeSettings();
-    const handlers = createHandlers({ rule, settings, dialog: noDialog() });
+    const handlers = createHandlers({ platform: 'win32', rule, settings, dialog: noDialog() });
     const next = await handlers[CHANNELS.setSettings](good, { startAtSignIn: true });
     expect(next).toEqual({ ...DEFAULT_SETTINGS, startAtSignIn: true, revision: REVISION });
     expect(settings.writes).toEqual([{ ...DEFAULT_SETTINGS, startAtSignIn: true }]);
@@ -129,14 +129,14 @@ describe('the handlers', () => {
   it('changes them through the one update of the settings, with only the patch the page sent', async () => {
     const settings = fakeSettings();
     const update = vi.spyOn(settings, 'update');
-    const handlers = createHandlers({ rule, settings, dialog: noDialog() });
+    const handlers = createHandlers({ platform: 'win32', rule, settings, dialog: noDialog() });
     await handlers[CHANNELS.setSettings](good, { trayHintShown: true });
     expect(update).toHaveBeenCalledExactlyOnceWith({ trayHintShown: true });
   });
 
   it('does a call from another frame or origin refuse before it reads or writes anything, for each channel', async () => {
     const settings = fakeSettings();
-    const handlers = createHandlers({ rule, settings, dialog: noDialog() });
+    const handlers = createHandlers({ platform: 'win32', rule, settings, dialog: noDialog() });
     const bad: InvokeEventLike[] = [
       { sender: { id: 'x' }, senderFrame: good.senderFrame },
       { sender: OWN, senderFrame: { url: 'https://example.com/', parent: null } },
@@ -153,7 +153,7 @@ describe('the handlers', () => {
 
   it('refuses a malformed payload from the right page and writes nothing', async () => {
     const settings = fakeSettings();
-    const handlers = createHandlers({ rule, settings, dialog: noDialog() });
+    const handlers = createHandlers({ platform: 'win32', rule, settings, dialog: noDialog() });
     await expect(handlers[CHANNELS.setSettings](good, { webPort: 1 })).rejects.toThrow(REFUSED);
     await expect(handlers[CHANNELS.setSettings](good)).rejects.toThrow(REFUSED);
     expect(settings.write).not.toHaveBeenCalled();
@@ -161,7 +161,7 @@ describe('the handlers', () => {
 
   it('applies two changes made at once one after the other, so neither is lost', async () => {
     const settings = fakeSettings();
-    const handlers = createHandlers({ rule, settings, dialog: noDialog() });
+    const handlers = createHandlers({ platform: 'win32', rule, settings, dialog: noDialog() });
     const [a, b] = await Promise.all([handlers[CHANNELS.setSettings](good, { trayHintShown: true }), handlers[CHANNELS.setSettings](good, { openOnCard: false })]);
     expect(a).toEqual({ ...DEFAULT_SETTINGS, trayHintShown: true, revision: REVISION });
     expect(b).toEqual({ ...DEFAULT_SETTINGS, trayHintShown: true, openOnCard: false, revision: REVISION });
@@ -170,7 +170,7 @@ describe('the handlers', () => {
   it('goes on after a write that failed: the next change is applied and the failed one is told', async () => {
     const settings = fakeSettings();
     settings.write.mockRejectedValueOnce(new Error('disk full'));
-    const handlers = createHandlers({ rule, settings, dialog: noDialog() });
+    const handlers = createHandlers({ platform: 'win32', rule, settings, dialog: noDialog() });
     const failed = handlers[CHANNELS.setSettings](good, { trayHintShown: true });
     const next = handlers[CHANNELS.setSettings](good, { openOnCard: false });
     await expect(failed).rejects.toThrow(SETTINGS_NOT_SAVED);
@@ -181,14 +181,14 @@ describe('the handlers', () => {
 describe('the log folder call', () => {
   it("opens the shell's own folder for the window's own page, passing nothing the page said", async () => {
     const logFolder = vi.fn<() => Promise<void>>().mockResolvedValue(undefined);
-    const handlers = createHandlers({ rule, settings: fakeSettings(), dialog: noDialog(), logFolder });
+    const handlers = createHandlers({ platform: 'win32', rule, settings: fakeSettings(), dialog: noDialog(), logFolder });
     await expect(handlers[CHANNELS.openLogFolder](good, { path: String.raw`C:\Windows` })).resolves.toBeUndefined();
     expect(logFolder).toHaveBeenCalledExactlyOnceWith();
   });
 
   it("refuses a caller that is not the window's own page, before it opens anything", async () => {
     const logFolder = vi.fn<() => Promise<void>>().mockResolvedValue(undefined);
-    const handlers = createHandlers({ rule, settings: fakeSettings(), dialog: noDialog(), logFolder });
+    const handlers = createHandlers({ platform: 'win32', rule, settings: fakeSettings(), dialog: noDialog(), logFolder });
     await expect(handlers[CHANNELS.openLogFolder]({ sender: { id: 'other' }, senderFrame: good.senderFrame })).rejects.toThrow(REFUSED);
     await expect(handlers[CHANNELS.openLogFolder]({ sender: OWN, senderFrame: { url: 'https://example.com/', parent: null } })).rejects.toThrow(REFUSED);
     expect(logFolder).not.toHaveBeenCalled();
@@ -196,7 +196,7 @@ describe('the log folder call', () => {
 
   it('refuses every call once the web is no longer trusted', async () => {
     const logFolder = vi.fn<() => Promise<void>>().mockResolvedValue(undefined);
-    const handlers = createHandlers({ rule: { ...rule, distrusted: () => true }, settings: fakeSettings(), dialog: noDialog(), logFolder });
+    const handlers = createHandlers({ platform: 'win32', rule: { ...rule, distrusted: () => true }, settings: fakeSettings(), dialog: noDialog(), logFolder });
     await expect(handlers[CHANNELS.openLogFolder](good)).rejects.toThrow(REFUSED);
     expect(logFolder).not.toHaveBeenCalled();
   });
@@ -204,7 +204,7 @@ describe('the log folder call', () => {
   it('tells the page a fixed sentence when the folder could not be opened, and keeps the real error in the main process', async () => {
     const log = vi.fn();
     const failure = new Error(String.raw`EPERM: C:\Users\José Müller\AppData\Local\AIM\logs`);
-    const handlers = createHandlers({ rule, settings: fakeSettings(), dialog: noDialog(), log, logFolder: () => Promise.reject(failure) });
+    const handlers = createHandlers({ platform: 'win32', rule, settings: fakeSettings(), dialog: noDialog(), log, logFolder: () => Promise.reject(failure) });
     const told = await handlers[CHANNELS.openLogFolder](good).then(
       () => new Error('it did not fail'),
       (error: unknown) => error as Error,
@@ -215,7 +215,7 @@ describe('the log folder call', () => {
   });
 
   it('is a call that fails with that sentence in a shell that has no folder to open', async () => {
-    const handlers = createHandlers({ rule, settings: fakeSettings(), dialog: noDialog() });
+    const handlers = createHandlers({ platform: 'win32', rule, settings: fakeSettings(), dialog: noDialog() });
     await expect(handlers[CHANNELS.openLogFolder](good)).rejects.toThrow(LOG_FOLDER_FAILED);
   });
 });
@@ -226,7 +226,7 @@ describe('a refusal of the system, which is a sentence for the page', () => {
     const log = vi.fn();
     const refusal = new SettingsRefusedError(START_ENTRY_REFUSED);
     const update = vi.fn<(patch: PageSettingsPatch) => Promise<PageSettings>>().mockRejectedValueOnce(refusal).mockRejectedValueOnce(new Error('disk full'));
-    const handlers = createHandlers({ rule, settings: { read: settings.read, update }, dialog: noDialog(), log });
+    const handlers = createHandlers({ platform: 'win32', rule, settings: { read: settings.read, update }, dialog: noDialog(), log });
     await expect(handlers[CHANNELS.setSettings](good, { startAtSignIn: true })).rejects.toBe(refusal);
     expect(log).not.toHaveBeenCalled();
     await expect(handlers[CHANNELS.setSettings](good, { startAtSignIn: true })).rejects.toThrow(SETTINGS_NOT_SAVED);
@@ -240,7 +240,7 @@ describe('a failure inside a handler', () => {
   it('tells the page the fixed sentence for a settings file that could not be read, and writes nothing after it', async () => {
     const settings = fakeSettings();
     const log = vi.fn();
-    const handlers = createHandlers({ rule, settings, dialog: noDialog(), log });
+    const handlers = createHandlers({ platform: 'win32', rule, settings, dialog: noDialog(), log });
     const failure = new SettingsReadError(String.raw`C:\Users\José Müller\AppData\Local\AIM\desktop.json`, new Error('EBUSY'));
     settings.read.mockRejectedValue(failure);
     const read = await handlers[CHANNELS.getSettings](good).then(() => new Error('it did not fail'), (error: unknown) => error as Error);
@@ -254,7 +254,7 @@ describe('a failure inside a handler', () => {
   it('tells the page a fixed sentence and keeps the real error (with its path) in the main process', async () => {
     const settings = fakeSettings();
     const log = vi.fn();
-    const handlers = createHandlers({ rule, settings, dialog: noDialog(), log });
+    const handlers = createHandlers({ platform: 'win32', rule, settings, dialog: noDialog(), log });
     const failure = new Error(PATH_MESSAGE);
     settings.read.mockRejectedValueOnce(failure);
     const read = handlers[CHANNELS.getSettings](good).then(() => new Error('it did not fail'), (error: unknown) => error as Error);
@@ -279,28 +279,28 @@ describe('the pickers\' handlers', () => {
 
   it('opens the folder dialog at the starting folder as given and answers with the folder the user chose', async () => {
     const { dialog, opened } = fakeDialog({ canceled: false, filePaths: [String.raw`D:\Photos\Trip`] });
-    const handlers = createHandlers({ rule, settings: fakeSettings(), dialog });
+    const handlers = createHandlers({ platform: 'win32', rule, settings: fakeSettings(), dialog });
     await expect(folderCall(handlers, good, { defaultPath: String.raw`C:\Users\José Müller\AIM` })).resolves.toBe(String.raw`D:\Photos\Trip`);
     expect(opened).toEqual([{ properties: ['openDirectory', 'createDirectory'], defaultPath: String.raw`C:\Users\José Müller\AIM` }]);
   });
 
   it('opens the file dialog through the kind\'s filter and answers with the file the user chose', async () => {
     const { dialog, opened } = fakeDialog({ canceled: false, filePaths: ['/luts/film.cube'] });
-    const handlers = createHandlers({ rule, settings: fakeSettings(), dialog });
+    const handlers = createHandlers({ platform: 'win32', rule, settings: fakeSettings(), dialog });
     await expect(fileCall(handlers, good, { kind: 'lut', defaultPath: 'D:/Luts' })).resolves.toBe('/luts/film.cube');
     expect(opened).toEqual([{ properties: ['openFile'], filters: [{ name: 'LUT files', extensions: ['cube'] }], defaultPath: 'D:/Luts' }]);
   });
 
   it('answers null for a cancel', async () => {
     const { dialog } = fakeDialog({ canceled: true, filePaths: [] });
-    const handlers = createHandlers({ rule, settings: fakeSettings(), dialog });
+    const handlers = createHandlers({ platform: 'win32', rule, settings: fakeSettings(), dialog });
     await expect(folderCall(handlers, good, {})).resolves.toBeNull();
     await expect(fileCall(handlers, good, { kind: 'lut' })).resolves.toBeNull();
   });
 
   it('refuses a call from another frame, window or origin before it opens any dialog, for each picker', async () => {
     const { dialog } = fakeDialog();
-    const handlers = createHandlers({ rule, settings: fakeSettings(), dialog });
+    const handlers = createHandlers({ platform: 'win32', rule, settings: fakeSettings(), dialog });
     const bad: InvokeEventLike[] = [
       { sender: { id: 'x' }, senderFrame: good.senderFrame },
       { sender: OWN, senderFrame: { url: 'https://example.com/', parent: null } },
@@ -318,7 +318,7 @@ describe('the pickers\' handlers', () => {
 
   it('refuses a payload that is not what the picker takes, from the right page, and opens no dialog', async () => {
     const { dialog } = fakeDialog();
-    const handlers = createHandlers({ rule, settings: fakeSettings(), dialog });
+    const handlers = createHandlers({ platform: 'win32', rule, settings: fakeSettings(), dialog });
     const folderPayloads = [undefined, null, 'C:\\', { defaultPath: 7 }, { title: 'x' }, { filters: [] }, { properties: ['multiSelections'] }, { defaultPath: 'a'.repeat(MAX_START_LENGTH + 1) }];
     for (const payload of folderPayloads) {
       await expect(folderCall(handlers, good, payload), JSON.stringify(payload)).rejects.toThrow(REFUSED);
@@ -338,7 +338,7 @@ describe('the pickers\' handlers', () => {
           close = resolve;
         }),
     );
-    const handlers = createHandlers({ rule, settings: fakeSettings(), dialog: { showOpenDialog } });
+    const handlers = createHandlers({ platform: 'win32', rule, settings: fakeSettings(), dialog: { showOpenDialog } });
     const first = folderCall(handlers, good, {});
     await expect(folderCall(handlers, good, {})).rejects.toThrow(REFUSED);
     await expect(fileCall(handlers, good, { kind: 'lut' })).rejects.toThrow(REFUSED);
@@ -360,14 +360,14 @@ describe('the pickers\' handlers', () => {
         }),
     );
     const dialog: PickerDialog = { showOpenDialog };
-    const first = folderCall(createHandlers({ rule, settings: fakeSettings(), dialog }), good, {});
-    const again = createHandlers({ rule, settings: fakeSettings(), dialog });
+    const first = folderCall(createHandlers({ platform: 'win32', rule, settings: fakeSettings(), dialog }), good, {});
+    const again = createHandlers({ platform: 'win32', rule, settings: fakeSettings(), dialog });
     await expect(folderCall(again, good, {})).rejects.toThrow(REFUSED);
     await expect(fileCall(again, good, { kind: 'lut' })).rejects.toThrow(REFUSED);
     expect(showOpenDialog).toHaveBeenCalledTimes(1);
     // Another window has its own dialog, and its own flag.
     const other = fakeDialog();
-    await expect(folderCall(createHandlers({ rule, settings: fakeSettings(), dialog: other.dialog }), good, {})).resolves.toBe(String.raw`D:\Photos`);
+    await expect(folderCall(createHandlers({ platform: 'win32', rule, settings: fakeSettings(), dialog: other.dialog }), good, {})).resolves.toBe(String.raw`D:\Photos`);
     close({ canceled: true, filePaths: [] });
     await expect(first).resolves.toBeNull();
     // Closed, the flag is down: the next call reaches the dialog (and is not refused).
@@ -379,7 +379,7 @@ describe('the pickers\' handlers', () => {
 
   it('opens the dialog without a starting folder when the hint is not a plain local path (a drive and a folder), and does not refuse the call', async () => {
     const win = fakeDialog({ canceled: false, filePaths: [String.raw`D:\x`] });
-    const windows = createHandlers({ rule, settings: fakeSettings(), dialog: win.dialog });
+    const windows = createHandlers({ platform: 'win32', rule, settings: fakeSettings(), dialog: win.dialog });
     const hints = [String.raw`\\attacker\share\x`, '//attacker/share/x', String.raw`\\?\C:\x`, String.raw`\\.\pipe\x`, 'rest:https://host:8000/repo', 's3:bucket/x', String.raw`relative\path`, '/home/me'];
     for (const defaultPath of hints) await expect(folderCall(windows, good, { defaultPath }), defaultPath).resolves.toBe(String.raw`D:\x`);
     await expect(fileCall(windows, good, { kind: 'lut', defaultPath: String.raw`\\attacker\share\a.cube` })).resolves.toBe(String.raw`D:\x`);
@@ -387,11 +387,22 @@ describe('the pickers\' handlers', () => {
     for (const options of win.opened) expect(Object.keys(options)).not.toContain('defaultPath');
   });
 
+  it('on Linux keeps a POSIX starting folder and opens without one for a Windows path or a double slash', async () => {
+    const linux = fakeDialog({ canceled: false, filePaths: ['/home/ana/x'] });
+    const handlers = createHandlers({ platform: 'linux', rule, settings: fakeSettings(), dialog: linux.dialog });
+    await expect(folderCall(handlers, good, { defaultPath: '/home/ana' })).resolves.toBe('/home/ana/x');
+    await expect(folderCall(handlers, good, { defaultPath: String.raw`C:\Users\ana` })).resolves.toBe('/home/ana/x');
+    await expect(fileCall(handlers, good, { kind: 'lut', defaultPath: '//server/share' })).resolves.toBe('/home/ana/x');
+    expect(linux.opened[0]).toEqual({ properties: ['openDirectory', 'createDirectory'], defaultPath: '/home/ana' });
+    expect(Object.keys(linux.opened[1] ?? {})).not.toContain('defaultPath');
+    expect(Object.keys(linux.opened[2] ?? {})).not.toContain('defaultPath');
+  });
+
   it('tells the page a fixed sentence when the dialog fails, keeps the real error in the main process, and takes the next call', async () => {
     const failure = new Error(String.raw`Cannot open C:\Users\José Müller\Pictures`);
     const showOpenDialog = vi.fn<PickerDialog['showOpenDialog']>().mockRejectedValueOnce(failure).mockResolvedValue({ canceled: false, filePaths: ['/ok'] });
     const log = vi.fn();
-    const handlers = createHandlers({ rule, settings: fakeSettings(), dialog: { showOpenDialog }, log });
+    const handlers = createHandlers({ platform: 'win32', rule, settings: fakeSettings(), dialog: { showOpenDialog }, log });
     expect((await failureOf(folderCall(handlers, good, {}))).message).toBe(PICKER_FAILED);
     expect(PICKER_FAILED).not.toMatch(/[\\/:]|Users|Pictures/);
     expect(log).toHaveBeenCalledWith(failure);
@@ -405,7 +416,7 @@ describe('the pickers\' handlers', () => {
       .mockResolvedValueOnce({ canceled: false, filePaths: ['/a'] })
       .mockResolvedValueOnce({ canceled: true, filePaths: [] })
       .mockRejectedValueOnce(new Error('x'));
-    const handlers = createHandlers({ rule, settings, dialog: { showOpenDialog } });
+    const handlers = createHandlers({ platform: 'win32', rule, settings, dialog: { showOpenDialog } });
     await folderCall(handlers, good, {});
     await fileCall(handlers, good, { kind: 'lut' });
     await failureOf(folderCall(handlers, good, {}));
@@ -429,7 +440,7 @@ describe('the switch for other devices', () => {
   }
 
   const handlersOf = (access: OtherDevicesAccess, ruleOf: CallerRule = rule, log: (error: unknown) => void = () => undefined) =>
-    createHandlers({ rule: ruleOf, settings: fakeSettings(), dialog: noDialog(), log, otherDevices: access });
+    createHandlers({ platform: 'win32', rule: ruleOf, settings: fakeSettings(), dialog: noDialog(), log, otherDevices: access });
 
   it('cannot be changed by the page\'s settings call: neither the new key nor the old one is a switch the page may set', () => {
     for (const key of ['otherDevices', 'network']) {
@@ -487,7 +498,7 @@ describe('the switch for other devices', () => {
     const calls = vi.fn(() => undefined);
     const { access, get, set } = devices();
     const settings = fakeSettings();
-    const handlers = createHandlers({ rule: { ...rule, distrusted: () => distrusted }, settings, dialog: noDialog(), calls: { notify: calls, setUnread: calls, deviceAttached: calls, setActivity: calls }, otherDevices: access });
+    const handlers = createHandlers({ platform: 'win32', rule: { ...rule, distrusted: () => distrusted }, settings, dialog: noDialog(), calls: { notify: calls, setUnread: calls, deviceAttached: calls, setActivity: calls }, otherDevices: access });
     await expect(handlers[CHANNELS.getOtherDevices](good)).resolves.toEqual(STATE);
     distrusted = true;
     await expect(handlers[CHANNELS.getOtherDevices](good)).rejects.toThrow(REFUSED);
@@ -523,7 +534,7 @@ describe('the switch for other devices', () => {
   });
 
   it('refuses with a fixed sentence when the handlers were made with no switch at all', async () => {
-    const handlers = createHandlers({ rule, settings: fakeSettings(), dialog: noDialog() });
+    const handlers = createHandlers({ platform: 'win32', rule, settings: fakeSettings(), dialog: noDialog() });
     expect((await failureOf(handlers[CHANNELS.getOtherDevices](good))).message).toBe(OTHER_DEVICES_FAILED);
     await expect(NO_OTHER_DEVICES.set(true)).rejects.toBeInstanceOf(OtherDevicesError);
   });

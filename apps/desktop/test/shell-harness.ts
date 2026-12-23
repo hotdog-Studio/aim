@@ -3,6 +3,7 @@
 import { vi } from 'vitest';
 import type { AutostartControl } from '../src/autostart.ts';
 import { desktopPaths } from '../src/paths.ts';
+import type { DesktopPlatform } from '../src/paths.ts';
 import { expectedProof } from '../src/proof.ts';
 import type { LaunchWaitEvent } from '../src/relaunch.ts';
 import type { ProofAnswer } from '../src/proof.ts';
@@ -18,7 +19,10 @@ import type { SettingsAccess } from '../src/ipc.ts';
 import type { TrayActions, TrayHandle, TrayView } from '../src/tray.ts';
 
 export const SECRET = 'cd'.repeat(32);
-const WIN_PATHS = desktopPaths({ LOCALAPPDATA: String.raw`C:\Users\José Müller\AppData\Local` }, { pictures: String.raw`C:\Users\José Müller\Pictures`, home: String.raw`C:\Users\José Müller` });
+const WIN_PATHS = desktopPaths('win32', { LOCALAPPDATA: String.raw`C:\Users\José Müller\AppData\Local` }, { pictures: String.raw`C:\Users\José Müller\Pictures`, home: String.raw`C:\Users\José Müller` });
+const WIN_AIM = String.raw`C:\Users\José Müller\AppData\Local\Programs\AIM\resources\aim`;
+const LINUX_PATHS = desktopPaths('linux', { HOME: '/home/José Müller' }, { pictures: '/home/José Müller/Bilder', home: '/home/José Müller' });
+const LINUX_AIM = '/tmp/.mount_AIMa1b2c3/resources/aim';
 
 /** Lets every promise that is ready run, and the ones they make. */
 export const flush = async (): Promise<void> => {
@@ -52,6 +56,8 @@ export function fakeServer() {
 }
 
 export interface Options {
+  /** The system the shell runs on (`ShellDeps.platform`): its folders and server folder have that system's shape. Default: `win32`. */
+  platform?: DesktopPlatform;
   lock?: boolean;
   /** Whether the running AIM's ack for this launch is there when the refused launch looks (default: yes, as for a running AIM that was told). */
   ack?: boolean;
@@ -255,9 +261,10 @@ export function harness(options: Options = {}) {
   const windowOptions: Array<{ hidden: boolean }> = [];
   const openPath = vi.fn<ShellDeps['openPath']>(() => Promise.resolve(options.openPathResult ?? ''));
   const deps: ShellDeps = {
+    platform: options.platform ?? 'win32',
     arch: 'x64',
-    aimDir: String.raw`C:\Users\José Müller\AppData\Local\Programs\AIM\resources\aim`,
-    paths: WIN_PATHS,
+    aimDir: options.platform === 'linux' ? LINUX_AIM : WIN_AIM,
+    paths: options.platform === 'linux' ? LINUX_PATHS : WIN_PATHS,
     env: options.env ?? { PATH: 'x' },
     hostName: () => options.hostName ?? 'anna-pc',
     requestLock: vi.fn(() => lockNow),

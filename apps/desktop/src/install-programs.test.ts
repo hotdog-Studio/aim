@@ -28,7 +28,7 @@ describe('programsUnder', () => {
 });
 
 describe('createProgramsRunning', () => {
-  const make = (run: RunTool) => createProgramsRunning({ env: { SystemRoot: String.raw`D:\Win` }, run, installDir: DIR });
+  const make = (run: RunTool) => createProgramsRunning({ platform: 'win32', env: { SystemRoot: String.raw`D:\Win` }, run, installDir: DIR });
 
   it('is true when a program of the folder runs, asking PowerShell by its absolute path with an argument array and a bound', async () => {
     const run = vi.fn<RunTool>(() => Promise.resolve(listing(row(11, `${DIR}\\node\\node.exe`))));
@@ -42,7 +42,7 @@ describe('createProgramsRunning', () => {
 
   it('asks the default PowerShell, never a relative program, when SystemRoot is empty', async () => {
     const run = vi.fn<RunTool>(() => Promise.resolve(listing(row(11, `${DIR}\\node\\node.exe`))));
-    await createProgramsRunning({ env: { SystemRoot: '' }, run, installDir: DIR })();
+    await createProgramsRunning({ platform: 'win32', env: { SystemRoot: '' }, run, installDir: DIR })();
     expect(run.mock.calls[0]?.[0]).toBe(String.raw`C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe`);
   });
 
@@ -64,5 +64,19 @@ describe('createProgramsRunning', () => {
     expect(script).toContain('Get-WmiObject Win32_Process');
     expect(script).toContain('ExecutablePath');
     expect(script).toContain('[char]9');
+  });
+});
+
+describe('createProgramsRunning off Windows', () => {
+  it.each(['linux'] as const)('on %s nothing is asked and no program counts as running: the listing is never run', async (platform) => {
+    const run = vi.fn<RunTool>(() => Promise.resolve(listing(row(11, '/opt/AIM/resources/aim/node/bin/node'))));
+    expect(await createProgramsRunning({ platform, env: {}, run, installDir: '/opt/AIM/resources/aim' })()).toBe(false);
+    expect(run).not.toHaveBeenCalled();
+  });
+
+  it('also when the listing would fail: a Linux --quit never waits out its limit for a question that was never asked', async () => {
+    const run = vi.fn<RunTool>(() => Promise.reject(new Error('spawn powershell.exe ENOENT')));
+    expect(await createProgramsRunning({ platform: 'linux', env: {}, run, installDir: '/opt/AIM/resources/aim' })()).toBe(false);
+    expect(run).not.toHaveBeenCalled();
   });
 });

@@ -21,6 +21,7 @@ function world(over: Partial<TraySideDeps> = {}) {
   const handle: TrayHandle = { refresh: vi.fn(), balloon: vi.fn(), remove: vi.fn() };
   const openPath = vi.fn<(folder: string) => Promise<string>>(() => Promise.resolve(''));
   const side = createTraySide({
+    platform: 'win32',
     paths: PATHS,
     state: () => state,
     failedHeading: () => 'AIM could not start',
@@ -88,10 +89,30 @@ describe('forgetActivity', () => {
   });
 });
 
+const LINUX_PATHS = {
+  dataDir: '/home/José/.local/share/AIM',
+  configDir: '/home/José/.local/share/AIM/config',
+  logFile: '/home/José/.local/state/AIM/logs/aim.log',
+  settingsFile: '/home/José/.local/share/AIM/desktop.json',
+  importRoot: '/home/José/Pictures/AIM',
+};
+
 describe('the log folder', () => {
   it('is the folder of the log file the shell was given', async () => {
     const w = world();
     await w.actions().openLogFolder();
     expect(w.openPath).toHaveBeenCalledWith(String.raw`C:\Users\José\AppData\Local\AIM\logs`);
+  });
+
+  it('is the folder of the log file on Linux, taken with POSIX rules whatever machine this runs on', async () => {
+    const w = world({ platform: 'linux', paths: LINUX_PATHS });
+    await w.actions().openLogFolder();
+    expect(w.openPath).toHaveBeenCalledWith('/home/José/.local/state/AIM/logs');
+  });
+
+  it('is the folder of a log file the environment named, on either system', async () => {
+    const linux = world({ platform: 'linux', paths: { ...LINUX_PATHS, logFile: '/var/log/aim/x.log' } });
+    await linux.actions().openLogFolder();
+    expect(linux.openPath).toHaveBeenCalledWith('/var/log/aim');
   });
 });

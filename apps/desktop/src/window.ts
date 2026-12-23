@@ -14,6 +14,7 @@ import { classifyLink, createOpenBudget, originOf } from './external-link.ts';
 import { createHandlers, registerHandlers } from './ipc.ts';
 import type { IpcMainLike, SettingsAccess } from './ipc.ts';
 import { askAllowOtherDevices } from './network.ts';
+import type { DesktopPlatform } from './paths.ts';
 import type { PickerDialog } from './pickers.ts';
 import { askToQuit } from './quit-question.ts';
 import type { QuestionDialog } from './quit-question.ts';
@@ -355,6 +356,8 @@ export interface ShellWindowDeps {
   dialog: PickerDialog;
   /** The system's message box on this window (Electron's `dialog.showMessageBox` with the window bound): the question Quit asks while an import runs. */
   questionDialog: QuestionDialog;
+  /** The system the shell runs on: a starting folder for a dialog is a path of it (`pickers.ts`). */
+  platform: DesktopPlatform;
   /** Where the real error of a failed settings call or dialog goes (the main process's log); the page is told a fixed sentence. */
   log?: (error: unknown) => void;
   handlers: WindowHandlers;
@@ -437,7 +440,7 @@ export function createShellWindow(deps: ShellWindowDeps): ShellWindow {
       const rule = { origin, isOwnContents, distrusted: trust.distrusted };
       registerHandlers(
         deps.ipc,
-        createHandlers({ rule, settings: deps.settings, dialog: deps.dialog, log: deps.log, calls: deps.handlers.page, otherDevices: deps.handlers.otherDevices, logFolder: deps.handlers.logFolder }),
+        createHandlers({ rule, settings: deps.settings, dialog: deps.dialog, platform: deps.platform, log: deps.log, calls: deps.handlers.page, otherDevices: deps.handlers.otherDevices, logFolder: deps.handlers.logFolder }),
       );
     },
     loadApp: (origin, appPath = '/') => {

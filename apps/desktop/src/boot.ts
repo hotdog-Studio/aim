@@ -1,21 +1,23 @@
 // What the shell works out before Electron is ready: its folders, where the window keeps its own
 // storage, where the server folder is, and the import folder's note. Plain logic: the platform, the environment and what Electron knows come
 // in as parameters, so the answers are tested on any machine, and nothing here loads Electron.
-import path from 'node:path';
-import { NO_HOME_MESSAGE, desktopPaths, isUnderOneDrive } from './paths.ts';
+import { NO_HOME_MESSAGE, desktopPaths, isUnderOneDrive, pathOf } from './paths.ts';
 import type { DesktopPaths, DesktopPlatform, KnownFolders } from './paths.ts';
 import { isQuitRequest } from './quit-request.ts';
 import { effectiveLogFile, overrideProblem, withoutBadOverrides } from './server.ts';
 import { IMPORT_FOLDER_NOTE } from './texts.ts';
 
-/** The sentence for a start on any system but Windows: the desktop app is Windows-only, and the same words end the worker's own start. */
-export const WINDOWS_ONLY_MESSAGE = 'the AIM desktop app runs on Windows only; on Linux, run the server image (docker)';
+/** The sentence for a start on any system but Windows and Linux. */
+export const UNSUPPORTED_SYSTEM_MESSAGE = 'The AIM desktop app runs on Windows and Linux.';
+
+/** Whether `platform` (Node's `process.platform`) is one the desktop app runs on. */
+const isDesktopPlatform = (platform: string): platform is DesktopPlatform => platform === 'win32' || platform === 'linux';
 
 /** The folder inside the data folder that holds the window's own storage (Electron's user data), beside `config`, the logs and the settings file. */
 export const WINDOW_STORAGE_FOLDER = 'window';
 
 export interface BootInput {
-  /** Node's `process.platform`. Only `win32` has an app. */
+  /** Node's `process.platform`. Only `win32` and `linux` have an app. */
   platform: string;
   env: NodeJS.ProcessEnv;
   /** Electron's `app.getPath('pictures')` and `'home'`, read by `readKnownFolders`: a Pictures folder the system cannot name is `''`. */
@@ -91,18 +93,18 @@ export function readKnownFolders(getPath: FolderGetter): KnownFolders {
 export function planBoot(input: BootInput): BootPlan {
   const { platform } = input;
   const mode: LaunchMode = isQuitRequest(input.argv) ? 'quit' : 'run';
-  if (platform !== 'win32') return { ok: false, mode, message: WINDOWS_ONLY_MESSAGE };
-  const p = path.win32;
+  if (!isDesktopPlatform(platform)) return { ok: false, mode, message: UNSUPPORTED_SYSTEM_MESSAGE };
+  const p = pathOf(platform);
   let paths: DesktopPaths;
   try {
-    paths = desktopPaths(input.env, input.known);
+    paths = desktopPaths(platform, input.env, input.known);
   } catch (error) {
     return { ok: false, mode, message: error instanceof Error ? error.message : String(error) };
   }
   // A normal launch ends with the sentence; a `--quit` one is not refused (the installer must still be able to stop AIM) and goes on without the overrides that are no full path.
-  const problem = overrideProblem(input.env);
+  const problem = overrideProblem(input.env, platform);
   if (problem !== undefined && mode === 'run') return { ok: false, mode, message: problem };
-  const env = problem === undefined ? input.env : withoutBadOverrides(input.env);
+  const env = problem === undefined ? input.env : withoutBadOverrides(input.env, platform);
   // The log the server writes is the one the environment names, when it names one: the failed page and the tray's log folder read the same.
   paths = { ...paths, logFile: effectiveLogFile(env, paths.logFile) };
   const pictures = input.known.pictures === '' ? p.join(input.known.home, 'Pictures') : input.known.pictures;
@@ -119,6 +121,6 @@ export function planBoot(input: BootInput): BootPlan {
     packaged: input.packaged,
     devTools: !input.packaged,
     aimDir: input.packaged ? p.join(input.resourcesPath, 'aim') : p.join(input.appPath, '..', '..', 'dist', 'aim'),
-    importFolderNote: isUnderOneDrive(input.env, pictures) ? IMPORT_FOLDER_NOTE : null,
+    importFolderNote: isUnderOneDrive(platform, input.env, pictures) ? IMPORT_FOLDER_NOTE : null,
   };
 }

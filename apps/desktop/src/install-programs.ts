@@ -5,6 +5,7 @@
 // The listing is Windows PowerShell's `Get-WmiObject Win32_Process` (the same the port module uses), started by absolute path, with an argument array, no console window and a bound,
 // never through a shell. A listing that fails, runs past its bound or lists nothing counts as "something runs": the wait goes on until its own bound, and then `--quit` answers 1.
 import path from 'node:path';
+import type { DesktopPlatform } from './paths.ts';
 import { systemTool, type RunTool } from './port-holder.ts';
 
 /** How long one listing may take (it takes about 1 s here, 3.4 s at the slowest measured; `LIST_TIMEOUT_MS` of the worker's sys.ts is 10 s for the same listing). */
@@ -46,6 +47,7 @@ export function programsUnder(text: string, dir: string): ListedProgram[] {
 }
 
 export interface ProgramsRunningDeps {
+  platform: DesktopPlatform;
   /** The shell's environment: only `SystemRoot` is read, to find PowerShell. */
   env: NodeJS.ProcessEnv;
   run: RunTool;
@@ -53,9 +55,10 @@ export interface ProgramsRunningDeps {
   installDir: string;
 }
 
-/** True when a program runs from the install's folder now, or when that cannot be told; false when the listing shows none. */
+/** True when a program runs from the install's folder now, or when that cannot be told; false when the listing shows none (and always off Windows, where nothing is asked and nothing is run). */
 export function createProgramsRunning(deps: ProgramsRunningDeps): () => Promise<boolean> {
   return async () => {
+    if (deps.platform !== 'win32') return false;
     try {
       const powershell = systemTool(deps.env, 'WindowsPowerShell', 'v1.0', 'powershell.exe');
       const text = await deps.run(powershell, ['-NoProfile', '-NonInteractive', '-Command', listingScript()], INSTALL_LISTING_BOUND_MS);

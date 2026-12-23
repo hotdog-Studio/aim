@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { WINDOWS_ONLY_MESSAGE, planBoot, readKnownFolders } from './boot.ts';
+import { UNSUPPORTED_SYSTEM_MESSAGE, planBoot, readKnownFolders } from './boot.ts';
 import type { BootInput } from './boot.ts';
 import { IMPORT_FOLDER_NOTE } from './texts.ts';
 
@@ -94,17 +94,17 @@ describe('planBoot', () => {
     expect(plan.ok && plan.paths.importRoot).toBe(String.raw`C:\Users\anna\Pictures\AIM`);
   });
 
-  it('refuses at once, in one plain sentence, on a system that has no desktop app (the app is Windows-only)', () => {
-    for (const platform of ['linux', 'darwin', 'freebsd']) {
+  it('refuses at once, in one plain sentence, on every system but Windows and Linux', () => {
+    for (const platform of ['darwin', 'freebsd', 'aix', 'sunos', 'android']) {
       const plan = planBoot({ ...WIN, platform });
       expect(plan.ok).toBe(false);
-      expect(!plan.ok && plan.message).toBe('the AIM desktop app runs on Windows only; on Linux, run the server image (docker)');
-      expect(!plan.ok && plan.message).toBe(WINDOWS_ONLY_MESSAGE);
+      expect(!plan.ok && plan.message).toBe('The AIM desktop app runs on Windows and Linux.');
+      expect(!plan.ok && plan.message).toBe(UNSUPPORTED_SYSTEM_MESSAGE);
     }
   });
 
-  it('refuses a --quit launch off Windows the same way, so the launch can end with its exit code', () => {
-    const plan = planBoot({ ...WIN, platform: 'linux', argv: ['aim', '--quit'] });
+  it('refuses a --quit launch on such a system the same way, so the launch can end with its exit code', () => {
+    const plan = planBoot({ ...WIN, platform: 'darwin', argv: ['aim', '--quit'] });
     expect(plan.ok).toBe(false);
     expect(plan.mode).toBe('quit');
   });
@@ -154,6 +154,110 @@ describe('planBoot: the folders and files the environment may name', () => {
     expect(plan.ok && plan.paths.logFile).toBe(String.raw`D:\logs\aim\x.log`);
     const usual = planBoot(WIN);
     expect(usual.ok && usual.paths.logFile).toBe(String.raw`C:\Users\José Müller\AppData\Local\AIM\logs\aim.log`);
+  });
+});
+
+const LINUX: BootInput = {
+  platform: 'linux',
+  env: { HOME: '/home/José Müller' },
+  known: { pictures: '/home/José Müller/Bilder', home: '/home/José Müller' },
+  packaged: true,
+  resourcesPath: '/tmp/.mount_AIM123/resources',
+  appPath: '/tmp/.mount_AIM123/resources/app.asar',
+  moduleDir: '/tmp/.mount_AIM123/resources/app.asar/dist',
+  argv: ['/tmp/.mount_AIM123/aim'],
+};
+
+describe('planBoot on Linux', () => {
+  it('plans: the folders are the XDG ones, the window storage is a folder of the data folder, the paths are POSIX', () => {
+    const plan = planBoot(LINUX);
+    expect(plan).toEqual({
+      ok: true,
+      mode: 'run',
+      platform: 'linux',
+      paths: {
+        dataDir: '/home/José Müller/.local/share/AIM',
+        configDir: '/home/José Müller/.local/share/AIM/config',
+        logFile: '/home/José Müller/.local/state/AIM/logs/aim.log',
+        settingsFile: '/home/José Müller/.local/share/AIM/desktop.json',
+        importRoot: '/home/José Müller/Bilder/AIM',
+      },
+      electronPaths: { userData: '/home/José Müller/.local/share/AIM/window' },
+      preloadFile: '/tmp/.mount_AIM123/resources/app.asar/dist/preload.cjs',
+      staticDir: '/tmp/.mount_AIM123/resources/app.asar.unpacked/static',
+      iconsDir: '/tmp/.mount_AIM123/resources/icons',
+      packaged: true,
+      devTools: false,
+      aimDir: '/tmp/.mount_AIM123/resources/aim',
+      importFolderNote: null,
+    });
+  });
+
+  it('an unpackaged run finds the icons and the build folder from apps/desktop', () => {
+    const plan = planBoot({ ...LINUX, packaged: false, appPath: '/work/aim/apps/desktop', moduleDir: '/work/aim/apps/desktop/dist' });
+    expect(plan.ok && plan.iconsDir).toBe('/work/aim/apps/desktop/build/icons');
+    expect(plan.ok && plan.aimDir).toBe('/work/aim/dist/aim');
+    expect(plan.ok && plan.staticDir).toBe('/work/aim/apps/desktop/static');
+    expect(plan.ok && plan.devTools).toBe(true);
+  });
+
+  it('keeps a Pictures folder under a folder called OneDrive as it is, and carries no note about it', () => {
+    const plan = planBoot({ ...LINUX, env: { ...LINUX.env, OneDrive: '/home/José Müller/OneDrive' }, known: { pictures: '/home/José Müller/OneDrive/Pictures', home: '/home/José Müller' } });
+    expect(plan.ok && plan.paths.importRoot).toBe('/home/José Müller/OneDrive/Pictures/AIM');
+    expect(plan.ok && plan.importFolderNote).toBeNull();
+  });
+
+  it('falls back to Pictures in the home folder when the system names none', () => {
+    const plan = planBoot({ ...LINUX, known: { pictures: '', home: '/home/anna' }, env: { HOME: '/home/anna' } });
+    expect(plan.ok && plan.paths.importRoot).toBe('/home/anna/Pictures/AIM');
+  });
+
+  it('says what is wrong, in a sentence, when there is no home folder to build the data folder from', () => {
+    const plan = planBoot({ ...LINUX, env: {}, known: { pictures: '', home: '' } });
+    expect(plan.ok).toBe(false);
+    expect(!plan.ok && plan.message).toContain('home folder');
+  });
+
+  it('is a --quit launch too, with the same plan', () => {
+    const plan = planBoot({ ...LINUX, argv: ['aim', '--quit'] });
+    expect(plan.ok).toBe(true);
+    expect(plan.mode).toBe('quit');
+  });
+
+  it('XDG_DATA_HOME that is absolute moves the data folder, and the window storage with it', () => {
+    const plan = planBoot({ ...LINUX, env: { ...LINUX.env, XDG_DATA_HOME: '/srv/data' } });
+    expect(plan.ok && plan.electronPaths.userData).toBe('/srv/data/AIM/window');
+  });
+});
+
+describe('planBoot on Linux: the folders and files the environment may name', () => {
+  const NAMES = ['AIM_CONFIG_DIR', 'AIM_IMPORT_ROOT', 'AIM_LOG_FILE', 'AIM_BUNDLED_TOOLS_DIR', 'AIM_HELPER_PATH'] as const;
+
+  it('AIM_CONFIG_DIR=/srv/aim is accepted, and rel/dir is refused with the sentence that names it', () => {
+    expect(planBoot({ ...LINUX, env: { ...LINUX.env, AIM_CONFIG_DIR: '/srv/aim' } }).ok).toBe(true);
+    const plan = planBoot({ ...LINUX, env: { ...LINUX.env, AIM_CONFIG_DIR: 'rel/dir' } });
+    expect(plan.ok).toBe(false);
+    expect(!plan.ok && plan.message).toContain('AIM_CONFIG_DIR must be a full path');
+  });
+
+  it.each(NAMES)('%s that is a Windows path or a server path is no full path on Linux', (name) => {
+    for (const value of [String.raw`C:\mine\x`, '//server/share', '~/x']) {
+      const plan = planBoot({ ...LINUX, env: { ...LINUX.env, [name]: value } });
+      expect(plan.ok, value).toBe(false);
+    }
+  });
+
+  it.each(NAMES)('a --quit launch with %s that is not a full path is not refused, and its plan is the one without it', (name) => {
+    const quit = [...LINUX.argv, '--quit'];
+    const plain = planBoot({ ...LINUX, argv: quit });
+    const plan = planBoot({ ...LINUX, argv: quit, env: { ...LINUX.env, [name]: 'rel/dir' } });
+    expect(plan.ok).toBe(true);
+    expect(plan.ok && plain.ok ? plan.paths : undefined).toEqual(plain.ok ? plain.paths : 'no plan');
+  });
+
+  it('the log file the plan carries is the one the environment names, else the default', () => {
+    const plan = planBoot({ ...LINUX, env: { ...LINUX.env, AIM_LOG_FILE: '/var/log/aim/x.log' } });
+    expect(plan.ok && plan.paths.logFile).toBe('/var/log/aim/x.log');
   });
 });
 

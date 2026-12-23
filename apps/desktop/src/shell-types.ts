@@ -7,7 +7,7 @@ import type { OtherDevicesAccess } from './network.ts';
 import type { Notice } from './notify.ts';
 import type { StoppingView } from './finishing.ts';
 import type { PageCalls } from './page-calls.ts';
-import type { DesktopPaths } from './paths.ts';
+import type { DesktopPaths, DesktopPlatform } from './paths.ts';
 import type { PortHolders } from './port-holder.ts';
 import type { LaunchWaitEvent } from './relaunch.ts';
 import type { ProofAnswer } from './proof.ts';
@@ -100,6 +100,8 @@ export interface ShellWindow {
 }
 
 export interface ShellDeps {
+  /** The system the shell runs on: it decides the shape of the paths, the server's program and tools, and the words that name the system. */
+  platform: DesktopPlatform;
   /** The CPU architecture (`process.arch`). */
   arch: string;
   /** The server folder. */

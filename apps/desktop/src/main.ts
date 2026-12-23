@@ -90,11 +90,12 @@ function runShell(plan: Extract<BootPlan, { ok: true }>): void {
       // Electron's `on` is one overload for each event; the notifier asks for the three it uses by name.
       return { on: (event, listener) => made.on(event as 'click', listener), show: () => made.show() };
     },
-    startMenuEntry: () => hasStartMenuEntry(process.env, existsSync),
+    // The Start menu is Windows'. Elsewhere the system's own notification is the one shown, never the tray's balloon.
+    startMenuEntry: () => plan.platform !== 'win32' || hasStartMenuEntry(process.env, existsSync),
     log,
   });
-  // Windows finds the app's notifications and Start menu entry by this id: it is set before anything is shown.
-  applyAppUserModelId((id) => app.setAppUserModelId(id));
+  // Windows finds the app's notifications and Start menu entry by this id: it is set before anything is shown. Only Windows has the call.
+  if (plan.platform === 'win32') applyAppUserModelId((id) => app.setAppUserModelId(id));
 
   // The lock the shell reads is the one the worker keeps in ITS config folder: the shell's AIM_CONFIG_DIR over the plan's.
   const locks = lockReadersFor(process.env, plan.paths.configDir);
@@ -105,6 +106,7 @@ function runShell(plan: Extract<BootPlan, { ok: true }>): void {
   const mark = createFinishingMark(app.getPath('userData'), nodeAckIo, () => Date.now());
 
   const aim = createShell({
+    platform: plan.platform,
     arch: process.arch,
     aimDir: plan.aimDir,
     paths: plan.paths,
@@ -154,6 +156,7 @@ function runShell(plan: Extract<BootPlan, { ok: true }>): void {
         dialog: { showOpenDialog: (options) => dialog.showOpenDialog(win, options) },
         // The question Quit asks while an import runs, on the same window.
         questionDialog: { showMessageBox: (options) => dialog.showMessageBox(win, options) },
+        platform: plan.platform,
         log: (error) => {
           console.error('aim: a settings or dialog call failed:', error);
           shellLog.failure('aim: a settings or dialog call failed', error);
@@ -177,14 +180,19 @@ function runShell(plan: Extract<BootPlan, { ok: true }>): void {
     // A clock that cannot go backwards, for the switch's refusals after a Keep off (the wall clock may be set back).
     monotonic: () => performance.now(),
     // Who holds the web's port when the web could not bind it, and the end of a leftover AIM of this user's own (port-holder.ts): the lock is this config folder's.
-    portHolders: createPortHolders({
-      env: process.env,
-      run: runTool,
-      serverNode: serverNodePath(plan.aimDir),
-      // The account of the shell's own token (whoami's SID), read once by the first look at the port.
-      userSid: () => tokenSid(process.env, runTool),
-      lockHeld: locks.lockHeld,
-    }),
+    // Windows only for now: the shell reads no port table on Linux, so the failed page names no holder there.
+    ...(plan.platform === 'win32'
+      ? {
+          portHolders: createPortHolders({
+            env: process.env,
+            run: runTool,
+            serverNode: serverNodePath(plan.platform, plan.aimDir),
+            // The account of the shell's own token (whoami's SID), read once by the first look at the port.
+            userSid: () => tokenSid(process.env, runTool),
+            lockHeld: locks.lockHeld,
+          }),
+        }
+      : {}),
     note: (line) => {
       console.error(line);
       shellLog.line(line);
@@ -203,9 +211,9 @@ function runShell(plan: Extract<BootPlan, { ok: true }>): void {
       }),
     notify: (notice, tray, onClick) => notifier.notify(notice, tray, onClick),
     startHidden: isHiddenStart(process.argv),
-    // Start at sign-in. An unpackaged run (`electron .`) would name Electron's own program, so it writes no entry.
+    // Start at sign-in. An unpackaged run (`electron .`) would name Electron's own program, so it writes no entry; nor does Linux for now: the switch is only stored there, and the log says so.
     autostart: autostartFor({
-      packaged: plan.packaged,
+      packaged: plan.packaged && plan.platform === 'win32',
       deps: {
         login: { set: (change) => app.setLoginItemSettings(change), get: (options) => app.getLoginItemSettings(options) },
         program: process.execPath,
@@ -266,8 +274,8 @@ enter({
       releaseLock: () => app.releaseSingleInstanceLock(),
       // An override that is no full path was left out of the plan (planBoot): the lock is looked for where the running AIM keeps it. The environment is copied only then (as planBoot does):
       // its names are not case-sensitive, and a plain copy of it is.
-      configLockHeld: lockReadersFor(overrideProblem(process.env) === undefined ? process.env : withoutBadOverrides(process.env), plan.paths.configDir).lockHeld,
-      programsRunning: createProgramsRunning({ env: process.env, run: runTool, installDir: plan.aimDir }),
+      configLockHeld: lockReadersFor(overrideProblem(process.env, plan.platform) === undefined ? process.env : withoutBadOverrides(process.env, plan.platform), plan.paths.configDir).lockHeld,
+      programsRunning: createProgramsRunning({ platform: plan.platform, env: process.env, run: runTool, installDir: plan.aimDir }),
       // A stopping AIM that is finishing a file says so with its mark: the wait lasts as long as it does, unless the launch is bounded (the silent installer, which never waits without end).
       finishing: () => createFinishingMark(app.getPath('userData'), nodeAckIo, () => Date.now()).fresh(),
       bounded: isBoundedQuit(process.argv),

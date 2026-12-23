@@ -8,7 +8,7 @@ import { APP_USER_MODEL_ID } from './notify.ts';
 import { ServerStartError } from './server.ts';
 import { SettingsRefusedError } from './ipc.ts';
 import { DEFAULT_SETTINGS } from './settings.ts';
-import { START_ENTRY_REFUSED } from './texts.ts';
+import { START_ENTRY_REFUSED, START_ENTRY_REFUSED_LINUX } from './texts.ts';
 import { flush, harness, running } from '../test/shell-harness.ts';
 import type { Options } from '../test/shell-harness.ts';
 import { APPROVED_ON, createLoginRegistry } from '../test/login-registry.ts';
@@ -508,6 +508,18 @@ describe("the page's settings calls and the start entry", () => {
     expect(h.file().startAtSignIn).toBe(false);
     expect(h.trayView().startAtSignIn).toBe(false);
     await expect(h.pageSettings().read()).resolves.toMatchObject({ startAtSignIn: false });
+  });
+
+  it('refuse a change the system refused on Linux with a sentence that names no Windows thing', async () => {
+    const h = await running({ platform: 'linux', tray: true, autostart: { entry: false, applyFails: new Error('access denied') } });
+    const failed = await h.pageSettings().update({ startAtSignIn: true }).then(
+      () => undefined,
+      (error: unknown) => error,
+    );
+    expect(failed).toBeInstanceOf(SettingsRefusedError);
+    expect((failed as Error).message).toBe(START_ENTRY_REFUSED_LINUX);
+    expect((failed as Error).message).not.toMatch(/windows|task manager/i);
+    expect(h.file().startAtSignIn).toBe(false);
   });
 
   it('refuse a switch-off the system refused, and the switch stays on', async () => {

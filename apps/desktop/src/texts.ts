@@ -1,5 +1,6 @@
 // The words the shell says to the user: the headings of its own pages, why a start did not work, and the sentence about the import folder.
 // Plain logic. Everything here is shown as TEXT (the pages set `textContent`), never as markup.
+import type { DesktopPlatform } from './paths.ts';
 import { ProofError } from './proof.ts';
 import { READY_TIMEOUT_MS, ServerStartError } from './server.ts';
 import { SettingsReadError } from './settings.ts';
@@ -34,15 +35,17 @@ export const STILL_CLOSING_MESSAGE = 'AIM is still closing';
 export const STILL_CLOSING_DETAIL = 'A previous AIM is still ending. This one starts as soon as it has.';
 export const STILL_CLOSING_CANCEL = 'Cancel';
 export const RELAUNCH_FAILED_TEXT = 'AIM could not start: a previous AIM did not finish closing within 90 seconds. Wait a moment, then start AIM again.';
-/** What to do when the AIM that did not end is hung (the error box adds it after `RELAUNCH_FAILED_TEXT`). */
+/** What to do when the AIM that did not end is hung, as the system names it (the error box adds it after `RELAUNCH_FAILED_TEXT`). */
 export const RELAUNCH_UNRESPONSIVE_WINDOWS = "If AIM's window does not respond, end AIM in Task Manager.";
+/** The Linux sentence names the program, not a pid: a launch that waited has no way to know the pid of the window that does not answer. */
+export const RELAUNCH_UNRESPONSIVE_LINUX = "If AIM's window does not respond, end the program aim in your system monitor.";
 
-/** The error box of a launch that waited the 90 seconds for an AIM that did not end, with the sentence for a window that does not respond. */
-export function relaunchFailedText(): string {
-  return `${RELAUNCH_FAILED_TEXT} ${RELAUNCH_UNRESPONSIVE_WINDOWS}`;
+/** The error box of a launch that waited the 90 seconds for an AIM that did not end, with the sentence for a window that does not respond on `platform`. */
+export function relaunchFailedText(platform: DesktopPlatform): string {
+  return `${RELAUNCH_FAILED_TEXT} ${platform === 'win32' ? RELAUNCH_UNRESPONSIVE_WINDOWS : RELAUNCH_UNRESPONSIVE_LINUX}`;
 }
 
-/** The sentence for Settings when the default import folder was kept out of OneDrive. It is plain on purpose: the docs task quotes it. */
+/** The sentence for Settings when the default import folder was kept out of OneDrive (Windows only: the rule is Windows'). It is plain on purpose: the docs task quotes it. */
 export const IMPORT_FOLDER_NOTE =
   'Your Pictures folder is inside OneDrive, so the default import folder is the AIM folder in your user folder instead: OneDrive would upload your raw photos and video and replace them with online-only placeholders. You can still choose a OneDrive folder yourself.';
 
@@ -62,6 +65,10 @@ export const CLEAR_FAILED_TEXT =
 export const SETTINGS_UNREADABLE_TEXT =
   'AIM could not read its settings file, so it did not start. Nothing was changed. Another program, such as a virus scanner, may be holding the file for a moment: start AIM again.';
 
+/** The same on Linux, without the virus scanner. */
+export const SETTINGS_UNREADABLE_TEXT_LINUX =
+  'AIM could not read its settings file, so it did not start. Nothing was changed. Another program may be holding the file for a moment: start AIM again.';
+
 /** Thrown by the shell's start when the window's session could not be cleared. */
 export class ClearStateError extends Error {
   constructor() {
@@ -70,11 +77,11 @@ export class ClearStateError extends Error {
   }
 }
 
-/** Why a start did not end in a server that answers, as the failed page says it. */
-export function failureText(error: unknown): string {
+/** Why a start did not end in a server that answers, as the failed page says it on `platform`. */
+export function failureText(error: unknown, platform: DesktopPlatform): string {
   if (error instanceof ProofError) return error.kind === 'wrong' ? PROOF_FAILED_TEXT : PROOF_NO_ANSWER_TEXT;
   if (error instanceof ClearStateError) return CLEAR_FAILED_TEXT;
-  if (error instanceof SettingsReadError) return SETTINGS_UNREADABLE_TEXT;
+  if (error instanceof SettingsReadError) return platform === 'win32' ? SETTINGS_UNREADABLE_TEXT : SETTINGS_UNREADABLE_TEXT_LINUX;
   if (error instanceof ServerStartError) {
     switch (error.reason) {
       case 'already-running':
@@ -110,6 +117,13 @@ export const TRAY_QUIT = 'Quit AIM';
 
 /** What the page says under "Start when I sign in" when the system would not change AIM's start-up entry (the switch shows what the system has). */
 export const START_ENTRY_REFUSED = "Windows did not let AIM change its start-up entry, so the switch shows what Windows has. Check Settings, Apps, Startup, and try again.";
+/** The same on Linux, which names no Windows thing. */
+export const START_ENTRY_REFUSED_LINUX = 'The system did not let AIM change its start-up entry, so the switch shows what the system has. Try again.';
+
+/** The sentence under the switch when the start-up entry was refused, for `platform`. */
+export function startEntryRefusedText(platform: DesktopPlatform): string {
+  return platform === 'win32' ? START_ENTRY_REFUSED : START_ENTRY_REFUSED_LINUX;
+}
 
 /** What the page says when the file manager could not open the log folder (the real text is logged in the main process). */
 export const LOG_FOLDER_FAILED = 'AIM could not open the log folder.';

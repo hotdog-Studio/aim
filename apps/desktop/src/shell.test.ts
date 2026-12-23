@@ -169,8 +169,8 @@ describe('a start that does not come up', () => {
     h.server.fail(error);
     await flush();
     expect(h.shell.state()).toBe('failed');
-    expect(h.window.showFailure).toHaveBeenCalledWith({ heading: 'AIM could not start', reason: failureText(error), log: ['one', 'two', 'three'] });
-    expect(failureText(error)).toContain('already running on this config folder');
+    expect(h.window.showFailure).toHaveBeenCalledWith({ heading: 'AIM could not start', reason: failureText(error, 'win32'), log: ['one', 'two', 'three'] });
+    expect(failureText(error, 'win32')).toContain('already running on this config folder');
     expect(h.server.stop).not.toHaveBeenCalled();
     expect(h.window.loadApp).not.toHaveBeenCalled();
   });
@@ -274,6 +274,53 @@ describe('the server dying while AIM runs', () => {
     h.server.exit(0);
     await flush();
     expect(h.window.showFailure).not.toHaveBeenCalled();
+  });
+});
+
+describe('the shell on Linux', () => {
+  it('goes from the start to running to a stop, with POSIX paths all the way', async () => {
+    const h = harness({ platform: 'linux' });
+    const started = h.shell.start();
+    await flush();
+    const given = h.serverDeps();
+    expect(given.platform).toBe('linux');
+    expect(given.aimDir).toBe('/tmp/.mount_AIMa1b2c3/resources/aim');
+    expect(given.env).toMatchObject({
+      AIM_DESKTOP: '1',
+      AIM_CONFIG_DIR: '/home/José Müller/.local/share/AIM/config',
+      AIM_IMPORT_ROOT: '/home/José Müller/Bilder/AIM',
+      AIM_LOG_FILE: '/home/José Müller/.local/state/AIM/logs/aim.log',
+      AIM_BUNDLED_TOOLS_DIR: '/tmp/.mount_AIMa1b2c3/resources/aim/tools/linux-x64',
+    });
+    expect(given.env).not.toHaveProperty('AIM_HELPER_PATH');
+    h.server.up();
+    await started;
+    await flush();
+    expect(h.shell.state()).toBe('running');
+    expect(h.window.loadApp).toHaveBeenCalledWith('http://127.0.0.1:8000');
+    expect(h.handlers().mayClose()).toBe(false);
+    expect(h.shell.state()).toBe('stopping');
+    expect(h.server.stop).toHaveBeenCalledTimes(1);
+    h.server.exit(0);
+    await flush();
+    expect(h.quits()).toBe(1);
+    expect(h.shell.state()).toBe('ended');
+  });
+
+  it('a window that could not be cleared shows the text both systems share', async () => {
+    const h = harness({ platform: 'linux', prepareFails: true, log: ['web: EADDRINUSE'] });
+    const started = h.shell.start();
+    await flush();
+    h.server.up();
+    await started;
+    await flush();
+    expect(h.window.showFailure).toHaveBeenCalledWith({ heading: 'AIM could not start', reason: CLEAR_FAILED_TEXT, log: ['web: EADDRINUSE'] });
+  });
+
+  it('the tray\'s Open the log folder opens the folder of the log file, taken with POSIX rules', async () => {
+    const h = await running({ platform: 'linux', tray: true });
+    await h.trayActions().openLogFolder();
+    expect(h.openPath).toHaveBeenCalledWith('/home/José Müller/.local/state/AIM/logs');
   });
 });
 
@@ -411,7 +458,7 @@ describe('closing the window stops AIM, visibly', () => {
   it('asks for nothing but the stop: the shell has no way to end the server of its own (only startServer ends a supervisor that is past its bound, by its handle)', async () => {
     const h = await running();
     h.shell.requestStop();
-    expect(Object.keys(h.serverDeps()).sort()).toEqual(['aimDir', 'clock', 'env', 'fetch', 'log', 'note', 'onStatus', 'spawn', 'webPort']);
+    expect(Object.keys(h.serverDeps()).sort()).toEqual(['aimDir', 'clock', 'env', 'fetch', 'log', 'note', 'onStatus', 'platform', 'spawn', 'webPort']);
     expect(h.server.stop).toHaveBeenCalledTimes(1);
     expect(Object.keys(h.deps).filter((name) => /kill|terminate|force/i.test(name))).toEqual([]);
   });
@@ -534,7 +581,7 @@ describe('the server must prove it holds the secret before the window trusts it'
   it('a supervisor that died while the proof was awaited is shown as that, not as another program', async () => {
     for (const [code, reason] of [
       [7, 'AIM stopped while it was starting (exit code 7).'],
-      [3, failureText(new ServerStartError('already-running', 'x', 3))],
+      [3, failureText(new ServerStartError('already-running', 'x', 3), 'win32')],
     ] as const) {
       const h = harness({ proof: 'silent', log: ['dead'] });
       (h.deps.askProof as ReturnType<typeof vi.fn>).mockImplementation(async () => {
@@ -775,7 +822,7 @@ describe('a settings file that cannot be read (a scanner holds it)', () => {
   });
 
   it('says in plain words that the file could not be read and that nothing was changed, without a path or a system message', () => {
-    const text = failureText(unreadable());
+    const text = failureText(unreadable(), 'win32');
     expect(text).toBe(SETTINGS_UNREADABLE_TEXT);
     expect(text).toMatch(/could not read its settings file/);
     expect(text).toMatch(/nothing was changed/i);

@@ -4,14 +4,14 @@ import { describe, expect, it, vi } from 'vitest';
 import { RELAUNCH_POLL_MS, RELAUNCH_WAIT_MS, LAUNCH_ACK_POLL_MS, LAUNCH_ACK_WAIT_MS } from './relaunch.ts';
 import { SEEN_LAUNCH_MS } from './seen-launches.ts';
 import { ACK_WRITE_BOUND_MS } from './shell.ts';
-import { RELAUNCH_FAILED_TEXT, RELAUNCH_UNRESPONSIVE_WINDOWS, STARTING_HEADING, STILL_CLOSING_CANCEL, STILL_CLOSING_DETAIL, STILL_CLOSING_MESSAGE, STILL_CLOSING_TITLE, relaunchFailedText } from './texts.ts';
+import { RELAUNCH_FAILED_TEXT, RELAUNCH_UNRESPONSIVE_LINUX, RELAUNCH_UNRESPONSIVE_WINDOWS, STARTING_HEADING, STILL_CLOSING_CANCEL, STILL_CLOSING_DETAIL, STILL_CLOSING_MESSAGE, STILL_CLOSING_TITLE, relaunchFailedText } from './texts.ts';
 import { flush, harness, running } from '../test/shell-harness.ts';
 import type { Options } from '../test/shell-harness.ts';
 
 /** The looks of the second wait that bring the bound (counted from the refusal, so the wait for the ack is part of it). */
 const BOUND_LOOKS = Math.ceil((RELAUNCH_WAIT_MS - LAUNCH_ACK_WAIT_MS) / RELAUNCH_POLL_MS);
 /** What the error box says. */
-const FAILED_WIN = relaunchFailedText();
+const FAILED_WIN = relaunchFailedText('win32');
 const ID = '123e4567-e89b-42d3-a456-426614174000';
 
 /** A launch refused the lock, whose holder never answers: `ticks` looks of the ack wait have passed (all of them by default), so the shell is waiting for the lock. */
@@ -262,6 +262,16 @@ describe('a launch whose lock is held by an AIM that does not answer (one that i
     await waitLooks(h, BOUND_LOOKS);
     await started;
     expect(h.showError.mock.calls[0]?.[0]).toContain(RELAUNCH_UNRESPONSIVE_WINDOWS);
+  });
+
+  it('says on Linux the sentence for a program that does not respond (the system monitor), and none about Task Manager', async () => {
+    const { h, started } = await waiting({ platform: 'linux' });
+    await waitLooks(h, BOUND_LOOKS);
+    await started;
+    const shown = h.showError.mock.calls[0]?.[0];
+    expect(shown).toBe(relaunchFailedText('linux'));
+    expect(shown).toContain(RELAUNCH_UNRESPONSIVE_LINUX);
+    expect(shown).not.toContain('Task Manager');
   });
 
   it('is ended by a stop (a signal, the system) during the wait: the box closes, the app quits, the lock is asked no more', async () => {
@@ -608,7 +618,7 @@ describe('the words the box and the error box say', () => {
     expect(STILL_CLOSING_CANCEL).toBe('Cancel');
     expect(RELAUNCH_FAILED_TEXT).toBe('AIM could not start: a previous AIM did not finish closing within 90 seconds. Wait a moment, then start AIM again.');
     expect(RELAUNCH_UNRESPONSIVE_WINDOWS).toBe("If AIM's window does not respond, end AIM in Task Manager.");
-    expect(relaunchFailedText()).toBe(`${RELAUNCH_FAILED_TEXT} ${RELAUNCH_UNRESPONSIVE_WINDOWS}`);
+    expect(relaunchFailedText('win32')).toBe(`${RELAUNCH_FAILED_TEXT} ${RELAUNCH_UNRESPONSIVE_WINDOWS}`);
   });
 
   it('say the bound the wait keeps', () => {
