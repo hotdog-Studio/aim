@@ -3,6 +3,7 @@
 //
 //   apps/web/src/app/icon.svg           ->  icon.ico         the installer, the program and its shortcuts (Windows packager: `win.icon`)
 //                                           icon.png         256 pixels, for the window
+//                                           linux/<n>x<n>.png  the Linux set, one picture of every size of LINUX_ICON_SIZES (Linux packager: `linux.icon`)
 //   apps/web/public/icon-unread.svg     ->  icon-unread.ico  the tray's icon with the unread dot
 //                                           icon-unread.png
 //
@@ -21,9 +22,15 @@ import { pathToFileURL } from 'node:url';
 /** The pictures of an .ico, smallest first; 256 is the largest an entry can hold and the one the packager wants. */
 export const ICON_SIZES = [16, 24, 32, 48, 64, 128, 256];
 
-/** The two icons: the file name each is written under (`<name>.ico`, `<name>.png`) and the SVG it is drawn from, relative to the repo root. */
+/**
+ * The sizes of the icon set for Linux: the folders of the icon theme (`<n>x<n>`), the very sizes the shell copies into the user's icon folders (a test reads them from its text). The .ico keeps
+ * ICON_SIZES: 24 is no size of the icon theme and the .ico has no 512.
+ */
+export const LINUX_ICON_SIZES = [16, 32, 48, 64, 128, 256, 512];
+
+/** The two icons: the file name each is written under (`<name>.ico`, `<name>.png`) and the SVG it is drawn from, relative to the repo root. The program's own icon also makes the Linux set (`linux`). */
 export const ICON_SOURCES = [
-  { name: 'icon', svg: 'apps/web/src/app/icon.svg' },
+  { name: 'icon', svg: 'apps/web/src/app/icon.svg', linux: true },
   { name: 'icon-unread', svg: 'apps/web/public/icon-unread.svg' },
 ];
 
@@ -35,6 +42,12 @@ const PNG_SIZE = 256;
 
 /** The names of the .ico and 256 pixel .png files `renderIcons` writes, in order. */
 export const iconFiles = () => ICON_SOURCES.flatMap((s) => [`${s.name}.ico`, `${s.name}.png`]);
+
+/** The folder of the Linux set inside the icons folder: the packager's `linux.icon` names it, and its files are `<n>x<n>.png`. */
+export const LINUX_ICON_FOLDER = 'linux';
+
+/** The names of the Linux icon files `renderIcons` writes, relative to the icons folder, in order. */
+export const linuxIconFiles = () => LINUX_ICON_SIZES.map((size) => `${LINUX_ICON_FOLDER}/${size}x${size}.png`);
 
 /** The side, in pixels, an SVG draws at: its viewBox's width, else its `width` attribute. */
 export function svgSize(svg) {
@@ -87,13 +100,23 @@ function pictureOf(sharp, svg, size) {
  */
 export async function renderIcons({ root, outDir, sharp, read = (file) => readFileSync(file) }) {
   mkdirSync(outDir, { recursive: true });
-  for (const { name, svg } of ICON_SOURCES) {
+  for (const { name, svg, linux } of ICON_SOURCES) {
     const source = Buffer.from(read(path.join(root, svg)));
-    const images = await Promise.all(ICON_SIZES.map(async (size) => ({ size, png: await pictureOf(sharp, source, size) }))); // NOSONAR S9382: one icon after the other keeps the files and their order; they are few and small
+    const sizes = linux === true ? [...new Set([...ICON_SIZES, ...LINUX_ICON_SIZES])] : ICON_SIZES;
+    const drawn = await Promise.all(sizes.map(async (size) => ({ size, png: await pictureOf(sharp, source, size) }))); // NOSONAR S9382: one icon after the other keeps the files and their order; they are few and small
+    const images = drawn.filter((image) => ICON_SIZES.includes(image.size));
     writeFileSync(path.join(outDir, `${name}.ico`), encodeIco(images));
     writeFileSync(path.join(outDir, `${name}.png`), images.find((image) => image.size === PNG_SIZE).png);
+    if (linux === true) writeLinuxSet(outDir, drawn);
   }
-  return iconFiles();
+  return [...iconFiles(), ...linuxIconFiles()];
+}
+
+/** The Linux set, `<outDir>/linux/<n>x<n>.png` for each LINUX_ICON_SIZES size, from the pictures drawn. */
+function writeLinuxSet(outDir, drawn) {
+  const folder = path.join(outDir, LINUX_ICON_FOLDER);
+  mkdirSync(folder, { recursive: true });
+  for (const size of LINUX_ICON_SIZES) writeFileSync(path.join(folder, `${size}x${size}.png`), drawn.find((image) => image.size === size).png);
 }
 
 if (import.meta.url === pathToFileURL(process.argv[1] ?? '').href) {

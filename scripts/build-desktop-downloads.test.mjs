@@ -10,7 +10,7 @@ import path from 'node:path';
 import process from 'node:process';
 import { pathToFileURL } from 'node:url';
 import { afterEach, beforeEach, describe, it } from 'node:test';
-import { BUILDER_ARCHIVES, CONFIG_FILE, buildDesktop, fetchAdvice, missingDownloads, packagerCaches, packagerEnv, parseArgs, redirectingVariables } from './build-desktop.mjs';
+import { BUILDER_ARCHIVES, BUILDER_ARCHIVES_LINUX, CONFIG_FILE, archivesOf, buildDesktop, fetchAdvice, missingDownloads, packagerCaches, packagerEnv, parseArgs, redirectingVariables } from './build-desktop.mjs';
 
 const ROOT = path.join(import.meta.dirname, '..');
 const APP = path.join(ROOT, 'apps', 'desktop');
@@ -186,7 +186,22 @@ describe('the advice', () => {
   });
 });
 
+describe('the advice for a Linux build', () => {
+  const missing = [{ label: 'AppImage tools', file: '/c/appimage.tar.gz', why: 'is not there' }];
+
+  it('repeats the target and the architecture, so that the command fetches what this build needs: the Windows command is the short one', () => {
+    assert.match(fetchAdvice(missing, { dirOnly: false, target: 'linux', arch: 'x64' }), /with: corepack pnpm build:desktop --target=linux --arch=x64 --fetch \(/);
+    assert.match(fetchAdvice(missing, { dirOnly: true, target: 'linux', arch: 'arm64' }), /with: corepack pnpm build:desktop --dir --target=linux --arch=arm64 --fetch \(/);
+    assert.match(fetchAdvice(missing, { dirOnly: false, target: 'win', arch: 'x64' }), /with: corepack pnpm build:desktop --fetch \(/);
+  });
+});
+
 describe('the --fetch argument', () => {
+  it('is on for a Linux build too, and the container build\'s own command line is understood', () => {
+    assert.deepEqual(parseArgs(['--target=linux', '--arch=x64', '--fetch']), { dirOnly: false, target: 'linux', arch: 'x64', fetch: true });
+    assert.deepEqual(parseArgs(['--target=linux', '--arch=arm64']), { dirOnly: false, target: 'linux', arch: 'arm64', fetch: false });
+  });
+
   it('is off by default and on with --fetch, with --dir or without', () => {
     assert.equal(parseArgs([]).fetch, false);
     assert.equal(parseArgs(['--dir']).fetch, false);
@@ -529,6 +544,100 @@ describe('the files and hashes it expects are the packager\'s and Electron\'s ow
 
   it('uses the variables that name a local copy: the 7-Zip file and the two NSIS folders', () => {
     for (const a of BUILDER_ARCHIVES) assert.ok((source('toolsets', '7zip.js') + source('toolsets', 'windows.js')).includes(a.env), a.env);
+  });
+});
+
+describe('the archives of a Linux build', () => {
+  const libDir = path.dirname(createRequire(createRequire(path.join(APP, 'package.json')).resolve('electron-builder/package.json')).resolve('app-builder-lib/package.json'));
+  const source = (...parts) => readFileSync(path.join(libDir, 'out', ...parts), 'utf8');
+
+  it('is the toolset of the static runtime, appimage 1.0.3, alone: the one archive the AppImage is made with', () => {
+    assert.deepEqual(BUILDER_ARCHIVES_LINUX, [{
+      label: 'AppImage tools',
+      release: 'appimage@1.0.3',
+      file: 'appimage-tools-runtime-20251108.tar.gz',
+      sha256: '84021a78ee214ae6fd33a2d62a92ba25542dd10bc86bf117a9b2d0bba44e7665',
+      env: 'APPIMAGE_TOOLS_PATH',
+      type: 'directory',
+    }]);
+  });
+
+  it('has the hash the packager holds for it, the place it keeps it, and the variable that names a local copy (a folder), read from the packager\'s own source', () => {
+    const held = source('toolsets', 'linux.js');
+    const [archive] = BUILDER_ARCHIVES_LINUX;
+    assert.ok(held.includes('"1.0.3": {\n        "' + archive.file + '": "' + archive.sha256 + '",'));
+    assert.ok(held.includes('releaseName: `appimage@${appimageToolVersion}`'), 'the release folder is appimage@<version>');
+    assert.ok(held.includes('filenameWithExt = "' + archive.file + '"'));
+    assert.ok(held.includes('resolveEnvToolsetPath)("' + archive.env + '", "' + archive.type + '")'));
+    assert.equal(config.createConfig({ version: '1.20.3', platform: 'linux' }).toolsets.appimage, '1.0.3');
+  });
+
+  it('is what a Linux build looks for, and the Windows archives are what a Windows build looks for: the census takes the target\'s own', () => {
+    assert.deepEqual(archivesOf('linux'), BUILDER_ARCHIVES_LINUX);
+    assert.deepEqual(archivesOf('win32'), BUILDER_ARCHIVES);
+    assert.equal(BUILDER_ARCHIVES_LINUX.some((a) => BUILDER_ARCHIVES.some((w) => w.file === a.file)), false);
+  });
+
+  it('is missing from the cache until the packager has fetched it: a full Linux build wants it, the unpacked app does not', async () => {
+    const electronFile = path.join(dir, 'electron-cache', 'abc', 'electron-v45.3.4-linux-x64.zip');
+    put(electronFile, 'electron zip');
+    const caches = { electron: { label: 'Electron 45.3.4 for Linux x64', file: electronFile, sha256: sha('electron zip') }, builderCacheDir: path.join(dir, 'builder-cache'), archives: BUILDER_ARCHIVES_LINUX };
+    assert.deepEqual(await missingDownloads({ ...caches, full: false, env: {} }), []);
+    const missing = await missingDownloads({ ...caches, full: true, env: {} });
+    assert.deepEqual(missing.map((m) => [m.label, m.file]), [['AppImage tools', path.join(dir, 'builder-cache', 'appimage@1.0.3', 'appimage-tools-runtime-20251108.tar.gz')]]);
+    assert.match(missing[0].why, /is not there/);
+  });
+
+  it('is not looked for when APPIMAGE_TOOLS_PATH names a folder that is there (a local copy), and stops the build when it names something else', async () => {
+    const electronFile = path.join(dir, 'electron-cache', 'abc', 'electron-v45.3.4-linux-x64.zip');
+    put(electronFile, 'electron zip');
+    const caches = { electron: { label: 'Electron 45.3.4 for Linux x64', file: electronFile, sha256: sha('electron zip') }, builderCacheDir: path.join(dir, 'builder-cache'), archives: BUILDER_ARCHIVES_LINUX };
+    mkdirSync(path.join(dir, 'local-tools'));
+    assert.deepEqual(await missingDownloads({ ...caches, full: true, env: { APPIMAGE_TOOLS_PATH: path.join(dir, 'local-tools') } }), []);
+    const wrong = await missingDownloads({ ...caches, full: true, env: { APPIMAGE_TOOLS_PATH: path.join(dir, 'not-there') } });
+    assert.equal(wrong.length, 1);
+    assert.equal(wrong[0].kind, 'fix');
+    assert.match(wrong[0].why, /APPIMAGE_TOOLS_PATH.*not an existing absolute path of a directory/);
+  });
+
+  it('is looked for by the cache the packager reads: Electron\'s Linux zip of the architecture, with its pinned hash, and the Linux archives', async () => {
+    for (const arch of ['x64', 'arm64']) {
+      const caches = await packagerCaches({ app: APP, arch, platform: 'linux' });
+      assert.equal(path.basename(caches.electron.file), 'electron-v45.3.4-linux-' + arch + '.zip');
+      assert.equal(caches.electron.label, 'Electron 45.3.4 for Linux ' + arch);
+      assert.equal(caches.electron.sha256, config.ELECTRON_CHECKSUMS['electron-v45.3.4-linux-' + arch + '.zip']);
+      assert.deepEqual(caches.archives, BUILDER_ARCHIVES_LINUX);
+      assert.ok(path.isAbsolute(caches.builderCacheDir));
+    }
+  });
+});
+
+describe('a Linux build that is not told to fetch', () => {
+  it('stops before the icons, the shell, the server folder and the packager, with the list and the command for the Linux target, and asks for the full set for a full build', async () => {
+    const steps = [];
+    const checked = [];
+    const root = path.join(dir, 'repo');
+    put(path.join(root, 'package.json'), JSON.stringify({ version: '1.20.3' }));
+    const input = {
+      options: { dirOnly: false, target: 'linux', arch: 'arm64', fetch: false },
+      root,
+      cli: 'cli.js',
+      log: () => undefined,
+      run: async (argv) => {
+        steps.push(argv[0]);
+        return 1;
+      },
+      makeIcons: async () => steps.push('icons'),
+      makeServer: async () => steps.push('server'),
+      checkInputs: () => [],
+      checkDownloads: async (request) => {
+        checked.push(request);
+        return [{ label: 'AppImage tools', file: '/c/appimage.tar.gz', why: 'is not there' }];
+      },
+    };
+    await assert.rejects(buildDesktop(input), (error) => /AppImage tools: \/c\/appimage\.tar\.gz is not there/.test(error.message) && /build:desktop --target=linux --arch=arm64 --fetch/.test(error.message));
+    assert.deepEqual(steps, []);
+    assert.deepEqual(checked, [{ full: true }]);
   });
 });
 

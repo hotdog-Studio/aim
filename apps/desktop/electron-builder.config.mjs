@@ -77,45 +77,10 @@ const WINDOWS_KEY = platformKey('win32', 'x64');
 export const serverFilter = (toolIds, key = WINDOWS_KEY) => ['**/*', ...toolIds.map((id) => `!tools/${key}/${id}{,/**/*}`)];
 
 /**
- * The configuration for `version`. `serverDir` is the server folder to copy into `resources/aim/`, `outputDir` where the packager writes. Both default to the
- * build's own folders; a test hands others. `toolIds` are the tools left out of the copy (the installer's own archives carry them).
+ * The Windows blocks of the configuration, read by the packager for `--win`: `win` (the zip, the program's icon, no signing) and `nsis` (the per-user installer).
  */
-export function createConfig({ version = releaseVersion(), serverDir = SERVER_BUILD_DIR, outputDir = OUTPUT_DIR, toolIds = shippedToolIds(loadManifest(), WINDOWS_KEY) } = {}) {
+function windowsBlocks() {
   return {
-    appId: APP_ID,
-    productName: PRODUCT_NAME,
-    copyright: `Copyright © 2026 ${PUBLISHER}`,
-    electronVersion: ELECTRON_VERSION,
-    // The zip's hash, given to the packager's downloader: it then checks a cached or downloaded zip against it and never fetches the release's SHASUMS256.txt, which it otherwise fetches
-    // on every build, cached zip or not. So a build with Electron's zip in the cache touches no network.
-    electronDownload: { checksums: { ...ELECTRON_CHECKSUMS } },
-    // The app's own version is the release's: the file names, `app.getVersion()` and the exe's version info all take it from here (package.json keeps the sprint's 1.N.0).
-    // The name is the packaged package.json's only: the packager takes the install folder from the package's NAME where it does not use the product name (`getWindowsInstallationDirName`
-    // in the packager's targets/targetUtil.js, used for NSIS's APP_FILENAME), and the workspace's `@aim/desktop` would make `%LOCALAPPDATA%\Programs\@aimdesktop`. The workspace package keeps its name.
-    extraMetadata: { name: PRODUCT_NAME, version },
-    directories: { output: outputDir, buildResources: 'build' },
-    // The shell's two bundles and its two static pages, and package.json (the packager adds it). The shell has no runtime dependency: nothing of node_modules goes in.
-    files: ['dist/**/*', 'static/**/*'],
-    asar: true,
-    // The shell's two pages stay outside the archive: with the fuse above off, a `file:` page is read from a plain folder (`app.asar.unpacked/static`, where boot.ts points the shell).
-    asarUnpack: ['static/**'],
-    // The packager rebuilds native modules for Electron's ABI unless told not to. AIM's own (better-sqlite3, sharp, argon2) run under AIM's own Node in the server folder, and the shell
-    // has none. `npmRebuild: false` alone would still make the packager list the app's dependencies through `pnpm list` (and fail where pnpm is not on PATH, as with `corepack pnpm`
-    // here); a `beforeBuild` that answers false is the packager's own way to say "node_modules are handled outside": no rebuild, no collection, no pnpm.
-    beforeBuild: () => false,
-    // The server folder, the notice and the licence beside the archive. A program cannot be started from inside an archive, so `aim/` (Node, the helper, the tools) is plain files.
-    // The five optional tools are left out of the app's archive: the installer carries each as an archive of its own and unpacks the ticked ones after the app (installer.nsh), and the
-    // build puts them back into the unpacked app and the zip (scripts/build-desktop.mjs), which stay whole.
-    extraResources: [
-      { from: serverDir, to: SERVER_FOLDER, filter: serverFilter(toolIds) },
-      { from: path.join(ROOT, 'THIRD-PARTY-NOTICES.md'), to: 'THIRD-PARTY-NOTICES.md' },
-      { from: path.join(ROOT, 'LICENSE'), to: 'LICENSE.txt' },
-      { from: path.join(APP, 'build', 'icons', 'icon.png'), to: 'icons/icon.png' },
-      { from: path.join(APP, 'build', 'icons', 'icon-unread.png'), to: 'icons/icon-unread.png' },
-    ],
-    electronFuses: { ...FUSES },
-    // No update server: the packager writes no `app-update.yml` into the app (it would otherwise guess one from the repository) and nothing is published.
-    publish: null,
     // No `toolsets`: the packager's defaults. In 26.18.1 an unsigned Windows build fetches no `winCodeSign` archive at all (the icon and the version are put into AIM.exe in JavaScript,
     // `util/resEdit.js`; signtool and the Windows Kits are reached only through signing and the AppX target), and NSIS is its legacy toolset (nsis-3.0.4.1 and its resources).
     win: {
@@ -160,6 +125,78 @@ export function createConfig({ version = releaseVersion(), serverDir = SERVER_BU
       // `warningsAsErrors` is left at the packager's default (true), on purpose: it shows no compiler output unless DEBUG is set, so a warning in a script nobody has compiled would pass unseen
       // if this were off; on, the first build stops with the compiler's own message.
     },
+  };
+}
+
+/** The platforms the configuration is made for, with the architectures each is built for (Node's platform names): there is no Windows on Arm app, and no Mac app. */
+export const BUILT_ARCHES = { win32: ['x64'], linux: ['x64', 'arm64'] };
+
+/**
+ * The Linux blocks of the configuration, read by the packager for `--linux`: the AppImage of `arch` on the static runtime (toolset `appimage` 1.0.3: the file needs no libfuse2 on the user's
+ * machine; its archive is named in scripts/build-desktop.mjs with the hash the packager holds for it). The names agree: the executable is `aim`, the application name Electron reports (`desktopName`)
+ * is the shell's menu entry name and `.desktop` (apps/desktop/src/autostart.ts `ENTRY_NAME`), and the AppImage's own desktop entry carries `StartupWMClass=AIM`. The icons are the set
+ * scripts/app-icons.mjs writes (`<n>x<n>.png`): the packager takes its own from that folder, and the same folder goes beside the archive for the shell, which copies the sizes into the user's icon folders.
+ */
+function linuxBlocks(arch) {
+  return {
+    toolsets: { appimage: '1.0.3' },
+    linux: {
+      target: [{ target: 'AppImage', arch: [arch] }],
+      executableName: 'aim',
+      icon: 'icons/linux',
+      category: 'Graphics;Photography',
+      desktop: { entry: { StartupWMClass: PRODUCT_NAME } },
+      artifactName: 'AIM-${version}-linux-${arch}.${ext}',
+      extraResources: [{ from: path.join(APP, 'build', 'icons', 'linux'), to: 'icons/linux' }],
+    },
+  };
+}
+
+/**
+ * The configuration for `version`, for `platform` (`win32` unless named) and `arch`. `serverDir` is the server folder to copy into `resources/aim/`, `outputDir` where the packager writes. Both default to the
+ * build's own folders; a test hands others. `toolIds` are the tools left out of the copy: on Windows the installer's own archives carry them, on Linux none is left out (an AppImage has no installer
+ * to add a tool later), so the default there is no tool and the whole server folder is copied.
+ */
+export function createConfig({ version = releaseVersion(), serverDir = SERVER_BUILD_DIR, outputDir = OUTPUT_DIR, platform = 'win32', arch = 'x64', toolIds = platform === 'win32' ? shippedToolIds(loadManifest(), WINDOWS_KEY) : [] } = {}) {
+  if (BUILT_ARCHES[platform] === undefined) throw new Error(`there is no configuration for ${platform}: the desktop app is built for ${Object.keys(BUILT_ARCHES).join(' and ')}`);
+  if (!BUILT_ARCHES[platform].includes(arch)) throw new Error(`${platform} has no ${arch} build: its builds are ${BUILT_ARCHES[platform].join(' and ')}`);
+  const linux = platform === 'linux';
+  return {
+    appId: APP_ID,
+    productName: PRODUCT_NAME,
+    copyright: `Copyright © 2026 ${PUBLISHER}`,
+    electronVersion: ELECTRON_VERSION,
+    // The zip's hash, given to the packager's downloader: it then checks a cached or downloaded zip against it and never fetches the release's SHASUMS256.txt, which it otherwise fetches
+    // on every build, cached zip or not. So a build with Electron's zip in the cache touches no network.
+    electronDownload: { checksums: { ...ELECTRON_CHECKSUMS } },
+    // The app's own version is the release's: the file names, `app.getVersion()` and the exe's version info all take it from here (package.json keeps the sprint's 1.N.0).
+    // The name is the packaged package.json's only: the packager takes the install folder from the package's NAME where it does not use the product name (`getWindowsInstallationDirName`
+    // in the packager's targets/targetUtil.js, used for NSIS's APP_FILENAME), and the workspace's `@aim/desktop` would make `%LOCALAPPDATA%\Programs\@aimdesktop`. The workspace package keeps its name.
+    extraMetadata: { name: PRODUCT_NAME, version, ...(linux ? { desktopName: `${APP_ID}.desktop` } : {}) },
+    directories: { output: outputDir, buildResources: 'build' },
+    // The shell's two bundles and its two static pages, and package.json (the packager adds it). The shell has no runtime dependency: nothing of node_modules goes in.
+    files: ['dist/**/*', 'static/**/*'],
+    asar: true,
+    // The shell's two pages stay outside the archive: with the fuse above off, a `file:` page is read from a plain folder (`app.asar.unpacked/static`, where boot.ts points the shell).
+    asarUnpack: ['static/**'],
+    // The packager rebuilds native modules for Electron's ABI unless told not to. AIM's own (better-sqlite3, sharp, argon2) run under AIM's own Node in the server folder, and the shell
+    // has none. `npmRebuild: false` alone would still make the packager list the app's dependencies through `pnpm list` (and fail where pnpm is not on PATH, as with `corepack pnpm`
+    // here); a `beforeBuild` that answers false is the packager's own way to say "node_modules are handled outside": no rebuild, no collection, no pnpm.
+    beforeBuild: () => false,
+    // The server folder, the notice and the licence beside the archive. A program cannot be started from inside an archive, so `aim/` (Node, the helper, the tools) is plain files.
+    // The five optional tools are left out of the app's archive: the installer carries each as an archive of its own and unpacks the ticked ones after the app (installer.nsh), and the
+    // build puts them back into the unpacked app and the zip (scripts/build-desktop.mjs), which stay whole.
+    extraResources: [
+      { from: serverDir, to: SERVER_FOLDER, filter: serverFilter(toolIds, platformKey(platform, arch)) },
+      { from: path.join(ROOT, 'THIRD-PARTY-NOTICES.md'), to: 'THIRD-PARTY-NOTICES.md' },
+      { from: path.join(ROOT, 'LICENSE'), to: 'LICENSE.txt' },
+      { from: path.join(APP, 'build', 'icons', 'icon.png'), to: 'icons/icon.png' },
+      { from: path.join(APP, 'build', 'icons', 'icon-unread.png'), to: 'icons/icon-unread.png' },
+    ],
+    electronFuses: { ...FUSES },
+    // No update server: the packager writes no `app-update.yml` into the app (it would otherwise guess one from the repository) and nothing is published.
+    publish: null,
+    ...(linux ? linuxBlocks(arch) : windowsBlocks()),
   };
 }
 

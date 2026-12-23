@@ -1,6 +1,7 @@
 // Tests for the container build of the AppImage (scripts/appimage-build.mjs): the file names, the script the container runs, the arguments of `docker run`, the copy-out
 // and the clean-up. Nothing here starts Docker or git: every command goes through a runner of the test's own that records what was asked and fails the step it is told to.
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import { EventEmitter } from 'node:events';
 import path from 'node:path';
 import { PassThrough } from 'node:stream';
@@ -39,9 +40,16 @@ describe('buildSteps and buildScript', () => {
       { name: 'stamp the version', command: 'env VERSION=1.20.0 node scripts/ci-desktop.mjs stamp' },
       { name: 'install the dependencies', command: 'corepack pnpm install --frozen-lockfile' },
       { name: 'fetch the tools', command: 'corepack pnpm tools:fetch --to=/caches/tools/linux-x64' },
-      { name: 'build the app folder', command: 'corepack pnpm build:app --with-node' },
       { name: 'build the AppImage', command: 'corepack pnpm build:desktop --target=linux --arch=x64 --fetch' },
     ]);
+  });
+
+  it('has no step of build:app of its own: build:desktop makes its own server folder, which nothing else reads', () => {
+    const commands = buildSteps({ arch: 'x64', version: '1.20.0' }).map((step) => step.command);
+    assert.equal(commands.some((command) => command.includes('build:app')), false);
+    const source = readFileSync(path.join(import.meta.dirname, 'build-desktop.mjs'), 'utf8');
+    assert.ok(source.includes("serverDir = path.join(root, 'dist', 'desktop-aim')"), 'the server folder the packager copies is dist/desktop-aim, made by build:desktop itself');
+    assert.doesNotMatch(source, /DEFAULT_OUT|'dist', 'aim'/, 'build:desktop never reads the folder build:app makes by default');
   });
 
   it('builds for the architecture it is asked for', () => {

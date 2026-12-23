@@ -47,8 +47,9 @@ export function updateFileName(arch) {
 }
 
 /**
- * The steps the container runs, in order: `{ name, command }`. The packaged app's smoke runs here, after the packager and before the copy-out, once it exists: it is added with
- * the smoke itself, as one more step.
+ * The steps the container runs, in order: `{ name, command }`. There is no step of `build:app` of its own: `build:desktop` makes its own server folder (`dist/desktop-aim`, with AIM's own Node and
+ * the fetched tools) and nothing of a Linux build reads `dist/aim`, so a second build of the web and the worker would only cost minutes and memory. The packaged app's smoke runs here, after the
+ * packager and before the copy-out, once it exists: it is added with the smoke itself, as one more step.
  */
 export function buildSteps({ arch, version }) {
   return [
@@ -56,7 +57,6 @@ export function buildSteps({ arch, version }) {
     { name: 'stamp the version', command: `env VERSION=${version} node scripts/ci-desktop.mjs stamp` },
     { name: 'install the dependencies', command: 'corepack pnpm install --frozen-lockfile' },
     { name: 'fetch the tools', command: `corepack pnpm tools:fetch --to=${toolsDir(arch)}` },
-    { name: 'build the app folder', command: 'corepack pnpm build:app --with-node' },
     { name: 'build the AppImage', command: `corepack pnpm build:desktop --target=linux --arch=${arch} --fetch` },
   ];
 }

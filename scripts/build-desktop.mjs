@@ -1,14 +1,18 @@
 #!/usr/bin/env node
 // scripts/build-desktop.mjs — the desktop app, built:
 //
-//   corepack pnpm build:desktop [--dir] [--fetch]
+//   corepack pnpm build:desktop [--dir] [--fetch] [--target=win|linux] [--arch=x64|arm64]
 //
 //   dist/desktop/win-unpacked/                     the unpacked Windows app: AIM.exe, resources/app.asar (the shell), resources/aim/ (the server folder)
 //   dist/desktop/AIM-<version>-win-x64-setup.exe   the per-user installer
 //   dist/desktop/AIM-<version>-win-x64.zip         the same folder as a zip
+//   dist/desktop/linux-unpacked/                   the unpacked Linux app (linux-arm64-unpacked for arm64): aim, resources/app.asar, resources/aim/
+//   dist/desktop/AIM-<version>-linux-<x86_64|arm64>.AppImage   the Linux app as one file
 //
-// `--dir` stops after the unpacked app. The desktop app is built for Windows x64 only; `--target=linux` is refused (the Linux app returns as an AppImage), and there is no Windows on Arm.
-// The steps, in order: the app's icons (scripts/app-icons.mjs), the shell's two bundles (`@aim/desktop build`), the server folder with AIM's own Node (`build:app --with-node` into
+// `--dir` stops after the unpacked app. The Windows app is built for x64 only (there is no Windows on Arm) and on Windows; the Linux app for x64 and arm64, on a Linux machine of that architecture.
+// A Linux build runs the packager twice: first for the unpacked app alone, then the layout, the required files and the floor of the system's libraries are checked over that folder (scripts/elf-needs.mjs),
+// and only then is the AppImage made from it (`--prepackaged`), so an app that would not start on the oldest system the app supports is never made into an AppImage. Every tool stays inside it: an AppImage has no
+// installer to add one later. The steps of a Windows build, in order: the app's icons (scripts/app-icons.mjs), the shell's two bundles (`@aim/desktop build`), the server folder with AIM's own Node (`build:app --with-node` into
 // dist/desktop-aim: the packager copies it to resources/aim), the list of what the installer installs (scripts/installer-components.mjs writes apps/desktop/build/installer-components.nsh from the tools manifest, the Electron pin and the server folder's ExifTool: the installer's components page), then electron-builder with the configuration (apps/desktop/electron-builder.config.mjs). Then the
 // unpacked app is checked (`checkLayout`) and the build fails when something is wrong.
 //
@@ -23,12 +27,15 @@ import { createRequire } from 'node:module';
 import path from 'node:path';
 import process from 'node:process';
 import { pathToFileURL } from 'node:url';
-import { loadSharp, renderIcons } from './app-icons.mjs';
+import { LINUX_ICON_SIZES, loadSharp, renderIcons } from './app-icons.mjs';
 import { ELECTRON_CHECKSUMS, ELECTRON_VERSION, electronZipName } from '../apps/desktop/packager-pins.mjs';
+import { appImageFileName } from './appimage-build.mjs';
 import { buildApp, findFetchedNode, findFetchedTools, findLinks, realRun, versionOf } from './build-app.mjs';
+import { FLOOR, checkPath } from './elf-needs.mjs';
 import { writeComponentsInclude } from './installer-components.mjs';
 import { ARCHIVES_FOLDER, makeToolArchives, restoreTools, shippedToolIds } from './installer-tools.mjs';
 import { modulesWord, nativeModuleProblems } from './native-modules.mjs';
+import { toolLinkProblem } from './tool-links.mjs';
 import { MARKER, loadManifest, platformKey } from './tools-manifest.mjs';
 
 const ROOT = path.join(import.meta.dirname, '..');
@@ -42,13 +49,13 @@ export const ICON_DIR = path.join(APP, 'build', 'icons');
 /** What is built when nothing says otherwise: the Windows app for x64. */
 export const BUILT = { target: 'win', arch: 'x64' };
 
-/** The platform name of the target, as Node and the manifest's keys spell it (`<platform>-<arch>`). */
-const PLATFORM = 'win32';
+/** The platform name of each target, as Node and the manifest's keys spell it (`<platform>-<arch>`). */
+const PLATFORMS = { win: 'win32', linux: 'linux' };
 
-const USAGE = 'usage: corepack pnpm build:desktop [--dir] [--fetch] [--target=win] [--arch=x64]';
+/** The platform of a target (`win` or `linux`), or undefined for a target there is no build for. */
+export const platformOf = (target) => PLATFORMS[target];
 
-/** What a refused `--target=linux` says: the Linux desktop app is not built until the AppImage. */
-export const LINUX_REFUSED = 'the desktop app is built for Windows only; the Linux app returns as an AppImage';
+const USAGE = 'usage: corepack pnpm build:desktop [--dir] [--fetch] [--target=win|linux] [--arch=x64|arm64]';
 
 /** A command line the script refuses: the message says what and why, and is all that is printed. */
 export class UsageError extends Error {
@@ -60,7 +67,7 @@ export class UsageError extends Error {
 
 /**
  * The options of a command line, `{ dirOnly, target, arch, fetch }`: the target is `win` and the arch `x64` unless named; `fetch` (default false) lets the packager download. Refuses, with a message,
- * an unknown argument (`--from` is one), target or arch, `--target=linux` (`LINUX_REFUSED`) and `--arch=arm64` (no Windows on Arm).
+ * an unknown argument (`--from` is one), target or arch, and `--arch=arm64` for Windows (no Windows on Arm). Which machine may build the target is `hostProblem`'s to say.
  */
 export function parseArgs(argv) {
   const options = { dirOnly: false, target: BUILT.target, arch: BUILT.arch, fetch: false };
@@ -78,31 +85,41 @@ export function parseArgs(argv) {
 
 /** Refuses the targets, architectures and combinations there is no build for. */
 function refuseUnbuilt({ target, arch }) {
-  if (target === 'linux') throw new UsageError(LINUX_REFUSED);
-  if (target !== 'win') {
-    throw new UsageError(`unknown target '${target}': the target is win (there is no Mac app); ${USAGE}`);
+  if (platformOf(target) === undefined) {
+    throw new UsageError(`unknown target '${target}': the target is win or linux (there is no Mac app); ${USAGE}`);
   }
   if (!['x64', 'arm64'].includes(arch)) {
-    throw new UsageError(`unknown arch '${arch}': the architecture is x64; ${USAGE}`);
+    throw new UsageError(`unknown arch '${arch}': the architecture is x64 or arm64; ${USAGE}`);
   }
-  if (arch === 'arm64') {
+  if (target === 'win' && arch === 'arm64') {
     throw new UsageError('--arch=arm64 is not built for Windows: there is no Windows on Arm app');
   }
 }
 
 /**
  * Why this machine cannot build `options`, as a sentence; undefined when it can. The Windows app: Windows x64 (the helper is compiled with Windows' own C# compiler and the tools fetched are x64
- * ones).
+ * ones). The Linux app: Linux of the same architecture (the server folder holds the native modules and the programs of the machine it is built on).
  */
 export function hostProblem({ target, arch }, platform = process.platform, hostArch = process.arch) {
-  if (target !== 'win') return undefined;
+  if (target === 'linux') return linuxHostProblem({ arch, platform, hostArch });
   if (platform !== 'win32') return `the Windows app is built on Windows (AIM's helper is compiled with Windows' own C# compiler); this is ${platform}`;
   if (hostArch !== arch) return `the Windows ${arch} app is built on an x64 machine (the fetched programs and Node are x64 ones); this is ${hostArch}`;
   return undefined;
 }
 
-/** The file names of a build of `version`: what the packager's `artifactName` patterns expand to (a test compares them): `{ unpacked, installer, zip }`. */
-export function artifactNames(version, arch = BUILT.arch) {
+/** Why `platform` and `hostArch` cannot build the Linux app of `arch`, as a sentence; undefined when they can. */
+function linuxHostProblem({ arch, platform, hostArch }) {
+  if (platform !== 'linux') return `the Linux app is built on Linux (its programs and native modules are the ones of the machine that builds it); this is ${platform}`;
+  if (hostArch !== arch) return `the Linux ${arch} app is built on an ${arch} machine (the programs and native modules it holds are the ones of the machine that builds it); this is ${hostArch}`;
+  return undefined;
+}
+
+/**
+ * The file names of a build of `version` for `platform` (`win32` unless named): what the packager's `artifactName` patterns expand to (a test compares them). Windows: `{ unpacked, installer, zip }`.
+ * Linux: `{ unpacked, appImage }`, the AppImage named by the one rule the container build copies it out by (scripts/appimage-build.mjs).
+ */
+export function artifactNames(version, arch = BUILT.arch, platform = 'win32') {
+  if (platform === 'linux') return { unpacked: arch === 'x64' ? 'linux-unpacked' : `linux-${arch}-unpacked`, appImage: appImageFileName(version, arch) };
   return {
     unpacked: 'win-unpacked',
     installer: `AIM-${version}-win-${arch}-setup.exe`,
@@ -136,6 +153,36 @@ export const REQUIRED_FILES = [
   'resources/aim/worker/dist/main.mjs',
   'resources/aim/web/apps/web/server.js',
 ];
+
+/**
+ * The files the unpacked Linux app must hold, relative to its folder; `<key>` is the platform folder of the tools, `linux-<arch>` (`requiredFiles` writes it). The program is `aim`; the icons of every size
+ * the shell copies into the user's icon folders; the server folder with AIM's own Node, and the list of the programs the build ships (`shipped-programs.txt`, which the tools step writes).
+ */
+export const REQUIRED_FILES_LINUX = [
+  'aim',
+  'LICENSE.electron.txt',
+  'LICENSES.chromium.html',
+  'resources/app.asar',
+  'resources/app.asar.unpacked/static/starting.html',
+  'resources/app.asar.unpacked/static/failed.html',
+  'resources/THIRD-PARTY-NOTICES.md',
+  'resources/LICENSE.txt',
+  'resources/icons/icon.png',
+  'resources/icons/icon-unread.png',
+  ...LINUX_ICON_SIZES.map((size) => `resources/icons/linux/${size}x${size}.png`),
+  'resources/aim/start.mjs',
+  'resources/aim/web-entry.mjs',
+  'resources/aim/lan-door.mjs',
+  'resources/aim/VERSION',
+  'resources/aim/node/bin/node',
+  'resources/aim/node/LICENSE',
+  'resources/aim/tools/<key>/shipped-programs.txt',
+  'resources/aim/worker/dist/main.mjs',
+  'resources/aim/web/apps/web/server.js',
+];
+
+/** The files the unpacked app of `platform` and `arch` must hold. */
+export const requiredFiles = (platform, arch) => (platform === 'linux' ? REQUIRED_FILES_LINUX.map((file) => file.replace('<key>', platformKey('linux', arch))) : REQUIRED_FILES);
 
 /** The files the shell's archive (`resources/app.asar`) must hold: its two bundles, its two static pages and its package.json (the two pages are also unpacked, `asarUnpack`: the shell loads them from `resources/app.asar.unpacked/static`, so they are in the required files too). */
 export const REQUIRED_IN_ARCHIVE = ['package.json', 'dist/main.cjs', 'dist/preload.cjs', 'static/starting.html', 'static/failed.html'];
@@ -202,15 +249,19 @@ function versionProblems(appDir, version) {
   return said === version ? [] : [`resources/aim/VERSION says ${said}, not ${version}`];
 }
 
+/** What the layout check reads of links: the finder of the links of a folder and the packager's rule for one in a tool's folder. */
+const LINK_IO = { findLinks, toolLinkProblem };
+
 /**
- * The problems of an unpacked app, as sentences (an empty list when it is right): every file of the required list is a plain file; the shell's archive holds its bundles and
- * pages; the server folder's VERSION is `version`; its tools folder holds a tool, and each of `toolIds` (the optional tools, put back after the packager) holds its marker; no folder `resources/app` stands beside the archive (the packager's fuse loads only the archive); and no
- * symbolic link or junction is anywhere in the folder (a link would not survive the installer or a zip).
+ * The problems of an unpacked app, as sentences (an empty list when it is right): every file of the required list of `platform` (`win32` unless named) is a plain file; the shell's archive holds its bundles and
+ * pages; the server folder's VERSION is `version`; its tools folder holds a tool, and each of `toolIds` (the optional tools, put back after the packager) holds its marker; no folder `resources/app` stands beside the archive (the packager's fuse loads only the archive); and
+ * the links: a Windows app holds none (a link would not survive the installer or a zip); a Linux app holds a link only inside a tool's folder, where the rule of scripts/tool-links.mjs (relative, leading inside that folder) accepts it.
+ * `io` is the seam for the links, `{ findLinks, toolLinkProblem }`: the real ones unless given.
  */
-export function checkLayout(appDir, { version, arch = BUILT.arch, key = platformKey(PLATFORM, arch), toolIds = [] } = {}) {
+export function checkLayout(appDir, { version, arch = BUILT.arch, platform = 'win32', key = platformKey(platform, arch), toolIds = [], io = LINK_IO } = {}) {
   if (statOf(appDir) === undefined) return [`${appDir} does not exist: the packager made no unpacked app`];
   const problems = [];
-  for (const file of REQUIRED_FILES) {
+  for (const file of requiredFiles(platform, arch)) {
     const stats = statOf(path.join(appDir, ...file.split('/')));
     if (stats === undefined) problems.push(`${file} is missing`);
     else if (!stats.isFile()) problems.push(`${file} is not a plain file`);
@@ -223,14 +274,32 @@ export function checkLayout(appDir, { version, arch = BUILT.arch, key = platform
     if (statOf(path.join(appDir, 'resources', 'aim', 'tools', key, id, MARKER)) === undefined) problems.push(`resources/aim/tools/${key}/${id}/${MARKER} is missing: the tool was not put back after the packager`);
   }
   if (version !== undefined) problems.push(...versionProblems(appDir, version));
-  for (const link of findLinks(appDir)) problems.push(`${path.relative(appDir, link)} is a symbolic link or junction: the app holds copies only`);
+  problems.push(...linkProblems(appDir, { platform, key, io }));
   return problems;
 }
 
-/** The problems of the packager's output folder after a full Windows build: the installer and the zip, by name, each a non-empty file. */
-export function checkOutputs(outDir, version, { arch = BUILT.arch } = {}) {
-  const names = artifactNames(version, arch);
-  const wanted = [names.installer, names.zip];
+/**
+ * The problems of the symbolic links of an unpacked app. Windows: every link is one. Linux: a link is accepted only below `resources/aim/tools/<key>/<tool>/` and only when the rule for a link in a tool's folder
+ * (the tool's own folder, which the link must lead inside) accepts it; every other link is a problem that names it.
+ */
+function linkProblems(appDir, { platform, key, io }) {
+  const found = io.findLinks(appDir);
+  if (platform !== 'linux') return found.map((link) => `${path.relative(appDir, link)} is a symbolic link or junction: the app holds copies only`);
+  return found.flatMap((link) => {
+    const relative = path.relative(appDir, link).split(path.sep).join('/');
+    const [resources, aim, tools, platformFolder, tool, ...inside] = relative.split('/');
+    if (resources !== 'resources' || aim !== 'aim' || tools !== 'tools' || platformFolder !== key || tool === undefined || inside.length === 0) {
+      return [`${relative} is a symbolic link outside a tool's folder: the app holds links only inside resources/aim/tools/${key}/<tool>, leading inside that tool's folder`];
+    }
+    const problem = io.toolLinkProblem(path.join(appDir, 'resources', 'aim', 'tools', platformFolder, tool), link);
+    return problem === undefined ? [] : [problem];
+  });
+}
+
+/** The problems of the packager's output folder after a full build: on Windows the installer and the zip, on Linux the AppImage, by name, each a non-empty file. */
+export function checkOutputs(outDir, version, { arch = BUILT.arch, platform = 'win32' } = {}) {
+  const names = artifactNames(version, arch, platform);
+  const wanted = platform === 'linux' ? [names.appImage] : [names.installer, names.zip];
   return wanted.flatMap((name) => {
     const stats = statOf(path.join(outDir, name));
     if (stats === undefined) return [`${name} was not made`];
@@ -250,6 +319,18 @@ export const BUILDER_ARCHIVES = [
   { label: 'NSIS', release: 'nsis-3.0.4.1', file: 'nsis-3.0.4.1.7z', sha256: '9877df902530f96357d13a7a31ae2b9df67f48b11ffc9a1700a7c961574ec5fa', env: 'ELECTRON_BUILDER_NSIS_DIR', type: 'directory' },
   { label: 'NSIS resources', release: 'nsis-resources-3.4.1', file: 'nsis-resources-3.4.1.7z', sha256: '593a9a92ef958321293ac6a2ee61e64bf1bd543142a5bd6b3d310709cc924103', env: 'ELECTRON_BUILDER_NSIS_RESOURCES_DIR', type: 'directory' },
 ];
+
+/**
+ * The archive the packager fetches for the Linux AppImage: the toolset of the static runtime (`toolsets.appimage` 1.0.3 of the configuration: the AppImage needs no libfuse2 on the user's machine), with the
+ * SHA-256 the packager holds for it (a test compares it with its source). It keeps it, as the others, at `<cache>/<release>/<file>`; `APPIMAGE_TOOLS_PATH` names an extracted copy (a folder) instead.
+ * The unpacked app needs none of it.
+ */
+export const BUILDER_ARCHIVES_LINUX = [
+  { label: 'AppImage tools', release: 'appimage@1.0.3', file: 'appimage-tools-runtime-20251108.tar.gz', sha256: '84021a78ee214ae6fd33a2d62a92ba25542dd10bc86bf117a9b2d0bba44e7665', env: 'APPIMAGE_TOOLS_PATH', type: 'directory' },
+];
+
+/** The archives a build for `platform` looks for in the packager's cache. */
+export const archivesOf = (platform) => (platform === 'linux' ? BUILDER_ARCHIVES_LINUX : BUILDER_ARCHIVES);
 
 /**
  * The variables that send the packager's builder programs to another release folder or URL, where this check cannot know the cache's place. The four custom-folder names count
@@ -321,18 +402,18 @@ export async function missingDownloads({ electron, builderCacheDir, archives = B
   return [...missing, ...checks.flat(), ...local.flatMap((l) => l.problems), ...unjudged];
 }
 
-/** The words of a command line that repeat a build's options (not `--fetch`): just `--dir` when asked. */
-function commandWords({ dirOnly }) {
-  return dirOnly ? ' --dir' : '';
+/** The words of a command line that repeat a build's options (not `--fetch`): `--dir` when asked, and the target and architecture of a Linux build (the Windows one is the plain command). */
+function commandWords({ dirOnly, target, arch }) {
+  return (dirOnly ? ' --dir' : '') + (target === 'linux' ? ` --target=linux --arch=${arch}` : '');
 }
 
 /**
  * The text of a build that stops for want of downloads: each problem with where the packager looks. For what `--fetch` can mend (a file not in its cache) the command that fetches
  * it and that later builds need none; a variable the packager stops on (`fix`) is to be corrected first; one this check cannot judge (`unjudged`) is to be unset or the build run with `--fetch`.
  */
-export function fetchAdvice(missing, { dirOnly }) {
+export function fetchAdvice(missing, { dirOnly, target, arch }) {
   const lines = missing.map((m) => (m.file === undefined ? `  - ${m.label}: ${m.why}` : `  - ${m.label}: ${m.file} ${m.why}`));
-  const command = `corepack pnpm build:desktop${commandWords({ dirOnly })} --fetch`;
+  const command = `corepack pnpm build:desktop${commandWords({ dirOnly, target, arch })} --fetch`;
   const absent = missing.some((m) => m.kind === undefined);
   return [
     'the packager would have to download programs, or cannot be judged, and this build was not told it may download (no --fetch). Not settled:',
@@ -345,9 +426,9 @@ export function fetchAdvice(missing, { dirOnly }) {
 /**
  * Where the packager looks, from the packager's own code (its @electron/get and its builder cache), so that no cache layout is guessed: `{ electron: { label, file, sha256 },
  * builderCacheDir, archives }`. Electron's zip is in @electron/get's cache under the folder its `Cache` makes of the download URL; the builder cache is `getCacheDirectory` of the packager.
- * `arch` chooses Electron's zip (win32 x64) and the archives are Windows' own.
+ * `platform` (`win32` unless named) and `arch` choose Electron's zip, and the archives are the platform's own.
  */
-export async function packagerCaches({ app = APP, arch = BUILT.arch } = {}) {
+export async function packagerCaches({ app = APP, arch = BUILT.arch, platform = 'win32' } = {}) {
   const fromBuilder = createRequire(createRequire(path.join(app, 'package.json')).resolve('electron-builder/package.json'));
   const libDir = path.dirname(fromBuilder.resolve('app-builder-lib/package.json'));
   const fromLib = createRequire(path.join(libDir, 'package.json'));
@@ -355,13 +436,13 @@ export async function packagerCaches({ app = APP, arch = BUILT.arch } = {}) {
   const { Cache } = fromLib(path.join(getDir, 'Cache.js'));
   const { getArtifactFileName, getArtifactRemoteURL, getArtifactVersion } = fromLib(path.join(getDir, 'artifact-utils.js'));
   const { getCacheDirectory } = fromLib(path.join(libDir, 'out', 'util', 'electronGet.js'));
-  const details = { version: ELECTRON_VERSION, platform: PLATFORM, arch, artifactName: 'electron', mirrorOptions: {} };
+  const details = { version: ELECTRON_VERSION, platform, arch, artifactName: 'electron', mirrorOptions: {} };
   details.version = getArtifactVersion(details);
   const url = await getArtifactRemoteURL(details);
   return {
-    electron: { label: `Electron ${ELECTRON_VERSION} for Windows ${arch}`, file: new Cache().getCachePath(url, getArtifactFileName(details)), sha256: ELECTRON_CHECKSUMS[electronZipName(details.platform, arch)] },
+    electron: { label: `Electron ${ELECTRON_VERSION} for ${platform === 'linux' ? 'Linux' : 'Windows'} ${arch}`, file: new Cache().getCachePath(url, getArtifactFileName(details)), sha256: ELECTRON_CHECKSUMS[electronZipName(details.platform, arch)] },
     builderCacheDir: getCacheDirectory({ allowEnvVarOverride: true }),
-    archives: BUILDER_ARCHIVES,
+    archives: archivesOf(platform),
   };
 }
 
@@ -390,10 +471,14 @@ export function serverInputProblems({ root = ROOT, manifest = loadManifest(), en
 }
 
 /**
- * The packager's command line: its program run by Node (no shell, no bare name), the configuration, the target (`--win`) and the architecture (`--x64`), nothing published; `--dir` stops at the unpacked app.
+ * The packager's command line: its program run by Node (no shell, no bare name), the configuration, the target and the architecture (`--x64`), nothing published. Windows (`--win`): `--dir` stops at the
+ * unpacked app. Linux (`--linux`) has two runs: without `prepackaged` the unpacked app alone (`--linux dir`), and with it (the unpacked app's folder, after its checks) the AppImage made from that folder
+ * (`--prepackaged <folder> --linux AppImage`: the app is not packed again).
  */
-export function packagerArgs({ cli, dirOnly, arch = BUILT.arch, configFile = CONFIG_FILE }) {
-  return [process.execPath, cli, '--config', configFile, '--win', `--${arch}`, '--publish', 'never', ...(dirOnly ? ['--dir'] : [])];
+export function packagerArgs({ cli, dirOnly, arch = BUILT.arch, configFile = CONFIG_FILE, platform = 'win32', prepackaged }) {
+  const head = [process.execPath, cli, '--config', configFile];
+  if (platform === 'linux') return [...head, ...(prepackaged === undefined ? ['--linux', 'dir'] : ['--prepackaged', prepackaged, '--linux', 'AppImage']), `--${arch}`, '--publish', 'never'];
+  return [...head, '--win', `--${arch}`, '--publish', 'never', ...(dirOnly ? ['--dir'] : [])];
 }
 
 /** The packager's own command file, found from the desktop app's folder (the root package.json does not depend on it). */
@@ -414,16 +499,31 @@ const megabytes = (bytes) => `${(bytes / 1_048_576).toFixed(1)} MB`;
 
 /** The server folder of a build: made from this tree with AIM's own Node. */
 function makeServerFolder({ root, out, options }) {
-  return buildApp({ root, out, withNode: true, toolsFromFetchedDir: true, platform: PLATFORM, arch: options.arch });
+  return buildApp({ root, out, withNode: true, toolsFromFetchedDir: true, platform: platformOf(options.target), arch: options.arch });
 }
 
 /** What the server folder needs, as the problems that stop the build: Node and the tools fetched for this target. */
 function inputProblems({ root, options }) {
-  return serverInputProblems({ root, platform: PLATFORM, arch: options.arch });
+  return serverInputProblems({ root, platform: platformOf(options.target), arch: options.arch });
 }
 
 /** The line that says the unpacked app is right: the one the app smoke matches. */
 const layoutLine = () => `build-desktop: the layout is right (${REQUIRED_FILES.length} files, the shell's archive, the tools, no link)`;
+
+/** The line that says the unpacked Linux app is right: a Linux app holds links, but only inside a tool's folder. */
+const linuxLayoutLine = (arch) => `build-desktop: the layout is right (${requiredFiles('linux', arch).length} files, the shell's archive, the tools, links only inside a tool's folder)`;
+
+/**
+ * The problems the floor of the system's libraries finds in the whole unpacked app (Electron, Node, every `.node` module, every tool and library), as sentences that name the file and what it asks for, and how many
+ * ELF files were read: `{ problems, elf, files }`. The floor is the one of scripts/elf-needs.mjs: the oldest system the app promises to run on.
+ */
+export async function floorProblems(appDir) {
+  const done = await checkPath(appDir, { floor: FLOOR });
+  return { problems: done.problems.map(({ file, problem }) => `${file === '.' ? 'the app' : file} ${problem}`), elf: done.elf, files: done.files };
+}
+
+/** The floor as the summary says it: `GLIBC_2.35, GLIBCXX_3.4.30, CXXABI_1.3.13`. */
+const floorText = () => Object.entries(FLOOR).map(([family, numbers]) => `${family}_${numbers.join('.')}`).join(', ');
 
 /**
  * The reader of the native modules of the folder that ships, for the real build: `nativeModuleProblems` over `appDir` (`resources/aim` of the unpacked app) with the
@@ -463,18 +563,20 @@ export async function buildDesktop({
   cli = packagerCli(app),
   outDir = path.join(root, 'dist', 'desktop'),
   serverDir = path.join(root, 'dist', 'desktop-aim'),
-  checkDownloads = async ({ full }) => missingDownloads({ ...(await packagerCaches({ app, arch: options.arch })), full }),
+  checkDownloads = async ({ full }) => missingDownloads({ ...(await packagerCaches({ app, arch: options.arch, platform: platformOf(options.target) })), full }),
   checkInputs = () => inputProblems({ root, options }),
   makeArchives = ({ serverDir, key, ids, outDir, say }) => makeToolArchives({ serverDir, key, ids, outDir, say }),
   // The installer's list of what it installs (components page): written from the manifest, the Electron pin, the server folder's ExifTool, the tools' sizes and their archives before the packager reads installer.nsh.
   makeComponents = ({ serverDir, version, archives }) => writeComponentsInclude({ serverDir, aimVersion: version, archives }),
   putToolsBack = ({ serverDir, unpackedDir, zipFile, key, ids }) => restoreTools({ serverDir, unpackedDir, zipFile, key, ids }),
   checkModules,
+  checkFloor = floorProblems,
   log = (line) => process.stdout.write(`${line}\n`),
 } = {}) {
   const version = versionOf(root);
   const { arch } = options;
-  const names = artifactNames(version, arch);
+  const platform = platformOf(options.target);
+  const names = artifactNames(version, arch, platform);
   log(`build-desktop: AIM ${version}, ${options.target} ${arch}${options.dirOnly ? ' (unpacked app only)' : ''}`);
   const step = async (label, argv, cwd, env = {}) => {
     log(`build-desktop: ${label}`);
@@ -495,9 +597,44 @@ export async function buildDesktop({
   log(`build-desktop: the server folder with Node -> ${serverDir}`);
   await makeServer({ out: serverDir });
   // The tools are checked here, before the packager and its slow compression, not only in the layout after them.
-  const missing = toolsProblems(serverDir, platformKey(PLATFORM, arch), serverDir);
+  const key = platformKey(platform, arch);
+  const missing = toolsProblems(serverDir, key, serverDir);
   if (missing.length > 0) throw new Error(`the server folder is wrong, so the packager is not run: ${missing.join('; ')}`);
-  const key = platformKey(PLATFORM, arch);
+  const shared = { options, root, app, cli, outDir, serverDir, version, arch, key, names, step, log };
+  if (platform === 'linux') return buildLinux({ ...shared, checkFloor });
+  return buildWindows({ ...shared, makeArchives, makeComponents, putToolsBack, checkModules });
+}
+
+/** The label of a packager run: whether it may download. */
+const downloadWords = ({ fetch }) => (fetch ? 'may download programs: --fetch' : 'downloads no program unless a cache file is removed before it reads it: its caches were checked');
+
+/**
+ * The rest of a Linux build, after the server folder: the packager makes the unpacked app alone, the layout, the required files and the floor are checked over that folder, and only then the AppImage is
+ * made from it (`--prepackaged`), so an app above the floor never becomes an AppImage. `--dir` stops after the checks. No tool is left out of the server folder, so nothing is put back.
+ * Returns `{ version, unpacked, appImage }` (`appImage` undefined with `--dir`).
+ */
+async function buildLinux({ options, root, app, cli, outDir, version, arch, names, step, log, checkFloor }) {
+  clearOutput(outDir, root);
+  const unpacked = path.join(outDir, names.unpacked);
+  await step(`electron-builder (the unpacked app; ${downloadWords(options)})`, packagerArgs({ cli, arch, platform: 'linux' }), app, packagerEnv(options));
+  const floor = await checkFloor(unpacked);
+  const problems = [...checkLayout(unpacked, { version, arch, platform: 'linux' }), ...floor.problems];
+  if (problems.length > 0) throw new Error(`the build is wrong (${problems.length} problem(s)):\n  ${problems.join('\n  ')}`);
+  log(`build-desktop: the programs and libraries of the app are within the floor (${floorText()}; ${floor.elf} ELF file${floor.elf === 1 ? '' : 's'} read)`);
+  log(linuxLayoutLine(arch));
+  log(`build-desktop: ${unpacked}`);
+  if (options.dirOnly) return { version, unpacked };
+  await step(`electron-builder (the AppImage, made from the unpacked app; ${downloadWords(options)})`, packagerArgs({ cli, arch, platform: 'linux', prepackaged: unpacked }), app, packagerEnv(options));
+  const outputs = checkOutputs(outDir, version, { arch, platform: 'linux' });
+  if (outputs.length > 0) throw new Error(`the build is wrong (${outputs.length} problem(s)):\n  ${outputs.join('\n  ')}`);
+  return { version, unpacked, ...madeFiles({ files: { appImage: names.appImage }, outDir, log }) };
+}
+
+/**
+ * The rest of a Windows build, after the server folder: the archives of the optional tools and the installer's list, the packager, the tools put back, then the layout and the native modules.
+ * Returns `{ version, unpacked, installer, zip }` (the installer and the zip undefined with `--dir`).
+ */
+async function buildWindows({ options, root, app, cli, outDir, serverDir, version, arch, key, names, step, log, makeArchives, makeComponents, putToolsBack, checkModules }) {
   const toolIds = shippedToolIds(loadManifest(), key);
   if (!options.dirOnly) {
     // One archive for each optional tool, which the installer unpacks when its box is ticked; the packager's copy of the server folder has none of them.
@@ -507,7 +644,7 @@ export async function buildDesktop({
     await makeComponents({ serverDir, version, archives });
   }
   clearOutput(outDir, root);
-  await step(`electron-builder (${options.fetch ? 'may download programs: --fetch' : 'downloads no program unless a cache file is removed before it reads it: its caches were checked'})`, packagerArgs({ cli, dirOnly: options.dirOnly, arch }), app, packagerEnv(options));
+  await step(`electron-builder (${downloadWords(options)})`, packagerArgs({ cli, dirOnly: options.dirOnly, arch }), app, packagerEnv(options));
   const unpacked = path.join(outDir, names.unpacked);
   // The tools the packager left out are put back into the unpacked app and the zip, which stay whole; the layout check and the native modules' check read them there.
   log(`build-desktop: the optional tools back into ${options.dirOnly ? 'the unpacked app' : 'the unpacked app and the zip'}`);
@@ -517,13 +654,11 @@ export async function buildDesktop({
   log(`build-desktop: the native modules of resources/aim meet their imports (${modulesWord(modules)} read)`);
   log(layoutLine());
   log(`build-desktop: ${unpacked}`);
-  return { version, unpacked, ...madeFiles({ options, names, outDir, log }) };
+  return { version, unpacked, ...(options.dirOnly ? {} : madeFiles({ files: { installer: names.installer, zip: names.zip }, outDir, log })) };
 }
 
-/** The packages of a full Windows build, `{ installer, zip }` as absolute paths, each logged with its size; none for `--dir`. */
-function madeFiles({ options, names, outDir, log }) {
-  if (options.dirOnly) return {};
-  const files = { installer: names.installer, zip: names.zip };
+/** The packages of a full build, `{ installer, zip }` for Windows or `{ appImage }` for Linux, as absolute paths (`files` names them), each logged with its size. */
+function madeFiles({ files, outDir, log }) {
   const made = {};
   for (const [kind, name] of Object.entries(files)) {
     log(`build-desktop: ${path.join(outDir, name)} (${megabytes(statSync(path.join(outDir, name)).size)})`);

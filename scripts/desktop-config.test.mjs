@@ -8,6 +8,7 @@ import { createRequire } from 'node:module';
 import path from 'node:path';
 import { describe, it } from 'node:test';
 import { pathToFileURL } from 'node:url';
+import { appImageFileName } from './appimage-build.mjs';
 import { shippedToolIds } from './installer-tools.mjs';
 import { loadManifest } from './tools-manifest.mjs';
 
@@ -88,7 +89,7 @@ describe('the identity', () => {
       sample.win.extraResources.map((r) => r.to),
       ['icons/icon.ico', 'icons/icon-unread.ico'],
     );
-    assert.equal(sample.linux, undefined, 'no Linux block: the desktop app is built for Windows only');
+    assert.equal(sample.linux, undefined, 'no Linux block in the Windows configuration');
   });
 });
 
@@ -314,9 +315,9 @@ describe('the configuration: the Windows packager\'s metadata', () => {
 });
 
 describe('Electron\'s zip', () => {
-  it('is pinned to the hash of the installed Electron package: Windows x64 alone', () => {
+  it('is pinned to the hash of the installed Electron package: Windows x64 and the two Linux zips', () => {
     const published = JSON.parse(readFileSync(fromDesktop.resolve('electron/checksums.json'), 'utf8'));
-    const names = ['electron-v45.3.4-win32-x64.zip'];
+    const names = ['electron-v45.3.4-win32-x64.zip', 'electron-v45.3.4-linux-x64.zip', 'electron-v45.3.4-linux-arm64.zip'];
     assert.deepEqual(Object.keys(config.ELECTRON_CHECKSUMS).toSorted(), names.toSorted());
     for (const name of names) assert.equal(config.ELECTRON_CHECKSUMS[name], published[name], name);
     assert.deepEqual(config.electronZipName('win32', 'x64'), names[0]);
@@ -328,6 +329,96 @@ describe('Electron\'s zip', () => {
   it('are one set of fuses for every platform: the object has no platform in it', () => {
     assert.equal(Object.keys(config.FUSES).length, 6);
     assert.deepEqual(sample.electronFuses, config.FUSES);
+  });
+});
+
+describe('the Linux configuration: an AppImage on the static runtime', () => {
+  const serverDir = path.join(ROOT, 'dist', 'x-aim');
+  const linuxConfig = (arch = 'x64') => config.createConfig({ version: '1.20.3', serverDir, outputDir: path.join(ROOT, 'dist', 'x-out'), platform: 'linux', arch });
+  const linux = linuxConfig();
+
+  it('builds an AppImage for the architecture asked, named aim inside, in the Graphics and Photography categories', () => {
+    for (const arch of ['x64', 'arm64']) {
+      const { linux: block } = linuxConfig(arch);
+      assert.deepEqual(block.target, [{ target: 'AppImage', arch: [arch] }], arch);
+      assert.equal(block.executableName, 'aim');
+      assert.equal(block.category, 'Graphics;Photography');
+    }
+  });
+
+  it('names its file AIM-<version>-linux-<arch>.AppImage, the name the container build copies out (appimage-build.mjs holds the one rule)', () => {
+    assert.equal(linux.linux.artifactName, 'AIM-${version}-linux-${arch}.${ext}');
+    const expand = (pattern, arch) => pattern.replace('${version}', '1.20.3').replace('${arch}', arch).replace('${ext}', 'AppImage');
+    assert.equal(expand(linux.linux.artifactName, 'x86_64'), appImageFileName('1.20.3', 'x64'), 'the packager says x86_64 for an x64 AppImage');
+    assert.equal(expand(linux.linux.artifactName, 'arm64'), appImageFileName('1.20.3', 'arm64'));
+  });
+
+  it('pins the static runtime: toolset appimage 1.0.3, which needs no libfuse2 on the user\'s machine, with the hash the packager holds for its archive', () => {
+    assert.deepEqual(linux.toolsets, { appimage: '1.0.3' });
+    const source = readFileSync(path.join(libDir, 'out', 'toolsets', 'linux.js'), 'utf8');
+    assert.ok(source.includes('"1.0.3": {\n        "appimage-tools-runtime-20251108.tar.gz": "84021a78ee214ae6fd33a2d62a92ba25542dd10bc86bf117a9b2d0bba44e7665",'));
+  });
+
+  it('gives the window, the menu entry and the AppImage\'s own entry one name: the shell\'s entry name and .desktop, and StartupWMClass=AIM in the AppImage\'s entry', () => {
+    const autostart = read('apps', 'desktop', 'src', 'autostart.ts');
+    const entryName = /export const ENTRY_NAME = '([^']+)'/.exec(autostart)?.[1];
+    assert.equal(entryName, 'io.github.hotdog-studio.aim');
+    assert.deepEqual(linux.extraMetadata, { name: 'AIM', version: '1.20.3', desktopName: `${entryName}.desktop` });
+    assert.deepEqual(linux.linux.desktop, { entry: { StartupWMClass: 'AIM' } });
+  });
+
+  it('carries the icon set: the packager\'s own icon is the linux folder of the build resources, and the same folder goes into resources/icons/linux for the shell to copy', () => {
+    assert.equal(linux.linux.icon, 'icons/linux');
+    assert.equal(path.join(APP, linux.directories.buildResources, linux.linux.icon), path.join(APP, 'build', 'icons', 'linux'));
+    assert.deepEqual(linux.linux.extraResources, [{ from: path.join(APP, 'build', 'icons', 'linux'), to: 'icons/linux' }]);
+    assert.deepEqual(linux.extraResources.filter((r) => r.to.startsWith('icons/')).map((r) => r.to), ['icons/icon.png', 'icons/icon-unread.png']);
+  });
+
+  it('holds no .ico, no Windows block and no installer: the Windows files are the Windows configuration\'s', () => {
+    assert.equal(JSON.stringify(linux).includes('.ico'), false);
+    assert.equal(linux.win, undefined);
+    assert.equal(linux.nsis, undefined);
+    assert.equal(linux.mac, undefined);
+  });
+
+  it('leaves nothing out of the server folder: an AppImage has no installer to add a tool later, so every tool stays inside', () => {
+    for (const arch of ['x64', 'arm64']) {
+      const { extraResources } = linuxConfig(arch);
+      assert.deepEqual(extraResources[0], { from: serverDir, to: 'aim', filter: config.serverFilter([], `linux-${arch}`) });
+      assert.deepEqual(extraResources[0].filter, ['**/*']);
+    }
+    assert.deepEqual(config.serverFilter(['ffmpeg'], 'linux-arm64'), ['**/*', '!tools/linux-arm64/ffmpeg{,/**/*}'], 'the filter takes the key of the platform it is for');
+  });
+
+  it('shares what the two platforms share: the identity, the archive, the fuses, the pinned Electron with every hash, and nothing published', () => {
+    for (const key of ['appId', 'productName', 'copyright', 'electronVersion', 'asar', 'asarUnpack', 'files', 'electronFuses', 'directories']) {
+      assert.deepEqual(linux[key], key === 'directories' ? { ...sample.directories, output: path.join(ROOT, 'dist', 'x-out') } : sample[key], key);
+    }
+    assert.deepEqual(linux.electronDownload, { checksums: config.ELECTRON_CHECKSUMS });
+    assert.equal(linux.publish, null);
+    assert.equal(linux.beforeBuild(), false);
+    assert.deepEqual(linux.extraResources.slice(1, 3).map((r) => r.to), ['THIRD-PARTY-NOTICES.md', 'LICENSE.txt']);
+  });
+
+  it('is the Windows configuration unchanged when no platform is named, and when win32 is', () => {
+    assert.deepEqual(config.createConfig({ version: '1.19.3', serverDir: path.join(ROOT, 'dist', 'x-aim'), outputDir: path.join(ROOT, 'dist', 'x-out'), platform: 'win32', arch: 'x64' }).win, sample.win);
+    assert.equal(sample.toolsets, undefined);
+    assert.equal(sample.linux, undefined);
+    assert.deepEqual(sample.extraMetadata, { name: 'AIM', version: '1.19.3' });
+  });
+
+  it('refuses a platform or an architecture it has no build for', () => {
+    assert.throws(() => config.createConfig({ version: '1.20.3', platform: 'darwin' }), /no configuration for darwin/);
+    assert.throws(() => config.createConfig({ version: '1.20.3', platform: 'linux', arch: 'ia32' }), /linux has no ia32 build/);
+    assert.throws(() => config.createConfig({ version: '1.20.3', platform: 'win32', arch: 'arm64' }), /win32 has no arm64 build/);
+  });
+
+  it('is accepted by the packager\'s own check, for both architectures, and the check fails on a wrong value of it', async () => {
+    const { validateConfiguration } = fromBuilder('app-builder-lib/out/util/config/config');
+    const debugLogger = { isEnabled: false, add: () => undefined };
+    for (const arch of ['x64', 'arm64']) await assert.doesNotReject(validateConfiguration(linuxConfig(arch), debugLogger), arch);
+    await assert.rejects(validateConfiguration({ ...linux, linux: { ...linux.linux, executableArgs: 'not a list' } }, debugLogger), /executableArgs/);
+    await assert.rejects(validateConfiguration({ ...linux, toolsets: { appimage: 1 } }, debugLogger), /appimage|toolsets/);
   });
 });
 

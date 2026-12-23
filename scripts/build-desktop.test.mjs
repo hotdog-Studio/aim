@@ -10,13 +10,14 @@ import path from 'node:path';
 import process from 'node:process';
 import { pathToFileURL } from 'node:url';
 import { afterEach, beforeEach, describe, it } from 'node:test';
+import { appImageFileName } from './appimage-build.mjs';
 import { buildProblems } from './app-checks.mjs';
 import { stampVersion } from './ci-images.mjs';
 import {
   BUILT,
   CONFIG_FILE,
-  LINUX_REFUSED,
   REQUIRED_FILES,
+  REQUIRED_FILES_LINUX,
   REQUIRED_IN_ARCHIVE,
   UsageError,
   artifactNames,
@@ -25,15 +26,20 @@ import {
   checkLayout,
   checkOutputs,
   clearOutput,
-  modulesCheck,
-  serverInputProblems,
+  floorProblems,
   hostProblem,
+  modulesCheck,
   packagerArgs,
   packagerCli,
   packagerEnv,
   parseArgs,
+  platformOf,
+  requiredFiles,
+  serverInputProblems,
   toolsProblems,
 } from './build-desktop.mjs';
+import { FLOOR } from './elf-needs.mjs';
+import { makeElf } from './elf-fixture.mjs';
 import { nativeModuleProblems } from './native-modules.mjs';
 import { peBytes } from './test-pe.mjs';
 import { loadManifest } from './tools-manifest.mjs';
@@ -101,11 +107,21 @@ describe('the arguments', () => {
     assert.throws(() => parseArgs(['--target=']), /unknown target ''/);
   });
 
-  it('refuse --target=linux with one sentence, whatever else is asked: the desktop app is built for Windows only', () => {
-    assert.equal(LINUX_REFUSED, 'the desktop app is built for Windows only; the Linux app returns as an AppImage');
-    for (const argv of [['--target=linux'], ['--target=linux', '--arch=arm64', '--dir'], ['--arch=arm64', '--target=linux', '--fetch']]) {
-      assert.throws(() => parseArgs(argv), (error) => error instanceof UsageError && error.message === LINUX_REFUSED, argv.join(' '));
-    }
+  it('take --target=linux with --arch=x64 or --arch=arm64: the Linux app is an AppImage for either (which machine builds it is hostProblem\'s to say)', () => {
+    assert.deepEqual(parseArgs(['--target=linux']), { dirOnly: false, target: 'linux', arch: 'x64', fetch: false });
+    assert.deepEqual(parseArgs(['--target=linux', '--arch=arm64', '--fetch']), { dirOnly: false, target: 'linux', arch: 'arm64', fetch: true });
+    assert.deepEqual(parseArgs(['--arch=arm64', '--target=linux', '--dir']), { dirOnly: true, target: 'linux', arch: 'arm64', fetch: false });
+    assert.deepEqual(parseArgs(['--target=linux', '--arch=x64', '--fetch']), { dirOnly: false, target: 'linux', arch: 'x64', fetch: true }, 'the command line the container build runs');
+  });
+
+  it('refuse an architecture there is no build for, naming the two that are built', () => {
+    assert.throws(() => parseArgs(['--target=linux', '--arch=ia32']), /unknown arch 'ia32'.*the architecture is x64 or arm64/);
+  });
+
+  it('name the platform of a target as Node spells it', () => {
+    assert.equal(platformOf('win'), 'win32');
+    assert.equal(platformOf('linux'), 'linux');
+    assert.equal(platformOf('mac'), undefined);
   });
 
   it('refuse --arch=arm64: there is no Windows on Arm app', () => {
@@ -120,7 +136,7 @@ describe('the arguments', () => {
   });
 
   it('say the usage, without --from', () => {
-    assert.throws(() => parseArgs(['--fast']), (error) => error.message.endsWith('usage: corepack pnpm build:desktop [--dir] [--fetch] [--target=win] [--arch=x64]'));
+    assert.throws(() => parseArgs(['--fast']), (error) => error.message.endsWith('usage: corepack pnpm build:desktop [--dir] [--fetch] [--target=win|linux] [--arch=x64|arm64]'));
   });
 });
 
@@ -132,6 +148,18 @@ describe('which machine builds', () => {
     assert.match(hostProblem(win, 'darwin', 'arm64'), /built on Windows.*darwin/);
     assert.match(hostProblem(win, 'win32', 'arm64'), /x64 machine.*arm64/);
   });
+
+  it('is a Linux machine of the same architecture for the Linux app (the server folder holds the programs and native modules of the machine that builds it), and a Windows target is refused off Windows', () => {
+    for (const arch of ['x64', 'arm64']) {
+      const linux = { target: 'linux', arch };
+      assert.equal(hostProblem(linux, 'linux', arch), undefined, arch);
+      assert.match(hostProblem(linux, 'win32', arch), /Linux app is built on Linux.*win32/, arch);
+      assert.match(hostProblem(linux, 'darwin', arch), /Linux app is built on Linux.*darwin/, arch);
+    }
+    assert.match(hostProblem({ target: 'linux', arch: 'arm64' }, 'linux', 'x64'), /Linux arm64 app is built on an arm64 machine.*this is x64/);
+    assert.match(hostProblem({ target: 'linux', arch: 'x64' }, 'linux', 'arm64'), /Linux x64 app is built on an x64 machine.*this is arm64/);
+    assert.match(hostProblem({ target: 'win', arch: 'x64' }, 'linux', 'x64'), /built on Windows.*linux/);
+  });
 });
 
 describe('the file names of a stamped version', () => {
@@ -140,6 +168,14 @@ describe('the file names of a stamped version', () => {
   it('are AIM-<version>-win-x64-setup.exe and AIM-<version>-win-x64.zip, in the unpacked folder win-unpacked', () => {
     assert.equal(stamped, VERSION);
     assert.deepEqual(artifactNames(stamped), { unpacked: 'win-unpacked', installer: 'AIM-1.19.3-win-x64-setup.exe', zip: 'AIM-1.19.3-win-x64.zip' });
+  });
+
+  it('are, on Linux, the unpacked folder of the architecture and the AppImage, named by the one rule the container build copies out by', () => {
+    assert.deepEqual(artifactNames('1.20.3', 'x64', 'linux'), { unpacked: 'linux-unpacked', appImage: 'AIM-1.20.3-linux-x86_64.AppImage' });
+    assert.deepEqual(artifactNames('1.20.3', 'arm64', 'linux'), { unpacked: 'linux-arm64-unpacked', appImage: 'AIM-1.20.3-linux-arm64.AppImage' });
+    assert.equal(artifactNames('1.20.3', 'x64', 'linux').appImage, appImageFileName('1.20.3', 'x64'));
+    assert.equal(artifactNames('1.20.3', 'arm64', 'linux').appImage, appImageFileName('1.20.3', 'arm64'));
+    assert.deepEqual(artifactNames('1.20.3', 'x64', 'win32'), { unpacked: 'win-unpacked', installer: 'AIM-1.20.3-win-x64-setup.exe', zip: 'AIM-1.20.3-win-x64.zip' });
   });
 
   it('are what the packager\'s name patterns make of them', async () => {
@@ -522,9 +558,9 @@ describe('the build', () => {
     await buildDesktop({ ...input, makeServer: async (request) => seen.push(request), options: { dirOnly: true, target: 'win', arch: 'x64' } }).catch(() => undefined);
     assert.equal(seen.length, 1, 'the server folder is made through the given function');
     const source = readFileSync(path.join(ROOT, 'scripts', 'build-desktop.mjs'), 'utf8');
-    // The platform is Windows' and the architecture the options' (x64).
-    assert.ok(source.includes('buildApp({ root, out, withNode: true, toolsFromFetchedDir: true, platform: PLATFORM, arch: options.arch })'));
-    assert.ok(source.includes("const PLATFORM = 'win32';"));
+    // The platform is the target's and the architecture the options'.
+    assert.ok(source.includes('buildApp({ root, out, withNode: true, toolsFromFetchedDir: true, platform: platformOf(options.target), arch: options.arch })'));
+    assert.doesNotMatch(source, /const PLATFORM = /, 'no platform is fixed: the target names it');
   });
 
   it('fails before the packager and its slow compression when the server folder has no tools, naming the command that fetches them', async () => {
@@ -661,7 +697,346 @@ describe('the server folder of the build', () => {
   it('is made by build:app with Node for the Windows platform and the options\' arch, and only so: no folder made elsewhere is copied in (the source holds both)', () => {
     const source = readFileSync(path.join(ROOT, 'scripts', 'build-desktop.mjs'), 'utf8');
     assert.ok(!/copyServerFolder|fromFolderProblems|options\.from/.test(source));
-    assert.ok(source.includes('return serverInputProblems({ root, platform: PLATFORM, arch: options.arch });'));
+    assert.ok(source.includes('return serverInputProblems({ root, platform: platformOf(options.target), arch: options.arch });'));
+  });
+});
+
+// ── the Linux app: an AppImage, made from the unpacked app after the checks ────────────────────────────────────────────────────────────
+
+/** The files an unpacked Linux app must hold for \`arch\`, as the layout check asks for them, each a plain file; the program is a real ELF file (the floor check reads it). */
+function makeLinuxApp(appDir, { version = VERSION, arch = 'x64', archive = REQUIRED_IN_ARCHIVE, node = elfNeeding('GLIBC_2.17') } = {}) {
+  for (const file of requiredFiles('linux', arch)) put(path.join(appDir, ...file.split('/')));
+  writeFileSync(path.join(appDir, 'resources', 'app.asar'), makeAsar(archive));
+  writeFileSync(path.join(appDir, 'resources', 'aim', 'VERSION'), version + '\n');
+  writeFileSync(path.join(appDir, 'resources', 'aim', 'node', 'bin', 'node'), node);
+  put(path.join(appDir, 'resources', 'aim', 'tools', 'linux-' + arch, 'ffmpeg', 'bin', 'ffmpeg'));
+}
+
+/** An ELF file that asks libc for \`version\`: what the floor check reads of a program or a library. */
+const elfNeeding = (version) => makeElf({ needed: ['libc.so.6'], verneed: [{ file: 'libc.so.6', names: [version] }] });
+
+/** The first glibc version above the floor, as its name. */
+const ABOVE_FLOOR = 'GLIBC_' + FLOOR.GLIBC[0] + '.' + (FLOOR.GLIBC[1] + 1);
+
+describe('the files the Linux app must hold', () => {
+  it('are the program, the licences, the shell\'s archive and pages, the notice, the icons of every size, and the server folder with Node and the list of the programs shipped for the architecture', () => {
+    assert.deepEqual(requiredFiles('linux', 'x64'), REQUIRED_FILES_LINUX.map((file) => file.replace('<key>', 'linux-x64')));
+    assert.deepEqual(requiredFiles('linux', 'arm64'), REQUIRED_FILES_LINUX.map((file) => file.replace('<key>', 'linux-arm64')));
+    assert.deepEqual(requiredFiles('win32', 'x64'), REQUIRED_FILES);
+    const wanted = requiredFiles('linux', 'x64');
+    for (const file of ['aim', 'LICENSE.electron.txt', 'LICENSES.chromium.html', 'resources/app.asar', 'resources/app.asar.unpacked/static/starting.html', 'resources/THIRD-PARTY-NOTICES.md', 'resources/LICENSE.txt', 'resources/icons/icon.png', 'resources/icons/icon-unread.png', 'resources/icons/linux/512x512.png', 'resources/icons/linux/16x16.png', 'resources/aim/start.mjs', 'resources/aim/web-entry.mjs', 'resources/aim/lan-door.mjs', 'resources/aim/VERSION', 'resources/aim/node/bin/node', 'resources/aim/node/LICENSE', 'resources/aim/tools/linux-x64/shipped-programs.txt']) {
+      assert.ok(wanted.includes(file), file);
+    }
+    assert.ok(requiredFiles('linux', 'arm64').includes('resources/aim/tools/linux-arm64/shipped-programs.txt'));
+    assert.equal(wanted.some((file) => /\.(exe|ico)$/.test(file)), false, 'nothing of Windows');
+    assert.equal(wanted.some((file) => file.includes('helper/')), false, 'no helper: it is compiled with Windows\' own compiler');
+  });
+});
+
+describe('the layout check of an unpacked Linux app', () => {
+  const options = (extra = {}) => ({ version: VERSION, arch: 'x64', platform: 'linux', ...extra });
+
+  it('finds nothing wrong with an app that has everything', () => {
+    const appDir = path.join(dir, 'linux-unpacked');
+    makeLinuxApp(appDir);
+    assert.deepEqual(checkLayout(appDir, options()), []);
+  });
+
+  it('asks for the arm64 folder of the tools when the architecture is arm64', () => {
+    const appDir = path.join(dir, 'linux-arm64-unpacked');
+    makeLinuxApp(appDir, { arch: 'arm64' });
+    assert.deepEqual(checkLayout(appDir, options({ arch: 'arm64' })), []);
+    assert.match(checkLayout(appDir, options({ arch: 'x64' })).join('\n'), /resources\/aim\/tools\/linux-x64\/shipped-programs\.txt is missing/);
+  });
+
+  it('needs every file of the list, naming the one that is missing', () => {
+    for (const file of requiredFiles('linux', 'x64')) {
+      const appDir = path.join(dir, file.replaceAll('/', '_'));
+      makeLinuxApp(appDir);
+      rmSync(path.join(appDir, ...file.split('/')));
+      assert.ok(checkLayout(appDir, options()).includes(file + ' is missing'), file);
+    }
+  });
+
+  describe('a symbolic link', () => {
+    /** The rules of the layout check, with the links given: \`found\` are paths below \`appDir\`; \`problem\` says what the packager's rule says of a link (undefined: it may stay). */
+    const rules = (appDir, found, problem = () => undefined) => {
+      const asked = [];
+      return { asked, io: { findLinks: () => found.map((file) => path.join(appDir, ...file.split('/'))), toolLinkProblem: (root, at) => { asked.push({ root: path.relative(appDir, root).split(path.sep).join('/'), at: path.relative(appDir, at).split(path.sep).join('/') }); return problem(root, at); } } };
+    };
+
+    it('is accepted inside a tool\'s folder under resources/aim/tools when the packager\'s rule for a link in a tool folder accepts it (relative, leading inside that folder), judged against that tool\'s own folder', () => {
+      const appDir = path.join(dir, 'with-links');
+      makeLinuxApp(appDir);
+      const { asked, io } = rules(appDir, ['resources/aim/tools/linux-x64/hugin/usr/lib/libfoo.so', 'resources/aim/tools/linux-x64/hugin/usr/lib/libfoo.so.1']);
+      assert.deepEqual(checkLayout(appDir, options({ io })), []);
+      assert.deepEqual(asked, [
+        { root: 'resources/aim/tools/linux-x64/hugin', at: 'resources/aim/tools/linux-x64/hugin/usr/lib/libfoo.so' },
+        { root: 'resources/aim/tools/linux-x64/hugin', at: 'resources/aim/tools/linux-x64/hugin/usr/lib/libfoo.so.1' },
+      ]);
+    });
+
+    it('is refused inside a tool\'s folder when the rule refuses it (it leads outside), with the rule\'s own sentence, which names it', () => {
+      const appDir = path.join(dir, 'leaving');
+      makeLinuxApp(appDir);
+      const { io } = rules(appDir, ['resources/aim/tools/linux-x64/hugin/lib/escape'], (root, at) => at + ' is a link that leads outside its tool\'s folder');
+      assert.deepEqual(checkLayout(appDir, options({ io })), [path.join(appDir, 'resources', 'aim', 'tools', 'linux-x64', 'hugin', 'lib', 'escape') + ' is a link that leads outside its tool\'s folder']);
+    });
+
+    it('is refused anywhere else, naming it: the server folder\'s web, the shell, the app\'s root, the tools folder itself, a platform folder, and another platform\'s tools', () => {
+      for (const link of ['resources/aim/web/link', 'resources/app.asar.unpacked/static/link', 'link', 'resources/aim/tools/link', 'resources/aim/tools/linux-x64/link', 'resources/aim/tools/win32-x64/ffmpeg/link', 'resources/aim/node/bin/link']) {
+        const appDir = path.join(dir, link.replaceAll('/', '_'));
+        makeLinuxApp(appDir);
+        const { asked, io } = rules(appDir, [link]);
+        const problems = checkLayout(appDir, options({ io }));
+        assert.equal(problems.length, 1, link);
+        assert.ok(problems[0].startsWith(link + ' is a symbolic link outside a tool\'s folder'), problems[0]);
+        assert.deepEqual(asked, [], link + ': the packager\'s rule is asked only of a link inside a tool\'s folder');
+      }
+    });
+
+    it('is judged by the real rule of scripts/tool-links.mjs by default: a relative link to a file beside it stays, a link up and out of the tool does not', async () => {
+      const { toolLinkProblem } = await import('./tool-links.mjs');
+      const appDir = path.join(dir, 'real-rule');
+      makeLinuxApp(appDir);
+      const tool = path.join(appDir, 'resources', 'aim', 'tools', 'linux-x64', 'hugin');
+      const made = new Map([[path.join(tool, 'lib', 'libx.so'), 'libx.so.1'], [path.join(tool, 'lib', 'escape'), '../../../../../../outside']]);
+      const fake = { lstat: () => { throw Object.assign(new Error('ENOENT'), { code: 'ENOENT' }); }, readlink: (at) => made.get(at), realpath: (at) => at };
+      const io = { findLinks: () => [...made.keys()], toolLinkProblem: (root, at) => toolLinkProblem(root, at, fake) };
+      const problems = checkLayout(appDir, options({ io }));
+      assert.equal(problems.length, 1);
+      assert.ok(problems[0].includes('escape') && problems[0].includes('leads outside its tool'), problems[0]);
+    });
+
+    it('is refused everywhere on Windows, a tool\'s folder too: the zip and the installer hold copies only', () => {
+      const appDir = path.join(dir, 'win-links');
+      makeApp(appDir);
+      const { io } = rules(appDir, ['resources/aim/tools/win32-x64/ffmpeg/lib/link']);
+      assert.deepEqual(checkLayout(appDir, { version: VERSION, io }), [path.join('resources', 'aim', 'tools', 'win32-x64', 'ffmpeg', 'lib', 'link') + ' is a symbolic link or junction: the app holds copies only']);
+    });
+  });
+});
+
+describe('the floor of the Linux app', () => {
+  it('finds no problem in an app whose programs and libraries ask for no more than the floor', async () => {
+    const appDir = path.join(dir, 'within');
+    makeLinuxApp(appDir);
+    put(path.join(appDir, 'resources', 'aim', 'node_modules', 'x', 'x.node'), 'not an ELF file');
+    const done = await floorProblems(appDir);
+    assert.deepEqual(done.problems, []);
+    assert.equal(done.elf, 1);
+  });
+
+  it('names a file that asks for ' + ABOVE_FLOOR + ', the floor\'s next version: where it is and what it asks for', async () => {
+    const appDir = path.join(dir, 'above');
+    makeLinuxApp(appDir);
+    put(path.join(appDir, 'resources', 'aim', 'node_modules', 'sharp', 'build', 'sharp.node'), elfNeeding(ABOVE_FLOOR));
+    const { problems } = await floorProblems(appDir);
+    assert.equal(problems.length, 1);
+    assert.match(problems[0], new RegExp('^resources/aim/node_modules/sharp/build/sharp\\.node asks for ' + ABOVE_FLOOR + ' of libc\\.so\\.6, above the floor GLIBC_' + FLOOR.GLIBC.join('\\.')));
+  });
+
+  it('says so when the app holds no ELF file at all (nothing was checked), and when one cannot be read', async () => {
+    const empty = path.join(dir, 'no-elf');
+    put(path.join(empty, 'aim'), 'text');
+    assert.deepEqual((await floorProblems(empty)).problems, ['the app holds no ELF file: nothing was checked']);
+    const broken = path.join(dir, 'broken-elf');
+    put(path.join(broken, 'lib.so'), Buffer.concat([Buffer.from([0x7f, 0x45, 0x4c, 0x46, 2, 1, 1, 0]), Buffer.alloc(4)]));
+    assert.match((await floorProblems(broken)).problems[0], /^lib\.so is an ELF file that cannot be read/);
+  });
+
+  it('is asked with the floor of scripts/elf-needs.mjs, whatever it is (the source holds the call)', () => {
+    const source = readFileSync(path.join(ROOT, 'scripts', 'build-desktop.mjs'), 'utf8');
+    assert.match(source, /import \{ FLOOR, checkPath \} from '\.\/elf-needs\.mjs';/);
+    assert.ok(source.includes('checkPath(appDir, { floor: FLOOR })'));
+  });
+});
+
+describe('the packager\'s command for Linux', () => {
+  it('makes the unpacked app first: the configuration, --linux dir and the architecture, nothing published', () => {
+    for (const arch of ['x64', 'arm64']) {
+      const args = packagerArgs({ cli: '/x/cli.js', arch, platform: 'linux' });
+      assert.equal(args[0], process.execPath);
+      assert.deepEqual(args.slice(1), ['/x/cli.js', '--config', CONFIG_FILE, '--linux', 'dir', '--' + arch, '--publish', 'never']);
+    }
+  });
+
+  it('makes the AppImage from that folder after it: --prepackaged <the folder> --linux AppImage, no rebuild of the app', () => {
+    const args = packagerArgs({ cli: '/x/cli.js', arch: 'arm64', platform: 'linux', prepackaged: '/out/linux-arm64-unpacked' });
+    assert.deepEqual(args.slice(1), ['/x/cli.js', '--config', CONFIG_FILE, '--prepackaged', '/out/linux-arm64-unpacked', '--linux', 'AppImage', '--arm64', '--publish', 'never']);
+  });
+
+  it('keeps the Windows command as it was, a folder for --prepackaged being no part of it', () => {
+    assert.deepEqual(packagerArgs({ cli: '/x/cli.js', dirOnly: false }).slice(1), ['/x/cli.js', '--config', CONFIG_FILE, '--win', '--x64', '--publish', 'never']);
+    assert.deepEqual(packagerArgs({ cli: '/x/cli.js', dirOnly: true, prepackaged: '/ignored' }).slice(-1), ['--dir']);
+  });
+});
+
+describe('the outputs of a full Linux build', () => {
+  it('are the AppImage, a non-empty file, named by the rule of the container build', () => {
+    assert.deepEqual(checkOutputs(dir, '1.20.3', { arch: 'x64', platform: 'linux' }), ['AIM-1.20.3-linux-x86_64.AppImage was not made']);
+    writeFileSync(path.join(dir, 'AIM-1.20.3-linux-x86_64.AppImage'), '');
+    assert.deepEqual(checkOutputs(dir, '1.20.3', { arch: 'x64', platform: 'linux' }), ['AIM-1.20.3-linux-x86_64.AppImage is empty or not a file']);
+    writeFileSync(path.join(dir, 'AIM-1.20.3-linux-x86_64.AppImage'), 'image');
+    assert.deepEqual(checkOutputs(dir, '1.20.3', { arch: 'x64', platform: 'linux' }), []);
+    assert.deepEqual(checkOutputs(dir, '1.20.3', { arch: 'arm64', platform: 'linux' }), ['AIM-1.20.3-linux-arm64.AppImage was not made']);
+  });
+});
+
+describe('the Linux build', () => {
+  const VERSION_LINUX = '1.20.3';
+  const optionsFor = (arch, extra = {}) => ({ dirOnly: false, target: 'linux', arch, fetch: false, ...extra });
+
+  /** A stand-in repo and a fake packager: the first run (--linux dir) makes the unpacked app, the second (--prepackaged) the AppImage. */
+  function linuxWorld({ arch = 'x64', break: breakIt, appImage = true, fails } = {}) {
+    const root = path.join(dir, 'repo');
+    put(path.join(root, 'package.json'), JSON.stringify({ name: 'aim', version: VERSION_LINUX }));
+    put(path.join(root, 'dist', 'desktop', 'stale-from-an-older-build.txt'));
+    const calls = [];
+    const steps = [];
+    const unpackedName = arch === 'x64' ? 'linux-unpacked' : 'linux-arm64-unpacked';
+    const run = async (argv, { cwd, env }) => {
+      calls.push({ argv, cwd, env, steps: [...steps] });
+      if (argv[0] !== process.execPath) return 0;
+      if (fails === calls.length) return 1;
+      if (argv.includes('--prepackaged')) {
+        steps.push('appimage');
+        if (appImage) put(path.join(root, 'dist', 'desktop', appImageFileName(VERSION_LINUX, arch)), 'image');
+        return 0;
+      }
+      steps.push('unpacked');
+      const appDir = path.join(root, 'dist', 'desktop', unpackedName);
+      makeLinuxApp(appDir, { arch, version: VERSION_LINUX });
+      breakIt?.(appDir);
+      return 0;
+    };
+    const lines = [];
+    const input = {
+      root,
+      app: path.join(root, 'apps', 'desktop'),
+      cli: path.join(root, 'cli.js'),
+      outDir: path.join(root, 'dist', 'desktop'),
+      serverDir: path.join(root, 'dist', 'desktop-aim'),
+      run,
+      makeIcons: async () => steps.push('icons'),
+      checkDownloads: async (request) => {
+        steps.push('downloads:' + JSON.stringify(request));
+        return [];
+      },
+      checkInputs: () => [],
+      makeServer: async ({ out }) => {
+        steps.push('server:' + path.basename(out));
+        put(path.join(out, 'tools', 'linux-' + arch, 'ffmpeg', 'bin', 'ffmpeg'));
+      },
+      makeArchives: async () => steps.push('archives'),
+      makeComponents: async () => steps.push('components'),
+      putToolsBack: async () => steps.push('restore'),
+      log: (line) => lines.push(line),
+    };
+    return { input, calls, steps, lines, root, unpackedName };
+  }
+
+  it('makes the icons, the shell and the server folder (with Node, for Linux), then the unpacked app, the checks, and only then the AppImage from that folder', async () => {
+    const { input, calls, steps, root, unpackedName } = linuxWorld();
+    const made = await buildDesktop({ ...input, options: optionsFor('x64') });
+    assert.deepEqual(steps, ['downloads:{"full":true}', 'icons', 'server:desktop-aim', 'unpacked', 'appimage']);
+    assert.deepEqual(calls.map((c) => c.argv.slice(0, 5)), [
+      ['corepack', 'pnpm', '--filter', '@aim/desktop', 'build'],
+      [process.execPath, path.join(root, 'cli.js'), '--config', CONFIG_FILE, '--linux'],
+      [process.execPath, path.join(root, 'cli.js'), '--config', CONFIG_FILE, '--prepackaged'],
+    ]);
+    const unpacked = path.join(root, 'dist', 'desktop', unpackedName);
+    assert.deepEqual(calls[1].argv.slice(5), ['dir', '--x64', '--publish', 'never']);
+    assert.deepEqual(calls[2].argv.slice(5), [unpacked, '--linux', 'AppImage', '--x64', '--publish', 'never']);
+    assert.equal(calls[1].cwd, path.join(root, 'apps', 'desktop'));
+    assert.equal(calls[2].cwd, path.join(root, 'apps', 'desktop'));
+    assert.equal(existsSync(path.join(root, 'dist', 'desktop', 'stale-from-an-older-build.txt')), false, 'an older build\'s files are cleared first, once');
+    assert.equal(made.version, VERSION_LINUX);
+    assert.equal(made.unpacked, unpacked);
+    assert.equal(made.appImage, path.join(root, 'dist', 'desktop', 'AIM-1.20.3-linux-x86_64.AppImage'));
+  });
+
+  it('runs none of the Windows steps: no archives of optional tools, no installer list, no tools put back, and no PE reading', async () => {
+    const { input, steps, lines } = linuxWorld();
+    await buildDesktop({ ...input, options: optionsFor('x64') });
+    for (const windowsOnly of ['archives', 'components', 'restore']) assert.equal(steps.includes(windowsOnly), false, windowsOnly);
+    assert.equal(lines.some((line) => /native modules/.test(line)), false);
+  });
+
+  it('says the layout is right (links only inside a tool\'s folder: the Windows line says none) and that the app is within the floor', async () => {
+    const { input, lines } = linuxWorld();
+    await buildDesktop({ ...input, options: optionsFor('x64') });
+    assert.ok(lines.includes(`build-desktop: the layout is right (${requiredFiles('linux', 'x64').length} files, the shell's archive, the tools, links only inside a tool's folder)`), lines.join('\n'));
+    assert.ok(lines.some((line) => /^build-desktop: the programs and libraries of the app are within the floor \(GLIBC_\d+\.\d+, GLIBCXX_[\d.]+, CXXABI_[\d.]+; 1 ELF file read\)$/.test(line)), lines.join('\n'));
+  });
+
+  it('builds the arm64 AppImage the same way, from linux-arm64-unpacked', async () => {
+    const { input, calls, root } = linuxWorld({ arch: 'arm64' });
+    const made = await buildDesktop({ ...input, options: optionsFor('arm64') });
+    assert.deepEqual(calls[1].argv.slice(5), ['dir', '--arm64', '--publish', 'never']);
+    assert.deepEqual(calls[2].argv.slice(5), [path.join(root, 'dist', 'desktop', 'linux-arm64-unpacked'), '--linux', 'AppImage', '--arm64', '--publish', 'never']);
+    assert.equal(made.appImage, path.join(root, 'dist', 'desktop', 'AIM-1.20.3-linux-arm64.AppImage'));
+  });
+
+  it('with --dir stops at the unpacked app, checked: no AppImage is made or asked for', async () => {
+    const { input, calls, steps } = linuxWorld({ appImage: false });
+    const made = await buildDesktop({ ...input, options: optionsFor('x64', { dirOnly: true }) });
+    assert.deepEqual(steps, ['downloads:{"full":false}', 'icons', 'server:desktop-aim', 'unpacked']);
+    assert.equal(calls.length, 2);
+    assert.equal(made.appImage, undefined);
+  });
+
+  it('never makes an AppImage of an app above the floor: the build fails naming the file and what it asks for, and the second packager run never starts', async () => {
+    const { input, calls, root, steps } = linuxWorld({ break: (appDir) => put(path.join(appDir, 'resources', 'aim', 'node_modules', 'sharp', 'build', 'sharp.node'), elfNeeding(ABOVE_FLOOR)) });
+    await assert.rejects(buildDesktop({ ...input, options: optionsFor('x64') }), (error) => {
+      assert.match(error.message, /^the build is wrong \(1 problem\(s\)\):\n {2}resources\/aim\/node_modules\/sharp\/build\/sharp\.node asks for GLIBC_\d+\.\d+ of libc\.so\.6, above the floor /);
+      assert.ok(error.message.includes(ABOVE_FLOOR));
+      return true;
+    });
+    assert.equal(calls.filter((c) => c.argv.includes('--prepackaged')).length, 0);
+    assert.equal(steps.includes('appimage'), false);
+    assert.equal(existsSync(path.join(root, 'dist', 'desktop', 'AIM-1.20.3-linux-x86_64.AppImage')), false);
+  });
+
+  it('fails on a wrong layout, saying each problem, and makes no AppImage', async () => {
+    const { input, calls } = linuxWorld({ break: (appDir) => rmSync(path.join(appDir, 'resources', 'aim', 'tools', 'linux-x64', 'shipped-programs.txt')) });
+    await assert.rejects(buildDesktop({ ...input, options: optionsFor('x64') }), /the build is wrong \(1 problem\(s\)\):\n {2}resources\/aim\/tools\/linux-x64\/shipped-programs\.txt is missing/);
+    assert.equal(calls.length, 2);
+  });
+
+  it('checks the floor between the two packager runs, by the check it is given', async () => {
+    const { input, calls } = linuxWorld();
+    const seen = [];
+    await buildDesktop({ ...input, checkFloor: async (appDir) => {
+      seen.push({ appDir: path.relative(input.root, appDir).split(path.sep).join('/'), packagerRuns: calls.filter((c) => c.argv[0] === process.execPath).length });
+      return { problems: [], elf: 3, files: 40 };
+    }, options: optionsFor('x64') });
+    assert.deepEqual(seen, [{ appDir: 'dist/desktop/linux-unpacked', packagerRuns: 1 }]);
+  });
+
+  it('fails when the AppImage was not made', async () => {
+    const { input } = linuxWorld({ appImage: false });
+    await assert.rejects(buildDesktop({ ...input, options: optionsFor('x64') }), (error) => error.message.includes('AIM-1.20.3-linux-x86_64.AppImage was not made'));
+  });
+
+  it('fails when either packager run exits non-zero, saying which', async () => {
+    await assert.rejects(buildDesktop({ ...linuxWorld({ fails: 2 }).input, options: optionsFor('x64') }), /electron-builder \(the unpacked app;.* exited with 1/);
+    await assert.rejects(buildDesktop({ ...linuxWorld({ fails: 3 }).input, options: optionsFor('x64') }), /electron-builder \(the AppImage, made from the unpacked app;.* exited with 1/);
+  });
+
+  it('runs the packager with the update check off and, only with --fetch, the cache mode left as the environment has it, both runs', async () => {
+    const plain = linuxWorld();
+    await buildDesktop({ ...plain.input, options: optionsFor('x64') });
+    assert.deepEqual(plain.calls.slice(1).map((c) => c.env), [{ NO_UPDATE_NOTIFIER: '1', ELECTRON_DOWNLOAD_CACHE_MODE: '0' }, { NO_UPDATE_NOTIFIER: '1', ELECTRON_DOWNLOAD_CACHE_MODE: '0' }]);
+    const fetching = linuxWorld();
+    await buildDesktop({ ...fetching.input, options: optionsFor('x64', { fetch: true }) });
+    assert.deepEqual(fetching.calls.slice(1).map((c) => c.env), [{ NO_UPDATE_NOTIFIER: '1' }, { NO_UPDATE_NOTIFIER: '1' }]);
+    assert.equal(fetching.steps.some((step) => step.startsWith('downloads')), false, '--fetch lets the packager download: nothing is checked first');
+  });
+
+  it('asks the layout check for the Linux list: a Windows file in the app is no help', async () => {
+    const { input } = linuxWorld({ break: (appDir) => rmSync(path.join(appDir, 'aim')) });
+    await assert.rejects(buildDesktop({ ...input, options: optionsFor('x64') }), /aim is missing/);
   });
 });
 
