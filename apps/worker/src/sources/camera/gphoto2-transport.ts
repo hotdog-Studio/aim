@@ -17,9 +17,8 @@ import {
   stripStore,
 } from '../gphoto2-parse.ts';
 import type { PtpFile } from '../gphoto2-parse.ts';
-import { UnreachableError, cameraLocalDir } from './transport.ts';
+import { CameraAccessError, UnreachableError, cameraLocalDir } from './transport.ts';
 import type { CameraFile, CameraIdentity, CameraListing, CameraPort, CameraTransport } from './transport.ts';
-import { CameraAccessError } from './usb-access-linux.ts';
 import type { UsbRelease } from './usb-access-linux.ts';
 
 /** `--auto-detect`: a camera that does not answer must not stall the device poll. */

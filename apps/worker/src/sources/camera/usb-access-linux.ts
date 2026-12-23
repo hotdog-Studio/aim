@@ -4,6 +4,7 @@ import { BusyError } from '@aim/core/plugins';
 import { messageOf } from '../../errors.ts';
 import { commandExists } from '../../sys.ts';
 import type { Runner } from '../../sys.ts';
+import { CameraAccessError } from './transport.ts';
 
 /*
  * What a Linux desktop adds to a camera claim that failed: the desktop's own file manager (gvfs) mounts a camera it sees and holds its USB
@@ -24,14 +25,6 @@ export interface Holder {
 
 /** What is said when another program holds the camera even after the desktop let go. */
 export const holderMessage = ({ pid, program }: Holder): string => `AIM cannot open the camera: ${program} (pid ${pid}) is using it. Close that program and try again.`;
-
-/** The user may not use the camera's node: not a busy camera, and no second try helps. */
-export class CameraAccessError extends Error {
-  constructor(message: string, options?: ErrorOptions) {
-    super(message, options);
-    this.name = 'CameraAccessError';
-  }
-}
 
 /** gphoto2's `usb:BBB,DDD`: the bus and the device, up to three digits each. */
 const USB_PORT = /^usb:(\d{1,3}),(\d{1,3})$/;
@@ -96,8 +89,9 @@ export class UsbRelease {
   /**
    * `call` is a claim of the camera on gphoto2's port `portKey` (a gphoto2 call); `busy` tells whether a failure of it is "another program holds the
    * camera". A failure of a USB camera is judged in this order: a node the user may not use gives `CameraAccessError`, with no release and no second try
-   * (an access problem does not always read as busy); a busy failure asks the desktop to let go and tries once more (nothing when `gio` is not found);
-   * a second busy failure names the holder when one is found (`BusyError` with its message). Every other failure is given as it was.
+   * (an access problem does not always read as busy); a busy failure asks the desktop to let go and tries once more (with no `gio` found: no release and no
+   * second try); a busy failure that stays (the second, or the first when there was no try) names the holder when one is found (`BusyError` with its message).
+   * Every other failure is given as it was.
    */
   async claim<T>(portKey: string, call: () => Promise<T>, busy: (failure: unknown) => boolean): Promise<T> {
     const node = usbNodeOf(portKey);
@@ -116,17 +110,24 @@ export class UsbRelease {
     if (!busy(first)) throw first;
     const recent = this.stillHeld.get(node);
     if (recent !== undefined && (this.deps.now ?? Date.now)() - recent.at < STILL_HELD_MS) throw recent.error ?? first;
-    if (!(await this.letGo())) throw first;
+    // With no `gio` there is nothing to let go of and no second try: the first failure is the one still refused.
+    if (!(await this.letGo())) throw await this.stillHeldBy(node, first, busy);
     try {
       const answer = await call();
       this.stillHeld.delete(node);
       return answer;
     } catch (secondError) {
-      const holder = busy(secondError) ? await this.holder(node) : undefined;
-      const given = holder === undefined ? secondError : new BusyError(holderMessage(holder));
-      if (busy(secondError)) this.stillHeld.set(node, { at: (this.deps.now ?? Date.now)(), error: holder === undefined ? undefined : given });
-      throw given;
+      throw await this.stillHeldBy(node, secondError, busy);
     }
+  }
+
+  /** What a claim that stayed refused is: when it is busy, the `BusyError` that names the holder (else `failure` as it was), remembered for `STILL_HELD_MS`. */
+  private async stillHeldBy(node: string, failure: unknown, busy: (failure: unknown) => boolean): Promise<unknown> {
+    if (!busy(failure)) return failure;
+    const holder = await this.holder(node);
+    const given = holder === undefined ? failure : new BusyError(holderMessage(holder));
+    this.stillHeld.set(node, { at: (this.deps.now ?? Date.now)(), error: holder === undefined ? undefined : given });
+    return given;
   }
 
   /** Whether the system refuses the user read and write on the node (a permission or an ownership refusal; a node that is gone is not one). */

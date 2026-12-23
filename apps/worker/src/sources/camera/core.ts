@@ -7,9 +7,8 @@ import { BusyError, CAMERA_UNREACHABLE_MESSAGE } from '@aim/core/plugins';
 import type { DeviceInfo, Materialized, Source, SourceCapabilities, SourceFile, SourceSession } from '@aim/core/plugins';
 import { messageOf } from '../../errors.ts';
 import type { ManagerHooks } from '../hooks.ts';
-import { cameraLocalPath, folderSegments } from './transport.ts';
+import { CameraAccessError, cameraLocalPath, folderSegments } from './transport.ts';
 import type { CameraFile, CameraListing, CameraPort, CameraTransport } from './transport.ts';
-import { CameraAccessError } from './usb-access-linux.ts';
 
 /** `identify` of a USB camera: one that does not answer must not stall the device poll. */
 const PROBE_TIMEOUT_MS = 30_000;

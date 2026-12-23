@@ -60,6 +60,17 @@ export interface CameraListing {
 }
 
 /**
+ * A USB camera whose device node the user may not read and write (a Linux desktop): not a busy camera, and no second try helps. `message` says what to do,
+ * and is what the user reads.
+ */
+export class CameraAccessError extends Error {
+  constructor(message: string, options?: ErrorOptions) {
+    super(message, options);
+    this.name = 'CameraAccessError';
+  }
+}
+
+/**
  * A network camera that does not answer on its address (off, asleep, out of range). `message` is what the transport saw, for the log;
  * a camera on a cable that does not answer throws a plain `Error` instead.
  */

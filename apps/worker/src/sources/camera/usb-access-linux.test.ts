@@ -5,7 +5,8 @@ import path from 'node:path';
 import { BusyError } from '@aim/core/plugins';
 import { SysError } from '../../sys.ts';
 import type { RunOptions, RunResult } from '../../sys.ts';
-import { CameraAccessError, UsbRelease, ACCESS_REFUSED_MESSAGE, holderMessage, usbNodeOf, usbReleaseOver } from './usb-access-linux.ts';
+import { CameraAccessError } from './transport.ts';
+import { ACCESS_REFUSED_MESSAGE, UsbRelease, holderMessage, usbNodeOf, usbReleaseOver } from './usb-access-linux.ts';
 import type { UsbDeps } from './usb-access-linux.ts';
 
 const NODE = '/dev/bus/usb/001/004';
@@ -319,13 +320,31 @@ describe('a claim that fails, on a camera the desktop may hold', () => {
     expect(await release.claim(PORT, claimOf([busy(), second]).call, isBusy).catch((e: unknown) => e)).toBe(second);
   });
 
-  it('with no gio found does not release or try again, and gives the first failure as it was', async () => {
+  it('with no gio found does not release or try again, and gives the first failure as it was when nobody is found holding the camera', async () => {
     const { release, calls } = fixture({ gioFound: () => Promise.resolve(false) });
     const first = busy();
     const claim = claimOf([first]);
     expect(await release.claim(PORT, claim.call, isBusy).catch((e: unknown) => e)).toBe(first);
     expect(claim.attempts).toHaveLength(1);
     expect(calls).toEqual([]);
+  });
+
+  it('with no gio found still names the holder of a busy camera: no release, no second try, only reads', async () => {
+    const { release, calls, order } = fixture({ gioFound: () => Promise.resolve(false) }, { fds: { 777: [NODE] }, comm: { 777: 'darktable\n' } });
+    const claim = claimOf([busy()]);
+    const failure = await release.claim(PORT, claim.call, isBusy).catch((e: unknown) => e);
+    expect(failure).toBeInstanceOf(BusyError);
+    expect((failure as BusyError).message).toBe('AIM cannot open the camera: darktable (pid 777) is using it. Close that program and try again.');
+    expect(claim.attempts).toHaveLength(1);
+    expect(calls).toEqual([]);
+    expect(order).toEqual(['access']);
+  });
+
+  it('with no gio found does not search for a holder of a failure that is not busy', async () => {
+    const { release, order } = fixture({ gioFound: () => Promise.resolve(false) }, { fds: { 777: [NODE] }, comm: { 777: 'darktable\n' } });
+    const failure = other();
+    expect(await release.claim(PORT, claimOf([failure]).call, isBusy).catch((e: unknown) => e)).toBe(failure);
+    expect(order).toEqual(['access']);
   });
 
   it('says the system does not let the user use the camera, when the node is refused: no release and no second try, busy or not', async () => {
@@ -389,6 +408,31 @@ describe('a claim that fails, on a camera the desktop may hold', () => {
       const again = busy();
       expect(await release.claim(PORT, claimOf([again]).call, isBusy).catch((e: unknown) => e)).toBe(again);
       expect(calls).toHaveLength(before);
+    });
+
+    it('applies to a desktop with no gio too: the holder named a moment ago is given again without a search', async () => {
+      const clock = { at: 0 };
+      const written: FakeProc = { fds: { 777: [NODE] }, comm: { 777: 'darktable\n' } };
+      const proc = procOf(written);
+      let searches = 0;
+      const { release, calls } = fixture(
+        {
+          gioFound: () => Promise.resolve(false),
+          now: () => clock.at,
+          readdir: (dir) => {
+            if (dir === '/proc') searches++;
+            return proc.readdir(dir);
+          },
+        },
+        written,
+      );
+      const first = await release.claim(PORT, claimOf([busy()]).call, isBusy).catch((e: unknown) => e);
+      expect(first).toBeInstanceOf(BusyError);
+      clock.at = 29_000;
+      const again = await release.claim(PORT, claimOf([busy()]).call, isBusy).catch((e: unknown) => e);
+      expect((again as BusyError).message).toBe((first as BusyError).message);
+      expect(searches).toBe(1);
+      expect(calls).toEqual([]);
     });
 
     it('forgets it as soon as the camera is claimed, and keeps a port\'s answer apart from another\'s', async () => {

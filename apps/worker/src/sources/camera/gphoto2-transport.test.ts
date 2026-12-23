@@ -3,7 +3,8 @@ import { BusyError } from '@aim/core/plugins';
 import { SysError } from '../../sys.ts';
 import type { RunOptions, RunResult, Runner } from '../../sys.ts';
 import { Gphoto2Transport } from './gphoto2-transport.ts';
-import { ACCESS_REFUSED_MESSAGE, CameraAccessError, UsbRelease } from './usb-access-linux.ts';
+import { CameraAccessError } from './transport.ts';
+import { ACCESS_REFUSED_MESSAGE, UsbRelease } from './usb-access-linux.ts';
 import type { UsbDeps } from './usb-access-linux.ts';
 
 const fixture = (name: string): string => readFileSync(new URL(`../../../../../test/fixtures/gphoto2/${name}.txt`, import.meta.url), 'utf8');
@@ -95,12 +96,21 @@ describe('the gphoto2 transport on a Linux desktop (a release is given)', () => 
     expect((failure as BusyError).message).toBe('Camera busy or locked');
   });
 
-  it('with no gio found, claims once, and gives the plain busy answer', async () => {
+  it('with no gio found, claims once and gives the plain busy answer when nobody is found holding the camera', async () => {
     const { run, calls } = world([busy()]);
     const transport = new Gphoto2Transport({ run, release: recovery(run, { gioFound: () => Promise.resolve(false) }) });
     const failure = await transport.identify(USB, 5000).catch((e: unknown) => e);
     expect(failure).toBeInstanceOf(BusyError);
     expect((failure as BusyError).message).toBe('Camera busy or locked');
+    expect(calls.map((c) => c.cmd)).toEqual(['gphoto2']);
+  });
+
+  it('with no gio found, names the holder of a busy camera after the one claim: no gio and no second gphoto2 call', async () => {
+    const { run, calls } = world([busy()]);
+    const transport = new Gphoto2Transport({ run, release: recovery(run, { gioFound: () => Promise.resolve(false), holders: { 4321: 'darktable' } }) });
+    const failure = await transport.identify(USB, 5000).catch((e: unknown) => e);
+    expect(failure).toBeInstanceOf(BusyError);
+    expect((failure as BusyError).message).toBe('AIM cannot open the camera: darktable (pid 4321) is using it. Close that program and try again.');
     expect(calls.map((c) => c.cmd)).toEqual(['gphoto2']);
   });
 

@@ -7,9 +7,8 @@ import { BusyError, CAMERA_UNREACHABLE_MESSAGE } from '@aim/core/plugins';
 import type { DeviceInfo, Materialized, SourceFile } from '@aim/core/plugins';
 import { CameraSession, CameraSource, unsafePath, unsafeSegment } from './core.ts';
 import type { CameraSourceDeps } from './core.ts';
-import { UnreachableError, cameraLocalPath } from './transport.ts';
+import { CameraAccessError, UnreachableError, cameraLocalPath } from './transport.ts';
 import type { CameraFile, CameraIdentity, CameraListing, CameraPort, CameraTransport } from './transport.ts';
-import { CameraAccessError } from './usb-access-linux.ts';
 
 /**
  * The camera core against a fake transport: this is how the PTP/IP and WPD transports test their rules, and the
