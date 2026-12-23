@@ -1,6 +1,6 @@
 import { readFileSync } from 'node:fs';
 import { describe, expect, it, vi } from 'vitest';
-import { cimMicros, createPortHolders, describeScript, lockIsHeld, parseDescription, parseListeners } from './port-holder.ts';
+import { cimMicros, createPortHolders, describeScript, lockIsHeld, parseDescription, parseListeners, portHoldersFor } from './port-holder.ts';
 import type { PortHolder, RunTool } from './port-holder.ts';
 
 const NODE = String.raw`C:\Users\José Müller\AppData\Local\Programs\AIM\resources\aim\node\node.exe`;
@@ -444,5 +444,38 @@ describe('lockIsHeld', () => {
     expect(await held(() => Promise.resolve(lock('4242')))).toBe(true);
     expect(await held(() => Promise.resolve(lock(-1)))).toBe(true);
     expect(await held(() => Promise.resolve(lock(1.5)))).toBe(true);
+  });
+});
+
+describe('portHoldersFor: one reader for each system, chosen by the platform', () => {
+  const lockHeld = (): Promise<boolean> => Promise.resolve(false);
+
+  it('Linux is read from /proc: the IPv4 table first, and no program started', async () => {
+    const reads: string[] = [];
+    const proc = {
+      readText: (file: string) => {
+        reads.push(file);
+        return Promise.reject(Object.assign(new Error('EACCES'), { code: 'EACCES' }));
+      },
+      readLink: () => Promise.reject(new Error('no link')),
+      list: () => Promise.reject(new Error('no list')),
+      realPath: (file: string) => Promise.resolve(file),
+    };
+    const holders = portHoldersFor('linux', { proc, serverNode: '/opt/AIM/resources/aim/node/bin/node', configDir: '/home/me/config', uid: 1000, lockHeld, signal: () => undefined, sleep: () => Promise.resolve() });
+    await expect(holders.find(8000)).rejects.toThrow('EACCES');
+    expect(reads).toEqual(['/proc/net/tcp']);
+    expect(holders.lockHeld).toBe(lockHeld);
+  });
+
+  it('Windows is read from the system\'s own programs: netstat first, and no /proc', async () => {
+    const asked: string[] = [];
+    const run: RunTool = (file) => {
+      asked.push(file);
+      return Promise.reject(new Error('netstat failed'));
+    };
+    const holders = portHoldersFor('win32', { env: { SystemRoot: String.raw`C:\Windows` }, run, serverNode: NODE, userSid: () => Promise.resolve(SID), lockHeld });
+    await expect(holders.find(8000)).rejects.toThrow('netstat failed');
+    expect(asked).toEqual([String.raw`C:\Windows\System32\netstat.exe`]);
+    expect(holders.lockHeld).toBe(lockHeld);
   });
 });

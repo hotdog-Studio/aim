@@ -19,8 +19,7 @@ import { ACK_FOLDER, LAUNCH_FIELD, createAckFiles, nodeAckIo } from './launch-ac
 import { readLogTail } from './log-tail.ts';
 import { applyAppUserModelId, createNotifier, hasStartMenuEntry } from './notify.ts';
 import { createProgramsRunning } from './install-programs.ts';
-import { createPortHolders } from './port-holder.ts';
-import { lockReadersFor, runTool, tokenSid } from './port-holder-system.ts';
+import { lockReadersFor, runTool, systemPortHolders } from './port-holder-system.ts';
 import { askProof, newNonce } from './proof.ts';
 import { exemptLoopback } from './proxy-env.ts';
 import { isBoundedQuit, waitForOtherInstance } from './quit-request.ts';
@@ -28,7 +27,7 @@ import { createFinishingMark } from './finishing-mark.ts';
 import { renameRetry } from './rename-retry.ts';
 import { SHELL_LOG_NAME, createShellLog, nodeShellLogIo } from './shell-log.ts';
 import { newSecret } from './secret.ts';
-import { overrideProblem, serverNodePath, startServer, withoutBadOverrides } from './server.ts';
+import { effectiveConfigDir, overrideProblem, serverNodePath, startServer, withoutBadOverrides } from './server.ts';
 import { atomicWrite, chooseOpener, pathFacts, startSmoke, writeSmokeLine } from './smoke.ts';
 import type { AppFacts } from './smoke.ts';
 import { readSettings, writeSettings } from './settings.ts';
@@ -99,6 +98,14 @@ function runShell(plan: Extract<BootPlan, { ok: true }>): void {
 
   // The lock the shell reads is the one the worker keeps in ITS config folder: the shell's AIM_CONFIG_DIR over the plan's.
   const locks = lockReadersFor(process.env, plan.paths.configDir, plan.platform);
+  const portHolders = systemPortHolders({
+    platform: plan.platform,
+    env: process.env,
+    serverNode: serverNodePath(plan.platform, plan.aimDir),
+    configDir: effectiveConfigDir(process.env, plan.paths.configDir),
+    uid: process.getuid?.(),
+    lockHeld: locks.lockHeld,
+  });
   // This launch's id for the single-instance lock, and the folder where a running AIM writes the ack of a launch it was told of (userData is shared by every launch of this profile).
   const launchId = randomUUID();
   const acks = createAckFiles(path.join(app.getPath('userData'), ACK_FOLDER), nodeAckIo, () => Date.now());
@@ -179,20 +186,8 @@ function runShell(plan: Extract<BootPlan, { ok: true }>): void {
     hostName: () => hostname(),
     // A clock that cannot go backwards, for the switch's refusals after a Keep off (the wall clock may be set back).
     monotonic: () => performance.now(),
-    // Who holds the web's port when the web could not bind it, and the end of a leftover AIM of this user's own (port-holder.ts): the lock is this config folder's.
-    // Windows only for now: the shell reads no port table on Linux, so the failed page names no holder there.
-    ...(plan.platform === 'win32'
-      ? {
-          portHolders: createPortHolders({
-            env: process.env,
-            run: runTool,
-            serverNode: serverNodePath(plan.platform, plan.aimDir),
-            // The account of the shell's own token (whoami's SID), read once by the first look at the port.
-            userSid: () => tokenSid(process.env, runTool),
-            lockHeld: locks.lockHeld,
-          }),
-        }
-      : {}),
+    // Who holds the web's port when the web could not bind it, and the end of a leftover AIM of this install (port-holder.ts): the lock and the config folder are the server's own.
+    ...(portHolders === undefined ? {} : { portHolders }),
     note: (line) => {
       console.error(line);
       shellLog.line(line);

@@ -1,6 +1,6 @@
 // The Linux shell's way into /proc. `realProcFs` is the only code of the shell that touches /proc; everything else takes a `ProcFs`, so each rule is tested on made-up files on both
 // machines. The parsers and readers here are small and only read: what to make of the answers (the lock's holder, a leftover server on the port) is decided by their callers.
-import { readFile, readdir, readlink } from 'node:fs/promises';
+import { readFile, readdir, readlink, realpath } from 'node:fs/promises';
 
 /** The parts of /proc a caller reads. Each rejects, with the error's `code`, when the kernel will not answer (no such process, not allowed). */
 export interface ProcFs {
@@ -10,6 +10,8 @@ export interface ProcFs {
   readLink: (path: string) => Promise<string>;
   /** The names in a folder. */
   list: (path: string) => Promise<string[]>;
+  /** The real path of a file, every link followed (this install's Node may be reached through a link). */
+  realPath: (path: string) => Promise<string>;
 }
 
 /** The real /proc. */
@@ -17,6 +19,7 @@ export const realProcFs: ProcFs = {
   readText: (path) => readFile(path, 'utf8'),
   readLink: (path) => readlink(path),
   list: (path) => readdir(path),
+  realPath: (path) => realpath(path),
 };
 
 /**

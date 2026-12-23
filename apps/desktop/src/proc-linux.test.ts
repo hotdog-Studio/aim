@@ -23,6 +23,10 @@ function procOf(files: Record<string, string>, links: Record<string, string> = {
       asked.push(path);
       return Promise.reject(missing(path));
     },
+    realPath: (path) => {
+      asked.push(path);
+      return Promise.resolve(links[path] ?? path);
+    },
   };
 }
 

@@ -1,3 +1,4 @@
+import { spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import net from 'node:net';
@@ -8,7 +9,7 @@ import { lockPipeName } from './lock-reader.ts';
 import type { ProcFs } from './proc-linux.ts';
 import { effectiveConfigDir } from './server.ts';
 import type { RunTool } from './port-holder.ts';
-import { configLockHeld, configLockToken, lockReadersFor, processAlive, runTool, textOrUndefined, tokenSid } from './port-holder-system.ts';
+import { configLockHeld, configLockToken, lockReadersFor, processAlive, runTool, signalProcess, sleepMs, systemPortHolders, textOrUndefined, tokenSid } from './port-holder-system.ts';
 
 describe('runTool (the real program behind the port holder, run here on this Node)', () => {
   it('resolves with what the program printed, given its arguments as an array and not through a shell', async () => {
@@ -159,7 +160,7 @@ describe('configLockHeld (the one reader of the config folder lock, over a real 
       if (over.boot !== undefined) files.set('/proc/sys/kernel/random/boot_id', `${over.boot}\n`);
       if (over.stat !== undefined) files.set(`/proc/${process.pid}/stat`, over.stat);
       const refuse = (path: string): Promise<never> => Promise.reject(Object.assign(new Error(`ENOENT: ${path}`), { code: 'ENOENT' }));
-      return { readText: (path) => (files.has(path) ? Promise.resolve(files.get(path) ?? '') : refuse(path)), readLink: refuse, list: refuse };
+      return { readText: (path) => (files.has(path) ? Promise.resolve(files.get(path) ?? '') : refuse(path)), readLink: refuse, list: refuse, realPath: refuse };
     }
     const statOf = (ticks: number): string => `${process.pid} (a) b) S 1 1 1 0 -1 4194560 10 0 0 0 1 1 0 0 20 0 1 0 ${ticks} 1000 100`;
     /** The lock the worker writes on Linux: no proof, the pid, its boot id and its start ticks. */
@@ -254,5 +255,44 @@ describe('the config folder the shell reads is the one the worker uses (serverEn
     expect(before).toBe('previous-run');
     expect(now).toBe('this-start');
     expect(now).not.toBe(before);
+  });
+});
+
+describe('signalProcess and sleepMs (the real signal and pause behind the Linux port reader)', () => {
+  it('signalProcess ends a process this test started, and throws with the error code for one that is not there', async () => {
+    const child = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { stdio: 'ignore' });
+    const exited = new Promise<void>((resolve) => child.once('exit', () => resolve()));
+    await new Promise<void>((resolve, reject) => {
+      child.once('spawn', resolve);
+      child.once('error', reject);
+    });
+    signalProcess(child.pid ?? 0, 'SIGTERM');
+    await exited;
+    expect(child.exitCode !== null || child.signalCode !== null).toBe(true);
+    expect(() => signalProcess(child.pid ?? 0, 'SIGKILL')).toThrow();
+  }, 20_000);
+
+  it('sleepMs resolves after the pause', async () => {
+    await expect(sleepMs(1)).resolves.toBeUndefined();
+  });
+});
+
+describe('systemPortHolders (the reader of the shell\'s own system, one for each platform)', () => {
+  const base = { env: {}, serverNode: '/opt/AIM/resources/aim/node/bin/node', configDir: '/home/me/config', lockHeld: () => Promise.resolve(false) };
+
+  it('is a reader for each system when the shell knows its user id, with the lock the shell reads', () => {
+    for (const platform of ['linux', 'win32'] as const) {
+      const holders = systemPortHolders({ ...base, platform, uid: 1000 });
+      expect(holders, platform).toBeDefined();
+      expect(holders?.lockHeld, platform).toBe(base.lockHeld);
+    }
+  });
+
+  it('on Windows needs no user id (the account is the token\'s)', () => {
+    expect(systemPortHolders({ ...base, platform: 'win32', uid: undefined })).toBeDefined();
+  });
+
+  it('on Linux without a user id names no reader: nothing could be judged own', () => {
+    expect(systemPortHolders({ ...base, platform: 'linux', uid: undefined })).toBeUndefined();
   });
 });

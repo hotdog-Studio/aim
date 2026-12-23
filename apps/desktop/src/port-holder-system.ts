@@ -2,11 +2,13 @@
 import { execFile } from 'node:child_process';
 import { readFile } from 'node:fs/promises';
 import path from 'node:path';
+import { setTimeout as pause } from 'node:timers/promises';
 import { lockIsHeld, lockPipeName, lockTokenOf, somethingListensOn } from './lock-reader.ts';
 import type { LockEvidence } from './lock-reader.ts';
 import type { DesktopPlatform } from './paths.ts';
-import { systemTool } from './port-holder.ts';
-import type { RunTool } from './port-holder.ts';
+import { portHoldersFor, systemTool } from './port-holder.ts';
+import type { PortHolders, RunTool } from './port-holder.ts';
+import type { EndSignal } from './port-holder-linux.ts';
 import { bootIdOf, parseStat, realProcFs } from './proc-linux.ts';
 import type { ProcFs } from './proc-linux.ts';
 import { effectiveConfigDir } from './server.ts';
@@ -116,4 +118,36 @@ export function lockReadersFor(
 ): { lockHeld: () => Promise<boolean>; lockToken: () => Promise<string | undefined> } {
   const dir = effectiveConfigDir(env, defaultDir);
   return { lockHeld: () => configLockHeld(dir, platform), lockToken: () => configLockToken(dir) };
+}
+
+/** Sends `signal` to process `pid`: the one place the Linux port reader signals anything. Throws with the error's `code` when it cannot (ESRCH: no such process, EPERM: not allowed). */
+export function signalProcess(pid: number, signal: EndSignal): void {
+  process.kill(pid, signal);
+}
+
+/** Waits `ms` milliseconds. */
+export const sleepMs = (ms: number): Promise<void> => pause(ms);
+
+export interface SystemPortHoldersOptions {
+  platform: DesktopPlatform;
+  /** The shell's environment (Windows reads `SystemRoot` from it). */
+  env: NodeJS.ProcessEnv;
+  /** This install's server Node. */
+  serverNode: string;
+  /** The config folder the server uses (`effectiveConfigDir`): the one the lock and a leftover's `AIM_CONFIG_DIR` are compared with. */
+  configDir: string;
+  /** The shell's own user id (`process.getuid()`); undefined where the system has none. */
+  uid: number | undefined;
+  lockHeld: () => Promise<boolean>;
+}
+
+/**
+ * The reader of who holds the port, over the real system of `platform`: Windows over `netstat.exe` and PowerShell, Linux over /proc. Undefined when Linux cannot say which user the shell is
+ * (nothing could then be judged own, so there is nothing to ask).
+ */
+export function systemPortHolders(options: SystemPortHoldersOptions): PortHolders | undefined {
+  const { platform, env, serverNode, configDir, uid, lockHeld } = options;
+  if (platform === 'win32') return portHoldersFor('win32', { env, run: runTool, serverNode, userSid: () => tokenSid(env, runTool), lockHeld });
+  if (uid === undefined) return undefined;
+  return portHoldersFor('linux', { proc: realProcFs, serverNode, configDir, uid, lockHeld, signal: signalProcess, sleep: sleepMs });
 }

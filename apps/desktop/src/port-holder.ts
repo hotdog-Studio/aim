@@ -14,7 +14,13 @@
 //     owner are compared with what was judged, the parent is looked at again, and only then is the process killed. There is no `taskkill` and no `/T`: a leftover web
 //     has no children of its own, and `/T` ends every process whose RECORDED parent pid is the leftover's, a stranger's among them (apps/worker/src/sys.ts says why
 //     the repository avoids it).
+//   - Linux has the same rules and its own reader, `port-holder-linux.ts` (`portHoldersFor` picks it): the table is `/proc/net/tcp` and `tcp6`, the holder is the process whose
+//     `/proc/<pid>/fd` links read `socket:[<inode>]`, and the end is a SIGTERM and then, after a look at the same process again, a SIGKILL. A socket no readable process holds (another
+//     user's program) makes `find` answer `undefined`: the port is named and nothing is ended.
 import path from 'node:path';
+import type { DesktopPlatform } from './paths.ts';
+import { createLinuxPortHolders } from './port-holder-linux.ts';
+import type { LinuxPortHolderDeps } from './port-holder-linux.ts';
 import { createJudge } from './port-holder-judge.ts';
 
 /** How long `netstat.exe` may take; it answers at once, so this only bounds a wedged one. */
@@ -27,20 +33,27 @@ export const END_BOUND_MS = 30_000;
 /** One program that listens on the port. Every part but the pid is absent when it could not be read. */
 export interface PortHolder {
   pid: number;
-  /** The program's name, `node.exe`. */
+  /** The program's name, `node.exe` (`node` on Linux). */
   name?: string;
   /** The program's executable path. */
   path?: string;
-  /** `DOMAIN\name` of the account it runs as (what the end by handle compares again; it is shown, never matched against the shell's own account). */
+  /** `DOMAIN\name` of the account it runs as (what the end by handle compares again; it is shown, never matched against the shell's own account); on Linux the user id (`1000`, or `real:effective` when the two differ), which is what "the user's own" is decided by there. */
   owner?: string;
   /** The SID of that account: what "the user's own" is decided by, against the SID of the shell's own token. */
   ownerSid?: string;
   /**
-   * The process's creation date as Windows states it (`yyyyMMddHHmmss.ffffff` and an offset): with the pid it names the process, even after the pid is reused.
+   * The process's creation date as Windows states it (`yyyyMMddHHmmss.ffffff` and an offset); on Linux field 22 of /proc/<pid>/stat, the start in clock ticks since boot: with the pid it
+   * names the process, even after the pid is reused.
    */
   started?: string;
   /** Its parent, when a process with the parent's pid is alive now: the parts of it that could be read. Absent when the parent is gone (the holder is an orphan). */
-  parent?: { path?: string; started?: string };
+  parent?: { path?: string; started?: string; appDir?: string; configDir?: string };
+  /** Linux: `false` when its mount or pid namespace is not the shell's own or cannot be read (another container's program, which this module cannot judge); absent when it is the same. */
+  sameNamespace?: false;
+  /** Linux: `APPDIR` from the process's own environment, the folder an AppImage run mounted itself at. The only environment values ever kept are this and `configDir`. */
+  appDir?: string;
+  /** Linux: `AIM_CONFIG_DIR` from the process's own environment: the config folder it was started for. */
+  configDir?: string;
 }
 
 /** Starts a system program from its absolute path with an argument array and a bound; resolves with its standard output, rejects when it fails or runs past the bound. */
@@ -63,7 +76,8 @@ export interface PortHolderDeps {
 
 export interface PortHolders {
   /**
-   * The programs that listen on `port` (on 127.0.0.1, 0.0.0.0 or ::); none when nothing does. Rejects when the system's table cannot be read.
+   * The programs that listen on `port` (on 127.0.0.1, 0.0.0.0 or ::; on Linux ::1 too); none when nothing does. Rejects when the system's table cannot be read. `undefined`: the system cannot
+   * say who holds the port (on Linux a socket that no readable process holds), so the caller can only name the port.
    */
   find: (port: number) => Promise<PortHolder[] | undefined>;
   /**
@@ -278,3 +292,12 @@ export function createPortHolders(deps: PortHolderDeps): PortHolders {
 
 /** The config folder's lock, read with the worker's own evidence (`lock-reader.ts`): true when a live AIM holds it, or it cannot be read. */
 export { lockIsHeld } from './lock-reader.ts';
+
+/**
+ * The reader of the shell's own system: the Windows one over its programs, the Linux one over /proc. A platform is given its own parts, so each is checked by its own type.
+ */
+export function portHoldersFor(platform: 'win32', deps: PortHolderDeps): PortHolders;
+export function portHoldersFor(platform: 'linux', deps: LinuxPortHolderDeps): PortHolders;
+export function portHoldersFor(platform: DesktopPlatform, deps: PortHolderDeps | LinuxPortHolderDeps): PortHolders {
+  return platform === 'linux' ? createLinuxPortHolders(deps as LinuxPortHolderDeps) : createPortHolders(deps as PortHolderDeps);
+}

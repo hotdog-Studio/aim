@@ -79,6 +79,12 @@
       "cases": 3
     },
     {
+      "file": "apps/desktop/src/port-holder-linux.real.test.ts",
+      "title": "the Linux port holder over the real /proc (Linux only: /proc and its sockets)",
+      "group": "posix-processes",
+      "cases": 6
+    },
+    {
       "file": "apps/web/cypress/tasks.test.ts",
       "title": "asks the stack to remove what the worker wrote there and the runner may not (the done folder) (POSIX only: a read-only folder and not root)",
       "group": "posix-modes",
