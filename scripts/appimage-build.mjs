@@ -8,6 +8,12 @@
 // `docker rm -f` removes it in every outcome (a stop signal included). The pnpm store, the fetched tools and the packager's downloads live in three named volumes per
 // architecture, so a later build downloads nothing it already has; each download is pinned by a checksum or an exact version. The container is never privileged.
 //
+// Once the build container ended well it is committed to an image of its own, and the app smoke (scripts/preflight-app.mjs) runs on the AppImage in two containers made from that
+// image, one after the other: with the sandbox on (under the seccomp profile of scripts/seccomp-userns.json, which lets Chromium make the user namespace its sandbox needs: the whole
+// smoke) and with it off (under Docker's own profile, where the launcher switches the sandbox off itself: the first start only). They have no network, no capability and nothing
+// mounted, and are never privileged. The AppImage and its update file are copied out of the build container only after both runs passed; a red run's logs are copied into the
+// output folder first. Both smoke containers, the image and the build container are removed in every outcome.
+//
 // Everything that touches the system is injected (`deps`: `start` and `runSync` of scripts/run.mjs, `mkdir`, `log`), so scripts/appimage-build.test.mjs drives it with a fake
 // Docker. `main` wires the real ones. Exit codes: 0 built; 1 the build failed; 2 a bad command line.
 import console from 'node:console';
@@ -31,6 +37,19 @@ export const STEP_EXIT_BASE = 20;
 
 const DEFAULT_MEMORY = '3g';
 
+/** The seccomp profile of the checkout the sandbox-on smoke runs under (the docker client reads the file from here). */
+export const SECCOMP_FILE = path.join(ROOT, 'scripts', 'seccomp-userns.json');
+
+/** The two runs of the app smoke, in order: the sandbox on (the whole smoke), then off (the first start only). */
+export const SMOKE_MODES = ['on', 'off'];
+
+/** Where the smoke leaves its logs when it ends red, in its container. */
+const SMOKE_LOGS = path.posix.join(CONTAINER_SRC, 'dist', 'desktop-smoke-logs');
+
+/** The image the build container is committed to, and the name of the smoke container of one run: both made from the build container's own name. */
+export const smokeImageTag = (name) => `aim-appimage-smoke:${name}`;
+export const smokeName = (name, mode) => `${name}-smoke-${mode}`;
+
 /** The architecture word of the AppImage's file name: the packager calls x64 `x86_64`. */
 const FILE_ARCH = { x64: 'x86_64', arm64: 'arm64' };
 
@@ -48,8 +67,8 @@ export function updateFileName(arch) {
 
 /**
  * The steps the container runs, in order: `{ name, command }`. There is no step of `build:app` of its own: `build:desktop` makes its own server folder (`dist/desktop-aim`, with AIM's own Node and
- * the fetched tools) and nothing of a Linux build reads `dist/aim`, so a second build of the web and the worker would only cost minutes and memory. The packaged app's smoke runs here, after the
- * packager and before the copy-out, once it exists: it is added with the smoke itself, as one more step.
+ * the fetched tools) and nothing of a Linux build reads `dist/aim`, so a second build of the web and the worker would only cost minutes and memory. The packaged app's smoke is no step of this
+ * container: it runs in two containers of its own, made from this one once it ended well (`smokeRunArgs`).
  */
 export function buildSteps({ arch, version }) {
   return [
@@ -95,6 +114,23 @@ export function buildScript({ arch, version }) {
 export function runArgs({ tag, arch, version, memory, name }) {
   const volumes = Object.entries(CACHE_DIRS).flatMap(([cache, dir]) => ['-v', `aim-appimage-${cache}-${arch}:${dir}`]);
   return ['run', '-i', '--name', name, '--memory', memory, '--memory-swap', memory, ...volumes, '--user', 'builder', tag, 'sh', '-c', buildScript({ arch, version })];
+}
+
+/**
+ * The arguments of `docker run` for one smoke run, from `image` (the committed build container, whose tree holds the AppImage): the build's memory cap as both limits, no network, the builder user, an
+ * init, 1 GiB of shared memory (Chromium's), no new privileges, no capability, at most 2048 processes, the tree's own folder as the working folder, nothing mounted, never privileged and no `--rm` (the
+ * logs of a red run are copied out of the stopped container). `mode` 'on' adds the checkout's seccomp profile; 'off' keeps Docker's default and runs the first start only. `name`, `arch`, `version` and `memory` are the build's.
+ */
+export function smokeRunArgs({ image, arch, version, memory, name, mode }) {
+  const profile = mode === 'on' ? ['--security-opt', `seccomp=${SECCOMP_FILE}`] : [];
+  const only = mode === 'on' ? [] : ['--first-start-only'];
+  const smoke = ['xvfb-run', '-a', 'node', 'scripts/preflight-app.mjs', `--appimage=dist/desktop/${appImageFileName(version, arch)}`, `--expect-sandbox=${mode}`, ...only];
+  return ['run', '--name', smokeName(name, mode), '--network', 'none', '--user', 'builder', '--init', '--shm-size=1g', '--security-opt', 'no-new-privileges', ...profile, '--cap-drop', 'ALL', '--pids-limit', '2048', '--memory', memory, '--memory-swap', memory, '--workdir', CONTAINER_SRC, image, ...smoke];
+}
+
+/** The `docker` commands that remove what a build made, in the order they must run: the smoke containers `smokes` (their runs), the smoke image when `image`, and the build container. */
+export function removalArgs({ name, smokes, image }) {
+  return [...smokes.map((mode) => ['rm', '-f', smokeName(name, mode)]), ...(image ? [['image', 'rm', '-f', smokeImageTag(name)]] : []), ['rm', '-f', name]];
 }
 
 /** The first thing wrong with the options of a build, as a sentence naming the option, or undefined. */
@@ -159,20 +195,52 @@ function copyOut({ name, file, out, deps }) {
 }
 
 /**
- * Builds the AppImage of `o.version` for `o.arch` from `git archive HEAD` in a container named `o.name` with `o.memory` as its memory and swap limit, and copies it (and its update file,
- * when the build made one) into `o.out`. Resolves with `{ appImage, updateFile }`, absolute paths (`updateFile` undefined when there is none). Throws, naming the failed step, when the
- * build fails or the AppImage is not where the packager writes it; the container is removed in every outcome once it was started.
+ * The smoke of the AppImage the build container made: commits the container to an image (`made.image` says it exists), then runs the sandbox-on and the sandbox-off smoke in containers of their own, one after
+ * the other (`made.smokes` lists the ones started). A run that ends red has its logs copied into `out` and ends the build, naming the run; the next run is not started.
+ */
+async function runSmokes({ o, out, made, deps }) {
+  const image = smokeImageTag(o.name);
+  const committed = deps.runSync('docker', ['commit', o.name, image]);
+  if (committed.status !== 0) throw new Error(`AppImage build failed: docker commit of ${o.name} ended with exit ${committed.status}: ${String(committed.stderr ?? '').trim()}`);
+  made.image = true;
+  for (const mode of SMOKE_MODES) {
+    made.smokes.push(mode);
+    deps.log(`smoke with the sandbox ${mode} in container ${smokeName(o.name, mode)}`);
+    const child = deps.start('docker', smokeRunArgs({ image, ...o, mode }), { stdio: ['ignore', 'inherit', 'inherit'] });
+    const code = await exitCodeOf(child, deps.log); // NOSONAR S9382: the runs are one after the other, and the second is not started after a red first
+    if (code !== 0) throw new Error(`AppImage build failed: ${await redSmoke({ o, out, mode, code, deps })}`);
+  }
+}
+
+/** What a red smoke run says: the run and its exit code, and where its logs were put (copied out of the stopped container into `out`; said so when it made none). */
+async function redSmoke({ o, out, mode, code, deps }) {
+  const container = smokeName(o.name, mode);
+  const to = path.join(out, `smoke-logs-sandbox-${mode}`);
+  await deps.mkdir(out);
+  const copied = deps.runSync('docker', ['cp', `${container}:${SMOKE_LOGS}`, to]);
+  const said = copied.status === 0 ? `its logs are in ${to}` : `it left no logs in ${container}:${SMOKE_LOGS} (${String(copied.stderr ?? '').trim()})`;
+  deps.log(copied.status === 0 ? `logs of the smoke with the sandbox ${mode}: ${to}` : `no logs of the smoke with the sandbox ${mode}: ${said}`);
+  return `the smoke with the sandbox ${mode} failed (exit ${code}); ${said}`;
+}
+
+/**
+ * Builds the AppImage of `o.version` for `o.arch` from `git archive HEAD` in a container named `o.name` with `o.memory` as its memory and swap limit, runs the app smoke on it (once with the sandbox
+ * on and once with it off, in containers of their own: `runSmokes`), and only when both passed copies it (and its update file, when the build made one) into `o.out`. Resolves with
+ * `{ appImage, updateFile }`, absolute paths (`updateFile` undefined when there is none). Throws, naming the failed step or the failed smoke run, when the build or a smoke run fails or the AppImage
+ * is not where the packager writes it; every container this made and the smoke image are removed in every outcome once the build was started.
  */
 export async function buildAppImage(o, deps) {
   const problem = optionProblem(o);
   if (problem !== undefined) throw new Error(problem);
   const out = path.resolve(o.out);
   const tag = await ensureAppImageImage(o.arch, deps);
+  const made = { smokes: [], image: false };
   try {
     deps.log(`building AIM ${o.version} for ${o.arch} in container ${o.name} (memory and swap ${o.memory})`);
     const { code, archiveCode } = await runContainer({ tag, o, deps });
     if (code !== 0) throw new Error(`AppImage build failed: ${failureText(code, o)}`);
     if (archiveCode !== 0) throw new Error(`AppImage build failed: git archive ended with exit ${archiveCode}`);
+    await runSmokes({ o, out, made, deps });
     await deps.mkdir(out);
     const appImage = copyOut({ name: o.name, file: appImageFileName(o.version, o.arch), out, deps });
     if (appImage.path === undefined) throw new Error(`AppImage build failed: no AppImage at ${o.name}:${appImage.from} in the container (${appImage.reason})`);
@@ -181,8 +249,10 @@ export async function buildAppImage(o, deps) {
     deps.log(`copied ${appImage.path} (${updateNote})`);
     return { appImage: appImage.path, updateFile: update.path };
   } finally {
-    const removed = deps.runSync('docker', ['rm', '-f', o.name]);
-    if (removed.status !== 0) deps.log(`docker rm -f ${o.name} ended with exit ${removed.status}`);
+    for (const args of removalArgs({ name: o.name, ...made })) {
+      const removed = deps.runSync('docker', args);
+      if (removed.status !== 0) deps.log(`docker ${args.join(' ')} ended with exit ${removed.status}`);
+    }
   }
 }
 
@@ -195,7 +265,10 @@ async function main() {
   }
   const options = { ...parsed.options, name: parsed.options.name ?? `aim-appimage-build-${parsed.options.arch}-${randomBytes(4).toString('hex')}` };
   const { start, runSync } = runner(ROOT, process.env);
-  const remove = () => runSync('docker', ['rm', '-f', options.name], { stdio: 'ignore' });
+  // A stop signal removes everything a build may have made, whichever step it was in.
+  const remove = () => {
+    for (const args of removalArgs({ name: options.name, smokes: SMOKE_MODES, image: true })) runSync('docker', args, { stdio: 'ignore' });
+  };
   removeOnSignal({ proc: process, remove, exit: (code) => process.exit(code) });
   try {
     const built = await buildAppImage(options, { start, runSync, mkdir: (dir) => mkdir(dir, { recursive: true }), log: console.log });
