@@ -203,15 +203,32 @@ describe('processProblems and windowProblems on Linux', () => {
     assert.match(check(wrong).join('\n'), /AIM_DESKTOP_SECRET in the environment of AIM-1\.19\.0-x86_ \(pid 10\): expected not set, observed set/);
   });
 
-  it("accepts a Chromium child (--type=) whose environment the system would not let the script read, and names any other program that is unreadable", () => {
-    const unreadable = (pid, name, commandLine) => row(pid, name, 'aim', commandLine, { readable: false, error: 'environ: EACCES' });
+  // What the kernel gives for a process whose environment may not be read: its program link may not be read either (the same ptrace rule), so the path is empty.
+  const EACCES = 'environ: EACCES, exe: EACCES';
+  const unreadable = (pid, name, commandLine, over = {}) => ({ ...row(pid, name, 'aim', commandLine), path: '', readable: false, error: EACCES, ...over });
+
+  it("accepts a Chromium child (--type=) whose environment and program the system would not let the script read, judging it by its command line only", () => {
     const kid = inspection();
     kid.processes[5] = unreadable(169, 'aim', `${APP}/aim --type=renderer`);
     assert.deepEqual(check(kid), []);
-    assert.deepEqual(unreadableLines(kid), ['aim(169): environ: EACCES']);
+    assert.deepEqual(unreadableLines(kid), [`aim(169): ${EACCES}`]);
+  });
+
+  it('still names an unreadable Chromium child whose command line was not read or holds the secret', () => {
+    const secret = inspection();
+    secret.processes[5] = unreadable(169, 'aim', `${APP}/aim --type=renderer --token=<secret>`, { secretInCommandLine: true });
+    assert.match(check(secret).join('\n'), /the command line of aim \(pid 169\): expected no secret in it, observed it holds the secret/);
+    const unseen = inspection();
+    unseen.processes[5] = unreadable(169, 'aim', '');
+    assert.match(check(unseen).join('\n'), /the command line of aim \(pid 169\): expected one that could be read/);
+  });
+
+  it('names any other program that is unreadable, its program path included', () => {
     const node = inspection();
     node.processes[3] = unreadable(144, 'MainThread', 'node worker.mjs');
-    assert.match(check(node).join('\n'), /the environment of MainThread \(pid 144\): expected to be readable, observed environ: EACCES/);
+    const problems = check(node).join('\n');
+    assert.match(problems, /the program of MainThread \(pid 144\): expected inside .*, observed \(unreadable\)/);
+    assert.match(problems, /the environment of MainThread \(pid 144\): expected to be readable, observed environ: EACCES, exe: EACCES/);
   });
 
   it('knows a Chromium child by its --type= word', () => {

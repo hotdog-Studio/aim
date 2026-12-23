@@ -355,11 +355,13 @@ function oneProcessProblems(entry, seen, { appDir, holders, roles, platform, run
     need(problems, seen.secretInCommandLine === false, `the command line of ${label}`, 'no secret in it', 'it holds the secret');
     return problems;
   }
-  need(problems, isUnder(seen.path, appDir, platform), `the program of ${label}`, `inside ${appDir}`, seen.path || '(unreadable)');
+  // Linux: a Chromium child of the shell (`--type=`) that the system will not let the script read is named in the stage's output and judged by its command line only: the kernel
+  // guards its environment and its program link by the same rule, so neither can be judged (its command line has no such guard). No other process may be one.
+  const unreadableChild = !seen.readable && platform === 'linux' && isChromiumChild(seen.commandLine);
+  if (!unreadableChild) need(problems, isUnder(seen.path, appDir, platform), `the program of ${label}`, `inside ${appDir}`, seen.path || '(unreadable)');
   need(problems, seen.commandLine !== '', `the command line of ${label}`, 'one that could be read (a line that was not read cannot be said to hold no secret)', 'none');
   need(problems, seen.secretInCommandLine === false, `the command line of ${label}`, 'no secret in it', 'it holds the secret');
-  // Linux: a Chromium child of the shell (`--type=`) that the system will not let the script read is named in the stage's output and goes unjudged; no other process may be one.
-  if (!seen.readable && platform === 'linux' && isChromiumChild(seen.commandLine)) return problems;
+  if (unreadableChild) return problems;
   if (!seen.readable) return [...problems, `the environment of ${label}: expected to be readable, observed ${seen.error ?? 'unreadable'}`];
   const mayHold = holders.has(entry.pid);
   const role = mayHold ? holderPhrase(entry, roles) : '';
