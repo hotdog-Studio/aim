@@ -603,7 +603,7 @@ function bundledEntry(name: string): string | undefined {
 
 /**
  * The platform-arch keys that have a bundled place: the ones `scripts/tools-manifest.json` has tools for (a script test pins the two together): Windows x64 and
- * the two Linux targets the bundled-tools pipeline keeps (no Linux desktop app uses them). On every other platform there is none, so no folder anywhere can change a lookup there.
+ * the two Linux targets (the Linux desktop app carries their tools, and a checkout that fetched them has them by position). On every other platform there is none, so no folder anywhere can change a lookup there.
  */
 export const BUNDLED_PLATFORM_KEYS: ReadonlySet<string> = new Set(['win32-x64', 'linux-x64', 'linux-arm64']);
 
