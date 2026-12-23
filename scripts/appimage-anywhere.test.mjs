@@ -405,6 +405,13 @@ describe('writeTar', () => {
     assert.equal(chunks.length, 0);
   });
 
+  it('takes a size one byte below that bound, with exactly its eleven octal digits and the terminator in the header', async () => {
+    const { out, chunks } = sink();
+    const empty = { sizeOf: () => (2 ** 33) - 1, open: () => Readable.from([]) };
+    await assert.rejects(() => writeTar(out, [{ name: 'f', mode: 0o644, file: 'f' }], empty), /gave 0 bytes/, 'the header is accepted; only the missing bytes fail it');
+    assert.equal(chunks[0].toString('latin1', 124, 136), '77777777777\0');
+  });
+
   it('pauses the file when its destination is slow: with each write held, one write is outstanding and the source has been read a few chunks ahead at most', async () => {
     const total = 20;
     let produced = 0;

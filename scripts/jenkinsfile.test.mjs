@@ -745,7 +745,8 @@ describe('the x64 AppImage lane (on main or on request, beside the tests, never 
     assert.match(anywhere, /\} finally \{\s+sh 'docker ps -aq --filter name=aim-anywhere-x64- \| xargs -r docker rm -f \|\| true'\s+sh 'docker volume ls -q --filter name=aim-anywhere-x64- \| xargs -r docker volume rm -f \|\| true'\s+\}\s+\}$/);
     const { containerNames } = anywhereNames;
     assert.ok(containerNames('x64', 'abcd1234').volume.startsWith('aim-anywhere-x64-'), 'the script\'s own names start with the filter');
-    assert.ok(raw.includes('one executor'), 'the comment says why no other build\'s name can be there');
+    const laneComment = raw.slice(raw.indexOf('// The x64 AppImage lane, run BESIDE'), raw.indexOf('def appImageStages = {'));
+    assert.ok(laneComment.length > 0 && laneComment.includes('one executor') && laneComment.includes('aim-anywhere-x64-'), 'the comment block of this lane says why no other build\'s name can be there (the Windows lane\'s comment has the same words, and cannot stand for it)');
     assert.ok(appImageText.indexOf('docker ps -aq') < appImageText.indexOf('appImageRunning = false'), 'before the flag is cleared: nothing of the check runs beside the scan');
   });
 
