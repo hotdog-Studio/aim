@@ -2,12 +2,18 @@
 // docs section the camera's refusal names in words, the heading the worker's proxy line quotes, and every `docs/<name>.md#<anchor>`
 // address or `(docs/<name>.md, <heading>)` quote in the sources of `apps/` and `packages/`. The sources are read as text; nothing
 // is imported, so a change to a heading in the docs or to a pointer in the code fails here, not for a user.
+//
+// The docs' own links count too: every Markdown link with an anchor, `(#x)` or `(path.md#x)`, in the pages of the wiki, the README and the release notes must reach a heading of its target.
 
 import assert from 'node:assert/strict';
-import { existsSync, readFileSync, readdirSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { describe, it } from 'node:test';
 import { fileURLToPath } from 'node:url';
+
+import { listFiles } from './list-files.mjs';
+import { PAGES } from './wiki.mjs';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const read = (relative) => readFileSync(path.join(ROOT, relative), 'utf8');
@@ -51,19 +57,58 @@ function anchorsOf(markdown) {
   return headingsOf(markdown).map((heading) => slugOf(heading.text, taken));
 }
 
-/** The source files under `apps/` and `packages/`, without tests, component tests, generated output and dependencies. */
-function sourceFiles(dir = ROOT, found = []) {
-  for (const entry of readdirSync(dir, { withFileTypes: true })) {
-    if (['node_modules', 'dist', '.git', 'coverage', 'test-results'].includes(entry.name)) continue;
-    const full = path.join(dir, entry.name);
-    if (entry.isDirectory()) {
-      if (dir === ROOT && !['apps', 'packages'].includes(entry.name)) continue;
-      sourceFiles(full, found);
-    } else if (/\.(?:ts|tsx|mjs|js)$/.test(entry.name) && !/\.(?:test|cy|d)\.(?:ts|tsx|mjs|js)$/.test(entry.name) && !/[\\/]test[\\/]/.test(full)) {
-      found.push(path.relative(ROOT, full).replaceAll('\\', '/'));
+/**
+ * The source files under `apps/` and `packages/` of the checkout at `root`, without tests, component tests and declaration files. They are the checkout's own files (the repo's lister: the tracked
+ * files, and in a tree that is not a checkout the walk that leaves out what `.gitignore` keeps out), so build output such as `.next` or `dist` is never read.
+ */
+function sourceFiles(root = ROOT) {
+  return listFiles(root).filter(
+    (file) => /^(?:apps|packages)\//.test(file) && /\.(?:ts|tsx|mjs|js)$/.test(file) && !/\.(?:test|cy|d)\.(?:ts|tsx|mjs|js)$/.test(file) && !/(?:^|\/)test\//.test(file),
+  );
+}
+
+/** The lines of a Markdown file that are prose: outside code fences, with the inline code marks and what they hold taken out. */
+function proseOf(text) {
+  const prose = [];
+  let fence = null;
+  for (const line of text.split('\n')) {
+    const mark = /^\s*(`{3,}|~{3,})/.exec(line);
+    if (mark === null) {
+      if (fence === null) prose.push(line.replaceAll(/`[^`]*`/g, ''));
+    } else if (fence === null) {
+      fence = mark[1][0];
+    } else if (mark[1][0] === fence) {
+      fence = null;
     }
   }
-  return found;
+  return prose.join('\n');
+}
+
+/** What is wrong with one link `[label](target)` of the file `file`, or undefined: a link with no anchor, an address and a link to a file that is not Markdown are not looked at. */
+function linkProblem(file, text, label, target, readTarget) {
+  const hash = target.indexOf('#');
+  if (hash < 0 || /^[a-z][a-z0-9+.-]*:/i.test(target)) return undefined;
+  const pathPart = target.slice(0, hash);
+  const anchor = decodeURIComponent(target.slice(hash + 1));
+  if (anchor === '' || (pathPart !== '' && !pathPart.endsWith('.md'))) return undefined;
+  const doc = pathPart === '' ? file : path.posix.normalize(path.posix.join(path.posix.dirname(file), pathPart));
+  const body = pathPart === '' ? text : readTarget(doc);
+  const where = `${file}: [${label}](${target}): `;
+  if (body === undefined) return `${where}${doc} is not in the repository`;
+  return anchorsOf(body).includes(anchor) ? undefined : `${where}${doc} has no heading whose anchor is #${anchor}`;
+}
+
+/** The links with an anchor in `text` (the Markdown file `file`) that point at nothing: `(#x)` into the file itself, `(path.md#x)` into another Markdown file, read by `readTarget(path)` (its text, or undefined). Code is not read. */
+function linkProblems(file, text, readTarget) {
+  const prose = proseOf(text);
+  const found = [];
+  for (let at = prose.indexOf(']('); at >= 0; at = prose.indexOf('](', at + 2)) {
+    const open = prose.lastIndexOf('[', at);
+    const close = prose.indexOf(')', at);
+    const target = close < 0 ? '' : prose.slice(at + 2, close);
+    if (open >= 0 && target !== '' && !/\s/.test(target)) found.push(linkProblem(file, text, prose.slice(open + 1, at), target, readTarget));
+  }
+  return found.filter((problem) => problem !== undefined);
 }
 
 /** What is wrong with the pointers into the docs in one source file, and how many docs addresses with an anchor it holds. */
@@ -145,10 +190,59 @@ describe('the pointers from the apps into the docs', () => {
     assert.deepEqual(problems, []);
   });
 
+  it('the scan reads no build output: a compiled file under .next, dist or coverage is never a source', () => {
+    const root = mkdtempSync(path.join(tmpdir(), 'aim-anchors-'));
+    try {
+      for (const file of ['apps/web/src/a.ts', 'apps/web/src/a.test.ts', 'apps/web/.next/server/chunk.js', 'apps/worker/dist/main.mjs', 'packages/core/coverage/x.js', 'packages/core/src/b.ts', 'scripts/c.mjs']) {
+        mkdirSync(path.dirname(path.join(root, file)), { recursive: true });
+        writeFileSync(path.join(root, file), '// docs/deploy.md#nothing-here\n');
+      }
+      assert.deepEqual(sourceFiles(root), ['apps/web/src/a.ts', 'packages/core/src/b.ts']);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
   it('the scan sees the sources of apps and packages and none of their tests', () => {
     const files = sourceFiles();
     assert.ok(files.includes('apps/web/src/lib/desktop-pane.ts'));
     assert.ok(files.includes('apps/worker/src/app.ts'));
     assert.equal(files.some((file) => /\.test\./.test(file) || file.includes('node_modules')), false);
+  });
+});
+
+describe("the docs' own links with an anchor", () => {
+  const pages = { 'docs/a.md': '# One\n\n## Two\n\n## Two\n', 'docs/sub/b.md': '# Bee\n' };
+  const readPage = (file) => pages[file];
+
+  it('finds a link whose anchor is not a heading of its target, in the same file and in another', () => {
+    const text = '# One\n\n## Two\n\n## Two\n\nSee [here](#nope), [ok](#one), [ok too](#two-1), [there](sub/b.md#gone) and [fine](sub/b.md#bee).\n';
+    assert.deepEqual(linkProblems('docs/a.md', text, readPage), [
+      'docs/a.md: [here](#nope): docs/a.md has no heading whose anchor is #nope',
+      'docs/a.md: [there](sub/b.md#gone): docs/sub/b.md has no heading whose anchor is #gone',
+    ]);
+  });
+
+  it('leaves alone a link in a code fence or an inline code mark, an address, and a link with no anchor or to a file that is not Markdown', () => {
+    const text = [
+      'Fine: [a](https://example.org/x.md#y) [b](a.md) [c](../apps/web/src/x.ts#symbol) [d](mailto:a@b.c)',
+      'In code: `[e](#nope)`',
+      '```md',
+      '[f](#nope)',
+      '```',
+      '',
+    ].join('\n');
+    assert.deepEqual(linkProblems('docs/x.md', text, readPage), []);
+  });
+
+  it('says so when the target file is not there', () => {
+    assert.deepEqual(linkProblems('docs/x.md', '[g](missing.md#a)\n', readPage), ['docs/x.md: [g](missing.md#a): docs/missing.md is not in the repository']);
+  });
+
+  it('holds for every page of the wiki, the README and the release notes', () => {
+    const files = [...new Set([...PAGES.map((page) => page.source), 'README.md', ...readdirSync(path.join(ROOT, 'docs', 'release-notes')).filter((name) => name.endsWith('.md')).map((name) => `docs/release-notes/${name}`)])];
+    const problems = files.flatMap((file) => linkProblems(file, read(file), (target) => (existsSync(path.join(ROOT, target)) ? read(target) : undefined)));
+    assert.ok(files.length >= 13, 'the list of files lost most of its pages');
+    assert.deepEqual(problems, []);
   });
 });
