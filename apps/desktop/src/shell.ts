@@ -52,7 +52,7 @@ import { sameSettings } from './settings.ts';
 import type { DesktopSettings } from './settings.ts';
 import { createSettingsStore } from './settings-store.ts';
 import type { LaunchWaitEvent } from './relaunch.ts';
-import type { Shell, ShellDeps, ShellState, ShellWindow } from './shell-types.ts';
+import type { Shell, ShellDeps, ShellState, ShellWindow, StopReason } from './shell-types.ts';
 import { ClearStateError, FAILED_HEADING, MENU_ENTRY_REFUSED, PREVIOUS_RUN_DETAIL, STARTING_DETAIL, STARTING_HEADING, STOPPING_DETAIL, STOPPING_HEADING, UNEXPECTED_EXIT_HEADING, PAGE_LOST_HEADING, PAGE_LOST_TEXT, failureText, portTakenText, relaunchFailedText, startEntryRefusedText, unexpectedExitText } from './texts.ts';
 import { createTraySide } from './tray-side.ts';
 import { createWebTrust } from './web-trust.ts';
@@ -77,6 +77,18 @@ export const PORT_FREE_WAIT_MS = 10_000;
 
 /** The pause between two looks at whether the port is free. */
 export const PORT_FREE_POLL_MS = 250;
+
+/**
+ * After the install of an update was asked for, the updater quits the app on its own a moment later. When the install went nowhere (the updater says nothing then) and the app
+ * is still running this long after, the shell quits as it always does: AIM never stays open with its server stopped.
+ */
+export const INSTALL_QUIT_WAIT_MS = 10_000;
+
+/** How strict a reason is when a stop is asked for more than once: the strictest counts. */
+const STOP_STRICTNESS: Readonly<Record<StopReason, number>> = { 'update-restart': 0, quit: 1, other: 2 };
+
+/** What an update that is ready does for each reason once the server has stopped: a restart installs and starts the new program, a quit installs only, anything else nothing. */
+const INSTALL_FOR: Readonly<Partial<Record<StopReason, boolean>>> = { 'update-restart': true, quit: false };
 
 export function createShell(deps: ShellDeps): Shell {
   let state: ShellState = 'idle';
@@ -122,6 +134,11 @@ export function createShell(deps: ShellDeps): Shell {
   let proofLostIn: number | undefined;
   /** The saved pair that `choosePorts` stepped around in this start (something held it, perhaps the old run's web, still ending): saved again when the wait for the previous run is over. */
   let pairSteppedAround: PortPair | undefined;
+
+  /** Why AIM is being stopped, once a stop was asked for (the strictest reason asked so far). */
+  let stopReason: StopReason | undefined;
+  /** The updater has been told that the app runs. */
+  let runningReported = false;
 
   /** The sequence number of the settings document in this run: it grows with each change of the document (the first read is the first), and is never stored. */
   let revision = 0;
@@ -352,7 +369,37 @@ export function createShell(deps: ShellDeps): Shell {
     setState('ended');
     traySide.remove();
     if (heldTheLock) attempt(() => deps.clearFinishing());
-    attempt(() => (exitCode === undefined ? deps.quit() : deps.exit(exitCode)));
+    if (exitCode === undefined) quitAfterStop();
+    else attempt(() => deps.exit(exitCode));
+    attempt(() => deps.onEnded?.());
+  }
+
+  /** Asks the updater to install, and says whether it took over the quit; an install that throws is logged and counts as none. */
+  function installed(restart: boolean): boolean {
+    if (deps.installUpdate === undefined) return false;
+    try {
+      return deps.installUpdate(restart);
+    } catch (error) {
+      attempt(() => deps.log(error));
+      return false;
+    }
+  }
+
+  /**
+   * No server is left and the app is to quit. A stop for an update, or the person's own quit, first installs the update that is ready; the updater then quits the app on its own,
+   * and the shell quits after `INSTALL_QUIT_WAIT_MS` only if that did not happen. Any other stop (the session ending, a signal) installs nothing: an installer cut off halfway
+   * could break the install, and the downloaded update waits for the next quit.
+   */
+  function quitAfterStop(): void {
+    const restart = stopReason === undefined ? undefined : INSTALL_FOR[stopReason];
+    if (restart === undefined || !installed(restart)) {
+      attempt(() => deps.quit());
+      return;
+    }
+    void deps.clock.sleep(INSTALL_QUIT_WAIT_MS).then(() => {
+      attempt(() => deps.note?.(`aim: update: the app is still running after ${INSTALL_QUIT_WAIT_MS / 1000} s: the install did not go ahead, so AIM quits as usual`));
+      attempt(() => deps.quit());
+    }, () => undefined);
   }
 
   /** Shows the window and opens the app at `path` when it is loaded; otherwise the window is only shown. */
@@ -381,8 +428,9 @@ export function createShell(deps: ShellDeps): Shell {
     timer.abort();
   }
 
-  function requestStop(): void {
+  function requestStop(reason: StopReason = 'other'): void {
     if (state === 'ended') return;
+    if (stopReason === undefined || STOP_STRICTNESS[reason] > STOP_STRICTNESS[stopReason]) stopReason = reason;
     if (state === 'idle' || !busy()) {
       finish();
       return;
@@ -545,6 +593,18 @@ export function createShell(deps: ShellDeps): Shell {
     shown.loadApp(origin);
     // A switch that was left on opens the door now, with no question, and only after the proof.
     trust.devices.started();
+    reportRunning();
+  }
+
+  /** The updater makes its first check when the app runs, once. A failure of the updater never stops the app. */
+  function reportRunning(): void {
+    if (runningReported) return;
+    runningReported = true;
+    try {
+      deps.onRunning?.();
+    } catch (error) {
+      attempt(() => deps.log(error));
+    }
   }
 
   /**
@@ -936,7 +996,7 @@ export function createShell(deps: ShellDeps): Shell {
     attempt(() => deps.clearFinishing());
     try {
       const startHidden = deps.startHidden === true;
-      window = deps.createWindow({ mayClose: visibility.mayClose, holdSessionEnd: visibility.holdSessionEnd, sessionEnded: requestStop, pageLost: pageLoss.lost, page: page.calls, otherDevices: trust.access, logFolder: traySide.logFolder, stopping: { view: stoppingSide.view, quitNow: stoppingSide.quitNow } }, pageSettings, { hidden: startHidden });
+      window = deps.createWindow({ mayClose: visibility.mayClose, holdSessionEnd: visibility.holdSessionEnd, sessionEnded: () => requestStop('other'), pageLost: pageLoss.lost, page: page.calls, otherDevices: trust.access, logFolder: traySide.logFolder, stopping: { view: stoppingSide.view, quitNow: stoppingSide.quitNow } }, pageSettings, { hidden: startHidden });
       const tray = traySide.make({ open: visibility.reveal, otherDevices: () => openApp(OTHER_DEVICES_PATH), quit: quitFlow.quitFromTray });
       // A start the sign-in entry made stays hidden, as after a close that hid it; with no tray there would be no way in, so the window is shown.
       if (startHidden) {
@@ -956,7 +1016,7 @@ export function createShell(deps: ShellDeps): Shell {
       // The installer's quit: the window is brought to the front when a file is being finished, so the person sees why it waits (and may press Quit now).
       // (The silent installer's quit, `--bounded`, has nobody to look at it: it raises nothing.)
       if (!isBoundedQuit(argv)) stoppingSide.frontWhenFinishing();
-      requestStop();
+      requestStop('quit');
     } else if (!isHiddenStart(argv)) visibility.reveal();
   }
 
@@ -1013,6 +1073,7 @@ export function createShell(deps: ShellDeps): Shell {
       else void toldOfLaunch(id, args);
     },
     requestStop,
+    restartToUpdate: quitFlow.restartToUpdate,
     mayQuit: () => {
       if (state === 'ended' || !busy()) return true;
       requestStop();

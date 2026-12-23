@@ -253,7 +253,7 @@ describe('opening the window when a card is plugged in', () => {
   });
 
   it('does not count a call the switch refused: turning it on and plugging a card in at once still shows the window', async () => {
-    const h = await started({ saved: { webPort: 8000, workerPort: 8001, startAtSignIn: false, showWindowAtSignIn: false, openOnCard: false, otherDevices: false, trayHintShown: false, menuEntry: true, menuEntryWritten: false } });
+    const h = await started({ saved: { webPort: 8000, workerPort: 8001, startAtSignIn: false, showWindowAtSignIn: false, openOnCard: false, otherDevices: false, trayHintShown: false, menuEntry: true, menuEntryWritten: false, autoUpdate: true } });
     h.window.reveal.mockClear();
     h.handlers().page.deviceAttached();
     await h.trayActions().setSwitch('openOnCard', true);
@@ -269,7 +269,7 @@ describe('opening the window when a card is plugged in', () => {
   });
 
   it('does nothing when the switch is off', async () => {
-    const h = await started({ saved: { webPort: 8000, workerPort: 8001, startAtSignIn: false, showWindowAtSignIn: false, openOnCard: false, otherDevices: false, trayHintShown: false, menuEntry: true, menuEntryWritten: false } });
+    const h = await started({ saved: { webPort: 8000, workerPort: 8001, startAtSignIn: false, showWindowAtSignIn: false, openOnCard: false, otherDevices: false, trayHintShown: false, menuEntry: true, menuEntryWritten: false, autoUpdate: true } });
     h.window.reveal.mockClear();
     h.handlers().page.deviceAttached();
     expect(h.window.reveal).not.toHaveBeenCalled();

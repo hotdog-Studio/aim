@@ -1,7 +1,7 @@
 import net from 'node:net';
 import { runInNewContext } from 'node:vm';
 import { describe, expect, it, vi } from 'vitest';
-import { KEY_LISTENER, MAX_FOREIGN, MAX_HITS, NAV_ACTIONS, NAV_SETTLE_MS, PAGE_SCRIPT, PROBE_KINDS, STATE_SCRIPT, STATE_WAIT_MS, SHELL_PAGE_SCRIPT, PROBE_LIMIT_MS, SETTINGS_PUSH_PROBE, SMOKE_FORMAT, SMOKE_VARIABLE, atomicWrite, chooseOpener, pathFacts, probeProblems, writeSmokeLine, runHeaderProbes, startSmoke } from './smoke.ts';
+import { KEY_LISTENER, MAX_FOREIGN, MAX_HITS, NAV_ACTIONS, NAV_SETTLE_MS, PAGE_SCRIPT, PROBE_KINDS, STATE_SCRIPT, STATE_WAIT_MS, SHELL_PAGE_SCRIPT, PROBE_LIMIT_MS, SETTINGS_PUSH_PROBE, SMOKE_FORMAT, SMOKE_VARIABLE, atomicWrite, chooseOpener, pathFacts, probeProblems, smokeIsOn, writeSmokeLine, runHeaderProbes, startSmoke } from './smoke.ts';
 import type { AppFacts, NavigationEventName, PageFacts, ProbeFacts, ProbeHit, ProbeWindow, ProcessFact, SmokeContents, SmokeDeps, SmokeReport } from './smoke.ts';
 import { launchWaitLine } from './relaunch.ts';
 import { renameRetry } from './rename-retry.ts';
@@ -157,6 +157,17 @@ function harness(env: NodeJS.ProcessEnv = { [SMOKE_VARIABLE]: FILE }, probe = fa
 }
 
 describe('the variable', () => {
+  it.each([
+    [undefined, false],
+    ['', false],
+    ['   ', false],
+    ['/tmp/smoke.json', true],
+    ['C:\\Temp\\smoke.json', true],
+  ])('says smoke mode is on for %j: %j (the same test startSmoke makes)', (value, on) => {
+    expect(smokeIsOn({ [SMOKE_VARIABLE]: value })).toBe(on);
+    expect(smokeIsOn({})).toBe(false);
+  });
+
   it.each([undefined, '', '   '])('does nothing at all when it is %j: no recorder, no file, no call', (value) => {
     const h = harness({ [SMOKE_VARIABLE]: value });
     expect(startSmoke(h.deps)).toBeUndefined();

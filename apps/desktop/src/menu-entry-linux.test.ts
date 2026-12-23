@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import { desktopEntryText } from './desktop-file.ts';
-import type { MenuEntryFs } from './desktop-file.ts';
+import type { EntrySyncFs, MenuEntryFs } from './desktop-file.ts';
 import { ICON_SIZES, createMenuEntry, iconFile, menuEntryFile } from './menu-entry-linux.ts';
 import type { MenuEntryDeps } from './menu-entry-linux.ts';
 
@@ -33,7 +33,7 @@ const entryFor = (appImage: string): string =>
     '',
   ].join('\n');
 
-type Call = 'read' | 'write' | 'remove' | 'makeFolder' | 'list' | 'copy';
+type Call = 'read' | 'write' | 'remove' | 'makeFolder' | 'list' | 'copy' | 'syncWrite';
 const parentOf = (file: string): string => file.slice(0, file.lastIndexOf('/'));
 
 /** A file system in memory that remembers every call in order; a call can be made to fail for one path (or for every path with `*`). */
@@ -81,7 +81,20 @@ function memoryFs(files: Record<string, string> = {}) {
       return Promise.resolve();
     }),
   } satisfies MenuEntryFs;
-  return { fs, held, calls, fails };
+  /** The synchronous calls a re-point makes, on the same files. */
+  const syncFs = {
+    read: vi.fn((file: string) => {
+      calls.push(`syncRead ${file}`);
+      return held.get(file);
+    }),
+    write: vi.fn((file: string, text: string) => {
+      calls.push(`syncWrite ${file}`);
+      const failure = failFor('syncWrite', file);
+      if (failure !== undefined) throw failure;
+      held.set(file, text);
+    }),
+  } satisfies EntrySyncFs;
+  return { fs, syncFs, held, calls, fails };
 }
 
 interface Options {
@@ -101,7 +114,7 @@ function menuOf(options: Options = {}) {
   const run = vi.fn<MenuEntryDeps['run']>(() => Promise.resolve(''));
   const log = vi.fn<(error: unknown) => void>();
   const appImage = options.noAppImage === true ? undefined : (options.appImage ?? APP_IMAGE);
-  const control = createMenuEntry({ env: options.env ?? { HOME }, home: HOME, appImage, iconsDir: ICONS_DIR, fs: memory.fs, run, find, log });
+  const control = createMenuEntry({ env: options.env ?? { HOME }, home: HOME, appImage, iconsDir: ICONS_DIR, fs: memory.fs, syncFs: memory.syncFs, run, find, log });
   return { ...memory, control, find, run, log };
 }
 
@@ -473,5 +486,66 @@ describe('the data home', () => {
     expect(held.get('/data/anna share/applications/io.github.hotdog-studio.aim.desktop')).toBe(entryFor(APP_IMAGE));
     expect(held.has('/data/anna share/icons/hicolor/512x512/apps/io.github.hotdog-studio.aim.png')).toBe(true);
     expect(run).toHaveBeenCalledWith(UPDATE_DATABASE, ['/data/anna share/applications'], 10_000);
+  });
+});
+
+describe('the AppImage is renamed by an update: the entry follows, at once', () => {
+  const NEW_APP_IMAGE = '/home/José Müller/AIM apps/AIM-1.20.4-linux-x86_64.AppImage';
+
+  it('rewrites AIM\'s own entry for the new path with the synchronous calls only, and touches no icon', () => {
+    const { control, held, calls } = menuOf({ files: { [ENTRY]: entryFor(APP_IMAGE) } });
+    control.repoint(NEW_APP_IMAGE);
+    expect(held.get(ENTRY)).toBe(desktopEntryText({ appImage: NEW_APP_IMAGE, autostart: false }));
+    expect(calls).toEqual([`syncRead ${ENTRY}`, `syncWrite ${ENTRY}`]);
+  });
+
+  it('writes the same text as a start does', async () => {
+    const atStart = menuOf({ files: { [ENTRY]: entryFor(OLD_APP_IMAGE) }, appImage: APP_IMAGE });
+    await atStart.control.reconcile(WRITTEN);
+    const renamed = menuOf({ files: { [ENTRY]: entryFor(OLD_APP_IMAGE) }, appImage: OLD_APP_IMAGE });
+    renamed.control.repoint(APP_IMAGE);
+    expect(renamed.held.get(ENTRY)).toBe(atStart.held.get(ENTRY));
+  });
+
+  it('leaves an entry that is not there alone: a person who turned it off keeps it off', () => {
+    const { control, held, calls } = menuOf();
+    control.repoint(NEW_APP_IMAGE);
+    expect(held.has(ENTRY)).toBe(false);
+    expect(calls).toEqual([`syncRead ${ENTRY}`]);
+  });
+
+  it('leaves an entry alone that is not what AIM wrote for its AppImage (the person changed it)', () => {
+    const edited = entryFor(APP_IMAGE).replace(`Exec="${APP_IMAGE}"`, `Exec="${APP_IMAGE}" --disable-gpu`);
+    const { control, held, syncFs } = menuOf({ files: { [ENTRY]: edited } });
+    control.repoint(NEW_APP_IMAGE);
+    expect(held.get(ENTRY)).toBe(edited);
+    expect(syncFs.write).not.toHaveBeenCalled();
+  });
+
+  it("leaves another program's entry alone: only AIM's own file is ever read or written", () => {
+    const other = `${APPLICATIONS}/aim-integrated.desktop`;
+    const { control, held, calls } = menuOf({ files: { [other]: foreign(`"${APP_IMAGE}"`) } });
+    control.repoint(NEW_APP_IMAGE);
+    expect(held.get(other)).toBe(foreign(`"${APP_IMAGE}"`));
+    expect(calls.every((call) => call === `syncRead ${ENTRY}`)).toBe(true);
+  });
+
+  it('writes nothing when the path did not change', () => {
+    const { control, syncFs } = menuOf({ files: { [ENTRY]: entryFor(APP_IMAGE) } });
+    control.repoint(APP_IMAGE);
+    expect(syncFs.write).not.toHaveBeenCalled();
+  });
+
+  it('does nothing when AIM does not run from an AppImage', () => {
+    const { control, calls } = menuOf({ noAppImage: true, files: { [ENTRY]: entryFor(APP_IMAGE) } });
+    control.repoint(NEW_APP_IMAGE);
+    expect(calls).toEqual([]);
+  });
+
+  it('throws what the write throws, for its caller to log, and leaves the old entry', () => {
+    const { control, held, fails } = menuOf({ files: { [ENTRY]: entryFor(APP_IMAGE) } });
+    fails.set(`syncWrite:${ENTRY}`, new Error('EROFS: read-only file system'));
+    expect(() => control.repoint(NEW_APP_IMAGE)).toThrow('EROFS');
+    expect(held.get(ENTRY)).toBe(entryFor(APP_IMAGE));
   });
 });

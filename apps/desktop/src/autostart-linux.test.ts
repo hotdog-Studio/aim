@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import { autostartFile, linuxAutostart } from './autostart-linux.ts';
 import { desktopEntryText } from './desktop-file.ts';
-import type { EntryFs } from './desktop-file.ts';
+import type { EntryFs, EntrySyncFs } from './desktop-file.ts';
 
 const APP_IMAGE = '/home/anna/Apps/AIM-1.20.1-linux-x86_64.AppImage';
 const OLD_APP_IMAGE = '/home/anna/Apps/AIM-1.20.0-linux-x86_64.AppImage';
@@ -10,7 +10,7 @@ const FOLDER = '/home/anna/.config/autostart';
 
 const entry = (appImage: string): string => desktopEntryText({ appImage, autostart: true });
 
-type Call = 'read' | 'write' | 'remove' | 'makeFolder';
+type Call = 'read' | 'write' | 'remove' | 'makeFolder' | 'syncWrite';
 
 /** A file system in memory; a call can be made to fail with `fails`. */
 function memoryFs(files: Record<string, string> = {}) {
@@ -35,12 +35,20 @@ function memoryFs(files: Record<string, string> = {}) {
       return Promise.resolve();
     }),
   } satisfies EntryFs;
-  return { fs, held, folders, fails };
+  /** The synchronous calls a re-point makes, on the same files. */
+  const syncFs = {
+    read: vi.fn((file: string) => held.get(file)),
+    write: vi.fn((file: string, text: string) => {
+      if (fails.syncWrite !== undefined) throw fails.syncWrite;
+      held.set(file, text);
+    }),
+  } satisfies EntrySyncFs;
+  return { fs, syncFs, held, folders, fails };
 }
 
 function controlOf(files: Record<string, string> = {}, appImage = APP_IMAGE) {
   const memory = memoryFs(files);
-  return { ...memory, control: linuxAutostart({ file: FILE, appImage, fs: memory.fs }) };
+  return { ...memory, control: linuxAutostart({ file: FILE, appImage, fs: memory.fs, syncFs: memory.syncFs }) };
 }
 
 /** Whether anything was changed in the file system. */
@@ -245,5 +253,60 @@ describe('a desktop file as a desktop leaves it', () => {
     const s = controlOf({ [FILE]: entry(odd) }, odd);
     await expect(s.control.sync()).resolves.toBe(true);
     expect(s.fs.write).not.toHaveBeenCalled();
+  });
+});
+
+describe('the AppImage is renamed by an update: the entry follows, at once', () => {
+  const NEW_APP_IMAGE = '/home/anna/Apps/AIM-1.20.4-linux-x86_64.AppImage';
+
+  it('rewrites AIM\'s own entry for the new path with the synchronous calls only', () => {
+    const { control, held, fs, syncFs } = controlOf({ [FILE]: entry(APP_IMAGE) });
+    control.repoint?.(NEW_APP_IMAGE);
+    expect(held.get(FILE)).toBe(entry(NEW_APP_IMAGE));
+    expect(syncFs.write).toHaveBeenCalledTimes(1);
+    expect(fs.read).not.toHaveBeenCalled();
+    expect(fs.write).not.toHaveBeenCalled();
+  });
+
+  it('writes the same text as the next start would', async () => {
+    const renamed = controlOf({ [FILE]: entry(OLD_APP_IMAGE) }, OLD_APP_IMAGE);
+    renamed.control.repoint?.(APP_IMAGE);
+    const atStart = controlOf({ [FILE]: entry(OLD_APP_IMAGE) }, APP_IMAGE);
+    await atStart.control.sync();
+    expect(renamed.held.get(FILE)).toBe(atStart.held.get(FILE));
+  });
+
+  it('leaves an entry that is not there alone: a switch that is off stays off', () => {
+    const { control, held } = controlOf();
+    control.repoint?.(NEW_APP_IMAGE);
+    expect(held.has(FILE)).toBe(false);
+  });
+
+  it('leaves an entry the desktop switched off alone', () => {
+    const disabled = `${entry(APP_IMAGE)}Hidden=true\n`;
+    const { control, held, syncFs } = controlOf({ [FILE]: disabled });
+    control.repoint?.(NEW_APP_IMAGE);
+    expect(held.get(FILE)).toBe(disabled);
+    expect(syncFs.write).not.toHaveBeenCalled();
+  });
+
+  it('leaves an entry alone that is not what AIM wrote for its AppImage', () => {
+    const edited = entry(APP_IMAGE).replace('--hidden', '--hidden --disable-gpu');
+    const { control, held } = controlOf({ [FILE]: edited });
+    control.repoint?.(NEW_APP_IMAGE);
+    expect(held.get(FILE)).toBe(edited);
+  });
+
+  it('writes nothing when the path did not change', () => {
+    const { control, syncFs } = controlOf({ [FILE]: entry(APP_IMAGE) });
+    control.repoint?.(APP_IMAGE);
+    expect(syncFs.write).not.toHaveBeenCalled();
+  });
+
+  it('throws what the write throws, for its caller to log, and leaves the old entry', () => {
+    const { control, held, fails } = controlOf({ [FILE]: entry(APP_IMAGE) });
+    fails.syncWrite = new Error('EROFS: read-only file system');
+    expect(() => control.repoint?.(NEW_APP_IMAGE)).toThrow('EROFS');
+    expect(held.get(FILE)).toBe(entry(APP_IMAGE));
   });
 });

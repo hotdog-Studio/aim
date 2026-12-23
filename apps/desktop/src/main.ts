@@ -5,19 +5,22 @@
 // (sonar-project.properties). The app smoke test is what runs it.
 import { spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import { existsSync, mkdirSync, writeFileSync, writeSync } from 'node:fs';
+import { accessSync, constants, existsSync, mkdirSync, writeFileSync, writeSync } from 'node:fs';
 import { hostname } from 'node:os';
 import path from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { BrowserWindow, Menu, Notification, Tray, app, clipboard, dialog, ipcMain, nativeImage, shell as electronShell } from 'electron';
+import { AppImageUpdater, NsisUpdater } from 'electron-updater';
 import { autostartFor, isHiddenStart } from './autostart.ts';
 import { autostartFile, linuxAutostart } from './autostart-linux.ts';
 import { desktopInfo } from './bridge.ts';
 import type { MenuEntryKind } from './bridge.ts';
 import { planBoot, readKnownFolders } from './boot.ts';
 import type { BootPlan } from './boot.ts';
-import { nodeEntryFs } from './desktop-file.ts';
+import { nodeEntryFs, nodeEntrySyncFs } from './desktop-file.ts';
 import { enter } from './entry.ts';
+import { installKindOf } from './install-kind.ts';
+import type { InstallKind } from './install-kind.ts';
 import { isPortFree } from './free-port.ts';
 import { ACK_FOLDER, LAUNCH_FIELD, createAckFiles, nodeAckIo } from './launch-ack.ts';
 import { readLogTail } from './log-tail.ts';
@@ -26,7 +29,7 @@ import { createProgramsRunning } from './install-programs.ts';
 import { createMenuEntry } from './menu-entry-linux.ts';
 import type { MenuEntryControl } from './menu-entry-linux.ts';
 import type { DesktopPlatform } from './paths.ts';
-import { lockReadersFor, runTool, systemPortHolders } from './port-holder-system.ts';
+import { lockReadersFor, processAlive, runTool, systemPortHolders } from './port-holder-system.ts';
 import { isExecutableFile, programOnPath } from './program-path.ts';
 import { askProof, newNonce } from './proof.ts';
 import { exemptLoopback } from './proxy-env.ts';
@@ -38,11 +41,14 @@ import { newSecret } from './secret.ts';
 import { effectiveConfigDir, overrideProblem, serverNodePath, startServer, withoutBadOverrides } from './server.ts';
 import { atomicWrite, chooseOpener, pathFacts, startSmoke, writeSmokeLine } from './smoke.ts';
 import type { AppFacts } from './smoke.ts';
-import { readSettings, writeSettings } from './settings.ts';
+import { DEFAULT_SETTINGS, readSettings, writeSettings } from './settings.ts';
+import type { DesktopSettings } from './settings.ts';
 import { createShell } from './shell.ts';
 import { STILL_CLOSING_CANCEL, STILL_CLOSING_DETAIL, STILL_CLOSING_MESSAGE, STILL_CLOSING_TITLE, sandboxLines } from './texts.ts';
 import { NO_TRAY_HOST_LINE, TRAY_HOST_ANSWERED_LINE, trayHostPresent, waitForTrayHost } from './tray-host-linux.ts';
 import { createTray } from './tray.ts';
+import { createUpdates, updaterLogger } from './updates.ts';
+import type { UpdaterLike } from './updates.ts';
 import { createShellWindow, declineClientCertificate, windowOptions } from './window.ts';
 
 // The app smoke's recorder (smoke.ts): `undefined` unless AIM_DESKTOP_SMOKE names a file, and then the shell only observes and writes that file.
@@ -92,9 +98,13 @@ function findTrayHost(platform: DesktopPlatform): Promise<boolean> {
   });
 }
 
+/** Lines said before the log file can be made (the launch's wait for an old AIM to end): kept until `makeLogs` has the file, which is made once the plan is known. */
+const earlyLines: string[] = [];
+
 /** What the shell did and why also goes to `shell.log` beside the server's log: an installed Windows program writes its standard error nowhere (shell-log.ts). */
 function makeLogs(plan: Extract<BootPlan, { ok: true }>): { shellLog: ReturnType<typeof createShellLog>; log: (error: unknown) => void } {
   const shellLog = createShellLog(path.join(path.dirname(plan.paths.logFile), SHELL_LOG_NAME), nodeShellLogIo, () => new Date());
+  for (const line of earlyLines.splice(0)) shellLog.line(line);
   const log = (error: unknown): void => {
     console.error('aim: something failed and AIM went on:', error);
     shellLog.failure('aim: something failed and AIM went on', error);
@@ -115,6 +125,7 @@ function makeMenuEntry(plan: Extract<BootPlan, { ok: true }>, log: (error: unkno
     appImage,
     iconsDir: path.join(plan.iconsDir, 'linux'),
     fs: nodeEntryFs,
+    syncFs: nodeEntrySyncFs,
     run: runTool,
     find: (name) => programOnPath(name, process.env, isExecutableFile),
     log,
@@ -147,11 +158,58 @@ interface StartParts {
   log: (error: unknown) => void;
 }
 
+/** Whether this user may write to `target` (a folder, or the AppImage file): the updater deletes the AppImage and moves the new one into its folder. */
+function isWritable(target: string): boolean {
+  try {
+    accessSync(target, constants.W_OK);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * electron-updater's own updater for this kind of install: the installer and the zip read the Windows release's files (the zip only looks), the AppImage replaces itself; an unpacked run has none.
+ * Its own lines go to AIM's log. A construction that fails is said, and the app goes on without updates.
+ */
+function makeUpdater(kind: InstallKind, note: (line: string) => void): UpdaterLike | undefined {
+  if (kind === 'unpacked') return undefined;
+  try {
+    const updater = kind === 'appimage' ? new AppImageUpdater() : new NsisUpdater();
+    updater.logger = updaterLogger(note);
+    return updater;
+  } catch (error) {
+    note(`aim: update: the updater could not be made: ${error instanceof Error ? error.message : String(error)}`);
+    return undefined;
+  }
+}
+
 /** The shell, built from a plan that works, with Electron's events registered. Wiring only. */
 function startShell(plan: Extract<BootPlan, { ok: true }>, parts: StartParts): void {
   const { trayHost, menuEntry, shellLog, log } = parts;
   const settingsFile = plan.paths.settingsFile;
-  const settings = { read: () => readSettings(settingsFile), write: (next: Parameters<typeof writeSettings>[1]) => writeSettings(settingsFile, next) };
+  // The settings as last read or written: the updater asks for `autoUpdate` at each decision, and the shell's store is inside the shell.
+  let latestSettings: DesktopSettings = DEFAULT_SETTINGS;
+  const settings = {
+    read: async () => {
+      latestSettings = await readSettings(settingsFile);
+      return latestSettings;
+    },
+    write: async (next: DesktopSettings) => {
+      await writeSettings(settingsFile, next);
+      latestSettings = next;
+    },
+  };
+  // One line in the main process's log: the standard error and the shell's own file.
+  const note = (line: string): void => {
+    console.error(line);
+    shellLog.line(line);
+  };
+  // What opens a link or the release page: the system's browser, or, in smoke mode, the recorder that opens nothing.
+  const openLink = chooseOpener(smoke, (url) => {
+    // An address the system cannot open (an over-long one) rejects: said in a plain line, and not the address, which can hold a private token.
+    electronShell.openExternal(url).catch(() => note('aim: the system could not open a link in the browser'));
+  });
   // Chromium's sandbox is off when the launcher (or the user) passed `--no-sandbox`: the system does not let AIM use it. Only Linux has the question.
   const sandboxOff = plan.platform === 'linux' && app.commandLine.hasSwitch('no-sandbox');
   const info = desktopInfo({ version: app.getVersion(), platform: plan.platform, importFolderNote: plan.importFolderNote, sandboxOff, menuEntry: parts.menuKind });
@@ -199,6 +257,57 @@ function startShell(plan: Extract<BootPlan, { ok: true }>, parts: StartParts): v
   // The mark a stopping AIM leaves while it finishes a file, for `AIM.exe --quit` (the installer) to wait on (finishing-mark.ts).
   const mark = createFinishingMark(app.getPath('userData'), nodeAckIo, () => Date.now());
 
+  // Start at sign-in. An unpackaged run (`electron .`) would name Electron's own program, so it writes no entry. On Linux the entry names the AppImage file ($APPIMAGE), never the program inside its mount; without one the switch is only stored, and the log says so.
+  const autostartControl = autostartFor({
+    platform: plan.platform,
+    packaged: plan.packaged,
+    appImage: process.env.APPIMAGE,
+    linux: (appImage) => linuxAutostart({ file: autostartFile(process.env, app.getPath('home')), appImage, fs: nodeEntryFs, syncFs: nodeEntrySyncFs }),
+    deps: {
+      login: { set: (change) => app.setLoginItemSettings(change), get: (options) => app.getLoginItemSettings(options) },
+      program: process.execPath,
+    },
+    say: (line) => {
+      console.info(`aim: ${line}`);
+      shellLog.line(`aim: ${line}`);
+    },
+  });
+
+  // The updater (updates.ts): it checks the GitHub release once the app runs and installs only after the shell's own stop (`installUpdate` below).
+  const kind = installKindOf({ platform: plan.platform, packaged: plan.packaged, execPath: process.execPath, appImage: process.env.APPIMAGE, exists: existsSync });
+  const updates = createUpdates({
+    kind,
+    updater: makeUpdater(kind, note),
+    settings: () => ({ autoUpdate: latestSettings.autoUpdate }),
+    // A restart to update goes through the same question as Quit.
+    requestStop: () => {
+      void aim.restartToUpdate();
+    },
+    writable: isWritable,
+    // The AppImage was renamed: both entries follow, each on its own, before the updater starts the new file.
+    repoint: (appImage) => {
+      for (const follow of [() => menuEntry?.repoint(appImage), () => autostartControl.repoint?.(appImage)]) {
+        try {
+          follow();
+        } catch (error) {
+          log(error);
+        }
+      }
+    },
+    openExternal: openLink,
+    setTimer: (fn, ms) => {
+      const timer = setTimeout(fn, ms);
+      timer.unref();
+      return () => clearTimeout(timer);
+    },
+    now: () => Date.now(),
+    log: note,
+    // The pane and the tray that show the state are the next step.
+    onState: () => undefined,
+    env: process.env,
+    pid: process.pid,
+  });
+
   const aim = createShell({
     platform: plan.platform,
     arch: process.arch,
@@ -228,13 +337,7 @@ function startShell(plan: Extract<BootPlan, { ok: true }>, parts: StartParts): v
       return createShellWindow({
         win,
         staticDir: plan.staticDir,
-        openExternal: chooseOpener(smoke, (url) => {
-          // An address the system cannot open (an over-long one) rejects: said in a plain line, and not the address, which can hold a private token.
-          electronShell.openExternal(url).catch(() => {
-            console.error('aim: the system could not open a link in the browser');
-            shellLog.line('aim: the system could not open a link in the browser');
-          });
-        }),
+        openExternal: openLink,
         // The right-click menu (`context-menu.ts` makes the template): a native menu at the pointer, on this window. The link's address goes to the clipboard as plain text.
         // In smoke mode the menu is only recorded (the labels of its items): a native menu waits for a person, and nobody is there.
         // The frame and the source of the menu are handed on as Electron's popup asks (`context`). Smoke mode builds the menu (so Electron's own check of the template runs) but never pops it up.
@@ -275,10 +378,7 @@ function startShell(plan: Extract<BootPlan, { ok: true }>, parts: StartParts): v
     monotonic: () => performance.now(),
     // Who holds the web's port when the web could not bind it, and the end of a leftover AIM of this install (port-holder.ts): the lock and the config folder are the server's own.
     ...(portHolders === undefined ? {} : { portHolders }),
-    note: (line) => {
-      console.error(line);
-      shellLog.line(line);
-    },
+    note,
     // The token of this config folder's lock: a start's web is not taken for AIM until its worker has taken the folder (worker-lock.ts).
     lockToken: locks.lockToken,
     openPath: (folder) => electronShell.openPath(folder),
@@ -300,21 +400,11 @@ function startShell(plan: Extract<BootPlan, { ok: true }>, parts: StartParts): v
     notify: (notice, tray, onClick) => notifier.notify(notice, tray, onClick),
     ...(menuEntry === undefined ? {} : { menuEntry }),
     startHidden: isHiddenStart(process.argv),
-    // Start at sign-in. An unpackaged run (`electron .`) would name Electron's own program, so it writes no entry. On Linux the entry names the AppImage file ($APPIMAGE), never the program inside its mount; without one the switch is only stored, and the log says so.
-    autostart: autostartFor({
-      platform: plan.platform,
-      packaged: plan.packaged,
-      appImage: process.env.APPIMAGE,
-      linux: (appImage) => linuxAutostart({ file: autostartFile(process.env, app.getPath('home')), appImage, fs: nodeEntryFs }),
-      deps: {
-        login: { set: (change) => app.setLoginItemSettings(change), get: (options) => app.getLoginItemSettings(options) },
-        program: process.execPath,
-      },
-      say: (line) => {
-        console.info(`aim: ${line}`);
-        shellLog.line(`aim: ${line}`);
-      },
-    }),
+    autostart: autostartControl,
+    // An update that is ready is installed once the server has stopped (a restart to update, or the person's quit); the updater then quits the app.
+    installUpdate: (restart) => updates.installAfterStop(restart),
+    onRunning: () => updates.start(),
+    onEnded: () => updates.dispose(),
   });
 
   Menu.setApplicationMenu(null);
@@ -350,6 +440,16 @@ enter({
       moduleDir: __dirname,
       argv: process.argv,
     }),
+  env: process.env,
+  pid: process.pid,
+  processAlive: (pid) => processAlive(pid, (target, signal) => process.kill(target, signal)),
+  sleep: (ms) => sleep(ms),
+  now: () => performance.now(),
+  // The log file is made once the plan is known: the line waits for it (`makeLogs`) and is on the standard error at once.
+  note: (line) => {
+    console.error(line);
+    earlyLines.push(line);
+  },
   makeFolder: (folder) => {
     mkdirSync(folder, { recursive: true });
   },

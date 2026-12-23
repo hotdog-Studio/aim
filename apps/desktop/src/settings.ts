@@ -24,6 +24,8 @@ export interface DesktopSettings {
   menuEntry: boolean;
   /** AIM has written its menu entry once. An entry that was written and is gone was deleted by hand, and is not made again. Written only by the shell. */
   menuEntryWritten: boolean;
+  /** The app downloads an update by itself and installs it at the next quit or restart. Off: the update is only offered. The pane's switch is the page's; the shell reads it at each decision. */
+  autoUpdate: boolean;
 }
 
 /** The first start's settings: the web on 8000 and the worker on 8001, the tray's switches as the sprint shares them. */
@@ -37,6 +39,7 @@ export const DEFAULT_SETTINGS: Readonly<DesktopSettings> = Object.freeze({
   trayHintShown: false,
   menuEntry: true,
   menuEntryWritten: false,
+  autoUpdate: true,
 });
 
 /**
@@ -89,6 +92,7 @@ function settingsOf(parsed: Record<string, unknown>): DesktopSettings {
     trayHintShown: flag(parsed.trayHintShown, DEFAULT_SETTINGS.trayHintShown),
     menuEntry: flag(parsed.menuEntry, DEFAULT_SETTINGS.menuEntry),
     menuEntryWritten: flag(parsed.menuEntryWritten, DEFAULT_SETTINGS.menuEntryWritten),
+    autoUpdate: flag(parsed.autoUpdate, DEFAULT_SETTINGS.autoUpdate),
   };
 }
 

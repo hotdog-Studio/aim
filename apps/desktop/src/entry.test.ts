@@ -31,14 +31,38 @@ interface Options {
   showErrorThrows?: boolean;
   /** `app.exit` throws. */
   exitThrows?: boolean;
+  /** The launch's environment (default: none of the update's variables). */
+  env?: NodeJS.ProcessEnv;
+  /** The program that is updating is alive until the injected clock reaches this many milliseconds (default: it is gone at once). */
+  aliveUntil?: number;
+  /** Looking at the program that is updating throws. */
+  aliveThrows?: boolean;
 }
 
 function setup(options: Options = {}) {
   const input = options.input ?? WIN;
   const events: string[] = [];
+  const env: NodeJS.ProcessEnv = options.env ?? {};
+  /** The injected clock the restart wait is measured on: it moves only when the wait sleeps. */
+  const clock = { at: 0 };
+  const sleeps: number[] = [];
+  const notes: string[] = [];
   const deps: EntryDeps = {
     argv: input.argv,
-    makePlan: options.plan ?? (() => planBoot(input)),
+    env,
+    pid: 7000,
+    processAlive: vi.fn(() => {
+      if (options.aliveThrows === true) throw new Error('no way to look');
+      return clock.at < (options.aliveUntil ?? 0);
+    }),
+    sleep: vi.fn((ms: number) => {
+      sleeps.push(ms);
+      clock.at += ms;
+      return Promise.resolve();
+    }),
+    now: () => clock.at,
+    note: (line: string) => void notes.push(line),
+    makePlan: vi.fn(options.plan ?? (() => planBoot(input))),
     makeFolder: vi.fn((folder: string) => {
       events.push(`folder:${folder}`);
       if (options.makeFolderThrows === true) throw new Error('EACCES: permission denied');
@@ -72,7 +96,7 @@ function setup(options: Options = {}) {
   const settle = async (): Promise<void> => {
     for (let round = 0; round < 5; round++) await new Promise<void>((resolve) => setImmediate(resolve));
   };
-  return { deps, events, settle };
+  return { deps, events, settle, env, sleeps, notes, clock };
 }
 
 const LINUX: BootInput = {
@@ -428,5 +452,122 @@ describe('a --quit launch whose wait itself fails (the last way it answers 1 at 
     await zero.settle();
     expect(zero.deps.smokeFailed).not.toHaveBeenCalled();
     expect(zero.events.at(-1)).toBe('exit:0');
+  });
+});
+
+describe('the launch an update makes after the old AIM stopped', () => {
+  it('APPIMAGE_EXIT_AFTER_INSTALL ends the process at once with 0, before anything else is done: the updater runs the new AppImage once to finish its install, and it must not start a second AIM', async () => {
+    const t = setup({ env: { APPIMAGE_EXIT_AFTER_INSTALL: 'true', AIM_UPDATE_RESTART_PID: '4242' }, aliveUntil: 60_000 });
+    enter(t.deps);
+    await t.settle();
+    expect(t.events).toEqual(['exit:0']);
+    expect(t.deps.makePlan).not.toHaveBeenCalled();
+    expect(t.deps.runShell).not.toHaveBeenCalled();
+    expect(t.deps.processAlive).not.toHaveBeenCalled();
+    expect(t.sleeps).toEqual([]);
+    expect(t.notes).toEqual([]);
+  });
+
+  it.each(['false', '1', '', 'TRUE', ' true'])('APPIMAGE_EXIT_AFTER_INSTALL=%j is not the updater\'s word: the launch goes on', async (value) => {
+    const t = setup({ env: { APPIMAGE_EXIT_AFTER_INSTALL: value } });
+    enter(t.deps);
+    await t.settle();
+    expect(t.events).toEqual([`folder:${WIN_WINDOW_FOLDER}`, 'setPath:userData', 'runShell']);
+  });
+
+  it('an exit that throws does not throw out of enter', () => {
+    const t = setup({ env: { APPIMAGE_EXIT_AFTER_INSTALL: 'true' }, exitThrows: true });
+    expect(() => enter(t.deps)).not.toThrow();
+    expect(t.events).toEqual(['exit:0']);
+  });
+
+  it('with no restart variable nothing waits: the launch is the same as ever, at once', () => {
+    const t = setup();
+    enter(t.deps);
+    expect(t.events).toEqual([`folder:${WIN_WINDOW_FOLDER}`, 'setPath:userData', 'runShell']);
+    expect(t.deps.processAlive).not.toHaveBeenCalled();
+    expect(t.sleeps).toEqual([]);
+  });
+
+  it('a program that is gone already is not waited for: the variable is removed and the launch goes on', async () => {
+    const t = setup({ env: { AIM_UPDATE_RESTART_PID: '4242' } });
+    enter(t.deps);
+    await t.settle();
+    expect(t.deps.processAlive).toHaveBeenCalledWith(4242);
+    expect(t.sleeps).toEqual([]);
+    expect(t.env.AIM_UPDATE_RESTART_PID).toBeUndefined();
+    expect(t.events.at(-1)).toBe('runShell');
+  });
+
+  it('waits every 200 ms for a program that is still there, and starts when it is gone at one second', async () => {
+    const t = setup({ env: { AIM_UPDATE_RESTART_PID: '4242' }, aliveUntil: 1000 });
+    let variableAtStart: string | undefined = 'not looked at';
+    vi.mocked(t.deps.runShell).mockImplementation(() => {
+      variableAtStart = t.env.AIM_UPDATE_RESTART_PID;
+      t.events.push('runShell');
+    });
+    enter(t.deps);
+    expect(t.events).toEqual([]);
+    await t.settle();
+    expect(t.sleeps).toEqual([200, 200, 200, 200, 200]);
+    expect(t.clock.at).toBe(1000);
+    expect(t.events).toEqual([`folder:${WIN_WINDOW_FOLDER}`, 'setPath:userData', 'runShell']);
+    // The variable is gone before the shell starts, so the server never inherits it.
+    expect(variableAtStart).toBeUndefined();
+    expect(t.notes).toEqual([expect.stringMatching(/^aim: update: waiting for the old AIM \(process 4242\)/), expect.stringMatching(/^aim: update: the old AIM is gone after 1000 ms/)]);
+  });
+
+  it('starts at thirty seconds when the program is never gone, and says so', async () => {
+    const t = setup({ env: { AIM_UPDATE_RESTART_PID: '4242' }, aliveUntil: Number.MAX_SAFE_INTEGER });
+    enter(t.deps);
+    await t.settle();
+    expect(t.clock.at).toBe(30_000);
+    expect(t.sleeps).toHaveLength(150);
+    expect(new Set(t.sleeps)).toEqual(new Set([200]));
+    expect(t.events.at(-1)).toBe('runShell');
+    expect(t.env.AIM_UPDATE_RESTART_PID).toBeUndefined();
+    expect(t.notes.at(-1)).toMatch(/^aim: update: the old AIM \(process 4242\) was still running after 30 s; starting anyway/);
+  });
+
+  it.each(['abc', '0', '-5', '1.5', '', '  ', '4242abc', '0x10'])('a variable that is not a process id (%j) is ignored and removed, and the launch goes on at once', async (value) => {
+    const t = setup({ env: { AIM_UPDATE_RESTART_PID: value } });
+    enter(t.deps);
+    await t.settle();
+    expect(t.deps.processAlive).not.toHaveBeenCalled();
+    expect(t.env.AIM_UPDATE_RESTART_PID).toBeUndefined();
+    expect(t.events.at(-1)).toBe('runShell');
+  });
+
+  it('this process\'s own id is not waited for', async () => {
+    const t = setup({ env: { AIM_UPDATE_RESTART_PID: '7000' }, aliveUntil: 60_000 });
+    enter(t.deps);
+    await t.settle();
+    expect(t.sleeps).toEqual([]);
+    expect(t.events.at(-1)).toBe('runShell');
+  });
+
+  it('a look at the program that throws does not hold the launch back', async () => {
+    const t = setup({ env: { AIM_UPDATE_RESTART_PID: '4242' }, aliveThrows: true });
+    enter(t.deps);
+    await t.settle();
+    expect(t.events.at(-1)).toBe('runShell');
+    expect(t.env.AIM_UPDATE_RESTART_PID).toBeUndefined();
+  });
+
+  it('a --quit launch waits for the program too, and then waits for the running app as before', async () => {
+    const t = setup({ input: { ...WIN, argv: QUIT_ARGV }, env: { AIM_UPDATE_RESTART_PID: '4242' }, aliveUntil: 400 });
+    enter(t.deps);
+    await t.settle();
+    expect(t.sleeps).toEqual([200, 200]);
+    expect(t.deps.waitForQuit).toHaveBeenCalledTimes(1);
+    expect(t.events.at(-1)).toBe('exit:0');
+  });
+
+  it('makes the plan only after the wait', async () => {
+    const t = setup({ env: { AIM_UPDATE_RESTART_PID: '4242' }, aliveUntil: 400 });
+    enter(t.deps);
+    expect(t.deps.makePlan).not.toHaveBeenCalled();
+    await t.settle();
+    expect(t.deps.makePlan).toHaveBeenCalledTimes(1);
   });
 });

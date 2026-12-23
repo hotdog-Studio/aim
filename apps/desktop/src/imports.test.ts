@@ -7,12 +7,12 @@ import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
 
 const SRC = path.dirname(fileURLToPath(import.meta.url));
-/** The two files that may load Electron. */
+/** The two files that may load Electron, and the updater, which loads it. */
 const MAY_LOAD = new Set(['main.ts', 'preload.ts']);
 const THIS_FILE = path.basename(fileURLToPath(import.meta.url));
 
-/** A quoted name (single, double or backtick quotes) that is the package `electron` or one of its files; `electron-builder` and a relative path are not. */
-const SPECIFIER = /['"`]electron(?:\/[^'"`]*)?['"`]/g;
+/** A quoted name (single, double or backtick quotes) that is the package `electron` or `electron-updater`, or one of their files; `electron-builder` and a relative path are not. */
+const SPECIFIER = /['"`]electron(?:-updater)?(?:\/[^'"`]*)?['"`]/g;
 /** The words that begin a statement that can name a module. */
 const KEYWORD = /\b(?:import|export)\b/g;
 /** A statement that names the package only for its types: `import type …` or `export type …` (not `import type, { app }` or `import type from`: there `type` names a value). */
@@ -44,16 +44,16 @@ function sourceFiles(dir: string = SRC): string[] {
   });
 }
 
-describe('which modules of the shell load Electron', () => {
+describe('which modules of the shell load Electron or the updater', () => {
   const files = sourceFiles().filter((file) => !MAY_LOAD.has(file) && file !== THIS_FILE);
 
   it('finds the modules of this task, so the check is not reading nothing', () => {
     expect(files).toEqual(expect.arrayContaining(['paths.ts', 'settings.ts', 'ports.ts', 'secret.ts', 'server.ts']));
   });
 
-  it.each(files)('%s loads nothing from the electron package as a value', (file) => {
+  it.each(files)('%s loads nothing from the electron or electron-updater package as a value', (file) => {
     const text = readFileSync(path.join(SRC, file), 'utf8');
-    expect(loadsElectron(text), `${file} loads electron as a value`).toBe(false);
+    expect(loadsElectron(text), `${file} loads electron or electron-updater as a value`).toBe(false);
   });
 
   it('the pattern does catch each way of loading it (so a pass means something)', () => {
@@ -74,10 +74,22 @@ describe('which modules of the shell load Electron', () => {
       "export * from 'electron'",
       "import type, { app } from 'electron'",
       "import type from 'electron'",
+      // The updater is held to the same rule: its first load pulls in Electron's own `app`.
+      "import { NsisUpdater } from 'electron-updater';",
+      "import updater from 'electron-updater'",
+      "import * as u from 'electron-updater/out/main'",
+      "const { AppImageUpdater } = require('electron-updater');",
+      "const u = await import('electron-updater');",
+      "export { autoUpdater } from 'electron-updater';",
+      "import { type UpdateInfo, NsisUpdater } from 'electron-updater';",
     ];
     for (const line of bad) expect(loadsElectron(line), line).toBe(true);
-    const fine = ["import type { App } from 'electron';", "import type { App,\n  Tray } from 'electron';", "export type { App } from 'electron';", "import { x } from './electron-thing.ts';", "import { build } from 'electron-builder';", "import type { A } from './a'\nimport type { App } from 'electron'\nconst x = 1"];
+    const fine = ["import type { UpdateInfo } from 'electron-updater';", "export type { AppUpdater } from 'electron-updater';", "import { x } from './electron-updater-thing.ts';", "import type { App } from 'electron';", "import type { App,\n  Tray } from 'electron';", "export type { App } from 'electron';", "import { x } from './electron-thing.ts';", "import { build } from 'electron-builder';", "import type { A } from './a'\nimport type { App } from 'electron'\nconst x = 1"];
     for (const line of fine) expect(loadsElectron(line), line).toBe(false);
+  });
+
+  it('preload.ts, which runs inside the page\'s sandbox, never names the updater: only main.ts makes it', () => {
+    expect(readFileSync(path.join(SRC, 'preload.ts'), 'utf8')).not.toContain('electron-updater');
   });
 
   it('runs with Electron\'s download switched off, so a mistake fails loudly and downloads nothing', () => {

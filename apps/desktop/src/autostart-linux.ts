@@ -7,7 +7,7 @@ import path from 'node:path';
 import { ENTRY_NAME, HIDDEN_ARGUMENT } from './autostart.ts';
 import type { AutostartControl, EntryState } from './autostart.ts';
 import { configHome, desktopEntryText, execArgument, readDesktopEntry } from './desktop-file.ts';
-import type { EntryFs } from './desktop-file.ts';
+import type { EntryFs, EntrySyncFs } from './desktop-file.ts';
 
 export type { EntryFs } from './desktop-file.ts';
 
@@ -29,8 +29,8 @@ function stateOf(text: string | undefined, appImage: string): EntryState {
 }
 
 /** The control over the entry file `file` for `appImage` (the file the user has, `$APPIMAGE`, never the program inside the AppImage's mount). */
-export function linuxAutostart(deps: { file: string; appImage: string; fs: EntryFs }): AutostartControl {
-  const { file, appImage, fs } = deps;
+export function linuxAutostart(deps: { file: string; appImage: string; fs: EntryFs; syncFs: EntrySyncFs }): AutostartControl {
+  const { file, appImage, fs, syncFs } = deps;
   const read = async (): Promise<EntryState> => stateOf(await fs.read(file), appImage);
   const apply = async (on: boolean): Promise<void> => {
     if (on) {
@@ -50,6 +50,11 @@ export function linuxAutostart(deps: { file: string; appImage: string; fs: Entry
     read: async () => {
       const state = await read();
       return state === 'current' || state === 'stale';
+    },
+    repoint: (renamed) => {
+      // Only the entry AIM wrote for this AppImage is followed: one the desktop switched off, one that is gone and one the person edited are left as they are.
+      if (renamed === appImage || stateOf(syncFs.read(file), appImage) !== 'current') return;
+      syncFs.write(file, desktopEntryText({ appImage: renamed, autostart: true }));
     },
   };
 }

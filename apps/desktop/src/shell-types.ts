@@ -24,6 +24,14 @@ import type { TrayActions, TrayHandle, TrayView } from './tray.ts';
  */
 export type ShellState = 'idle' | 'starting' | 'running' | 'stopping' | 'failed' | 'ended';
 
+/**
+ * Why the shell is asked to stop, which decides what happens once the server has stopped. `update-restart`: the person chose to restart to update (the update
+ * is installed and the new program starts). `quit`: the person quit (the tray's Quit, a close of the window that quits AIM, a second launch's `--quit`): an update that is
+ * ready is installed and nothing starts. `other`, and no reason, is anything else (the session ending, a signal, Electron's own quit): the app only quits. When a stop
+ * is asked for more than once the strictest reason counts: `other`, then `quit`, then `update-restart`.
+ */
+export type StopReason = 'update-restart' | 'quit' | 'other';
+
 /** What the window's close and the system's end of the session ask of the shell. */
 export interface WindowHandlers {
   /** The window is about to close: true lets it, false keeps it (and the shell stops AIM). */
@@ -134,6 +142,15 @@ export interface ShellDeps {
   exit: (code: number) => void;
   /** Smoke mode only: says what a refused launch did (acknowledged, waiting, lock taken, gave up). Absent without smoke mode. */
   launchWait?: (event: LaunchWaitEvent) => void;
+  /**
+   * Installs the update that is ready, now that the server has stopped (`updates.installAfterStop`): `restart` is a restart the person asked for, which starts the new program.
+   * True when the updater took over the quit (it quits the app itself a moment later); false when nothing was installed. May throw. Absent: nothing is ever installed.
+   */
+  installUpdate?: (restart: boolean) => boolean;
+  /** The app is running (the first time): the updater makes its first check. Absent: nothing happens. */
+  onRunning?: () => void;
+  /** The shell has ended (the app quits or exits): the updater lets go of its timers and listeners. Absent: nothing happens. */
+  onEnded?: () => void;
   /** Smoke mode only: says that the lock was refused, before this launch looks for the ack. Absent without smoke mode: a second launch stays silent. */
   lockRefused?: () => void;
   /** Electron's `app.quit()`. Asked for only when no server lives. */
@@ -210,8 +227,13 @@ export interface Shell {
    * carries a launch id (a UUID in `aimLaunch`) the ack is written FIRST, before anything is shown or stopped (anything else in the data is ignored).
    */
   secondInstance: (argv?: readonly string[], additionalData?: unknown) => void;
-  /** Asks AIM to stop in order and quits the app when the supervisor has exited. Asking again, or after the end, does nothing more. Before the start it quits at once. */
-  requestStop: () => void;
+  /**
+   * Asks AIM to stop in order and quits the app when the supervisor has exited. Asking again, or after the end, does nothing more. Before the start it quits at once.
+   * `reason` is why (`StopReason`); with none the stop is `other`.
+   */
+  requestStop: (reason?: StopReason) => void;
+  /** The person chose to restart to update: asks the same question as Quit while an import runs, then stops AIM for the update. Never rejects. */
+  restartToUpdate: () => Promise<void>;
   /** Electron's `before-quit`: true when no server lives. Otherwise asks the stop and says false; the quit comes by itself at the exit. */
   mayQuit: () => boolean;
   /** Electron's `window-all-closed`: the app quits when no server lives, else the stop is asked for. */

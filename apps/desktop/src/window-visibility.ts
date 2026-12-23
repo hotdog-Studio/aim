@@ -7,7 +7,7 @@
 import { attempt } from './attempt.ts';
 import type { Notice } from './notify.ts';
 import type { SettingsStore } from './settings-store.ts';
-import type { ShellState, ShellWindow } from './shell-types.ts';
+import type { ShellState, ShellWindow, StopReason } from './shell-types.ts';
 import { TRAY_HINT_BODY, TRAY_HINT_TITLE } from './texts.ts';
 import type { TrayHandle } from './tray.ts';
 
@@ -19,7 +19,7 @@ export interface WindowVisibilityDeps {
   /** AIM is mid-way: a server lives, or the start is still on its way to making one. */
   busy: () => boolean;
   /** Asks AIM to stop in order and quits the app when the supervisor has exited. */
-  requestStop: () => void;
+  requestStop: (reason?: StopReason) => void;
   store: SettingsStore;
   /** Shows a notice; where Windows' balloon goes is the tray. */
   notify: (notice: Notice, tray: TrayHandle | undefined) => void;
@@ -117,13 +117,15 @@ export function createWindowVisibility(deps: WindowVisibilityDeps): WindowVisibi
       return false;
     }
     if (!deps.busy()) return true;
-    deps.requestStop();
+    // A close that quits AIM is the person's own quit.
+    deps.requestStop('quit');
     return false;
   }
 
   function holdSessionEnd(reasons: readonly string[]): boolean {
     if (!deps.busy()) return false;
-    deps.requestStop();
+    // The system is going down: whatever is ready is not installed now.
+    deps.requestStop('other');
     return !reasons.includes('critical');
   }
 

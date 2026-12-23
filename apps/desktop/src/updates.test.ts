@@ -1,0 +1,771 @@
+import { describe, expect, it, vi } from 'vitest';
+import type { InstallKind } from './install-kind.ts';
+import { CHECK_EVERY_MS, RELEASES_PAGE, RETRY_AFTER_MS, createUpdates, updaterLogger } from './updates.ts';
+import type { UpdateState, UpdaterLike } from './updates.ts';
+
+const APPIMAGE = '/home/anna/Applications/AIM-1.20.4-x86_64.AppImage';
+const FOLDER = '/home/anna/Applications';
+
+type Listener = (...args: unknown[]) => void;
+
+/** What the fake release says, and what the fake download does. */
+interface Script {
+  /** The answer of a check: no update, an update of that version, or a failure. */
+  check: 'none' | { version: string } | Error;
+  /** A download that works (with these progress reports first), or fails. */
+  download: { progress: number[] } | Error;
+  /** A check that waits until the test lets it go. */
+  holdCheck?: Promise<void>;
+}
+
+/** An updater that records what it is asked and answers from the script, emitting the events electron-updater emits (an error is emitted and thrown). */
+function fakeUpdater(script: Script) {
+  const listeners = new Map<string, Listener[]>();
+  const emit = (event: string, ...args: unknown[]): void => {
+    for (const listener of listeners.get(event) ?? []) listener(...args);
+  };
+  let version = '';
+  const updater = {
+    autoDownload: true,
+    autoInstallOnAppQuit: true,
+    allowDowngrade: true,
+    checkForUpdates: vi.fn(async () => {
+      emit('checking-for-update');
+      await script.holdCheck;
+      if (script.check instanceof Error) {
+        emit('error', script.check);
+        throw script.check;
+      }
+      if (script.check === 'none') {
+        emit('update-not-available', { version: '1.20.3' });
+      } else {
+        version = script.check.version;
+        emit('update-available', { version });
+      }
+      return null;
+    }),
+    downloadUpdate: vi.fn(async () => {
+      if (script.download instanceof Error) {
+        emit('error', script.download);
+        throw script.download;
+      }
+      for (const percent of script.download.progress) emit('download-progress', { percent });
+      emit('update-downloaded', { version });
+    }),
+    quitAndInstall: vi.fn<(silent: boolean, restart: boolean) => void>(),
+    setFeedURL: vi.fn<(options: { provider: 'generic'; url: string }) => void>(),
+    on: vi.fn((event: string, listener: Listener) => {
+      listeners.set(event, [...(listeners.get(event) ?? []), listener]);
+    }),
+    removeListener: vi.fn((event: string, listener: Listener) => {
+      listeners.set(
+        event,
+        (listeners.get(event) ?? []).filter((one) => one !== listener),
+      );
+    }),
+  } satisfies UpdaterLike;
+  return { updater, emit, listenerCount: () => [...listeners.values()].reduce((sum, list) => sum + list.length, 0) };
+}
+
+interface Options {
+  kind?: InstallKind;
+  autoUpdate?: boolean;
+  /** The paths the system says are writable (default: all). */
+  writable?: (path: string) => boolean;
+  env?: NodeJS.ProcessEnv;
+  noUpdater?: boolean;
+  script?: Partial<Script>;
+  repointThrows?: boolean;
+}
+
+function setup(options: Options = {}) {
+  const kind = options.kind ?? 'installer';
+  const script: Script = { check: 'none', download: { progress: [] }, ...options.script };
+  const fake = fakeUpdater(script);
+  const timers: Array<{ fn: () => void; ms: number; cancelled: boolean }> = [];
+  const lines: string[] = [];
+  const states: UpdateState[] = [];
+  const env: NodeJS.ProcessEnv = options.env ?? (kind === 'appimage' ? { APPIMAGE } : {});
+  let autoUpdate = options.autoUpdate ?? true;
+  let clock = 1_000;
+  const requestStop = vi.fn<(after: 'update-restart') => void>();
+  const repoint = vi.fn<(appImage: string) => void>(() => {
+    if (options.repointThrows === true) throw new Error('the folder is read-only');
+  });
+  const openExternal = vi.fn<(url: string) => void>();
+  const writable = vi.fn((target: string) => options.writable?.(target) ?? true);
+  const updates = createUpdates({
+    kind,
+    ...(options.noUpdater === true ? {} : { updater: fake.updater }),
+    settings: () => ({ autoUpdate }),
+    requestStop,
+    writable,
+    repoint,
+    openExternal,
+    setTimer: (fn, ms) => {
+      const timer = { fn, ms, cancelled: false };
+      timers.push(timer);
+      return () => {
+        timer.cancelled = true;
+      };
+    },
+    now: () => clock,
+    log: (line) => lines.push(line),
+    onState: (state) => states.push(state),
+    env,
+    pid: 4242,
+  });
+  /** The timers that are waiting. */
+  const pending = () => timers.filter((timer) => !timer.cancelled);
+  return {
+    ...fake,
+    updates,
+    script,
+    timers,
+    pending,
+    lines,
+    states,
+    env,
+    requestStop,
+    repoint,
+    openExternal,
+    writable,
+    setAutoUpdate: (on: boolean) => {
+      autoUpdate = on;
+    },
+    advance: (ms: number) => {
+      clock += ms;
+    },
+    /** The oldest timer that is waiting goes off. */
+    fire: async () => {
+      const timer = pending()[0];
+      if (timer === undefined) throw new Error('no timer is waiting');
+      timer.cancelled = true;
+      timer.fn();
+      await flush();
+    },
+    /** Starts and lets what it started finish. */
+    begin: async () => {
+      updates.start();
+      await flush();
+    },
+  };
+}
+
+/** Lets every promise that is ready run, and the ones they make. */
+const flush = async (): Promise<void> => {
+  for (let round = 0; round < 5; round++) await new Promise<void>((resolve) => setImmediate(resolve));
+};
+
+describe('what makes the updater off', () => {
+  it('an unpacked run is off, checks nothing, and says why', async () => {
+    const h = setup({ kind: 'unpacked' });
+    await h.begin();
+    expect(h.updates.state()).toEqual({ kind: 'off' });
+    expect(h.updater.checkForUpdates).not.toHaveBeenCalled();
+    expect(h.timers).toEqual([]);
+    expect(h.lines).toEqual([expect.stringMatching(/^aim: update: off: /)]);
+  });
+
+  it.each(['installer', 'zip', 'appimage'] as const)('the app smoke test being on makes %s off, and nothing is checked', async (kind) => {
+    const h = setup({ kind, env: { AIM_DESKTOP_SMOKE: '/tmp/smoke.json', APPIMAGE } });
+    await h.begin();
+    expect(h.updates.state()).toEqual({ kind: 'off' });
+    expect(h.updater.checkForUpdates).not.toHaveBeenCalled();
+    expect(h.timers).toEqual([]);
+    expect(h.lines.join('\n')).toMatch(/off: .*smoke/);
+  });
+
+  it('a blank smoke variable counts as unset', async () => {
+    const h = setup({ kind: 'installer', env: { AIM_DESKTOP_SMOKE: '  ' } });
+    await h.begin();
+    expect(h.updater.checkForUpdates).toHaveBeenCalledTimes(1);
+  });
+
+  it('a kind that can update but has no updater is off', async () => {
+    const h = setup({ kind: 'installer', noUpdater: true });
+    await h.begin();
+    expect(h.updates.state()).toEqual({ kind: 'off' });
+    expect(h.timers).toEqual([]);
+  });
+
+  it('an off updater answers every call without doing anything', async () => {
+    const h = setup({ kind: 'unpacked' });
+    await h.updates.check();
+    await h.updates.act();
+    expect(h.updates.installAfterStop(true)).toBe(false);
+    expect(h.updater.checkForUpdates).not.toHaveBeenCalled();
+    expect(h.updater.quitAndInstall).not.toHaveBeenCalled();
+    expect(h.requestStop).not.toHaveBeenCalled();
+    expect(h.openExternal).not.toHaveBeenCalled();
+    expect(h.states).toEqual([]);
+  });
+});
+
+describe('the updater is set up so that only AIM installs', () => {
+  it.each(['installer', 'zip', 'appimage'] as const)('%s: nothing downloads, installs at a quit or goes back a version on its own', (kind) => {
+    const h = setup({ kind });
+    expect(h.updater.autoDownload).toBe(false);
+    expect(h.updater.autoInstallOnAppQuit).toBe(false);
+    expect(h.updater.allowDowngrade).toBe(false);
+  });
+});
+
+describe('the checks', () => {
+  it('make one check when the app is running, and none before', async () => {
+    const h = setup();
+    expect(h.updater.checkForUpdates).not.toHaveBeenCalled();
+    await h.begin();
+    expect(h.updater.checkForUpdates).toHaveBeenCalledTimes(1);
+    expect(h.updates.state()).toEqual({ kind: 'idle', lastCheck: 1_000 });
+  });
+
+  it('starting twice makes one check', async () => {
+    const h = setup();
+    await h.begin();
+    await h.begin();
+    expect(h.updater.checkForUpdates).toHaveBeenCalledTimes(1);
+  });
+
+  it('show checking, then idle with the time of the check', async () => {
+    const h = setup();
+    await h.begin();
+    expect(h.states).toEqual([{ kind: 'checking' }, { kind: 'idle', lastCheck: 1_000 }]);
+  });
+
+  it('make one more every six hours after a check ended, and nothing in between', async () => {
+    const h = setup();
+    await h.begin();
+    expect(h.pending().map((timer) => timer.ms)).toEqual([CHECK_EVERY_MS]);
+    expect(CHECK_EVERY_MS).toBe(6 * 60 * 60 * 1000);
+    h.advance(CHECK_EVERY_MS);
+    await h.fire();
+    expect(h.updater.checkForUpdates).toHaveBeenCalledTimes(2);
+    expect(h.updates.state()).toEqual({ kind: 'idle', lastCheck: 1_000 + CHECK_EVERY_MS });
+    expect(h.pending().map((timer) => timer.ms)).toEqual([CHECK_EVERY_MS]);
+    await h.fire();
+    expect(h.updater.checkForUpdates).toHaveBeenCalledTimes(3);
+  });
+
+  it('a check asked while one runs starts nothing new', async () => {
+    const gate = Promise.withResolvers<void>();
+    const h = setup({ script: { holdCheck: gate.promise } });
+    h.updates.start();
+    await flush();
+    const second = h.updates.check();
+    const third = h.updates.check();
+    await flush();
+    expect(h.updater.checkForUpdates).toHaveBeenCalledTimes(1);
+    gate.resolve();
+    await Promise.all([second, third]);
+    await flush();
+    expect(h.updater.checkForUpdates).toHaveBeenCalledTimes(1);
+    expect(h.updates.state().kind).toBe('idle');
+  });
+
+  it('a check asked by hand after the first one makes one more', async () => {
+    const h = setup();
+    await h.begin();
+    await h.updates.check();
+    expect(h.updater.checkForUpdates).toHaveBeenCalledTimes(2);
+    expect(h.pending()).toHaveLength(1);
+  });
+
+  it('a failed check shows failed with the first line of the reason, and is tried once more after fifteen minutes', async () => {
+    const h = setup({ script: { check: new Error('net::ERR_INTERNET_DISCONNECTED\nat somewhere\nat elsewhere') } });
+    await h.begin();
+    expect(h.updates.state()).toEqual({ kind: 'failed', message: 'net::ERR_INTERNET_DISCONNECTED' });
+    expect(RETRY_AFTER_MS).toBe(15 * 60 * 1000);
+    expect(h.pending().map((timer) => timer.ms)).toEqual([RETRY_AFTER_MS]);
+    await h.fire();
+    expect(h.updater.checkForUpdates).toHaveBeenCalledTimes(2);
+  });
+
+  it('a retry that fails too goes back to the six-hour rhythm, with no third try soon', async () => {
+    const h = setup({ script: { check: new Error('offline') } });
+    await h.begin();
+    await h.fire();
+    expect(h.pending().map((timer) => timer.ms)).toEqual([CHECK_EVERY_MS]);
+  });
+
+  it('a retry that works goes back to the six-hour rhythm, and the next failure is retried again', async () => {
+    const h = setup({ script: { check: new Error('offline') } });
+    await h.begin();
+    h.script.check = 'none';
+    await h.fire();
+    expect(h.updates.state().kind).toBe('idle');
+    expect(h.pending().map((timer) => timer.ms)).toEqual([CHECK_EVERY_MS]);
+    h.script.check = new Error('offline again');
+    await h.fire();
+    expect(h.pending().map((timer) => timer.ms)).toEqual([RETRY_AFTER_MS]);
+  });
+
+  it('a failure that is reported twice (an event and the rejection) schedules one retry', async () => {
+    const h = setup({ script: { check: new Error('offline') } });
+    await h.begin();
+    expect(h.timers).toHaveLength(1);
+  });
+
+  it('make no more once an update is ready: there is nothing left to look for', async () => {
+    const h = setup({ script: { check: { version: '1.20.4' } } });
+    await h.begin();
+    expect(h.updates.state()).toEqual({ kind: 'ready', version: '1.20.4' });
+    await h.updates.check();
+    expect(h.updater.checkForUpdates).toHaveBeenCalledTimes(1);
+    expect(h.pending()).toEqual([]);
+  });
+});
+
+describe('each kind and switch', () => {
+  const found = { check: { version: '1.20.4' } } as const;
+
+  it.each(['installer', 'appimage'] as const)('%s with automatic updates on downloads in the background and is ready', async (kind) => {
+    const h = setup({ kind, autoUpdate: true, script: found });
+    await h.begin();
+    expect(h.updater.downloadUpdate).toHaveBeenCalledTimes(1);
+    expect(h.updates.state()).toEqual({ kind: 'ready', version: '1.20.4' });
+    expect(h.states.map((state) => state.kind)).toEqual(['checking', 'downloading', 'ready']);
+  });
+
+  it.each(['installer', 'appimage'] as const)('%s with automatic updates off only offers the update, and can install it', async (kind) => {
+    const h = setup({ kind, autoUpdate: false, script: found });
+    await h.begin();
+    expect(h.updater.downloadUpdate).not.toHaveBeenCalled();
+    expect(h.updates.state()).toEqual({ kind: 'available', version: '1.20.4', canInstall: true });
+  });
+
+  it.each([true, false])('the zip only offers the update and cannot install it, with automatic updates %s', async (autoUpdate) => {
+    const h = setup({ kind: 'zip', autoUpdate, script: found });
+    await h.begin();
+    expect(h.updater.downloadUpdate).not.toHaveBeenCalled();
+    expect(h.updates.state()).toEqual({ kind: 'available', version: '1.20.4', canInstall: false });
+  });
+
+  it.each([
+    ['its folder', (target: string) => target !== FOLDER],
+    ['the file itself', (target: string) => target !== APPIMAGE],
+  ])('an AppImage whose %s cannot be written only offers the update, and cannot install it', async (_name, writable) => {
+    const h = setup({ kind: 'appimage', autoUpdate: true, writable, script: found });
+    await h.begin();
+    expect(h.updater.downloadUpdate).not.toHaveBeenCalled();
+    expect(h.updates.state()).toEqual({ kind: 'available', version: '1.20.4', canInstall: false });
+  });
+
+  it('asks whether the AppImage file and its folder can be written, and the installer nothing', async () => {
+    const appImage = setup({ kind: 'appimage', script: found });
+    await appImage.begin();
+    expect(appImage.writable.mock.calls.map(([target]) => target).sort()).toEqual([APPIMAGE, FOLDER].sort());
+    const installer = setup({ kind: 'installer', script: found });
+    await installer.begin();
+    expect(installer.writable).not.toHaveBeenCalled();
+  });
+
+  it('reads the switch at each decision, so a change counts at the next check', async () => {
+    const h = setup({ kind: 'installer', autoUpdate: false, script: found });
+    await h.begin();
+    expect(h.updates.state().kind).toBe('available');
+    h.setAutoUpdate(true);
+    await h.updates.check();
+    expect(h.updates.state()).toEqual({ kind: 'ready', version: '1.20.4' });
+  });
+
+  it('a check with no update is idle, whatever the kind', async () => {
+    for (const kind of ['installer', 'zip', 'appimage'] as const) {
+      const h = setup({ kind });
+      await h.begin();
+      expect(h.updates.state(), kind).toEqual({ kind: 'idle', lastCheck: 1_000 });
+    }
+  });
+});
+
+describe('the download', () => {
+  it('shows its progress as whole percents and says so in the log at most every ten percent', async () => {
+    const h = setup({ script: { check: { version: '1.20.4' }, download: { progress: [3, 3.4, 9.9, 12, 15, 22.2, 58, 99.6, 100] } } });
+    await h.begin();
+    const percents = h.states.flatMap((state) => (state.kind === 'downloading' ? [state.percent] : []));
+    expect(percents).toEqual([0, 3, 10, 12, 15, 22, 58, 100]);
+    const progressLines = h.lines.filter((line) => /downloading 1\.20\.4: \d+ %/.test(line));
+    expect(progressLines.map((line) => /: (\d+) %/.exec(line)?.[1])).toEqual(['10', '20', '50', '100']);
+  });
+
+  it('a download that fails shows failed and is tried again at the retry time, by a new check', async () => {
+    const h = setup({ script: { check: { version: '1.20.4' }, download: new Error('sha512 checksum mismatch') } });
+    await h.begin();
+    expect(h.updates.state()).toEqual({ kind: 'failed', message: 'sha512 checksum mismatch' });
+    expect(h.pending().map((timer) => timer.ms)).toEqual([RETRY_AFTER_MS]);
+    h.script.download = { progress: [] };
+    await h.fire();
+    expect(h.updates.state()).toEqual({ kind: 'ready', version: '1.20.4' });
+  });
+
+  it('a check that comes while the download runs starts nothing', async () => {
+    const h = setup({ script: { check: { version: '1.20.4' } } });
+    h.updater.downloadUpdate.mockImplementationOnce(() => new Promise<void>(() => undefined));
+    await h.begin();
+    expect(h.updates.state().kind).toBe('downloading');
+    await h.updates.check();
+    expect(h.updater.checkForUpdates).toHaveBeenCalledTimes(1);
+    expect(h.pending().map((timer) => timer.ms)).toEqual([CHECK_EVERY_MS]);
+  });
+});
+
+describe('act', () => {
+  it('in available (installable) downloads and then is ready, and only then waits for a second act to restart', async () => {
+    const h = setup({ autoUpdate: false, script: { check: { version: '1.20.4' } } });
+    await h.begin();
+    await h.updates.act();
+    expect(h.updater.downloadUpdate).toHaveBeenCalledTimes(1);
+    expect(h.updates.state()).toEqual({ kind: 'ready', version: '1.20.4' });
+    expect(h.requestStop).not.toHaveBeenCalled();
+    expect(h.updater.quitAndInstall).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['the zip', { kind: 'zip' as const }],
+    ['an AppImage that cannot be replaced', { kind: 'appimage' as const, writable: () => false }],
+  ])('in available for %s opens the release page and never downloads', async (_name, options) => {
+    const h = setup({ ...options, script: { check: { version: '1.20.4' } } });
+    await h.begin();
+    await h.updates.act();
+    expect(h.openExternal).toHaveBeenCalledExactlyOnceWith(RELEASES_PAGE);
+    expect(RELEASES_PAGE).toBe('https://github.com/hotdog-studio/aim/releases/latest');
+    expect(h.updater.downloadUpdate).not.toHaveBeenCalled();
+    expect(h.updates.state()).toEqual({ kind: 'available', version: '1.20.4', canInstall: false });
+  });
+
+  it('in ready asks for the stop with its reason, and installs nothing itself', async () => {
+    const h = setup({ script: { check: { version: '1.20.4' } } });
+    await h.begin();
+    await h.updates.act();
+    expect(h.requestStop).toHaveBeenCalledExactlyOnceWith('update-restart');
+    expect(h.updater.quitAndInstall).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['idle', {}],
+    ['failed', { script: { check: new Error('offline') } }],
+  ])('in %s does nothing', async (_name, options: Partial<Options>) => {
+    const h = setup(options);
+    await h.begin();
+    await h.updates.act();
+    expect(h.requestStop).not.toHaveBeenCalled();
+    expect(h.openExternal).not.toHaveBeenCalled();
+    expect(h.updater.downloadUpdate).not.toHaveBeenCalled();
+  });
+
+  it('while checking does nothing', async () => {
+    const gate = Promise.withResolvers<void>();
+    const h = setup({ script: { holdCheck: gate.promise } });
+    h.updates.start();
+    await flush();
+    await h.updates.act();
+    expect(h.requestStop).not.toHaveBeenCalled();
+    gate.resolve();
+    await flush();
+  });
+});
+
+describe('the install after the stop', () => {
+  async function ready(options: Options = {}) {
+    const h = setup({ script: { check: { version: '1.20.4' } }, ...options });
+    await h.begin();
+    expect(h.updates.state().kind).toBe('ready');
+    return h;
+  }
+
+  it('after a restart asked for runs the installer and starts the new program, once, naming this process in the environment', async () => {
+    const h = await ready();
+    await h.updates.act();
+    expect(h.updater.quitAndInstall).not.toHaveBeenCalled();
+    expect(h.updates.installAfterStop(true)).toBe(true);
+    expect(h.updater.quitAndInstall).toHaveBeenCalledExactlyOnceWith(true, true);
+    expect(h.env.AIM_UPDATE_RESTART_PID).toBe('4242');
+    expect(h.updates.installAfterStop(true)).toBe(false);
+    expect(h.updates.installAfterStop(false)).toBe(false);
+    expect(h.updater.quitAndInstall).toHaveBeenCalledTimes(1);
+  });
+
+  it('sets the variable before the install is called', async () => {
+    const h = await ready();
+    h.updater.quitAndInstall.mockImplementation(() => {
+      expect(h.env.AIM_UPDATE_RESTART_PID).toBe('4242');
+    });
+    expect(h.updates.installAfterStop(true)).toBe(true);
+    expect.hasAssertions();
+  });
+
+  it('after a quit the person asked for installs without starting the new program, when automatic updates are on', async () => {
+    const h = await ready();
+    expect(h.updates.installAfterStop(false)).toBe(true);
+    expect(h.updater.quitAndInstall).toHaveBeenCalledExactlyOnceWith(true, false);
+  });
+
+  it('after a quit installs nothing when automatic updates are off, and the update stays ready', async () => {
+    const h = await ready();
+    h.setAutoUpdate(false);
+    expect(h.updates.installAfterStop(false)).toBe(false);
+    expect(h.updater.quitAndInstall).not.toHaveBeenCalled();
+    expect(h.env.AIM_UPDATE_RESTART_PID).toBeUndefined();
+    expect(h.updates.state().kind).toBe('ready');
+  });
+
+  it('a restart the person asked for installs even when automatic updates are off', async () => {
+    const h = await ready();
+    h.setAutoUpdate(false);
+    expect(h.updates.installAfterStop(true)).toBe(true);
+    expect(h.updater.quitAndInstall).toHaveBeenCalledExactlyOnceWith(true, true);
+  });
+
+  it.each([
+    ['idle', {}],
+    ['available', { autoUpdate: false, script: { check: { version: '1.20.4' } } }],
+    ['failed', { script: { check: new Error('offline') } }],
+    ['off', { kind: 'unpacked' as const }],
+  ])('in %s installs nothing', async (_name, options: Partial<Options>) => {
+    const h = setup(options);
+    await h.begin();
+    expect(h.updates.installAfterStop(true)).toBe(false);
+    expect(h.updates.installAfterStop(false)).toBe(false);
+    expect(h.updater.quitAndInstall).not.toHaveBeenCalled();
+    expect(h.env.AIM_UPDATE_RESTART_PID).toBeUndefined();
+  });
+
+  it('while the update downloads installs nothing', async () => {
+    const h = setup({ script: { check: { version: '1.20.4' } } });
+    h.updater.downloadUpdate.mockImplementationOnce(() => new Promise<void>(() => undefined));
+    await h.begin();
+    expect(h.updates.state().kind).toBe('downloading');
+    expect(h.updates.installAfterStop(true)).toBe(false);
+    expect(h.updater.quitAndInstall).not.toHaveBeenCalled();
+  });
+
+  it('an install that throws is logged, clears the variable and says it did not install, so the app quits as usual', async () => {
+    const h = await ready();
+    h.updater.quitAndInstall.mockImplementation(() => {
+      throw new Error('spawn EACCES');
+    });
+    expect(h.updates.installAfterStop(true)).toBe(false);
+    expect(h.env.AIM_UPDATE_RESTART_PID).toBeUndefined();
+    expect(h.lines.join('\n')).toMatch(/install.*failed.*spawn EACCES/);
+  });
+
+  it('an error the updater reports while it installs is only logged: no retry is planned for an app that is quitting', async () => {
+    const h = await ready();
+    h.updates.installAfterStop(true);
+    const timers = h.timers.length;
+    h.emit('error', new Error('no downloaded file'));
+    expect(h.updates.state()).toEqual({ kind: 'ready', version: '1.20.4' });
+    expect(h.timers).toHaveLength(timers);
+    expect(h.lines.join('\n')).toMatch(/install.*no downloaded file/);
+  });
+
+  it('does not call the install again after one that threw', async () => {
+    const h = await ready();
+    h.updater.quitAndInstall.mockImplementationOnce(() => {
+      throw new Error('spawn EACCES');
+    });
+    h.updates.installAfterStop(true);
+    expect(h.updates.installAfterStop(true)).toBe(false);
+    expect(h.updater.quitAndInstall).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('the feed override of a test', () => {
+  const accepted = ['http://127.0.0.1:8123/feed', 'http://localhost:8123/', 'http://[::1]:8123/feed/', 'http://127.0.0.1/'];
+  it.each(accepted)('takes %s, before the first check', async (url) => {
+    const h = setup({ env: { AIM_UPDATE_FEED: url } });
+    h.updater.checkForUpdates.mockImplementationOnce(() => {
+      expect(h.updater.setFeedURL).toHaveBeenCalledTimes(1);
+      return Promise.resolve(null);
+    });
+    await h.begin();
+    expect(h.updater.setFeedURL).toHaveBeenCalledExactlyOnceWith({ provider: 'generic', url });
+    expect(h.lines.join('\n')).toContain(`AIM_UPDATE_FEED: the release is looked for at ${new URL(url).origin}`);
+    expect.hasAssertions();
+  });
+
+  const refused = [
+    ['https on loopback', 'https://127.0.0.1:8123/feed'],
+    ['a host that is not this computer', 'http://updates.example.com/feed'],
+    ['a name that only starts like loopback', 'http://127.0.0.1.example.com/feed'],
+    ['the wildcard address', 'http://0.0.0.0:8123/feed'],
+    ['a file address', 'file:///tmp/feed'],
+    ['text that is no address', 'not an address'],
+    ['an address of another machine', 'http://192.168.1.20:8123/feed'],
+  ] as const;
+  it.each(refused)('ignores %s and says so', async (_name, url) => {
+    const h = setup({ env: { AIM_UPDATE_FEED: url } });
+    await h.begin();
+    expect(h.updater.setFeedURL).not.toHaveBeenCalled();
+    expect(h.lines.join('\n')).toMatch(/AIM_UPDATE_FEED.*ignored/);
+    // The check still goes on, against the release the app was built with.
+    expect(h.updater.checkForUpdates).toHaveBeenCalledTimes(1);
+  });
+
+  it('says nothing about a variable that is not set or is blank', async () => {
+    for (const env of [{}, { AIM_UPDATE_FEED: '' }, { AIM_UPDATE_FEED: '  ' }]) {
+      const h = setup({ env });
+      await h.begin();
+      expect(h.updater.setFeedURL).not.toHaveBeenCalled();
+      expect(h.lines.join('\n')).not.toContain('AIM_UPDATE_FEED');
+    }
+  });
+
+  it('does not log the address a refused value held', async () => {
+    const h = setup({ env: { AIM_UPDATE_FEED: 'http://user:secret-token@example.com/feed' } });
+    await h.begin();
+    expect(h.lines.join('\n')).not.toContain('secret-token');
+  });
+});
+
+describe('the test switch that acts once', () => {
+  it('restarts to update by itself when the update is ready', async () => {
+    const h = setup({ env: { AIM_UPDATE_TEST_ACT: '1' }, script: { check: { version: '1.20.4' } } });
+    await h.begin();
+    expect(h.requestStop).toHaveBeenCalledExactlyOnceWith('update-restart');
+  });
+
+  it('acts once only, even when the update becomes ready again', async () => {
+    const h = setup({ env: { AIM_UPDATE_TEST_ACT: '1' }, script: { check: { version: '1.20.4' } } });
+    await h.begin();
+    h.emit('update-downloaded', { version: '1.20.4' });
+    await flush();
+    expect(h.requestStop).toHaveBeenCalledTimes(1);
+  });
+
+  it('does not act on an update that is only offered', async () => {
+    const h = setup({ autoUpdate: false, env: { AIM_UPDATE_TEST_ACT: '1' }, script: { check: { version: '1.20.4' } } });
+    await h.begin();
+    expect(h.requestStop).not.toHaveBeenCalled();
+  });
+
+  it.each([undefined, '', '0', 'true', 'yes'])('does nothing for %j', async (value) => {
+    const h = setup({ env: { AIM_UPDATE_TEST_ACT: value }, script: { check: { version: '1.20.4' } } });
+    await h.begin();
+    expect(h.requestStop).not.toHaveBeenCalled();
+  });
+});
+
+describe('the AppImage that is renamed', () => {
+  it('re-points both entries with the new path, at once, from the updater\'s own event', async () => {
+    const h = setup({ kind: 'appimage', script: { check: { version: '1.20.4' } } });
+    await h.begin();
+    const renamed = '/home/anna/Applications/AIM-1.20.4-x86_64.AppImage';
+    h.emit('appimage-filename-updated', renamed);
+    expect(h.repoint).toHaveBeenCalledExactlyOnceWith(renamed);
+    expect(h.lines.join('\n')).toContain(renamed);
+  });
+
+  it('is never held up by a re-point that fails: the failure is logged and the install goes on', async () => {
+    const h = setup({ kind: 'appimage', repointThrows: true });
+    await h.begin();
+    expect(() => h.emit('appimage-filename-updated', '/home/anna/AIM-2.AppImage')).not.toThrow();
+    expect(h.lines.join('\n')).toMatch(/re-point.*read-only/);
+  });
+
+  it.each([undefined, '', 42, null])('ignores an event that carries %j', async (value) => {
+    const h = setup({ kind: 'appimage' });
+    await h.begin();
+    h.emit('appimage-filename-updated', value);
+    expect(h.repoint).not.toHaveBeenCalled();
+  });
+});
+
+describe('dispose', () => {
+  it('cancels the timer and removes the listeners, and later calls do nothing', async () => {
+    const h = setup();
+    await h.begin();
+    expect(h.listenerCount()).toBeGreaterThan(0);
+    h.updates.dispose();
+    expect(h.pending()).toEqual([]);
+    expect(h.listenerCount()).toBe(0);
+    await h.updates.check();
+    expect(h.updater.checkForUpdates).toHaveBeenCalledTimes(1);
+  });
+
+  it('a check that ends after it makes no timer', async () => {
+    const gate = Promise.withResolvers<void>();
+    const h = setup({ script: { holdCheck: gate.promise } });
+    h.updates.start();
+    await flush();
+    h.updates.dispose();
+    gate.resolve();
+    await flush();
+    expect(h.pending()).toEqual([]);
+  });
+
+  it('can be called twice, and before start', () => {
+    const h = setup();
+    h.updates.dispose();
+    expect(() => h.updates.dispose()).not.toThrow();
+  });
+});
+
+describe('the log', () => {
+  it('says each step in a line of its own, in AIM\'s words', async () => {
+    const h = setup({ kind: 'appimage', script: { check: { version: '1.20.4' }, download: { progress: [50, 100] } } });
+    await h.begin();
+    await h.updates.act();
+    h.updates.installAfterStop(true);
+    expect(h.lines.every((line) => line.startsWith('aim: update: '))).toBe(true);
+    const text = h.lines.join('\n');
+    expect(text).toMatch(/appimage/);
+    expect(text).toMatch(/checking/);
+    expect(text).toMatch(/1\.20\.4 is available/);
+    expect(text).toMatch(/downloading 1\.20\.4/);
+    expect(text).toMatch(/1\.20\.4 is ready/);
+    expect(text).toMatch(/restart/);
+    expect(text).toMatch(/installing 1\.20\.4/);
+  });
+
+  it('says a check that found nothing, and a failure', async () => {
+    const quiet = setup();
+    await quiet.begin();
+    expect(quiet.lines.join('\n')).toMatch(/no update/);
+    const failing = setup({ script: { check: new Error('offline') } });
+    await failing.begin();
+    expect(failing.lines.join('\n')).toMatch(/failed: offline/);
+  });
+
+  it('is not made to fail by a state listener that throws', async () => {
+    const h = setup();
+    const broken = createUpdates({
+      kind: 'installer',
+      updater: h.updater,
+      settings: () => ({ autoUpdate: true }),
+      requestStop: vi.fn(),
+      writable: () => true,
+      repoint: vi.fn(),
+      openExternal: vi.fn(),
+      setTimer: () => () => undefined,
+      now: () => 1,
+      log: (line) => h.lines.push(line),
+      onState: () => {
+        throw new Error('the window is gone');
+      },
+      env: {},
+      pid: 1,
+    });
+    broken.start();
+    await flush();
+    expect(broken.state().kind).toBe('idle');
+    expect(h.lines.join('\n')).toMatch(/window is gone/);
+  });
+});
+
+describe('what electron-updater says in its own words', () => {
+  it('goes to the log with its level, as one line each', () => {
+    const lines: string[] = [];
+    const logger = updaterLogger((line) => lines.push(line));
+    logger.info('Checking for update');
+    logger.warn('a retry');
+    logger.error(new Error('sha512 checksum mismatch'));
+    expect(lines).toEqual(['aim: update: updater: Checking for update', 'aim: update: updater: warning: a retry', 'aim: update: updater: error: sha512 checksum mismatch']);
+  });
+
+  it('puts a message that has several lines on one', () => {
+    const lines: string[] = [];
+    updaterLogger((line) => lines.push(line)).info('first\nsecond\r\nthird');
+    expect(lines).toEqual(['aim: update: updater: first second third']);
+  });
+});

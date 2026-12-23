@@ -31,7 +31,7 @@ export interface StandInOptions {
 }
 
 /** What the shell's settings document is at a first start. */
-export const FIRST_SETTINGS: DesktopSettings = { webPort: 8000, workerPort: 8001, startAtSignIn: false, showWindowAtSignIn: false, openOnCard: true, otherDevices: false, trayHintShown: false, menuEntry: true, menuEntryWritten: false };
+export const FIRST_SETTINGS: DesktopSettings = { webPort: 8000, workerPort: 8001, startAtSignIn: false, showWindowAtSignIn: false, openOnCard: true, otherDevices: false, trayHintShown: false, menuEntry: true, menuEntryWritten: false, autoUpdate: true };
 
 /** The shell behind the settings calls, the push and the log folder: what a spec changes while the page is mounted. */
 export interface SettingsShell {

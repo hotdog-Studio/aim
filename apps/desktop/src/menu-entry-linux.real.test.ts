@@ -1,7 +1,7 @@
 import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { desktopEntryText, nodeEntryFs } from './desktop-file.ts';
+import { desktopEntryText, nodeEntryFs, nodeEntrySyncFs } from './desktop-file.ts';
 import { ICON_SIZES, createMenuEntry, iconFile, menuEntryFile } from './menu-entry-linux.ts';
 
 // The applications-menu entry on the real file system in a temporary folder: the home has a space and a letter outside ASCII, the AppImage sits under it, and the
@@ -25,7 +25,7 @@ function setUp() {
   for (const size of ICON_SIZES) writeFileSync(`${iconsDir}/${size}x${size}.png`, Buffer.from([0x89, 0x50, 0x4e, 0x47, size & 0xff, 0xff]));
   const env = { HOME: home };
   const log = vi.fn();
-  const control = createMenuEntry({ env, home, appImage, iconsDir, fs: nodeEntryFs, run: () => Promise.resolve(''), find: () => Promise.resolve(undefined), log });
+  const control = createMenuEntry({ env, home, appImage, iconsDir, fs: nodeEntryFs, syncFs: nodeEntrySyncFs, run: () => Promise.resolve(''), find: () => Promise.resolve(undefined), log });
   return { home, env, appImage, iconsDir, control, log };
 }
 
@@ -51,12 +51,24 @@ describe('the menu entry on the real file system', () => {
     const { control, env, home, appImage, iconsDir, log } = setUp();
     await expect(control.reconcile({ menuEntry: true, menuEntryWritten: false })).resolves.toMatchObject({ kind: 'own', settings: { menuEntry: true, menuEntryWritten: true } });
     const moved = `${home}/Downloads/AIM-1.20.2-linux-x86_64.AppImage`;
-    const next = createMenuEntry({ env, home, appImage: moved, iconsDir, fs: nodeEntryFs, run: () => Promise.resolve(''), find: () => Promise.resolve(undefined), log });
+    const next = createMenuEntry({ env, home, appImage: moved, iconsDir, fs: nodeEntryFs, syncFs: nodeEntrySyncFs, run: () => Promise.resolve(''), find: () => Promise.resolve(undefined), log });
     await next.reconcile({ menuEntry: true, menuEntryWritten: true });
     expect(readFileSync(menuEntryFile(env, home), 'utf8')).toBe(desktopEntryText({ appImage: moved, autostart: false }));
     expect(readFileSync(menuEntryFile(env, home), 'utf8')).not.toContain(appImage);
     rmSync(menuEntryFile(env, home));
     await expect(next.reconcile({ menuEntry: true, menuEntryWritten: true })).resolves.toMatchObject({ settings: { menuEntry: false, menuEntryWritten: true } });
+    expect(() => readFileSync(menuEntryFile(env, home))).toThrow();
+  });
+
+  it('an update that renames the AppImage re-points the entry at once, and an entry that is gone stays gone', async () => {
+    const { control, env, home, appImage } = setUp();
+    await control.set(true);
+    const renamed = `${home}/AIM apps/AIM-1.20.4-linux-x86_64.AppImage`;
+    control.repoint(renamed);
+    expect(readFileSync(menuEntryFile(env, home), 'utf8')).toBe(desktopEntryText({ appImage: renamed, autostart: false }));
+    expect(readFileSync(menuEntryFile(env, home), 'utf8')).not.toContain(appImage);
+    rmSync(menuEntryFile(env, home));
+    control.repoint(renamed);
     expect(() => readFileSync(menuEntryFile(env, home))).toThrow();
   });
 

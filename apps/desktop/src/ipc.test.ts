@@ -33,8 +33,8 @@ function fakeSettings(start: DesktopSettings = { ...DEFAULT_SETTINGS }) {
   // What the handlers are given: the file's read and the shell's own `update` over the file's read and write (`settings-store.ts`), which the mocks stand behind.
   const store = createSettingsStore({
     read: async () => {
-      const { webPort, workerPort, startAtSignIn, showWindowAtSignIn, openOnCard, otherDevices, trayHintShown, menuEntry, menuEntryWritten } = await read();
-      return { webPort, workerPort, startAtSignIn, showWindowAtSignIn, openOnCard, otherDevices, trayHintShown, menuEntry, menuEntryWritten };
+      const { webPort, workerPort, startAtSignIn, showWindowAtSignIn, openOnCard, otherDevices, trayHintShown, menuEntry, menuEntryWritten, autoUpdate } = await read();
+      return { webPort, workerPort, startAtSignIn, showWindowAtSignIn, openOnCard, otherDevices, trayHintShown, menuEntry, menuEntryWritten, autoUpdate };
     },
     write,
     log: () => undefined,

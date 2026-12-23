@@ -191,7 +191,7 @@ describe('a second launch', () => {
 describe('the start reads the system\'s start entry', () => {
   /** A running shell whose file says `stored` for the switch and whose system holds `entry`. */
   const startedWith = (stored: boolean, entry: boolean | null, extra: Options = {}) =>
-    running({ tray: true, saved: { webPort: 8000, workerPort: 8001, startAtSignIn: stored, showWindowAtSignIn: false, openOnCard: true, otherDevices: false, trayHintShown: false, menuEntry: true, menuEntryWritten: false }, autostart: { entry }, ...extra });
+    running({ tray: true, saved: { webPort: 8000, workerPort: 8001, startAtSignIn: stored, showWindowAtSignIn: false, openOnCard: true, otherDevices: false, trayHintShown: false, menuEntry: true, menuEntryWritten: false, autoUpdate: true }, autostart: { entry }, ...extra });
 
   it('an entry that is there while the switch says off: the switch becomes on, and the entry is not touched', async () => {
     const h = await startedWith(false, true);
@@ -582,7 +582,7 @@ describe('the start reads the entry the installer wrote, through the real contro
     const h = await running({
       tray: true,
       startHidden: true,
-      saved: { webPort: 8000, workerPort: 8001, startAtSignIn: false, showWindowAtSignIn: false, openOnCard: true, otherDevices: false, trayHintShown: false, menuEntry: true, menuEntryWritten: false },
+      saved: { webPort: 8000, workerPort: 8001, startAtSignIn: false, showWindowAtSignIn: false, openOnCard: true, otherDevices: false, trayHintShown: false, menuEntry: true, menuEntryWritten: false, autoUpdate: true },
       autostartControl: control,
     });
     await flush();

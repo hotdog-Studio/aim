@@ -24,7 +24,7 @@ const written = (settings: Partial<DesktopSettings>): Promise<void> => mkdir(pat
 
 describe('the defaults', () => {
   it('are the shared names and values of the sprint', () => {
-    expect(DEFAULT_SETTINGS).toEqual({ webPort: 8000, workerPort: 8001, startAtSignIn: false, showWindowAtSignIn: false, openOnCard: true, otherDevices: false, trayHintShown: false, menuEntry: true, menuEntryWritten: false });
+    expect(DEFAULT_SETTINGS).toEqual({ webPort: 8000, workerPort: 8001, startAtSignIn: false, showWindowAtSignIn: false, openOnCard: true, otherDevices: false, trayHintShown: false, menuEntry: true, menuEntryWritten: false, autoUpdate: true });
   });
 });
 
@@ -51,7 +51,7 @@ describe('readSettings', () => {
   });
 
   it('reads a file written by writeSettings', async () => {
-    const settings = { webPort: 8010, workerPort: 8011, startAtSignIn: true, showWindowAtSignIn: true, openOnCard: false, otherDevices: true, trayHintShown: true, menuEntry: false, menuEntryWritten: true };
+    const settings = { webPort: 8010, workerPort: 8011, startAtSignIn: true, showWindowAtSignIn: true, openOnCard: false, otherDevices: true, trayHintShown: true, menuEntry: false, menuEntryWritten: true, autoUpdate: false };
     await writeSettings(file, settings);
     expect(await readSettings(file)).toEqual(settings);
   });
@@ -113,6 +113,28 @@ describe('readSettings', () => {
   it('reads the menu keys the file has', async () => {
     await written({ menuEntry: false, menuEntryWritten: true });
     expect(await readSettings(file)).toEqual({ ...DEFAULT_SETTINGS, menuEntry: false, menuEntryWritten: true });
+  });
+
+  it('a file from before the updater has no autoUpdate and reads it as on', async () => {
+    await written({ webPort: 8020, workerPort: 8021, menuEntry: false } as Partial<DesktopSettings>);
+    const settings = await readSettings(file);
+    expect(settings.autoUpdate).toBe(true);
+    expect(settings).toEqual({ ...DEFAULT_SETTINGS, webPort: 8020, workerPort: 8021, menuEntry: false });
+  });
+
+  it('autoUpdate that is not true or false gives its default', async () => {
+    await written({ autoUpdate: 'off' } as unknown as Partial<DesktopSettings>);
+    expect((await readSettings(file)).autoUpdate).toBe(true);
+    await written({ autoUpdate: 0 } as unknown as Partial<DesktopSettings>);
+    expect((await readSettings(file)).autoUpdate).toBe(true);
+  });
+
+  it('reads an autoUpdate that is off, and writes it back', async () => {
+    await written({ autoUpdate: false });
+    const settings = await readSettings(file);
+    expect(settings).toEqual({ ...DEFAULT_SETTINGS, autoUpdate: false });
+    await writeSettings(file, settings);
+    expect(JSON.parse(await readFile(file, 'utf8')).autoUpdate).toBe(false);
   });
 
   it('a switch that is not true or false gives that switch its default', async () => {

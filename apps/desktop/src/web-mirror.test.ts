@@ -111,8 +111,9 @@ describe('the web\'s mirror of the bridge', () => {
       // The drift mutual assignability cannot see: an optional member on one side only, and a readonly flip.
       'an optional member added to the folder options': real.replace('export interface PickFolderOptions {\n  defaultPath?: string;', 'export interface PickFolderOptions {\n  defaultPath?: string;\n  title?: string;'),
       'an optional member added to the file options': real.replace('  kind: FileKind;\n  defaultPath?: string;', '  kind: FileKind;\n  defaultPath?: string;\n  filters?: string[];'),
-      'an optional member added to the settings': real.replace('  menuEntryWritten: boolean;\n}', '  menuEntryWritten: boolean;\n  extra?: boolean;\n}'),
+      'an optional member added to the settings': real.replace('  autoUpdate: boolean;\n}', '  autoUpdate: boolean;\n  extra?: boolean;\n}'),
       'a settings document without the menu switch': real.replace('  menuEntry: boolean;\n  menuEntryWritten: boolean;\n', '  menuEntryWritten: boolean;\n'),
+      'a settings document without the update switch': real.replace('  menuEntryWritten: boolean;\n  autoUpdate: boolean;\n', '  menuEntryWritten: boolean;\n'),
       'a menu switch that may be text': real.replace('  menuEntry: boolean;\n', '  menuEntry: boolean | string;\n'),
       'an info without the sandbox answer': real.replace('  sandboxOff: boolean;\n', ''),
       'a sandbox answer that may be text': real.replace('  sandboxOff: boolean;\n', '  sandboxOff: boolean | string;\n'),

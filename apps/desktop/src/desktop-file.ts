@@ -4,6 +4,7 @@
 //
 // The format is the Desktop Entry Specification's: `[Desktop Entry]`, `Key=Value` lines, the string escapes in every value, and for `Exec` its own quoting
 // ("The Exec key"). The entry names `$APPIMAGE`, the file the user has, and never the program that runs, which sits inside the AppImage's temporary mount.
+import { readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { mkdir, readFile, readdir, rm, writeFile } from 'node:fs/promises';
 import { ENTRY_NAME, HIDDEN_ARGUMENT } from './autostart.ts';
 import { NO_HOME_MESSAGE, linuxBase, linuxHome } from './paths.ts';
@@ -16,6 +17,17 @@ export interface EntryFs {
   remove: (file: string) => Promise<void>;
   /** Makes the folder and the ones above it that are missing. */
   makeFolder: (folder: string) => Promise<void>;
+}
+
+/**
+ * The two synchronous calls a re-point makes. An update renames the AppImage inside the updater's install, which quits the app on the next tick and starts the new
+ * program at once: the entries must be right by the time the rename's event returns, so nothing here can wait on a promise.
+ */
+export interface EntrySyncFs {
+  /** The text of the file, or `undefined` for a file that is not there; any other failure throws. */
+  read: (file: string) => string | undefined;
+  /** Writes the file whole or not at all; the folder is there already. Throws when it cannot. */
+  write: (file: string, text: string) => void;
 }
 
 /** What the applications-menu entry needs besides an entry file's calls: the names in a folder, and a copy of a file's bytes (the icons). */
@@ -58,6 +70,48 @@ export async function writeAtomically(file: string, data: string | Uint8Array, i
     throw error;
   }
 }
+
+/** The system calls a synchronous atomic write makes, so a test can make one of them fail. */
+export interface AtomicSyncIo {
+  writeFile: (file: string, data: string | Uint8Array) => void;
+  move: (from: string, to: string) => void;
+  rm: (file: string) => void;
+}
+
+const realAtomicSyncIo: AtomicSyncIo = {
+  writeFile: (file, data) => writeFileSync(file, data),
+  move: renameSync,
+  rm: (file) => rmSync(file, { force: true }),
+};
+
+/** `writeAtomically`, with the synchronous calls: a temporary file beside `file`, then a rename over it; a failure leaves the old file whole and removes the temporary one. */
+export function writeAtomicallySync(file: string, data: string | Uint8Array, io: AtomicSyncIo = realAtomicSyncIo): void {
+  const temporary = `${file}.${process.pid}.${temporaryCount++}.tmp`;
+  try {
+    io.writeFile(temporary, data);
+    io.move(temporary, file);
+  } catch (error) {
+    try {
+      io.rm(temporary);
+    } catch {
+      // The write's own failure is the one to report.
+    }
+    throw error;
+  }
+}
+
+/** The real synchronous file system. */
+export const nodeEntrySyncFs: EntrySyncFs = {
+  read: (file) => {
+    try {
+      return readFileSync(file, 'utf8');
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === 'ENOENT') return undefined;
+      throw error;
+    }
+  },
+  write: (file, text) => writeAtomicallySync(file, text),
+};
 
 /** The real file system. */
 export const nodeEntryFs: MenuEntryFs = {

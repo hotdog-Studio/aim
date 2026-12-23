@@ -116,6 +116,11 @@ export interface Options {
   lockToken?: () => Promise<string | undefined>;
   /** The window refuses to begin again (it was secured): what `canRearm` answers. Default: it agrees. */
   rearmRefused?: boolean;
+  /**
+   * The shell is given the updater's three calls (`ShellDeps.installUpdate`, `onRunning`, `onEnded`; default: none, as for a run that never updates).
+   * `installs` is what the install answers: true (the updater takes over the quit), false (nothing was installed), or `throws`.
+   */
+  update?: { installs: boolean | 'throws' };
 }
 
 /** Smoke mode's way of saying that the lock was refused, as `ShellDeps.lockRefused`: none unless the test asks for it (then it records `lock refused` in `events`, and fails when told to). */
@@ -262,6 +267,13 @@ export function harness(options: Options = {}) {
   const notify = vi.fn();
   const settingsSaved = vi.fn();
   const windowOptions: Array<{ hidden: boolean }> = [];
+  const installUpdate = vi.fn((restart: boolean): boolean => {
+    events.push(`install:${restart}`);
+    if (options.update?.installs === 'throws') throw new Error('spawn EACCES');
+    return options.update?.installs === true;
+  });
+  const onRunning = vi.fn(() => void events.push('onRunning'));
+  const onEnded = vi.fn(() => void events.push('onEnded'));
   const openPath = vi.fn<ShellDeps['openPath']>(() => Promise.resolve(options.openPathResult ?? ''));
   const deps: ShellDeps = {
     platform: options.platform ?? 'win32',
@@ -348,6 +360,7 @@ export function harness(options: Options = {}) {
     ...(options.autostart === undefined ? {} : { autostart }),
     ...(options.autostartControl === undefined ? {} : { autostart: options.autostartControl }),
     ...(options.menuEntry === undefined ? {} : { menuEntry: options.menuEntry }),
+    ...(options.update === undefined ? {} : { installUpdate, onRunning, onEnded }),
     ...(options.tray === true || options.trayThrows === true ? { createTray, notify } : {}),
   };
   const shell = createShell(deps);
@@ -371,6 +384,10 @@ export function harness(options: Options = {}) {
     notify,
     openPath,
     settingsSaved,
+    /** The updater's calls, when the shell was given them (`Options.update`). */
+    installUpdate,
+    onRunning,
+    onEnded,
     autostart,
     /** What the system's start entry holds now, and the means to change it behind the shell's back. */
     entry,

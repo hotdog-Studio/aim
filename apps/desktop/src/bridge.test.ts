@@ -330,7 +330,7 @@ describe('the subscription to the settings', () => {
     bridge.onSettingsChanged(seen);
     expect(subscribe).toHaveBeenCalledTimes(1);
     expect(subscribe.mock.calls[0]?.[0]).toBe(SETTINGS_CHANGED);
-    const document = { webPort: 8000, workerPort: 8001, startAtSignIn: true, showWindowAtSignIn: false, openOnCard: true, otherDevices: false, trayHintShown: false, menuEntry: true, menuEntryWritten: false, revision: 2 };
+    const document = { webPort: 8000, workerPort: 8001, startAtSignIn: true, showWindowAtSignIn: false, openOnCard: true, otherDevices: false, trayHintShown: false, menuEntry: true, menuEntryWritten: false, autoUpdate: true, revision: 2 };
     push(SETTINGS_CHANGED, document);
     push('aim:something-else', { startAtSignIn: false });
     expect(seen).toHaveBeenCalledExactlyOnceWith(document);
@@ -363,7 +363,7 @@ describe('the subscription to the settings', () => {
     const { subscribe, push } = pushes();
     const seen = vi.fn();
     createBridge(INFO, vi.fn(), subscribe).onSettingsChanged(seen);
-    const base = { webPort: 8000, workerPort: 8001, startAtSignIn: false, showWindowAtSignIn: false, openOnCard: true, otherDevices: false, trayHintShown: false, menuEntry: true, menuEntryWritten: false };
+    const base = { webPort: 8000, workerPort: 8001, startAtSignIn: false, showWindowAtSignIn: false, openOnCard: true, otherDevices: false, trayHintShown: false, menuEntry: true, menuEntryWritten: false, autoUpdate: true };
     for (const revision of [undefined, null, 'x', '3', Number.NaN, Number.POSITIVE_INFINITY, {}, [3]]) push(SETTINGS_CHANGED, { ...base, revision });
     push(SETTINGS_CHANGED, base);
     expect(seen).not.toHaveBeenCalled();

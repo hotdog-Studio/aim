@@ -6,6 +6,11 @@
 // that fails a message box says why and the app exits with 1. `AIM.exe --quit` (the installer's) shows NOTHING, whatever happens, and always
 // ends with exit code 0 or 1: it makes the same folder (the single-instance lock's name follows it), waits for the running app to be gone,
 // and exits with what the wait says; any failure on the way is exit code 1.
+//
+// A launch an update makes. The updater installs the new AIM after the old one has stopped, and the new one may start while the old process is still ending: with
+// `AIM_UPDATE_RESTART_PID` set (the old process's id) the launch waits for that process to be gone (`RESTART_WAIT_MS` at most), then removes the variable so the
+// server never inherits it. The updater's AppImage install on a quit runs the new AppImage once, with `APPIMAGE_EXIT_AFTER_INSTALL=true`, and waits for it to end: that
+// launch has nothing to do and ends at once, so no second AIM starts while the first waits.
 import type { BootPlan, LaunchMode } from './boot.ts';
 import { isQuitRequest } from './quit-request.ts';
 
@@ -31,7 +36,28 @@ export interface EntryDeps {
    * and before the exit, so the line is out first; it must be written whole before it returns.
    */
   smokeFailed?: (mode: LaunchMode, message: string) => void;
+  /** The launch's environment (`process.env`): the two variables of an update are read, and the restart one removed. */
+  env: NodeJS.ProcessEnv;
+  /** This process's id: it is never waited for. */
+  pid: number;
+  /** Whether process `pid` still lives. May throw: that counts as gone. */
+  processAlive: (pid: number) => boolean;
+  /** A pause of `ms` milliseconds. */
+  sleep: (ms: number) => Promise<void>;
+  /** The clock in milliseconds, for the bound of the wait. */
+  now: () => number;
+  /** Says one line in AIM's log (the log file is made later, so `main.ts` keeps the line until it exists). */
+  note: (line: string) => void;
 }
+
+/** How long a launch an update made waits for the old AIM to be gone, and how often it looks. */
+export const RESTART_WAIT_MS = 30_000;
+export const RESTART_POLL_MS = 200;
+
+/** The variable the updater's own run of the new AppImage carries, which ends the launch. */
+const EXIT_AFTER_INSTALL = 'APPIMAGE_EXIT_AFTER_INSTALL';
+/** The variable that names the process of the old AIM. */
+export const RESTART_PID_VARIABLE = 'AIM_UPDATE_RESTART_PID';
 
 const messageOf = (error: unknown): string => (error instanceof Error ? error.message : String(error));
 
@@ -44,7 +70,68 @@ function attempt(action: () => void): void {
   }
 }
 
+/** The process id the variable holds: a whole number above zero written as digits only; undefined for anything else. */
+function processIdOf(value: string | undefined): number | undefined {
+  const text = value?.trim() ?? '';
+  const pid = /^\d+$/.test(text) ? Number(text) : 0;
+  return Number.isSafeInteger(pid) && pid > 0 ? pid : undefined;
+}
+
+/** Whether process `pid` is gone; a look that fails is not a reason to hold the launch back. */
+function isGone(pid: number, deps: EntryDeps): boolean {
+  try {
+    return !deps.processAlive(pid);
+  } catch {
+    return true;
+  }
+}
+
+/** Waits until process `pid` is gone: true when it is, false when `RESTART_WAIT_MS` have passed. */
+function waitUntilGone(pid: number, deps: EntryDeps): Promise<boolean> {
+  const started = deps.now();
+  const look = async (): Promise<boolean> => {
+    if (isGone(pid, deps)) return true;
+    if (deps.now() - started >= RESTART_WAIT_MS) return false;
+    await deps.sleep(RESTART_POLL_MS);
+    return look();
+  };
+  return look();
+}
+
+/** The wait of a launch an update made, with its lines in the log; then the variable is removed whatever happened. Never rejects. */
+async function waitForOldAim(pid: number, deps: EntryDeps): Promise<void> {
+  const started = deps.now();
+  try {
+    if (!isGone(pid, deps)) deps.note(`aim: update: waiting for the old AIM (process ${pid}) to end before starting`);
+    const gone = await waitUntilGone(pid, deps);
+    deps.note(gone ? `aim: update: the old AIM is gone after ${deps.now() - started} ms; starting` : `aim: update: the old AIM (process ${pid}) was still running after ${RESTART_WAIT_MS / 1000} s; starting anyway`);
+  } catch {
+    // A pause that fails is not a reason to hold the launch back.
+  }
+}
+
 export function enter(deps: EntryDeps): void {
+  if (deps.env[EXIT_AFTER_INSTALL] === 'true') {
+    attempt(() => deps.exit(0));
+    return;
+  }
+  const value = deps.env[RESTART_PID_VARIABLE];
+  if (value === undefined) {
+    begin(deps);
+    return;
+  }
+  // The server and everything it starts must not inherit it.
+  delete deps.env[RESTART_PID_VARIABLE];
+  const pid = processIdOf(value);
+  if (pid === undefined || pid === deps.pid) {
+    begin(deps);
+    return;
+  }
+  void waitForOldAim(pid, deps).then(() => begin(deps));
+}
+
+/** The launch itself: the plan, the folders, then the shell (or the wait of a `--quit` launch). */
+function begin(deps: EntryDeps): void {
   let plan: BootPlan;
   try {
     plan = deps.makePlan();

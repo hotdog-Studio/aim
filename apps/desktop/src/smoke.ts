@@ -21,6 +21,12 @@ import type { SessionLike } from './window.ts';
 /** The variable that names the file. Blank counts as unset. */
 export const SMOKE_VARIABLE = 'AIM_DESKTOP_SMOKE';
 
+/** Whether smoke mode is on in `env`: the variable names a file (blank counts as unset). Anything that must not run during the app smoke test asks this. */
+export function smokeIsOn(env: NodeJS.ProcessEnv): boolean {
+  const file = env[SMOKE_VARIABLE];
+  return file !== undefined && file.trim() !== '';
+}
+
 /** The file's format number: the script refuses a file it does not know. */
 export const SMOKE_FORMAT = 1;
 
@@ -466,7 +472,7 @@ function isAppPage(url: string): boolean {
  */
 export function startSmoke(deps: SmokeDeps): Smoke | undefined {
   const file = deps.env[SMOKE_VARIABLE];
-  if (file === undefined || file.trim() === '') return undefined;
+  if (file === undefined || !smokeIsOn(deps.env)) return undefined;
   const report: SmokeReport = {
     format: SMOKE_FORMAT,
     pid: deps.pid,

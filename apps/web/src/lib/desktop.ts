@@ -19,6 +19,7 @@ export interface DesktopSettings {
   trayHintShown: boolean;
   menuEntry: boolean;
   menuEntryWritten: boolean;
+  autoUpdate: boolean;
 }
 
 /** The settings the page may change: the shell's switches. The ports are the shell's to choose, and so is `otherDevices` (it is turned with `setOtherDevices`, after a question the shell asks); `menuEntryWritten` is the shell's own mark. */

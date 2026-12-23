@@ -5,7 +5,7 @@ import path from 'node:path';
 import { ENTRY_NAME } from './autostart.ts';
 import type { MenuEntryKind } from './bridge.ts';
 import { dataHome, desktopEntryText, execArgument, readDesktopEntry, stringValue } from './desktop-file.ts';
-import type { MenuEntryFs } from './desktop-file.ts';
+import type { EntrySyncFs, MenuEntryFs } from './desktop-file.ts';
 import type { RunTool } from './port-holder.ts';
 
 /** The sizes of the icon the shell ships, as the folders of the icon theme name them (`<n>x<n>`). */
@@ -36,6 +36,8 @@ export interface MenuEntryDeps {
   /** The folder that holds the shipped icons, `<n>x<n>.png` for each size. */
   iconsDir: string;
   fs: MenuEntryFs;
+  /** The synchronous calls of a re-point. */
+  syncFs: EntrySyncFs;
   run: RunTool;
   /** The absolute path of a program on PATH, or `undefined`. */
   find: (name: string) => Promise<string | undefined>;
@@ -50,6 +52,11 @@ export interface MenuEntryControl {
   reconcile: (settings: MenuEntrySettings) => Promise<{ kind: MenuEntryKind; settings: MenuEntrySettings }>;
   /** The switch: on writes the entry and the icons, off removes both. Throws when the files cannot be changed. */
   set: (on: boolean) => Promise<void>;
+  /**
+   * The AppImage was renamed (an update installed it under a new name): the entry is written again for `appImage`, at once and synchronously, only when it is there and is
+   * what AIM wrote for the old file. An entry that was turned off, one the person edited and another program's entry are left as they are. The icons do not change. Throws when it cannot be written.
+   */
+  repoint: (appImage: string) => void;
 }
 
 /** The specification's string escapes of a value, undone: `\s` a space, `\n`, `\t`, `\r` and `\\`. Another backslash stays as it is. */
@@ -206,5 +213,13 @@ export function createMenuEntry(deps: MenuEntryDeps): MenuEntryControl {
     return writeAll(appImage);
   }
 
-  return { kind, reconcile, set };
+  function repoint(renamed: string): void {
+    if (appImage === undefined || renamed === appImage) return;
+    const entry = menuEntryFile(env, home);
+    const text = deps.syncFs.read(entry);
+    if (text === undefined || !isCurrent(text, appImage)) return;
+    deps.syncFs.write(entry, desktopEntryText({ appImage: renamed, autostart: false }));
+  }
+
+  return { kind, reconcile, set, repoint };
 }

@@ -139,6 +139,11 @@ export interface AutostartControl {
   apply: (on: boolean) => Promise<void>;
   /** What the switch really is, read and changing nothing (an entry of ours for this program that is enabled, whatever its arguments, is on); `undefined` when nothing is read. */
   read: () => Promise<boolean | undefined>;
+  /**
+   * The AppImage was renamed (an update installed it under a new name): the entry is written again for `appImage`, at once and synchronously, only when it is there, is AIM's own
+   * and is switched on. Throws when it cannot be written. Absent for a system that has no AppImage.
+   */
+  repoint?: (appImage: string) => void;
 }
 
 /** The control over the real entry. */

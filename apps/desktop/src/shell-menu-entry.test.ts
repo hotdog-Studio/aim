@@ -18,7 +18,7 @@ function fakeMenuEntry(answer: { kind?: MenuEntryKind; settings?: MenuEntrySetti
   });
   const set = vi.fn<MenuEntryControl['set']>(() => (answer.setFails === undefined ? Promise.resolve() : Promise.reject(answer.setFails)));
   const kind = vi.fn(() => Promise.resolve(answer.kind ?? 'own'));
-  const control: MenuEntryControl = { reconcile, set, kind };
+  const control: MenuEntryControl = { reconcile, set, kind, repoint: vi.fn() };
   return { control, reconcile, set, kind };
 }
 

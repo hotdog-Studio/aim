@@ -1,9 +1,9 @@
 import { rename as renameFile } from 'node:fs/promises';
-import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { afterEach, describe, expect, it } from 'vitest';
-import { nodeEntryFs, writeAtomically } from './desktop-file.ts';
-import type { AtomicIo } from './desktop-file.ts';
+import { nodeEntryFs, nodeEntrySyncFs, writeAtomically, writeAtomicallySync } from './desktop-file.ts';
+import type { AtomicIo, AtomicSyncIo } from './desktop-file.ts';
 
 // The real file system in a temporary folder (forward slashes, which both systems accept). The cases that need a failing system call give `writeAtomically` a
 // file system of their own that does the real work and then fails where the case says.
@@ -150,5 +150,67 @@ describe('the names in a folder', () => {
     const folder = temporary();
     writeFileSync(`${folder}/file`, 'x');
     await expect(nodeEntryFs.list(`${folder}/file`)).rejects.toThrow();
+  });
+});
+
+describe('the synchronous reads and writes of a re-point', () => {
+  it('reads a file that is there, and a file that is not there as nothing', () => {
+    const folder = temporary();
+    writeFileSync(`${folder}/a.desktop`, 'text\n');
+    expect(nodeEntrySyncFs.read(`${folder}/a.desktop`)).toBe('text\n');
+    expect(nodeEntrySyncFs.read(`${folder}/none.desktop`)).toBeUndefined();
+  });
+
+  it('a read that fails for another reason throws it', () => {
+    const folder = temporary();
+    expect(() => nodeEntrySyncFs.read(folder)).toThrow();
+  });
+
+  it('writes over a file that is there, and leaves only that file in the folder', () => {
+    const folder = temporary();
+    const file = `${folder}/a.desktop`;
+    writeFileSync(file, 'old text\n');
+    nodeEntrySyncFs.write(file, 'new text\n');
+    expect(readFileSync(file, 'utf8')).toBe('new text\n');
+    expect(names(folder)).toEqual(['a.desktop']);
+  });
+
+  it('a write that fails after part of the text is on disk leaves the old text whole and no temporary file', () => {
+    const folder = temporary();
+    const file = `${folder}/a.desktop`;
+    writeFileSync(file, 'old text\n');
+    const io: AtomicSyncIo = {
+      writeFile: (target, data) => {
+        writeFileSync(target, String(data).slice(0, 3));
+        throw new Error('ENOSPC: no space left on device');
+      },
+      move: renameSync,
+      rm: (target) => rmSync(target, { force: true }),
+    };
+    expect(() => writeAtomicallySync(file, 'new text\n', io)).toThrow('ENOSPC');
+    expect(readFileSync(file, 'utf8')).toBe('old text\n');
+    expect(names(folder)).toEqual(['a.desktop']);
+  });
+
+  it('a rename that fails leaves the old text whole and removes the temporary file', () => {
+    const folder = temporary();
+    const file = `${folder}/a.desktop`;
+    writeFileSync(file, 'old text\n');
+    const io: AtomicSyncIo = {
+      writeFile: (target, data) => writeFileSync(target, data),
+      move: () => {
+        throw new Error('EROFS: read-only file system');
+      },
+      rm: (target) => rmSync(target, { force: true }),
+    };
+    expect(() => writeAtomicallySync(file, 'new text\n', io)).toThrow('EROFS');
+    expect(readFileSync(file, 'utf8')).toBe('old text\n');
+    expect(names(folder)).toEqual(['a.desktop']);
+  });
+
+  it('a write to a folder that is not there fails and creates nothing', () => {
+    const folder = temporary();
+    expect(() => nodeEntrySyncFs.write(`${folder}/missing/x.desktop`, 'text')).toThrow();
+    expect(names(folder)).toEqual([]);
   });
 });
