@@ -260,11 +260,17 @@ function envProblems(label, run) {
   return total > MAX_RUN_ENTRIES ? [...problems, `${label}: the library path, the PATH entries and the environment hold ${total} entries, more than ${MAX_RUN_ENTRIES}`] : problems;
 }
 
+/** The two lists of a set's run (`run` may be absent: both are then missing). */
+function runListProblems(label, run) {
+  return [...pathListProblems(`${label}.run.libraryPath`, run?.libraryPath), ...pathListProblems(`${label}.run.path`, run?.path)];
+}
+
 /** What a set says about the tool it makes: the run settings the worker applies to its spawn, what is dropped from the unpacked packages and whether each licence file stays. */
 function runProblems(label, tool) {
-  const problems = [...pathListProblems(`${label}.run.libraryPath`, tool.run?.libraryPath), ...pathListProblems(`${label}.run.path`, tool.run?.path)];
-  if (tool.run === undefined) problems.push(`${label}.run says the library path and the PATH entries of the set`);
-  else problems.push(...envProblems(`${label}.run`, tool.run));
+  const problems = [];
+  if (tool.run === undefined || tool.run === null) problems.push(...runListProblems(label, undefined), `${label}.run says the library path and the PATH entries of the set`);
+  else if (typeof tool.run !== 'object' || Array.isArray(tool.run)) problems.push(`${label}.run is an object with libraryPath, path and env, not ${JSON.stringify(tool.run)}`);
+  else problems.push(...runListProblems(label, tool.run), ...envProblems(`${label}.run`, tool.run));
   problems.push(...pathListProblems(`${label}.drop`, tool.drop, true));
   if (typeof tool.keepCopyright !== 'boolean') problems.push(`${label}.keepCopyright is true or false (each package keeps its own usr/share/doc/<package>/copyright)`);
   return problems;

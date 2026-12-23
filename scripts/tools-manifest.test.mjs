@@ -573,3 +573,31 @@ describe('the sets of Ubuntu packages: two snapshot hosts for the parts of a set
     });
   });
 });
+
+describe('a set whose run is not an object gives sentences and never throws', () => {
+  const problemsWith = (run) => {
+    const m = win();
+    m.platforms['linux-x64'].tools.hugin.run = run;
+    return manifestProblems(m);
+  };
+  const absent = () => {
+    const m = win();
+    delete m.platforms['linux-x64'].tools.hugin.run;
+    return manifestProblems(m);
+  };
+
+  it('gives a null run the very sentences an absent run gives', () => {
+    const sentences = problemsWith(null);
+    assert.ok(sentences.length > 0);
+    assert.deepEqual(sentences, absent());
+    assert.match(sentences.join('\n'), /hugin\.run says the library path and the PATH entries of the set/);
+  });
+
+  it('gives a run that is a string, a number, a list or true one sentence: it is an object', () => {
+    for (const run of ['x', 7, [], ['usr/bin'], true]) {
+      const sentences = problemsWith(run);
+      assert.equal(sentences.length, 1, JSON.stringify(run));
+      assert.match(sentences[0], /hugin\.run is an object with libraryPath, path and env/, JSON.stringify(run));
+    }
+  });
+});
