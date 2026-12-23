@@ -384,13 +384,13 @@ def versionStage() {
 //
 // 'AppImage: x64' builds it: scripts/appimage-build.mjs makes the AppImage in a container of the build image under a 3 GB memory cap, runs the app's two smokes on it in containers of their own, and copies it out to aim-appimage.
 // It needs nothing installed, so it starts right after Version. Its bound is 45 minutes: a warm build with both smokes took about 7 minutes where it was measured, this node shares its cores with the controller's tests, so that is
-// tripled, and the first build on a node also makes the build image and fills the cache volumes, which takes about 20 minutes more. The stage's finally removes by name what the build left, each with `|| true` (the
+// tripled, and the first build on a node also makes the build image and fills the cache volumes, which takes about 20 minutes more (the v1.20.4 branch build measured 12.9 minutes, both smokes included, on a node shared with the controller's tests). The stage's finally removes by name what the build left, each with `|| true` (the
 // script removes its own containers first; this is for a build that was stopped in the middle of it); the cache volumes and the build image stay, they are what makes the next build short.
 //
 // 'AppImage anywhere: x64' checks the programs inside on six Linux images with scripts/appimage-anywhere.mjs and then stashes the AppImage's folder for the stage that tests it on a desktop; the stash is made only when the check
 // passed. The check builds its own program with the worker's bundler, so it needs the installed tree: it waits (quietly, inside its own bound) for the flag the controller's Install stage sets as its last step. A failed install
 // stops this lane through failFast. Its bound is 15 minutes, the wait for the install and the pulls of the six images (each pulled by its digest and only when it is not here) included: the check itself took 18 seconds on six images
-// that were already here, the pulls of a first run and a slow install are what the rest is for. Its finally removes what an aborted or timed-out check may have left, which the script's own
+// that were already here (the v1.20.4 branch build measured 1.5 minutes in all, with no image pulled), the pulls of a first run and a slow install are what the rest is for. Its finally removes what an aborted or timed-out check may have left, which the script's own
 // clean-up had no time to remove: its containers and its volume, found by the name the script gives them (aim-anywhere-x64-<id>), each command ending in `|| true`. This node has one executor, so no other build is running on it and
 // only this build's names can exist there: the filter cannot remove another build's container or volume.
 //
@@ -400,7 +400,7 @@ def versionStage() {
 // agent with no scripts (the check needs the installed tree for the app's own helpers; nothing is compiled or fetched), unstashes the AppImage and runs the check. The stage's own bounds are the checkout's 5 minutes, the
 // install's 15 and the check's 15; the clean-up sits outside them. The stage's finally runs the script's --clean-up with its status read: the desktop is shared state, so a process or a mount left after a PASSING check fails the stage,
 // and one left after a failed check is only said, never hiding the first failure. The check keeps its record of what it started in the SESSION's runtime folder, not in the workspace: when a build's agent dies mid-check, the next build's workspace delete
-// does not hide it. That build's first step fails naming the leftovers (ending none), its clean-up ends them from the record, and the build after that starts clean. The stage runs after the flag below is cleared: the analysis never waits for another machine. All the bounds are provisional until a build measures them.
+// does not hide it. That build's first step fails naming the leftovers (ending none), its clean-up ends them from the record, and the build after that starts clean. The stage runs after the flag below is cleared: the analysis never waits for another machine. The v1.20.4 branch build measured the checkout at 0.24 minutes, the install at 1.2 (the agent's store was warm: a cold one downloads about 760 packages, so both bounds stay) and the check at 33 seconds for its eleven steps, the whole stage at about 2 minutes.
 //
 // The flag `appImageRunning` is true from before the build starts until the build and the check on this node have ended: after the check and its stash, and in a finally that also runs on a failure or an abort. The controller's SonarQube
 // Analysis stage waits for it to clear, so neither the build container nor the check's containers ever run beside the scanner on this node. The two waits cannot hold each other (they cannot deadlock): the check waits
@@ -936,10 +936,10 @@ def controllerStages() {
 //
 // The same agent then makes the arm64 AppImage, in two stages after the image. 'AppImage: arm64' sweeps what an earlier build left behind when it died with the agent (its containers and smoke images, and its check's containers and volume, by name filter: the board's disk is small),
 // trims Docker's build cache to its most recently used 3 GB (the board's one disk holds the system, Docker's data and the workspace together, and the build needs 10 to 12 GB at its peak: the trim is the only prune an agent runs, and it removes no image, container or volume),
-// then builds it with scripts/appimage-build.mjs under a 2500 MB cap, starting it headless (the first start only) and failing at once with one line when the workspace's disk has less than 10 GB free (--min-free). The 3 GB and the 10 GB are provisional like the bounds. 'AppImage anywhere: arm64' installs the tree once with no scripts (the check's host side needs it), checks the programs on three
-// arm64 images, and stashes the AppImage's folder only after the check passed. The lane's bound is the sum of its three: the image's 120 minutes, 90 for the build (the x64 build's 45, doubled for a board two to three times slower whose first run also
-// makes the arm64 build image and fills its caches) and 40 for the check (the install, the pulls of three images, the check, and a stash of about 400 MB over the agent's link). All three are provisional: nothing has been measured on the board yet, and
-// the branch build that first runs them measures them, after which the bounds are set to the measured time plus a third. The build image and the cache volumes stay on the agent: they are what makes the next build short. The lane has no catch of its own
+// then builds it with scripts/appimage-build.mjs under a 2500 MB cap, starting it headless (the first start only) and failing at once with one line when the workspace's disk has less than 10 GB free (--min-free). The 3 GB and the 10 GB are measured: the v1.20.4 branch build's trim reclaimed 7.96 GB, the floor held and the build passed under the 2500 MB cap (the board has no peak-memory file, so the script's line says unknown). 'AppImage anywhere: arm64' installs the tree once with no scripts (the check's host side needs it), checks the programs on three
+// arm64 images, and stashes the AppImage's folder only after the check passed. The lane's bound is the sum of its three: the image's 120 minutes (the bound for a cold image build, older than the AppImage work: the v1.20.4 branch build found its layers cached and took 3.8), 82 for the build and 15 for the check. The v1.20.4 branch build measured the build at 28.2 minutes
+// (3 for the build image from cached layers, 14.2 for the packaging, 6.8 and 3.4 for the two smokes): the measured time plus a third is 38, and 44 more are the cost of a cold run that the measured one did not pay (the x64 build's 20-minute first-run allowance, times 2.19, how much slower the board was than the controller in the same build, for a build
+// image that a change to its inputs rebuilds). It measured the check at 8.6 minutes (a cold install of 554 packages, no image pulled, a stash of 415 MB in 2.3): the measured time plus a third is 12, and 3 more cover the pulls of the three images, which that build did not need. The lane took 41.3 minutes in that build. The build image and the cache volumes stay on the agent: they are what makes the next build short. The lane has no catch of its own
 // inside: the two AppImage stages end in a finally that removes what they made by name (the image stage is cleaned by the catch below and cleanPlatformImages), and that one catch keeps the failure.
 //
 // It CATCHES its own failure and ends normally, with the error kept in `platformFailure`: the top-level parallel's failFast then stops the platform build when a CONTROLLER stage
@@ -948,7 +948,7 @@ def controllerStages() {
 def platformStages() {
     try {
         def commit = scmVars.GIT_COMMIT
-        onAgentSoon('linux-arm64', 10, 250) {
+        onAgentSoon('linux-arm64', 10, 217) {
             stage('Image: linux-arm64') {
                 platformsBuilt << 'arm64'
                 deleteDir()
@@ -976,7 +976,7 @@ def platformStages() {
                 // the board's one disk holds the system, Docker's data and this workspace: trim the build cache (only it) to its most recently used 3 GB, which are the layers the image stage just used. No `|| true`: a trim that cannot run is seen at once
                 sh 'docker builder prune -f --max-used-space 3GB'
                 try {
-                    stageTimeout('AppImage: arm64', 90) {
+                    stageTimeout('AppImage: arm64', 82) {
                         sh "node scripts/appimage-build.mjs --arch arm64 --version ${version} --out aim-appimage --memory 2500m --name ${name} --headless-start --min-free 10g"
                     }
                 } finally {
@@ -988,7 +988,7 @@ def platformStages() {
             }
             stage('AppImage anywhere: arm64') {
                 try {
-                    stageTimeout('AppImage anywhere: arm64', 40) {
+                    stageTimeout('AppImage anywhere: arm64', 15) {
                         withEnv(imageEnv) {
                             // the one install on this agent: no scripts, so nothing is compiled and no program is fetched
                             sh 'corepack pnpm install --frozen-lockfile --ignore-scripts'

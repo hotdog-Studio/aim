@@ -241,10 +241,10 @@ describe('the controller\'s own amd64 release is untouched', () => {
   });
 });
 
-/** What the arm64 agent's lane is given: its image's 120 minutes, the AppImage build's 90 and the check's 40, which sum to the lane's one bound. */
+/** What the arm64 agent's lane is given: its image's 120 minutes, the AppImage build's 82 and the check's 15, which sum to the lane's one bound. */
 const ARM_IMAGE_MINUTES = 120;
-const ARM_APPIMAGE_BUILD_MINUTES = 90;
-const ARM_APPIMAGE_ANYWHERE_MINUTES = 40;
+const ARM_APPIMAGE_BUILD_MINUTES = 82;
+const ARM_APPIMAGE_ANYWHERE_MINUTES = 15;
 const ARM_LANE_MINUTES = ARM_IMAGE_MINUTES + ARM_APPIMAGE_BUILD_MINUTES + ARM_APPIMAGE_ANYWHERE_MINUTES;
 
 /** The text of the platforms' build: the function the top-level parallel runs beside the controller's stages (up to the function that runs the parallel). */
@@ -1033,7 +1033,7 @@ const ARM_BUILD = "sh \"node scripts/appimage-build.mjs --arch arm64 --version $
 describe('the arm64 AppImage (built on the arm64 agent after its image, the first start only, checked on three images, stashed)', () => {
   it('the lane\'s one bound is its image\'s, the build\'s and the check\'s together, and nothing else of the lane has a bound of its own', () => {
     assert.match(armText, new RegExp(String.raw`^onAgentSoon\('linux-arm64', 10, ${ARM_LANE_MINUTES}\) \{`));
-    assert.equal(ARM_LANE_MINUTES, 250);
+    assert.equal(ARM_LANE_MINUTES, 217);
     assert.deepEqual([...armText.matchAll(/stageTimeout\('([^']+)', (\d+)\)/g)].map((m) => [m[1], Number(m[2])]), [['AppImage: arm64', ARM_APPIMAGE_BUILD_MINUTES], ['AppImage anywhere: arm64', ARM_APPIMAGE_ANYWHERE_MINUTES]]);
     assert.ok(!/\btimeout\(/.test(armText.replace(/stageTimeout\(/g, '')), 'no bare timeout: a bound that runs out names its stage');
   });
@@ -1084,7 +1084,7 @@ describe('the arm64 AppImage (built on the arm64 agent after its image, the firs
 
   it('installs once with no scripts, then checks the programs on the three arm64 images pulling them, then stashes the AppImage folder: all inside the stage\'s bound, the stash only after the check passed', () => {
     const anywhere = stageText('AppImage anywhere: arm64');
-    assert.match(anywhere, /^stage\('AppImage anywhere: arm64'\) \{\s+try \{\s+stageTimeout\('AppImage anywhere: arm64', 40\) \{\s+withEnv\(imageEnv\) \{\s+sh 'corepack pnpm install --frozen-lockfile --ignore-scripts'\s+sh 'node scripts\/appimage-anywhere\.mjs --appimage aim-appimage\/\*\.AppImage --arch arm64 --pull'\s+\}\s+withEnv\(\["VERSION=\$\{version\}", 'ARCH=arm64'\]\) \{\s+sh 'node scripts\/ci-desktop\.mjs record-appimage'\s+\}\s+stash name: 'aim-appimage-arm64', includes: 'aim-appimage\/\*'\s+appImagesStashed << 'arm64'\s+\}\s+\} finally \{/);
+    assert.match(anywhere, /^stage\('AppImage anywhere: arm64'\) \{\s+try \{\s+stageTimeout\('AppImage anywhere: arm64', 15\) \{\s+withEnv\(imageEnv\) \{\s+sh 'corepack pnpm install --frozen-lockfile --ignore-scripts'\s+sh 'node scripts\/appimage-anywhere\.mjs --appimage aim-appimage\/\*\.AppImage --arch arm64 --pull'\s+\}\s+withEnv\(\["VERSION=\$\{version\}", 'ARCH=arm64'\]\) \{\s+sh 'node scripts\/ci-desktop\.mjs record-appimage'\s+\}\s+stash name: 'aim-appimage-arm64', includes: 'aim-appimage\/\*'\s+appImagesStashed << 'arm64'\s+\}\s+\} finally \{/);
     assert.equal(code.split("stash name: 'aim-appimage-arm64'").length - 1, 1);
     assert.ok(!/waitUntil|dependenciesInstalled/.test(armText), 'the board\'s lane waits for no flag of the controller: it installs its own tree');
   });
