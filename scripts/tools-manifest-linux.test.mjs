@@ -436,6 +436,16 @@ describe('the Linux entries of the real manifest (every pinned value: versions, 
         assert.deepEqual(gphoto2.sources, ['jammy', 'jammy-updates', 'jammy-security'].flatMap((suite) => ['main', 'universe'].map((component) => `${SNAPSHOT}dists/${suite}/${component}/binary-${arch[key][1]}/Packages.xz`)));
         assert.match(gphoto2.builtByNote, new RegExp(`^${COUNTS[key]} Ubuntu 22\\.04 \\(jammy\\) packages for ${arch[key][1]}, `));
         assert.match(gphoto2.builtByNote, /ubuntu:22\.04@sha256:f8094bc50f643efc04935a4bc01e4050c7e117cfaefc6653c8215aa876f7762f/);
+        const IMAGES = [
+          'ubuntu:22.04@sha256:f8094bc50f643efc04935a4bc01e4050c7e117cfaefc6653c8215aa876f7762f',
+          'ubuntu:24.04@sha256:541f4bc68ba6724c7bbf055e3f8e9fd1be134f690a5521a22e7904249ed82f09',
+          'debian:12@sha256:b67460dbc208490b4a9bc304fbf64bdbba683ac535343686e2fe5639eeffd9e6',
+          'debian:13@sha256:db311a288aef4e4e0a3c2c1de9a948150774c7a16ac449fc117c899faff8902c',
+          'fedora@sha256:a7d72ba2745b100a3351087472e5ee7b2450af7cf331e7673007e3817612839c',
+        ];
+        const ARCH = 'archlinux@sha256:ff915a70e9b20e35d4bd0b596df4d5955ad252c3df03b9fcc8f71890ea5ae334';
+        for (const image of IMAGES) assert.ok(gphoto2.builtByNote.includes(image), `${key}: the note names ${image}`);
+        assert.equal(gphoto2.builtByNote.includes(ARCH), key === 'linux-x64', `${key}: archlinux is named for x64 only`);
         assert.match(gphoto2.builtByNote, /ldd of gphoto2 and of every driver file the packages install \(27 files\) lists 72 libraries/);
         assert.match(gphoto2.builtByNote, /GLIBC_2\.35/);
         assert.match(gphoto2.builtByNote, /CAMLIBS and IOLIBS/);
