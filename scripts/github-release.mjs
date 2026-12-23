@@ -15,7 +15,7 @@
 // no token, or GitHub refused it (401, 403 or 404 before the release was written), or the branch is not main. A refusal after the release was created or updated (a file's upload, say) is a failure (1): a release may exist without its files. A skip is not a failure: the tag, the images and the archive are the release, this is its notice.
 //
 // The release files are big (about 1.5 GB for the four) and this runs on the build controller, so no release file is ever held whole: each one's size and SHA-256 are taken as a stream before anything is written to GitHub,
-// and each is uploaded from a read stream with its exact Content-Length, one after the other, so the memory it needs is the buffers of one stream, not the files. Only the notes and SHA256SUMS (small) are read whole.
+// and each is uploaded from a read stream with its exact Content-Length, one after the other, so the memory it needs is the buffers of a few streams (the four hashes together, then one upload), not the files. Only the notes and SHA256SUMS (small) are read whole.
 //
 // The pure functions (`notesPath`, `fileTable`, `commitLines`, `buildBody`, `sha256Of`, `checksumsText`) are tested without any network; `publish` takes `fetch`, `git`, `readFile` (small files), `disk` (the release files: `size`, `hash`, `open`), `now` and `log`
 // as parameters, so scripts/github-release.test.mjs drives it with fakes: the real GitHub API is never called by a test.
@@ -186,7 +186,7 @@ export function previousReleaseTag(releases, tag) {
 /** The real file system of the release files: a size, a SHA-256 made from a stream, and a read stream. */
 const REAL_DISK = { size: async (file) => (await stat(file)).size, hash: hashFile, open: (file) => createReadStream(file) };
 
-// The four files of the release, from the folder: the installer, the zip and the two AppImages, each with its size and its SHA-256 (taken from a stream, one file's buffers at a time: nothing of a file is kept), and
+// The four files of the release, from the folder: the installer, the zip and the two AppImages, each with its size and its SHA-256 (taken from a stream: the four hashes run together, each a stream of a few 64 KiB pieces, and nothing of a file is kept), and
 // SHA256SUMS (the file the archive made, read whole because it is small, or the text made here from those hashes when it is not there).
 async function readFiles({ folder, version, readFile, disk }) {
   const names = artifactNames(version);
@@ -269,7 +269,12 @@ async function attachFiles({ send, api, repository, release, files, disk, now, l
     const started = now();
     // a release file's stream is opened here, when its turn comes (after the old file of its name is gone), and ends with its upload; a small body (SHA256SUMS) is sent as it is
     const body = file.content ?? disk.open(file.file);
-    await send(`${upload}?name=${encodeURIComponent(file.name)}`, { method: 'POST', body, length: file.bytes, type: 'application/octet-stream' }); // NOSONAR S9382: in order, one upload at a time
+    try {
+      await send(`${upload}?name=${encodeURIComponent(file.name)}`, { method: 'POST', body, length: file.bytes, type: 'application/octet-stream' }); // NOSONAR S9382: in order, one upload at a time
+    } finally {
+      // whether the upload went through or failed, the file's stream is let go of here (a stream that has ended is destroyed already, and destroying it again does nothing; a Buffer has no destroy)
+      body.destroy?.();
+    }
     log(`attached ${file.name} (${megabytes(file.bytes)} in ${((now() - started) / 1000).toFixed(1)} s)`);
   }
 }

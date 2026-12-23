@@ -10,7 +10,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { describe, it } from 'node:test';
 import { Readable } from 'node:stream';
-import { URL } from 'node:url';
+import { URL, URLSearchParams } from 'node:url';
 
 import {
   BODY_LIMIT,
@@ -479,6 +479,43 @@ describe('publish: a new release', () => {
     assert.match(seen[mark(`POST ${APPIMAGE_ARM64}`)], /opened=4$/);
   });
 
+  it('a release file whose stream fails mid-upload fails the release with its line, opens no later file, and the stream is destroyed by the release itself', async () => {
+    const disk = fakeDisk();
+    const gh = fakeGitHub();
+    // a stream that sends a piece and then fails; it does not destroy itself on the error, so only the release can release it
+    let broken;
+    const open = disk.disk.open;
+    disk.disk.open = (file) => {
+      const real = open(file);
+      if (path.basename(file) !== ZIP) return real;
+      real.destroy();
+      let sent = 0;
+      broken = new Readable({
+        autoDestroy: false,
+        read() {
+          sent += 1;
+          if (sent === 1) this.push(Buffer.alloc(10));
+          else this.emit('error', new Error('the disk stopped answering'));
+        },
+      });
+      return broken;
+    };
+    // the fetch of this test reads the stream the way a real one does and gives up with the stream's error, and tears nothing down
+    const fetch = async (url, init) => {
+      if (init?.method === 'POST' && init.body === broken) {
+        init.body.resume();
+        await new Promise((_ignored, reject) => init.body.once('error', reject));
+      }
+      return gh.fetch(url, init);
+    };
+    const { code, lines } = await run({ gh: { ...gh, fetch }, disk });
+    assert.equal(code, 1, lines.join('\n'));
+    assert.ok(lines.includes('GitHub release FAILED: the disk stopped answering'), lines.join('\n'));
+    assert.deepEqual(gh.state.uploads.map((u) => u.name), [INSTALLER], 'the installer went up, the zip failed, and nothing after it was sent');
+    assert.deepEqual(disk.touched.opened, [INSTALLER, ZIP].map((name) => path.join('.', 'aim-desktop', name)), 'no file after the failed one was opened');
+    assert.equal(broken.destroyed, true, 'the failed file\'s stream is destroyed by the release, not left to the fetch');
+  });
+
   it('makes SHA256SUMS from the bytes when the archive step did not leave one', async () => {
     const { code, gh } = await run({ disk: fakeDisk({ sums: false }) });
     assert.equal(code, 0);
@@ -662,7 +699,6 @@ describe('publish: failed', () => {
 
 describe('publish: with the real file system and a real fetch, the upload of a release file is a stream with its exact length', () => {
   // Nothing of GitHub is called: the API answers come from the fake, and the upload host is replaced by a server of this test on the loopback address (the real fetch sends the real request to it).
-  const LOOPBACK = '127.0.0.1'; // NOSONAR S1313: the loopback address of the test's own server, never an address the code connects to
 
   it('sends each file with Content-Length of its size, the bytes it has, and SHA256SUMS from the same hashes', async () => {
     const root = await mkdtemp(path.join(tmpdir(), 'aim-github-release-'));
@@ -671,7 +707,7 @@ describe('publish: with the real file system and a real fetch, the upload of a r
       const parts = [];
       request.on('data', (part) => parts.push(part));
       request.on('end', () => {
-        received.push({ name: new URL(request.url, 'http://upload.test').searchParams.get('name'), length: request.headers['content-length'], chunked: request.headers['transfer-encoding'], bytes: Buffer.concat(parts) });
+        received.push({ name: new URLSearchParams(request.url.split('?')[1]).get('name'), length: request.headers['content-length'], chunked: request.headers['transfer-encoding'], bytes: Buffer.concat(parts) });
         response.writeHead(201, { 'content-type': 'application/json' });
         response.end('{}');
       });
@@ -682,11 +718,19 @@ describe('publish: with the real file system and a real fetch, the upload of a r
       await writeFile(path.join(root, 'docs', 'release-notes', '1.19.md'), '## AIM 1.19\n\nHand-written.\n');
       // sizes that are not a multiple of a stream's chunk (64 KiB), the biggest a few chunks long
       const real = new Map([[INSTALLER, randomBytes(150_000)], [ZIP, randomBytes(70_001)], [APPIMAGE_X64, randomBytes(3)], [APPIMAGE_ARM64, randomBytes(200_000)]]);
-      for (const [name, bytes] of real) await writeFile(path.join(root, 'aim-desktop', name), bytes);
+      await Promise.all([...real].map(([name, bytes]) => writeFile(path.join(root, 'aim-desktop', name), bytes)));
       await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve)); // NOSONAR S1313: the test's own loopback server
-      const { port } = server.address();
+      const { address, port } = server.address();
       const gh = fakeGitHub();
-      const fetch = (url, init) => (new URL(url).host === 'uploads.github.com' ? globalThis.fetch(`http://${LOOPBACK}:${port}${new URL(url).pathname}${new URL(url).search}`, init) : gh.fetch(url, init));
+      // the upload host is the server of this test: the same address with the scheme, host and port of the server
+      const toServer = (url) => {
+        const target = new URL(url);
+        target.protocol = 'http:';
+        target.hostname = address;
+        target.port = String(port);
+        return target;
+      };
+      const fetch = (url, init) => (new URL(url).host === 'uploads.github.com' ? globalThis.fetch(toServer(url), init) : gh.fetch(url, init));
       const lines = [];
       const code = await publish({ env: { VERSION, GITHUB_TOKEN: TOKEN, BRANCH_NAME: 'main' }, root, fetch, git: fakeGit().git, readFile: readFromDisk, log: (line) => lines.push(line) });
       assert.equal(code, 0, lines.join('\n'));

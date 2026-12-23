@@ -505,14 +505,15 @@ export const APPIMAGE_ARCHES = ['x64', 'arm64'];
  * `appImages.mode` on, no tag unless `appImages.done` lists both architectures (each lane recorded its AppImage, and the controller checked both against the records). Returns
  * `{ ok: true }` or `{ ok: false, message }` naming each thing that is missing.
  */
-export function releaseGate({ mode, done, desktop = { mode: 'off', done: false }, appImages = {} }) {
+export function releaseGate({ mode, done, desktop = {}, appImages = {} }) {
+  const { mode: desktopOn = 'off', done: desktopDone = false } = desktop;
   const { mode: appImagesOn = 'off', done: appImagesDone = [] } = appImages;
   const refusals = [];
   const missing = mode === 'off' ? [] : Object.keys(IMAGE_LABELS).filter((key) => !done.includes(key));
   if (missing.length > 0) {
     refusals.push(`the ${missing.map((key) => IMAGE_LABELS[key]).join(' and ')} image was not built and started for this release (AIM_PLATFORM_IMAGES is on): not tagging, no version is consumed`);
   }
-  if (desktop.mode === 'on' && !desktop.done) {
+  if (desktopOn === 'on' && !desktopDone) {
     refusals.push(`${DESKTOP_LABEL} was not delivered for this release (DESKTOP_APP is on): not tagging, no version is consumed`);
   }
   const lacking = appImagesOn === 'on' ? APPIMAGE_ARCHES.filter((arch) => !appImagesDone.includes(arch)) : [];

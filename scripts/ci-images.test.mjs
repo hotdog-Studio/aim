@@ -1000,6 +1000,10 @@ describe('the Release stage\'s gate for the Linux AppImages (no tag unless both 
     assert.deepEqual(releaseGate({ mode: 'on', done: ['arm64'] }), { ok: true });
   });
 
+  it('a caller that passes the AppImages\' list of what was delivered but no mode gets the default mode, off: nothing is asked, whatever the list holds', () => {
+    for (const done of [[], ['x64'], ['x64', 'arm64']]) assert.deepEqual(releaseGate({ mode: 'on', done: ['arm64'], appImages: { done } }), { ok: true });
+  });
+
   it('asks for the architectures the AppImage names are made for: the gate keeps no list of its own that could drift (this file may import only node modules and the release rules, so the list is copied and pinned here)', () => {
     assert.deepEqual(APPIMAGE_ARCHES, NAMED_ARCHES);
   });
