@@ -241,6 +241,7 @@ Each keeps its own licence; the version and the licence are what the publisher s
 | restic (restic) | 0.19.1 | BSD-2-Clause | the restic project | https://github.com/restic/restic/tree/v0.19.1 | yes |
 | dnglab (dnglab) | 0.8.0 | LGPL-2.1 | the dnglab project | https://github.com/dnglab/dnglab/tree/v0.8.0 | yes |
 | hugin (align_image_stack, enfuse, enblend, pto_gen, cpfind, cpclean, autooptimiser, pano_modify, hugin_executor) | 2019.2.0+dfsg-1build3 | GPL-2.0-or-later | Ubuntu (the Ubuntu 20.04 packages of Hugin, enblend and enfuse) (a third party) | https://snapshot.ubuntu.com/ubuntu/20261222T000000Z/pool/universe/h/hugin/hugin_2019.2.0+dfsg-1build3.dsc | yes |
+| gphoto2 (gphoto2) | 2.5.27-1 | LGPL-2.0-or-later; some camera drivers and libgphoto2's exif.c are GPL-2.0-only, GPL-2.0-or-later or GPL-3.0-or-later (libgphoto2-6's copyright file lists each) | Ubuntu (the Ubuntu 22.04 packages of gphoto2 and libgphoto2) (a third party) | https://snapshot.ubuntu.com/ubuntu/20261222T000000Z/pool/universe/g/gphoto2/gphoto2_2.5.27-1.dsc | yes |
 
 A program that is a set of packages (Hugin's) is Ubuntu's or Debian's packages, each pinned by its snapshot URL and SHA-256 in the manifest, unpacked with `dpkg-deb -x` (no package script runs) into one folder.
 Each package keeps its own `usr/share/doc/<package>/copyright` there. A package whose doc folder is a link to another package's has no copyright file of its own, and its licence is that package's; the set's note in the manifest names them.
@@ -264,6 +265,7 @@ Each program keeps its own licence; the table says where the text of each lies i
 | restic (restic) | 0.19.1 | BSD-2-Clause | not carried in the app (the source has it) | the restic project | https://github.com/restic/restic/tree/v0.19.1 |
 | dnglab (dnglab) | 0.8.0 | LGPL-2.1 | not carried in the app (the source has it) | the dnglab project | https://github.com/dnglab/dnglab/tree/v0.8.0 |
 | hugin (align_image_stack, enfuse, enblend, pto_gen, cpfind, cpclean, autooptimiser, pano_modify, hugin_executor) | 2019.2.0+dfsg-1build3 | GPL-2.0-or-later | each package's `usr/share/doc/<package>/copyright` in `resources/aim/tools/linux-<arch>/hugin/` (a package whose doc folder is a link has none of its own: the set's note in the manifest names them) | Ubuntu (the Ubuntu 20.04 packages of Hugin, enblend and enfuse) (a third party) | https://snapshot.ubuntu.com/ubuntu/20261222T000000Z/pool/universe/h/hugin/hugin_2019.2.0+dfsg-1build3.dsc |
+| gphoto2 (gphoto2) | 2.5.27-1 | LGPL-2.0-or-later; some camera drivers and libgphoto2's exif.c are GPL-2.0-only, GPL-2.0-or-later or GPL-3.0-or-later (libgphoto2-6's copyright file lists each) | each package's `usr/share/doc/<package>/copyright` in `resources/aim/tools/linux-<arch>/gphoto2/` (a package whose doc folder is a link has none of its own: the set's note in the manifest names them) | Ubuntu (the Ubuntu 22.04 packages of gphoto2 and libgphoto2) (a third party) | https://snapshot.ubuntu.com/ubuntu/20261222T000000Z/pool/universe/g/gphoto2/gphoto2_2.5.27-1.dsc |
 
 ## Not in the list
 
