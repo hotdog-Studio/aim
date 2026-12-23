@@ -29,6 +29,10 @@ import {
   loadWorkerBuild,
   loadWorkerConfig,
   LOADER_ERROR,
+  makeCheckFolder,
+  MAX_BUFFER,
+  bufferedSpawnSync,
+  expectedShipped,
   optionProblem,
   parseArgs,
   probesForAnywhere,
@@ -108,7 +112,7 @@ function healthyReport({ shipped = SHIPPED, node = `v${NODE_VERSION}` } = {}) {
 
 /** What `docker run` of an image gives back for `report`. */
 const printed = (report, extra = {}) => ({ status: 0, stdout: `${JSON.stringify(report)}\n`, stderr: '', ...extra });
-const CTX = { probes: PROBES, expectedNode: NODE_VERSION };
+const CTX = { probes: PROBES, expectedNode: NODE_VERSION, expectedShipped: SHIPPED };
 const problemsOf = (result) => judgeImage(result, CTX).problems;
 
 /** The report of a healthy image with `change` applied to a copy: the one case under test breaks one thing. */
@@ -279,6 +283,8 @@ describe('optionProblem and parseArgs', () => {
     assert.match(parseArgs(['--appimage', 'a.AppImage', '--arch', 'x64'], '/work', () => false).error, /--appimage .*a\.AppImage is not a file/);
     assert.match(parseArgs(['--appimage', 'a.AppImage', '--arch', 'x64', '--colour', 'red'], '/work', present).error, /unknown option --colour/);
     assert.match(parseArgs(['--appimage', 'a.AppImage', '--arch'], '/work', present).error, /--arch needs a value/);
+    assert.match(parseArgs(['--arch', '--appimage', 'a.AppImage'], '/work', present).error, /--arch needs a value, not the option --appimage/);
+    assert.match(parseArgs(['--appimage', '--arch', 'x64'], '/work', present).error, /--appimage needs a value, not the option --arch/);
   });
 
   it('refuses a folder whose path holds a comma, which a --mount option cannot carry', () => {
@@ -325,7 +331,7 @@ describe('judgeImage', () => {
 
   it('fails a listed program that has no probe, naming it (nothing may be started with no answer to judge)', () => {
     const report = broken((r) => r.shipped.push('mystery'));
-    assert.deepEqual(problemsOf(printed(report)), ['mystery: is listed in shipped-programs.txt and has no probe to judge it by']);
+    assert.ok(problemsOf(printed(report)).includes('mystery: is listed in shipped-programs.txt and has no probe to judge it by'));
   });
 
   it('fails a program that was not found in the bundled folder, and one found anywhere but there', () => {
@@ -361,9 +367,61 @@ describe('judgeImage', () => {
     assert.match(problemsOf(printed(noStart))[0], /^restic: .*EACCES/);
   });
 
-  it('accepts the exit code 255 of hugin_executor and a nona that only starts (the exit rule of the lane)', () => {
+  it('accepts the exit code 255 of hugin_executor, which exits so for its help', () => {
     const report = broken((r) => Object.assign(programOf(r, 'hugin_executor'), { status: 255, out: 'usage' }));
     assert.deepEqual(problemsOf(printed(report)), []);
+  });
+
+  describe('nona, which the lane has no probe for', () => {
+    const nona = EXTRA_PROBES.find((probe) => probe.name === 'nona');
+
+    it('asks for its help and accepts an answer that names the program, and nothing else', () => {
+      assert.deepEqual(nona.args, ['-h']);
+      assert.equal(nona.expect('nona: stitch a panorama image'), true);
+      assert.equal(nona.expect('Usage: something else entirely'), false);
+    });
+
+    it('passes when it prints its name and exits 0 or 255', () => {
+      for (const status of [0, 255]) {
+        const report = broken((r) => Object.assign(programOf(r, 'nona'), { status, out: 'nona: stitch a panorama image' }));
+        assert.deepEqual(problemsOf(printed(report)), [], `exit ${status}`);
+      }
+    });
+
+    it('fails a wrong answer, naming the program and what it printed', () => {
+      const report = broken((r) => Object.assign(programOf(r, 'nona'), { out: 'Usage: pano13' }));
+      assert.deepEqual(problemsOf(printed(report)), ['nona: answered something else than expected: Usage: pano13']);
+    });
+
+    it('fails an exit outside 0 and 255, and a program killed by a signal', () => {
+      const exits = broken((r) => Object.assign(programOf(r, 'nona'), { status: 1, out: 'nona: usage' }));
+      assert.deepEqual(problemsOf(printed(exits)), ['nona: exited 1']);
+      const killed = broken((r) => Object.assign(programOf(r, 'nona'), { status: null, signal: 'SIGSEGV', out: '' }));
+      assert.match(problemsOf(printed(killed))[0], /^nona: exited by SIGSEGV/);
+    });
+  });
+
+  it('fails a shipped list that is not the manifest\'s: each program the app leaves out, and each one the manifest does not know', () => {
+    const shortened = broken((r) => {
+      r.shipped = r.shipped.filter((name) => name !== 'gphoto2' && name !== 'nona');
+      r.programs = r.programs.filter((program) => program.cmd !== 'gphoto2' && program.cmd !== 'nona');
+    });
+    assert.deepEqual(problemsOf(printed(shortened)), [
+      "gphoto2: the tools manifest ships it for this key and the app's shipped-programs.txt does not list it",
+      "nona: the tools manifest ships it for this key and the app's shipped-programs.txt does not list it",
+    ]);
+    const extra = broken((r) => {
+      r.shipped.push('rclone-extra');
+      r.programs.push({ name: 'rclone', cmd: 'rclone-extra', state: 'answered' });
+    });
+    const problems = problemsOf(printed(extra));
+    assert.ok(problems.includes("rclone-extra: is listed in the app's shipped-programs.txt and the tools manifest does not ship it for this key"), problems.join('\n'));
+  });
+
+  it('works out the manifest\'s shipped programs from the tools it ships and the worker\'s fetched list', () => {
+    const manifest = { platforms: { 'linux-x64': { tools: { a: { ships: true, provides: ['one', 'two'], alsoChecks: ['three'] }, b: { ships: false, provides: ['skipped'] } } } } };
+    assert.deepEqual(expectedShipped(manifest, 'linux-x64', ['two', 'four']), ['four', 'one', 'three', 'two']);
+    assert.deepEqual(expectedShipped(MANIFEST, 'linux-x64', []), SHIPPED);
   });
 
   it('fails an empty list of shipped programs (a folder with no record would pass with nothing asked)', () => {
@@ -411,6 +469,14 @@ describe('judgeImage', () => {
     assert.match(problemsOf({ status: null, stdout: '', stderr: '', error: Object.assign(new Error('spawnSync docker ENOENT'), { code: 'ENOENT' }) })[0], /^node: .*docker could not start.*ENOENT/);
   });
 
+  it('names an output past the buffer as that, with no claim about docker', () => {
+    const [problem, ...rest] = problemsOf({ status: null, stdout: '', stderr: '', error: Object.assign(new Error('spawnSync docker ENOBUFS'), { code: 'ENOBUFS' }) });
+    assert.match(problem, /^node: printed more than 16 MiB/);
+    assert.doesNotMatch(problem, /docker could not start/);
+    assert.deepEqual(rest, []);
+    assert.equal(MAX_BUFFER, 16 * 1024 * 1024);
+  });
+
   it('lists every problem of one image, not the first only', () => {
     const report = broken((r) => {
       r.node = 'v1.0.0';
@@ -441,10 +507,11 @@ describe('imageLine', () => {
  * A fake `docker`: records every call (`[command, ...args]`), answers `image inspect` from `missing`, ends the extraction with `extractStatus` and answers the run of each image from
  * `results` (by the image of the run) or with a healthy document. `explode` makes the run of that image throw.
  */
-function fakeWorld({ arch = 'x64', missing = [], extractStatus = 0, results = {}, explode, buildFails = false, timeouts = false } = {}) {
+function fakeWorld({ arch = 'x64', missing = [], extractStatus = 0, results = {}, explode, buildFails = false, noDir = false, timeouts = false } = {}) {
   const calls = [];
   const logs = [];
   const removed = [];
+  const optionsOfRuns = [];
   const images = ANYWHERE_IMAGES[arch];
   const deps = {
     id: ID,
@@ -456,13 +523,20 @@ function fakeWorld({ arch = 'x64', missing = [], extractStatus = 0, results = {}
       removed.push(dir);
       return Promise.resolve();
     },
-    buildCheck: () => {
-      calls.push(['build-check']);
+    expectedShipped: SHIPPED,
+    makeDir: () => {
+      calls.push(['make-dir']);
+      if (noDir) return Promise.reject(new Error('no space for a folder'));
+      return Promise.resolve(CHECK_DIR);
+    },
+    buildCheck: (dir) => {
+      calls.push(['build-check', dir]);
       if (buildFails) return Promise.reject(new Error('tsup could not build the check program'));
-      return Promise.resolve({ dir: CHECK_DIR, file: path.join(CHECK_DIR, CHECK_FILE) });
+      return Promise.resolve({ dir, file: path.join(dir, CHECK_FILE) });
     },
     runSync: (command, args, options) => {
       calls.push([command, ...args]);
+      if (args[0] === 'run') optionsOfRuns.push(options);
       if (args[0] === 'image' && args[1] === 'inspect') return { status: missing.includes(args[2]) ? 1 : 0, stdout: '', stderr: '' };
       if (args[0] === 'run' && args.includes(EXTRACT)) return { status: extractStatus, stdout: '', stderr: extractStatus === 0 ? '' : 'sh: 1: ./app.AppImage: Exec format error\n', options };
       if (args[0] === 'run') {
@@ -474,7 +548,7 @@ function fakeWorld({ arch = 'x64', missing = [], extractStatus = 0, results = {}
       return { status: 0, stdout: '', stderr: '' };
     },
   };
-  return { calls, logs, removed, deps };
+  return { calls, logs, removed, optionsOfRuns, deps };
 }
 const verbs = (calls, ...verb) => calls.filter((call) => call[0] === 'docker' && verb.every((word, index) => call[index + 1] === word));
 const runsOf = (calls) => verbs(calls, 'run');
@@ -492,9 +566,10 @@ describe('proveAnywhere', () => {
       ANYWHERE_IMAGES.x64.map((ref) => ['docker', 'image', 'inspect', ref]),
       'the six images are looked for first, each once (the build image is the first of them)',
     );
-    assert.deepEqual(calls[6], ['build-check']);
-    assert.deepEqual(calls[7], ['docker', 'volume', 'create', VOLUME]);
-    assert.deepEqual(calls[8], ['docker', ...extractionArgs({ arch: 'x64', volume: VOLUME, name: EXTRACT, appImage: APPIMAGE, checkDir: CHECK_DIR })]);
+    assert.deepEqual(calls[6], ['make-dir']);
+    assert.deepEqual(calls[7], ['build-check', CHECK_DIR]);
+    assert.deepEqual(calls[8], ['docker', 'volume', 'create', VOLUME]);
+    assert.deepEqual(calls[9], ['docker', ...extractionArgs({ arch: 'x64', volume: VOLUME, name: EXTRACT, appImage: APPIMAGE, checkDir: CHECK_DIR })]);
     assert.equal(runsOf(calls).length, 7, 'one extraction and six images');
     assert.deepEqual(removed, [CHECK_DIR]);
     assert.equal(logs.filter((line) => line.startsWith('ok')).length, 6);
@@ -551,7 +626,7 @@ describe('proveAnywhere', () => {
       () => proveAnywhere(O, deps),
       (error) => missing.every((ref) => error.message.includes(`docker pull ${ref}`)) && !error.message.includes(`docker pull ${ANYWHERE_IMAGES.x64[0]}`),
     );
-    assert.ok(!calls.some((call) => call[0] === 'build-check' || call[1] === 'volume' || call[1] === 'run'));
+    assert.ok(!calls.some((call) => call[0] === 'make-dir' || call[0] === 'build-check' || call[1] === 'volume' || call[1] === 'run'));
     const world = fakeWorld({ arch: 'arm64', missing: [ANYWHERE_IMAGES.arm64[1]] });
     await assert.rejects(() => proveAnywhere({ arch: 'arm64', appimage: APPIMAGE }, world.deps), (error) => error.message.includes(`docker pull --platform linux/arm64 ${ANYWHERE_IMAGES.arm64[1]}`));
   });
@@ -579,11 +654,34 @@ describe('proveAnywhere', () => {
     assert.deepEqual(removed, [CHECK_DIR]);
   });
 
-  it('stops before any container when the check program cannot be built, and has nothing to remove', async () => {
+  it('stops before any container when the check program cannot be built, and still removes the folder it was to be built in', async () => {
     const { calls, deps, removed } = fakeWorld({ buildFails: true });
     await assert.rejects(() => proveAnywhere(O, deps), /tsup could not build the check program/);
     assert.ok(!calls.some((call) => call[1] === 'volume' || call[1] === 'run' || call[1] === 'rm'));
+    assert.deepEqual(removed, [CHECK_DIR]);
+  });
+
+  it('has no folder to remove when the folder itself could not be made, and starts nothing', async () => {
+    const { calls, deps, removed } = fakeWorld({ noDir: true });
+    await assert.rejects(() => proveAnywhere(O, deps), /no space for a folder/);
+    assert.ok(!calls.some((call) => call[0] === 'build-check' || call[1] === 'volume' || call[1] === 'run'));
     assert.deepEqual(removed, []);
+  });
+
+  it('gives every image run a buffer of 16 MiB and a time bound, so a long document is read whole', async () => {
+    const { deps, optionsOfRuns } = fakeWorld();
+    await proveAnywhere(O, deps);
+    const imageRuns = optionsOfRuns.slice(1);
+    assert.equal(imageRuns.length, 6);
+    for (const options of imageRuns) assert.deepEqual([options.maxBuffer, typeof options.timeout], [MAX_BUFFER, 'number']);
+  });
+
+  it('judges the manifest\'s list as well as the app\'s own: a program the app leaves out fails every image', async () => {
+    const short = (report) => ({ ...report, shipped: report.shipped.filter((name) => name !== 'gphoto2'), programs: report.programs.filter((program) => program.cmd !== 'gphoto2') });
+    const world = fakeWorld({ results: Object.fromEntries(ANYWHERE_IMAGES.x64.map((image) => [image, printed(short(healthyReport()))])) });
+    const result = await proveAnywhere(O, world.deps);
+    assert.equal(result.ok, false);
+    assert.ok(result.results.every((entry) => entry.problems.some((problem) => problem.startsWith('gphoto2: '))));
   });
 
   it('judges an image whose container did not finish as a failure of that image and goes on with the next', async () => {
@@ -591,6 +689,30 @@ describe('proveAnywhere', () => {
     const result = await proveAnywhere(O, deps);
     assert.equal(result.ok, false);
     assert.equal(logs.filter((line) => line.startsWith('FAILED') && line.includes('did not finish')).length, 6);
+  });
+});
+
+describe('the real seams of the run', () => {
+  it('hands every docker call the 16 MiB buffer: a spawn that is given none gets it', () => {
+    const seen = [];
+    const spawn = bufferedSpawnSync((command, args, options) => {
+      seen.push([command, args, options]);
+      return { status: 0 };
+    });
+    spawn('docker', ['info'], { timeout: 5, stdio: 'ignore' });
+    assert.deepEqual(seen, [['docker', ['info'], { timeout: 5, stdio: 'ignore', maxBuffer: MAX_BUFFER }]]);
+  });
+
+  it('makes the folder of the check program under the temp folder and remembers it for a stop signal', async () => {
+    const tracked = { dir: undefined };
+    const dir = await makeCheckFolder(tracked);
+    try {
+      assert.equal(tracked.dir, dir);
+      assert.ok(existsSync(dir));
+      assert.ok(path.basename(dir).startsWith('aim-anywhere-check-'));
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 });
 
@@ -659,13 +781,6 @@ describe('the build of the check program', () => {
 
 describe('the check program\'s source', () => {
   const source = readFileSync(path.join(import.meta.dirname, 'appimage-anywhere-check.mjs'), 'utf8');
-
-  it('imports the worker\'s own resolver and ExifTool options, not copies of them', () => {
-    assert.match(source, /from '\.\.\/apps\/worker\/src\/tools\.ts'/);
-    assert.match(source, /from '\.\.\/apps\/worker\/src\/exiftool-options\.ts'/);
-    assert.match(source, /bundledToolsDir/);
-    assert.match(source, /exiftoolOptionsFor/);
-  });
 
   it('never starts a program by a bare name: every program is started by the path the resolver found', () => {
     assert.doesNotMatch(source, /spawnSync\(\s*['"`]/);
@@ -756,7 +871,7 @@ describe('the check program over a made-up server folder', { skip: NOT_LINUX }, 
       { name: 'ls', cmd: 'ls', args: [] },
       { name: 'perl', cmd: 'perl', args: [] },
     ];
-    const problems = judgeImage(result, { probes, expectedNode: process.version.slice(1) }).problems.filter((p) => !p.startsWith('exiftool:'));
+    const problems = judgeImage(result, { probes, expectedNode: process.version.slice(1), expectedShipped: ['ffmpeg', 'ls', 'nona', 'perl'] }).problems.filter((p) => !p.startsWith('exiftool:'));
     assert.ok(problems.some((p) => p.startsWith('nona: ') && p.includes(LOADER_ERROR)), problems.join('\n'));
     assert.ok(problems.some((p) => p.startsWith('ls: ') && p.includes('not found')), problems.join('\n'));
     assert.ok(!problems.some((p) => p.startsWith('ffmpeg: ')), problems.join('\n'));

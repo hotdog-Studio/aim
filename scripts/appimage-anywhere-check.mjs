@@ -153,5 +153,5 @@ async function document(spec, appDir) {
   return { node: process.version, arch: process.arch, folder: folder ?? null, shipped, modules, programs, exiftool };
 }
 
-const spec = JSON.parse(Buffer.from(process.argv[2] ?? '', 'base64').toString());
-console.log(JSON.stringify(await document(spec, path.join(import.meta.dirname, '..', '..'))));
+const request = JSON.parse(Buffer.from(process.argv[2] ?? '', 'base64').toString());
+console.log(JSON.stringify(await document(request, path.join(import.meta.dirname, '..', '..'))));

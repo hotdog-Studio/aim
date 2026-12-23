@@ -17,6 +17,7 @@
 import { Buffer } from 'node:buffer';
 import { randomBytes } from 'node:crypto';
 import console from 'node:console';
+import { spawnSync } from 'node:child_process';
 import { existsSync, readFileSync, rmSync, statSync } from 'node:fs';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { createRequire } from 'node:module';
@@ -29,7 +30,7 @@ import { UBUNTU_IMAGE } from './appimage-image.mjs';
 import { removeOnSignal } from './lane-run.mjs';
 import { probesForBundle } from './lane-tools.mjs';
 import { runner } from './run.mjs';
-import { loadManifest, nodeOf } from './tools-manifest.mjs';
+import { loadManifest, nodeOf, toolsOf } from './tools-manifest.mjs';
 
 const ROOT = path.join(import.meta.dirname, '..');
 
@@ -76,6 +77,9 @@ export const CHECK_FILE = 'aim-anywhere-check.mjs';
 const MOUNT = '/aim';
 /** The server folder of the extracted app: `Node`, the worker, the web and the tools are below it. */
 export const APP_DIR = `${MOUNT}/squashfs-root/resources/aim`;
+
+/** The most a container's output may be before the host stops reading it: far above any document of the check (spawnSync's own default is 1 MiB). */
+export const MAX_BUFFER = 16 * 1024 * 1024;
 
 const EXTRACT_TIMEOUT_MS = 900_000;
 const RUN_TIMEOUT_MS = 900_000;
@@ -178,6 +182,7 @@ export function parseArgs(argv, cwd = process.cwd(), isFile = (file) => existsSy
     const option = argv[at];
     if (!OPTION_NAMES.has(option)) return { error: `unknown option ${option}` };
     if (argv[at + 1] === undefined) return { error: `${option} needs a value` };
+    if (argv[at + 1].startsWith('--')) return { error: `${option} needs a value, not the option ${argv[at + 1]}` };
     given[option.slice(2)] = argv[at + 1];
   }
   for (const required of ['appimage', 'arch']) if (given[required] === undefined) return { error: `--${required} is required` };
@@ -204,6 +209,7 @@ function parseReport(stdout) {
 
 /** The one problem of a container that printed no document: docker's own failure, the loader's words about AIM's Node, or the first lines of what it did print. */
 function noDocument({ status, stdout, stderr, error }) {
+  if (error?.code === 'ENOBUFS') return `node: printed more than ${MAX_BUFFER / 1024 / 1024} MiB, which no document of the check is, so the output was cut and not read`;
   if (error?.code === 'ETIMEDOUT') return `node: the container did not finish in time and was ended (${error.code}: ${error.message})`;
   if (error !== undefined && error !== null) return `node: docker could not start (${error.code ?? 'error'}: ${error.message})`;
   const everything = `${stdout ?? ''}\n${stderr ?? ''}`;
@@ -258,6 +264,25 @@ function listedProblems(report, probes) {
   });
 }
 
+/**
+ * The app's own list against the manifest's: the programs the manifest ships for the key that the list does not name, and the names in the list the manifest does not ship (a list cut
+ * short would otherwise be judged only on what it still holds). Said only when the app has a list at all (an empty one is already a problem of its own).
+ */
+function manifestProblems(report, expected) {
+  const shipped = report.shipped ?? [];
+  if (shipped.length === 0 || report.folder === null || report.folder === undefined) return [];
+  return [
+    ...expected.filter((name) => !shipped.includes(name)).map((name) => `${name}: the tools manifest ships it for this key and the app's shipped-programs.txt does not list it`),
+    ...shipped.filter((name) => !expected.includes(name)).map((name) => `${name}: is listed in the app's shipped-programs.txt and the tools manifest does not ship it for this key`),
+  ];
+}
+
+/** The programs the manifest ships for `key` (the provides and alsoChecks of every tool with `ships`, which the build writes into shipped-programs.txt) and the worker's fetched list `fetched`, once each, by code point. */
+export function expectedShipped(manifest, key, fetched) {
+  const names = Object.values(toolsOf(manifest, key)).filter((tool) => tool.ships === true).flatMap((tool) => [...tool.provides, ...(tool.alsoChecks ?? [])]);
+  return [...new Set([...names, ...fetched])].toSorted((a, b) => (a < b ? -1 : Number(a > b)));
+}
+
 /** The problems of ExifTool's answer: it started, read back the date it wrote, and every one of its processes is the shipped Perl. */
 function exiftoolProblems(report, date) {
   const answer = report.exiftool;
@@ -274,15 +299,16 @@ function exiftoolProblems(report, date) {
 
 /**
  * The verdict on what one image's container gave (`result`: `{ status, stdout, stderr, error }`, spawnSync's shape): `{ problems, summary }`. Each problem is a sentence that starts with the program
- * or module it is about; none means the image passed, and `summary` says in words what was seen. `ctx`: `probes` (the lane's, with their `expect`), `expectedNode` (the manifest's version), `date`.
+ * or module it is about; none means the image passed, and `summary` says in words what was seen. `ctx`: `probes` (the lane's, with their `expect`), `expectedNode` (the manifest's version), `expectedShipped` (what the manifest ships for the key: `expectedShipped`), `date`.
  */
-export function judgeImage(result, { probes, expectedNode, date = EXIF_DATE }) {
+export function judgeImage(result, { probes, expectedNode, expectedShipped, date = EXIF_DATE }) {
   const report = parseReport(result.stdout);
   if (report === undefined) return { problems: [noDocument(result)], summary: '' };
   const problems = [
     ...(report.node === `v${expectedNode}` ? [] : [`node: is ${report.node}, not the v${expectedNode} the tools manifest pins`]),
     ...moduleProblems(report),
     ...listedProblems(report, probes),
+    ...manifestProblems(report, expectedShipped),
     ...exiftoolProblems(report, date),
   ];
   const loaded = (report.modules ?? []).filter((module) => module.status === 'ok').length;
@@ -349,20 +375,23 @@ function missingImages(arch, runSync) {
  * Proves the programs of the AppImage `o.appimage` run on every image of `ANYWHERE_IMAGES[o.arch]`. Resolves with `{ ok, results }`, one `{ image, problems, summary, line }` per image, in
  * order; throws (nothing judged) when an image is not here, the check program cannot be built or the extraction fails. The volume, every container and the check program's folder are removed
  * in every outcome. `deps`: `runSync(command, args, options)` (spawnSync's result shape), `log(line)`, `id` (names the volume), `probes`, `expectedNode`, `jpeg` (a Buffer),
- * `buildCheck()` (resolves `{ dir, file }`) and `removeDir(dir)`.
+ * `expectedShipped` (what the manifest ships for the key), `makeDir()` (makes the folder the check program is built in: resolves its path), `buildCheck(dir)` (resolves `{ dir, file }`) and `removeDir(dir)`, which runs in every outcome, a failed build included.
  */
 export async function proveAnywhere(o, deps) {
   const images = ANYWHERE_IMAGES[o.arch];
   const missing = missingImages(o.arch, deps.runSync);
   if (missing.length > 0) throw new Error(`these images are not here, and this script never pulls: run ${missing.join(' ; ')}`);
   const names = containerNames(o.arch, deps.id);
-  const built = await deps.buildCheck();
+  const dir = await deps.makeDir();
   const started = [];
   try {
+    const built = await deps.buildCheck(dir);
+    // runImages is synchronous (every docker call is a blocking runSync), so this return ends it inside the try: the clean-up below cannot start before it has.
     return runImages({ o, images, names, built, started, deps });
   } finally {
-    for (const args of removalCommands({ volume: names.volume, names: started })) deps.runSync('docker', args, { stdio: 'ignore' });
-    await deps.removeDir(built.dir);
+    // The folder is removed whatever happened, its build failing included; the containers and the volume only when a container was started.
+    if (started.length > 0) for (const args of removalCommands({ volume: names.volume, names: started })) deps.runSync('docker', args, { stdio: 'ignore' });
+    await deps.removeDir(dir);
   }
 }
 
@@ -377,13 +406,22 @@ function runImages({ o, images, names, built, started, deps }) {
   const spec = encodeSpec(specOf({ probes: deps.probes, jpeg: deps.jpeg }));
   const results = images.map((image, index) => {
     started.push(names.runs[index]);
-    const ran = deps.runSync('docker', imageRunArgs({ arch: o.arch, image, volume: names.volume, name: names.runs[index], spec }), { timeout: RUN_TIMEOUT_MS });
-    const { problems, summary } = judgeImage(ran, { probes: deps.probes, expectedNode: deps.expectedNode });
+    const ran = deps.runSync('docker', imageRunArgs({ arch: o.arch, image, volume: names.volume, name: names.runs[index], spec }), { timeout: RUN_TIMEOUT_MS, maxBuffer: MAX_BUFFER });
+    const { problems, summary } = judgeImage(ran, { probes: deps.probes, expectedNode: deps.expectedNode, expectedShipped: deps.expectedShipped });
     const line = imageLine(image, problems, summary);
     deps.log(line);
     return { image, problems, summary, line };
   });
   return { ok: results.every((entry) => entry.problems.length === 0), results };
+}
+
+/** `spawnSync` that gives every call the buffer of MAX_BUFFER (the repo's runner passes none on: node's default is 1 MiB, and a document past it would end the call with ENOBUFS). */
+export const bufferedSpawnSync = (spawn) => (command, args, options) => spawn(command, args, { ...options, maxBuffer: MAX_BUFFER });
+
+/** Makes the folder the check program is built in, and remembers it in `tracked` for a stop signal; the run itself removes it in every outcome. */
+export async function makeCheckFolder(tracked) {
+  tracked.dir = await mkdtemp(path.join(os.tmpdir(), 'aim-anywhere-check-'));
+  return tracked.dir;
 }
 
 async function main() {
@@ -394,7 +432,7 @@ async function main() {
     return 2;
   }
   const { appimage, arch } = parsed.options;
-  const { runSync } = runner(ROOT, process.env);
+  const { runSync } = runner(ROOT, process.env, { spawnSync: bufferedSpawnSync(spawnSync) });
   const id = randomBytes(4).toString('hex');
   const tracked = { dir: undefined };
   const names = containerNames(arch, id);
@@ -411,6 +449,7 @@ async function main() {
     const manifest = loadManifest();
     const pins = pinsOf(readFileSync(path.join(ROOT, 'Dockerfile'), 'utf8'), readFileSync(path.join(ROOT, 'scripts', 'ascmhl-requirements.txt'), 'utf8'));
     const { TINY_JPEG } = await import(new URL('../test/helpers/media.ts', import.meta.url).href);
+    const { fetchedToolsFor } = await import(new URL('../apps/worker/src/tool-needs.ts', import.meta.url).href);
     const outcome = await proveAnywhere(
       { appimage, arch },
       {
@@ -420,16 +459,15 @@ async function main() {
         probes: probesForAnywhere(pins),
         expectedNode: nodeOf(manifest, `linux-${arch}`).version,
         jpeg: TINY_JPEG,
-        buildCheck: async () => {
-          tracked.dir = await mkdtemp(path.join(os.tmpdir(), 'aim-anywhere-check-'));
-          return buildCheckProgram({ root: ROOT, outDir: tracked.dir });
-        },
+        expectedShipped: expectedShipped(manifest, `linux-${arch}`, fetchedToolsFor(`linux-${arch}`)),
+        makeDir: () => makeCheckFolder(tracked),
+        buildCheck: (dir) => buildCheckProgram({ root: ROOT, outDir: dir }),
         removeDir: (dir) => rm(dir, { recursive: true, force: true }),
       },
     );
     const failed = outcome.results.filter((entry) => entry.problems.length > 0);
-    const names = failed.map((entry) => imageWords(entry.image).tag).join(', ');
-    const tail = failed.length === 0 ? '' : `; failed: ${names}`;
+    const failedTags = failed.map((entry) => imageWords(entry.image).tag).join(', ');
+    const tail = failed.length === 0 ? '' : `; failed: ${failedTags}`;
     console.log(`appimage-anywhere: ${outcome.results.length - failed.length} of ${outcome.results.length} images passed${tail}`);
     return outcome.ok ? 0 : 1;
   } catch (error) {
