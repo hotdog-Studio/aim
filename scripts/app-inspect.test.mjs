@@ -225,7 +225,7 @@ const appFiles = () => ({
   files: {
     '/proc/124/status': SUPERVISOR_STATUS,
     '/proc/124/cmdline': '/app/node\0/app/start.mjs\0',
-    '/proc/124/environ': `PATH=/x\0AIM_DESKTOP_SECRET=${SECRET}\0`,
+    '/proc/124/environ': `PATH=/x\0APPIMAGE=/smoke/app/AIM.AppImage\0AIM_DESKTOP_SECRET=${SECRET}\0`,
     '/proc/144/status': 'Name:\tMainThread\nState:\tS (sleeping)\nPPid:\t124\nNSpid:\t144\n',
     '/proc/144/cmdline': `/app/node\0/app/worker.mjs\0${SECRET}\0`,
     '/proc/144/environ': `PATH=/x\0COPY=${SECRET}\0`,
@@ -262,6 +262,7 @@ describe('inspectLinuxProcess', () => {
       holdsSecretVariable: true,
       secretInVariables: ['AIM_DESKTOP_SECRET'],
       sandboxVariables: [],
+      appImage: '/smoke/app/AIM.AppImage',
       secretInCommandLine: false,
     });
   });
@@ -278,6 +279,7 @@ describe('inspectLinuxProcess', () => {
   it('names a variable that speaks of a sandbox, and takes " (deleted)" off a program that was replaced', async () => {
     const row = await inspectLinuxProcess({ pid: 169, secret: SECRET, io: fakeIo(appFiles()) });
     assert.deepEqual(row.sandboxVariables, ['ELECTRON_DISABLE_SANDBOX']);
+    assert.equal(row.appImage, undefined);
     assert.equal(row.path, '/app/aim');
     assert.deepEqual(row.nspid, [169, 17, 1]);
     assert.equal(row.seccompFilters, 3);

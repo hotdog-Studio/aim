@@ -1,8 +1,11 @@
 // The app smoke on Linux (scripts/preflight-app.mjs), run on a fake world: no AppImage, no Electron, no container. The real run is `node scripts/preflight-app.mjs --appimage=<file> --expect-sandbox=on|off`
 // inside the build container (scripts/appimage-build.mjs starts it, once with the sandbox on and once with it off). The Windows runs are in scripts/preflight-app.test.mjs and are unchanged.
 import assert from 'node:assert/strict';
+import { Buffer } from 'node:buffer';
 import console from 'node:console';
+import { realpathSync } from 'node:fs';
 import path from 'node:path';
+import process from 'node:process';
 import { describe, it } from 'node:test';
 import { launchWaitLine } from '../apps/desktop/src/relaunch.ts';
 import { LOCK_REFUSED_LINE, SMOKE_FORMAT } from '../apps/desktop/src/smoke.ts';
@@ -10,7 +13,8 @@ import { SANDBOX_OFF_LINE, portTakenText } from '../apps/desktop/src/texts.ts';
 import { NO_TRAY_HOST_LINE, TRAY_HOST_ANSWERED_LINE } from '../apps/desktop/src/tray-host-linux.ts';
 import { BRIDGE_KEYS } from './app-checks.mjs';
 import { FAKE_PROGRAMS, LINUX_DROPPED } from './app-linux.mjs';
-import { LIMITS, NOT_BUILT_LINE, NO_APPIMAGE_LINE, SMOKE_DIR, USAGE_LINE, appEnv, appSupported, argumentsOf, main, runApp, runPaths } from './preflight-app.mjs';
+import { LIMITS, NOT_BUILT_LINE, NO_APPIMAGE_LINE, SMOKE_DIR, USAGE_LINE, appEnv, appSupported, argumentsOf, main, processIo, runApp, runPaths } from './preflight-app.mjs';
+import { commandLineOf, listProcesses, programOf } from './preflight-native.mjs';
 
 const HOME = '/tmp/José Müller';
 const FOLDER = path.posix.join(SMOKE_DIR.replaceAll('\\', '/'), 'José Müller app');
@@ -42,6 +46,14 @@ describe('runPaths on Linux', () => {
     assert.equal(run.logFile, `${HOME}/.local/state/AIM/logs/aim.log`);
     assert.equal(run.fakesDir, FAKES);
     assert.equal(run.roaming, undefined);
+  });
+
+  it('knows no app folder even when it is given the folder of the AppImage\'s copy (the program runs from the runtime\'s extraction, never from the copy\'s folder)', () => {
+    const given = paths('main', { appDir: `${SMOKE_DIR.replaceAll('\\', '/')}/José Müller app` });
+    assert.equal(given.appDir, undefined);
+    assert.equal(given.expect.appDir, undefined);
+    assert.equal(given.expect.toolsDir, undefined);
+    assert.equal(given.exe, APPIMAGE);
   });
 
   it('expects the profile as the root of every folder, and says the platform and the programs of the system the tools may come from', () => {
@@ -212,11 +224,14 @@ function fakeLinuxWorld(mode = { expectSandbox: 'on', firstStartOnly: false }, f
   const OLD_STOP_MS = 8000;
   /** What each run's start printed so far (the file keeps every start of the run): the shell's lines, and for a leftover run the line that says it ended the stand-in. */
   const outputs = new Map();
+  let standinNode = '';
   const printed = (run) => {
-    const ended = run.name.startsWith('leftover') ? `\naim: ended a leftover AIM that held port ${run.webPort}: process ${standin} (${extracted(runs.get('main'))}/resources/aim/node/bin/node)` : '';
+    const ended = run.name.startsWith('leftover') ? `\naim: ended a leftover AIM that held port ${run.webPort}: process ${standin} (${standinNode})` : '';
     outputs.set(run.name, `${outputs.get(run.name) ?? ''}${shellOutput()}${ended}\n`);
   };
-  const extracted = (run) => `${run.profile}/tmp/appimage_extracted_${run.name}`;
+  /** The runtime extracts into a new folder for each launch: `<the run's temp folder>/appimage_extracted_<hex>`, the hex told by the run and by the number of its starts. */
+  const starts = new Map();
+  const extracted = (run) => fail.extractedAt ?? `${run.profile}/tmp/appimage_extracted_${Buffer.from(run.name).toString('hex')}${(starts.get(run.name) ?? 0).toString(16)}`;
   const remove = (pids) => { for (const pid of pids) { const at = procs.findIndex((p) => p.pid === pid); if (at !== -1) procs.splice(at, 1); } };
   const settle = () => {
     if (stopping !== undefined && clock >= stopping.at) {
@@ -244,6 +259,7 @@ function fakeLinuxWorld(mode = { expectSandbox: 'on', firstStartOnly: false }, f
   };
   const start = (run) => {
     settle();
+    starts.set(run.name, (starts.get(run.name) ?? 0) + 1);
     const proc = { pid: nextPid, result: undefined };
     nextPid += 10;
     launched(run, proc);
@@ -260,7 +276,7 @@ function fakeLinuxWorld(mode = { expectSandbox: 'on', firstStartOnly: false }, f
       const off = mode.expectSandbox === 'off' && p.pid === live.base + 1 ? ' --no-sandbox' : '';
       return {
         pid: p.pid, name: p.name, path: p.exe, commandLine: (p.line ?? p.exe) + off, readable: true, error: undefined, holdsSecretVariable: holds, secretInVariables: holds ? ['AIM_DESKTOP_SECRET'] : [],
-        secretInCommandLine: false, sandboxVariables: [], ppid: p.ppid, state: 'S', seccomp: 2, ...sandboxed,
+        secretInCommandLine: false, sandboxVariables: [], appImage: p.pid === live.base + 1 ? (fail.appImage ?? live.run.exe) : undefined, ppid: p.ppid, state: 'S', seccomp: 2, ...sandboxed,
       };
     }),
   });
@@ -364,8 +380,9 @@ function fakeLinuxWorld(mode = { expectSandbox: 'on', firstStartOnly: false }, f
     startStandin: (run, main) => {
       calls.push(`start standin from ${main.name}`);
       standin = 777 + standins++;
-      procs.push({ pid: standin, ppid: 0, name: 'node', started: String(standin), state: 'S', exe: `${extracted(main)}/resources/aim/node/bin/node` });
-      return Promise.resolve({ pid: standin, path: `${extracted(main)}/resources/aim/node/bin/node` });
+      standinNode = main.node;
+      procs.push({ pid: standin, ppid: 0, name: 'node', started: String(standin), state: 'S', exe: main.node });
+      return Promise.resolve({ pid: standin, path: main.node });
     },
     holdStandin: () => { calls.push('hold standin'); return Promise.resolve(true); },
     placeStandin: () => { calls.push('place standin'); remove([standin]); return Promise.resolve(true); },
@@ -408,7 +425,7 @@ describe('runApp on Linux: the whole smoke with the sandbox on', () => {
     assert.match(log, /the sandbox of this run is on, as its profile makes it: the bridge says sandboxOff false, the shell's command line has no --no-sandbox, and the shell wrote no sandbox-off line/);
     assert.match(log, /the tray: no tray host answered, and the shell.s own line says the same/);
     assert.match(log, /none of the four fake programs \(gphoto2, ffmpeg, perl, exiftool\) was started/);
-    assert.match(log, /the extracted app folder is the same at the end of the run as at the first start \(1 files\)/);
+    assert.match(log, /the extracted app folder of the first start is the same at the end of the run as at the first start \(1 files\)/);
     assert.match(logLines.at(-1), /^preflight:app PASSED in [\d.]+ min$/);
   });
 
@@ -421,7 +438,28 @@ describe('runApp on Linux: the whole smoke with the sandbox on', () => {
   it('reads where the app is from the shell, once it runs, and judges the shell\'s own folders against it', async () => {
     const { world, logLines } = fakeLinuxWorld(undefined, { report: { app: { version: '1.20.0', packaged: true, execPath: '/elsewhere/aim', resourcesPath: '/elsewhere/resources', paths: {} } } });
     assert.equal(await runApp(world), 1);
-    assert.match(failed(logLines), /first start: the folders Electron reports:\n {2}- the program that runs: expected .*\/appimage_extracted_main\/aim, observed \/elsewhere\/aim/);
+    assert.match(failed(logLines), /first start: the folders Electron reports:\n {2}- the program that runs: expected .*\/appimage_extracted_6d61696e\d+\/aim, observed \/elsewhere\/aim/);
+  });
+
+  it('is red when the shell runs from a folder that is not one the runtime made in the run\'s own temp folder (the folder of the AppImage\'s copy, for one)', async () => {
+    const { world, logLines } = fakeLinuxWorld(undefined, { extractedAt: '/w/dist/desktop-smoke/José Müller app' });
+    assert.equal(await runApp(world), 1);
+    assert.match(failed(logLines), /^preflight:app: FAILED at first start: the app's folder:\n {2}- the folder the app runs from: expected a folder named appimage_extracted_<hex> directly inside the run's own temp folder \/tmp\/José Müller\/tmp, observed .*José Müller app/);
+  });
+
+  it('is red when the shell says it runs from another AppImage than the copy the run started', async () => {
+    const { world, logLines } = fakeLinuxWorld(undefined, { appImage: '/somewhere/AIM.AppImage' });
+    assert.equal(await runApp(world), 1);
+    assert.match(failed(logLines), /APPIMAGE in the environment of the shell \(pid \d+\): expected .*AIM-1\.20\.0-linux-x86_64\.AppImage, observed \/somewhere\/AIM\.AppImage/);
+  });
+
+  it('judges each start by the folder its own shell runs from, and the folders of the starts differ (the kill run\'s restart is a new extraction)', async () => {
+    const { world, logLines } = fakeLinuxWorld();
+    const folders = new Set();
+    const report = world.report;
+    world.report = (run) => { const made = report(run); if (run.name === 'main' && made?.app) folders.add(made.app.execPath); return made; };
+    assert.equal(await runApp(world), 0, logLines.join('\n'));
+    assert.ok(folders.size >= 2, [...folders].join(', '));
   });
 
   it('is red, naming the program and its arguments, when a fake program of the PATH was started', async () => {
@@ -504,5 +542,24 @@ describe('runApp on Linux: the first start only, with the sandbox off', () => {
 describe('the fakes of a run', () => {
   it('are the four of app-linux.mjs', () => {
     assert.deepEqual(FAKE_PROGRAMS, ['gphoto2', 'ffmpeg', 'perl', 'exiftool']);
+  });
+});
+
+describe('the real process reads of the smoke (the io it hands to scripts/preflight-native.mjs)', () => {
+  it('has each member the helpers ask for: run, and readdir, readFile and readlink answering with promises (as fs/promises does)', async () => {
+    for (const member of ['run', 'readdir', 'readFile', 'readlink']) assert.equal(typeof processIo[member], 'function', member);
+    assert.ok(processIo.readFile(import.meta.filename) instanceof Promise);
+    assert.ok(processIo.readdir(path.dirname(import.meta.filename)) instanceof Promise);
+    assert.ok(processIo.readlink(import.meta.filename).catch(() => undefined) instanceof Promise);
+  });
+
+  it('lists this test\'s own process with its parent, and reads its command line and its program through the real /proc (Linux only)', { skip: process.platform !== 'linux' && 'Linux only: it reads the /proc of this machine' }, async () => {
+    const listed = await listProcesses('linux', process.env, processIo);
+    const own = listed.find((p) => p.pid === process.pid);
+    assert.equal(own?.ppid, process.ppid);
+    const line = await commandLineOf('linux', process.env, processIo, process.pid);
+    assert.ok(line.includes(process.execPath), line);
+    assert.ok(line.includes('preflight-app-linux.test.mjs'), line);
+    assert.equal(await programOf('linux', process.env, processIo, process.pid), realpathSync(process.execPath));
   });
 });

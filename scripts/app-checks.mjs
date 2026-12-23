@@ -260,6 +260,27 @@ export function appProblems(app, ex) {
   return problems;
 }
 
+/** The folder the AppImage's runtime extracts the app into: `appimage_extracted_<hex>`, a direct child of the temp folder the run was given. */
+const EXTRACTED_FOLDER = /^appimage_extracted_[0-9a-f]+$/;
+
+/**
+ * Linux: the folder the run's shell runs from is one the runtime made for it, a direct child of the run's own temp folder `tmpdir` named `appimage_extracted_<hex>` (and not the folder of the smoke's copy of the
+ * AppImage, nor a folder of another run). Every comparison of the run with the app's folder uses this one.
+ */
+export function extractedFolderProblems({ appDir, tmpdir }) {
+  const inside = path.posix.dirname(appDir) === path.posix.resolve(tmpdir) && EXTRACTED_FOLDER.test(path.posix.basename(appDir));
+  const problems = [];
+  need(problems, inside, 'the folder the app runs from', `a folder named appimage_extracted_<hex> directly inside the run's own temp folder ${tmpdir}`, appDir);
+  return problems;
+}
+
+/** Linux: the shell (a row of the inspection) says in its own environment (APPIMAGE) that it runs from the very AppImage the run started, `file`. */
+export function appImageProblems(shell, file) {
+  const problems = [];
+  need(problems, shell.appImage === file, `APPIMAGE in the environment of the shell (pid ${shell.pid})`, file, shell.appImage ?? 'not set');
+  return problems;
+}
+
 /** The problems of what the window loaded: the shell's own page first, then the app's origin only, and no bridge on the shell's pages. */
 function loadProblems(report, ex) {
   const problems = [];

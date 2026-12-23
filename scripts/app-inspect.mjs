@@ -285,13 +285,14 @@ function unreadableReason(environ, exe) {
 /** The value of a settled promise, `convert`ed, or undefined when it was rejected. */
 const valueOf = (settled, convert = (value) => value) => (settled.status === 'fulfilled' ? convert(settled.value) : undefined);
 
-/** What a process's environment says, from the settled read of its `environ`: whether it could be read, whether it holds the secret variable, the variables whose value holds the secret, and those that name a sandbox. */
+/** What a process's environment says, from the settled read of its `environ`: whether it could be read, whether it holds the secret variable, the variables whose value holds the secret, those that name a sandbox, and the AppImage the runtime says it runs (`APPIMAGE`). */
 function environmentFacts(environ, secret) {
-  const facts = { readable: environ.status === 'fulfilled', holdsSecretVariable: false, secretInVariables: [], sandboxVariables: [] };
+  const facts = { readable: environ.status === 'fulfilled', holdsSecretVariable: false, secretInVariables: [], sandboxVariables: [], appImage: undefined };
   for (const [name, value] of valueOf(environ, parseEnviron) ?? []) {
     if (name === SECRET_VARIABLE) facts.holdsSecretVariable = true;
     if (secret !== '' && value.includes(secret)) facts.secretInVariables.push(name);
     if (/sandbox/i.test(name)) facts.sandboxVariables.push(name);
+    if (name === 'APPIMAGE') facts.appImage = value;
   }
   return facts;
 }

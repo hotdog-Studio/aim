@@ -7,7 +7,8 @@ import { stepsOf } from './app-steps.mjs';
 const WIN = stepsOf('win32');
 const LIN = stepsOf('linux');
 
-const APP = '/tmp/José Müller/tmp/appimage_extracted_x';
+const TEMP = '/tmp/José Müller/tmp';
+const APP = `${TEMP}/appimage_extracted_f9d71d0a049950dd0d0a4ea20c6cb670`;
 const NODE = `${APP}/resources/aim/node/bin/node`;
 const RUNTIME = { pid: 10, ppid: 1, name: 'AIM-1.20.0-linu', exe: '/w/dist/desktop-smoke/José Müller app/AIM.AppImage' };
 const SHELL = { pid: 11, ppid: 10, name: 'aim', exe: `${APP}/aim` };
@@ -44,18 +45,37 @@ describe('the Linux steps find the app by the real path of its programs, never b
     assert.deepEqual(LIN.runtime({ pid: 10 }, { exe: RUNTIME.exe }), { pid: 10, file: RUNTIME.exe });
   });
 
-  it('learns the app\'s folder from the shell\'s own program once, and its Node and tools follow; a run that knows it is left alone', async () => {
-    const run = { appDir: undefined, expect: { version: '1' } };
-    await LIN.learn(run, RUNTIME, () => Promise.resolve([RUNTIME]), 'x64');
+  it('learns the app\'s folder from the shell\'s own program, and its Node and tools follow; a folder the runtime made in the run\'s temp folder is no problem', async () => {
+    const run = { appDir: undefined, temp: TEMP, expect: { version: '1' } };
+    assert.deepEqual(await LIN.learn(run, RUNTIME, () => Promise.resolve([RUNTIME]), 'x64'), []);
     assert.equal(LIN.knowsApp(run), false);
-    await LIN.learn(run, RUNTIME, () => Promise.resolve(TREE), 'x64');
+    assert.deepEqual(await LIN.learn(run, RUNTIME, () => Promise.resolve(TREE), 'x64'), []);
     assert.equal(LIN.knowsApp(run), true);
     assert.equal(run.appDir, APP);
     assert.equal(run.node, NODE);
     assert.equal(run.toolsDir, `${APP}/resources/aim/tools/linux-x64`);
     assert.deepEqual(run.expect, { version: '1', appDir: APP, toolsDir: run.toolsDir });
-    await LIN.learn(run, RUNTIME, () => Promise.reject(new Error('not asked again')), 'x64');
-    assert.equal(run.appDir, APP);
+  });
+
+  it('learns the folder again for a start whose shell runs from another one (the runtime extracts a new folder for each launch)', async () => {
+    const run = { appDir: undefined, temp: TEMP, expect: { version: '1' } };
+    await LIN.learn(run, RUNTIME, () => Promise.resolve(TREE), 'x64');
+    const other = `${TEMP}/appimage_extracted_00ff`;
+    const again = TREE.map((p) => ({ ...p, exe: p.exe.replace(APP, other) })).map((p) => (p.pid === 10 ? RUNTIME : p));
+    assert.deepEqual(await LIN.learn(run, RUNTIME, () => Promise.resolve(again), 'x64'), []);
+    assert.equal(run.appDir, other);
+    assert.equal(run.node, `${other}/resources/aim/node/bin/node`);
+    assert.equal(run.expect.appDir, other);
+    assert.equal(run.expect.toolsDir, `${other}/resources/aim/tools/linux-x64`);
+  });
+
+  it('says so when the shell runs from a folder that is not one the runtime made in the run\'s own temp folder, and still learns it, so that the sentences after name it', async () => {
+    const run = { appDir: undefined, temp: TEMP, expect: {} };
+    const elsewhere = TREE.map((p) => (p.pid === 11 ? { ...p, exe: '/opt/AIM/aim' } : p));
+    const problems = await LIN.learn(run, RUNTIME, () => Promise.resolve(elsewhere), 'x64');
+    assert.equal(problems.length, 1);
+    assert.match(problems[0], /the folder the app runs from: expected a folder named appimage_extracted_<hex> directly inside the run's own temp folder \/tmp\/José Müller\/tmp, observed \/opt\/AIM/);
+    assert.equal(run.appDir, '/opt/AIM');
   });
 
   it('says what is left of a killed tree by name of program, the runtime among the things that must be gone, and nothing when nothing is', () => {
@@ -74,6 +94,12 @@ describe('the Windows steps are what the run always did', () => {
     assert.deepEqual(WIN.serversOf(tree).map((p) => p.pid), [6]);
     assert.equal(WIN.knowsApp({}), true);
     assert.equal(WIN.runtime({ pid: 5 }, {}), undefined);
+  });
+
+  it('knows the app\'s folder before it starts and learns nothing: the program is where the build put it', async () => {
+    const run = { appDir: 'C:\\app', expect: { appDir: 'C:\\app' } };
+    assert.deepEqual(await WIN.learn(run, { pid: 5 }, () => Promise.reject(new Error('never asked')), 'x64'), []);
+    assert.deepEqual(run, { appDir: 'C:\\app', expect: { appDir: 'C:\\app' } });
   });
 
   it('reads what a process runs from its command line, and says what is left of a killed tree in its own sentence', () => {

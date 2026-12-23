@@ -6,7 +6,7 @@ import { SMOKE_FORMAT, PROBE_KINDS } from '../apps/desktop/src/smoke.ts';
 import { SANDBOX_OFF_LINE } from '../apps/desktop/src/texts.ts';
 import { NO_TRAY_HOST_LINE, TRAY_HOST_ANSWERED_LINE } from '../apps/desktop/src/tray-host-linux.ts';
 import {
-  BRIDGE_KEYS, PROGRAM_NAME, SANDBOX_OFF_SWITCHES, SYSTEM_PROGRAMS, appProblems, fuseProblems, isChromiumChild, isUnder, killedShellProblems, leftAfterKillProblems, manifestProblems, markerProblems, processProblems, reportProblems,
+  BRIDGE_KEYS, PROGRAM_NAME, appImageProblems, extractedFolderProblems, SANDBOX_OFF_SWITCHES, SYSTEM_PROGRAMS, appProblems, fuseProblems, isChromiumChild, isUnder, killedShellProblems, leftAfterKillProblems, manifestProblems, markerProblems, processProblems, reportProblems,
   sandboxHelperProblems, sandboxProblems, sandboxRunProblems, sandboxSummary, splitSmokeOutput, toolProblems, trayProblems, unreadableLines, windowProblems,
 } from './app-checks.mjs';
 
@@ -76,6 +76,38 @@ describe('isUnder on Linux', () => {
     assert.equal(isUnder('resources/x', APP, 'linux'), false);
     assert.equal(isUnder(undefined, APP, 'linux'), false);
     assert.equal(isUnder('', APP, 'linux'), false);
+  });
+});
+
+describe('the folder the runtime extracted the app into', () => {
+  const TEMP = '/tmp/José Müller/tmp';
+  const HEX = 'f9d71d0a049950dd0d0a4ea20c6cb670';
+
+  it('is a direct child of the run\'s own temp folder named appimage_extracted_ and a hexadecimal number', () => {
+    assert.deepEqual(extractedFolderProblems({ appDir: `${TEMP}/appimage_extracted_${HEX}`, tmpdir: TEMP }), []);
+    assert.deepEqual(extractedFolderProblems({ appDir: `${TEMP}/appimage_extracted_${HEX}`, tmpdir: `${TEMP}/` }), []);
+  });
+
+  it('names a folder that is not inside the run\'s temp folder (another run\'s, the system\'s, the smoke\'s copy of the AppImage), one deeper in it, and its parent', () => {
+    for (const appDir of [`/tmp/other/tmp/appimage_extracted_${HEX}`, `/tmp/appimage_extracted_${HEX}`, '/w/dist/desktop-smoke/José Müller app', `${TEMP}/x/appimage_extracted_${HEX}`, TEMP]) {
+      const problems = extractedFolderProblems({ appDir, tmpdir: TEMP });
+      assert.equal(problems.length, 1, appDir);
+      assert.match(problems[0], new RegExp(`^the folder the app runs from: expected a folder named appimage_extracted_<hex> directly inside the run's own temp folder ${TEMP}, observed `), appDir);
+    }
+  });
+
+  it('names a folder inside the temp folder whose name is not appimage_extracted_ and a hexadecimal number', () => {
+    for (const name of ['appimage_extracted_', 'appimage_extracted_xyz', 'appimage_extracted', 'AppImage_extracted_ab', `appimage_extracted_${HEX}.old`, 'aim']) {
+      assert.equal(extractedFolderProblems({ appDir: `${TEMP}/${name}`, tmpdir: TEMP }).length, 1, name);
+    }
+  });
+});
+
+describe('the AppImage the shell says it runs from', () => {
+  it('is the very file the run started, as the shell\'s own environment says (the variable APPIMAGE)', () => {
+    assert.deepEqual(appImageProblems({ pid: 11, appImage: '/w/app/AIM.AppImage' }, '/w/app/AIM.AppImage'), []);
+    assert.deepEqual(appImageProblems({ pid: 11, appImage: '/w/other/AIM.AppImage' }, '/w/app/AIM.AppImage'), ['APPIMAGE in the environment of the shell (pid 11): expected /w/app/AIM.AppImage, observed /w/other/AIM.AppImage']);
+    assert.deepEqual(appImageProblems({ pid: 11, appImage: undefined }, '/w/app/AIM.AppImage'), ['APPIMAGE in the environment of the shell (pid 11): expected /w/app/AIM.AppImage, observed not set']);
   });
 });
 

@@ -60,7 +60,7 @@ import {
   BROWSER_PAGES, QUIT_LOG, SYSTEM_PROGRAMS, accountDeny, ackedLaunchProblems, appProblems, budgetProblems, contextMenuProblems, impostorProblems, interruptedJobProblems, isHtmlPage, killedShellProblems, leftoverProblems, loadedAppProblems, logProblems, manifestProblems, navigationProblems, pathProblems,
   readFailure, lastLinesWords, launchWaitSteps, lockTakenMsOf, movedPortOf, previousRunDecision, previousRunProblems, printedLines, processProblems, relaunchProblems, reportProblems, sessionCookieOf, settingsPushLine, splitSmokeOutput, startLeftoverProblems, stopLaunchHow, stopLaunchProblems, stopTookOf, visitProblems, waitedMsOf, windowProblems, workerLateNote,
 } from './app-checks.mjs';
-import { inspectLinux, inspectProcesses, linuxProcessesUnder, processesUnder } from './app-inspect.mjs';
+import { inspectLinux, inspectProcesses, linuxIo, linuxProcessesUnder, processesUnder } from './app-inspect.mjs';
 import { LINUX_DROPPED, fakesProblems, lockSocketProblem, readMarkers, writeFakes } from './app-linux.mjs';
 import { stepsOf } from './app-steps.mjs';
 import { defenderLine, readDefender, reasonOf, sampleProcesses, sampleWords, startSampler } from './kill-sample.mjs';
@@ -555,7 +555,7 @@ export async function runApp(deps) {
       reached = await poll(async () => {
         await look?.();
         if (proc.result !== undefined) return true;
-        await os.learn(run, proc, listed, d.arch);
+        demand(`${step}: the app's folder`, await os.learn(run, proc, listed, d.arch));
         last = (await d.report(run)) ?? last;
         // The shell writes its folders before it starts the server: if they are not the throw-away profile's, the run ends here, before anything is imported.
         if (last?.app !== undefined && !redirected) {
@@ -1192,7 +1192,7 @@ export async function runApp(deps) {
     const seen = { report: undefined };
     let redirected = false;
     const reached = await poll(async () => {
-      await os.learn(run, proc, listed, d.arch);
+      demand("impostor run: the app's folder", await os.learn(run, proc, listed, d.arch));
       seen.report = (await d.report(run)) ?? seen.report;
       if (seen.report?.app !== undefined && !redirected) {
         redirected = true;
@@ -1361,6 +1361,12 @@ function execText(file, args) {
   return execBounded(file, args, LIMITS.execMs);
 }
 
+/**
+ * What the process helpers of scripts/preflight-native.mjs (`listProcesses`, `commandLineOf`, `programOf`) are handed: `run(file, args)` resolves with stdout, and `readdir(dir)`, `readFile(file)` (text) and
+ * `readlink(file)` answer with promises, as fs/promises does (the readers of scripts/app-inspect.mjs are the same). Windows asks only `run`, Linux only the other three.
+ */
+export const processIo = { ...linuxIo, run: execText };
+
 /** True when `pid` exists (signal 0). */
 function pidAlive(pid) {
   try {
@@ -1417,7 +1423,8 @@ export function runPaths({ name, appDir, base = SMOKE_DIR, cardsDir = path.join(
   const { dataDir, toolsDir } = own;
   return {
     name,
-    appDir,
+    // Linux: the app runs from the folder the runtime extracts it into, which is not the folder of the copy of the AppImage the run is given: the run learns it from the shell (`learn` of the steps).
+    appDir: linux ? undefined : appDir,
     ...own,
     profile,
     fakesDir,
@@ -1444,7 +1451,7 @@ export function runPaths({ name, appDir, base = SMOKE_DIR, cardsDir = path.join(
     origin: `http://127.0.0.1:${webPort}`,
     user: 'smoke',
     password: `smoke-${name}-password`,
-    expect: { version, appDir, root: profile, origin: `http://127.0.0.1:${webPort}`, toolsDir, ...(linux ? { platform, systemPrograms: SYSTEM_PROGRAMS } : {}) },
+    expect: { version, appDir: linux ? undefined : appDir, root: profile, origin: `http://127.0.0.1:${webPort}`, toolsDir, ...(linux ? { platform, systemPrograms: SYSTEM_PROGRAMS } : {}) },
     live: undefined,
   };
 }
@@ -1622,7 +1629,6 @@ export async function createWorld({ argv, options = {}, env = process.env, platf
   const appDir = path.join(SMOKE_DIR, APP_FOLDER);
   /** Linux: the AppImage's copy in the smoke's folder, the folders of the fake programs and of their markers, and the folders made for the profiles (removed at the end). */
   const linuxFiles = { appFile: path.join(appDir, path.basename(options.appImage ?? 'AIM.AppImage')), fakes: path.join(SMOKE_DIR, 'fakes'), markers: path.join(SMOKE_DIR, 'markers'), roots: new Set() };
-  const ioOf = { run: execText, readFile: (file) => readFileSync(file, 'utf8') };
   let interrupted = false;
   let impostor;
   /** The stand-in of the leftover run: a child of the app's own server Node, waiting to be told to take the port. */
@@ -1726,7 +1732,7 @@ export async function createWorld({ argv, options = {}, env = process.env, platf
       }
     },
     removeReport: (run) => rmSync(run.shellFile, { force: true }),
-    list: () => listProcesses(platform, env, { run: execText, readFile: (file) => readFileSync(file, 'utf8') }),
+    list: () => listProcesses(platform, env, processIo),
     sample: (pids, signal) => sampleProcesses(env, { run: (file, args, aborted) => execBounded(file, args, LIMITS.sampleMs, 'the read of the killed process did not finish', undefined, aborted) }, pids, signal),
     defender: () => readDefender(env, { run: (file, args) => execBounded(file, args, LIMITS.sampleMs, 'the read of Defender\'s state did not finish') }),
     lockPid(run) {
@@ -1738,7 +1744,7 @@ export async function createWorld({ argv, options = {}, env = process.env, platf
     },
     pidAlive,
     inspect: (pids, supervisor) => inspectProcesses({ env, pids: [...new Set(pids)], supervisor }),
-    commandLine: (pid) => commandLineOf(platform, env, ioOf, pid),
+    commandLine: (pid) => commandLineOf(platform, env, processIo, pid),
     kill: (pid) => execText(systemTool(env, 'taskkill.exe'), ['/PID', String(pid), '/F']),
     endProcess: (pid) => endTree(pid, { platform, grace: false }),
     startQuit: (run) => startApp({ exe: run.exe, args: ['--quit'], cwd: SMOKE_DIR, env: runEnv(run), outFile: run.quitOutFile, fds: outFds }),
@@ -1908,7 +1914,7 @@ export async function createWorld({ argv, options = {}, env = process.env, platf
       rmSync(SMOKE_DIR, { recursive: true, force: true, maxRetries: LIMITS.rmRetries, retryDelay: LIMITS.rmRetryMs });
     },
   };
-  if (linux) Object.assign(world, linuxWorld({ env, options, ioOf, linuxFiles, runEnv, apps, outFds, appDir, setStandin: (made) => { standin = made; } }));
+  if (linux) Object.assign(world, linuxWorld({ env, options, linuxFiles, runEnv, apps, outFds, appDir, setStandin: (made) => { standin = made; } }));
   return world;
 }
 
@@ -1926,7 +1932,7 @@ function exeOf(pid) {
  * has the real path of its program; the run kills with SIGKILL, reads /proc and the X server, finds the programs under the smoke's own folders, reads the fake programs' markers and the extracted folder's manifest, and
  * makes the stand-in from the main run's extracted Node (named as the product names its own Node by the variable `APPDIR`, with the config folder of the run it is a leftover of).
  */
-function linuxWorld({ env, options, ioOf, linuxFiles, runEnv, apps, outFds, appDir, setStandin }) {
+function linuxWorld({ env, options, linuxFiles, runEnv, apps, outFds, appDir, setStandin }) {
   const gone = { recursive: true, force: true, maxRetries: LIMITS.rmRetries, retryDelay: LIMITS.rmRetryMs };
   return {
     mode: { expectSandbox: options.expectSandbox, firstStartOnly: options.firstStartOnly },
@@ -1943,7 +1949,7 @@ function linuxWorld({ env, options, ioOf, linuxFiles, runEnv, apps, outFds, appD
       writeFakes({ folder: linuxFiles.fakes, markers: linuxFiles.markers });
     },
     async list() {
-      const rows = await listProcesses('linux', env, ioOf);
+      const rows = await listProcesses('linux', env, processIo);
       return rows.map((p) => ({ ...p, exe: exeOf(p.pid) }));
     },
     kill(pid) {

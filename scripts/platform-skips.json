@@ -683,6 +683,12 @@
       "cases": 1
     },
     {
+      "file": "scripts/preflight-app-linux.test.mjs",
+      "title": "lists this test's own process with its parent, and reads its command line and its program through the real /proc (Linux only)",
+      "group": "posix-processes",
+      "cases": 1
+    },
+    {
       "file": "scripts/app-linux.test.mjs",
       "title": "really write the marker and end with 1 when sh runs them (Linux only)",
       "group": "posix-processes",
