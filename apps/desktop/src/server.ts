@@ -130,13 +130,12 @@ export function serverEnv(options: ServerEnvOptions): NodeJS.ProcessEnv {
   const problem = overrideProblem(options.env, platform);
   if (problem !== undefined) throw new Error(problem);
   const p = pathOf(platform);
-  const defaults: Record<string, string | undefined> = {
-    AIM_CONFIG_DIR: options.paths.configDir,
-    AIM_IMPORT_ROOT: options.paths.importRoot,
-    AIM_LOG_FILE: options.paths.logFile,
-    AIM_BUNDLED_TOOLS_DIR: p.join(options.aimDir, 'tools', `${platform}-${options.arch}`),
-    AIM_HELPER_PATH: platform === 'win32' ? p.join(options.aimDir, 'helper', 'aim-helper.exe') : undefined,
-  };
+  const folders = { AIM_CONFIG_DIR: options.paths.configDir, AIM_IMPORT_ROOT: options.paths.importRoot, AIM_LOG_FILE: options.paths.logFile };
+  // Windows ships a helper beside the tools; Linux has none. (scripts/installer-agreement.test.mjs reads the Windows tools folder from this source.)
+  const defaults: Record<string, string | undefined> =
+    platform === 'win32'
+      ? { ...folders, AIM_BUNDLED_TOOLS_DIR: p.join(options.aimDir, 'tools', `win32-${options.arch}`), AIM_HELPER_PATH: p.join(options.aimDir, 'helper', 'aim-helper.exe') }
+      : { ...folders, AIM_BUNDLED_TOOLS_DIR: p.join(options.aimDir, 'tools', `linux-${options.arch}`) };
   const env: NodeJS.ProcessEnv = Object.fromEntries(Object.entries(options.env).filter(([name]) => !name.toUpperCase().startsWith(SUPERVISOR_SEAMS)));
   for (const name of OVERRIDABLE) {
     const value = named(options.env, name) ?? defaults[name];
