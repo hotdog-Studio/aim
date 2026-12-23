@@ -70,7 +70,8 @@ async function linuxAfterFirstStart({ d, run, proc, report, app, mode, demand, c
 
 /** Linux, the end of the run: the folder the runtime extracted is as the first start saw it, and none of the fake programs of the PATH was ever started. */
 async function linuxAtEnd({ d, run, before, demand }) {
-  // The folder of the first start is read again (a later launch extracts a folder of its own, which says nothing of whether this one was written to).
+  // The folder of the first start is read again. Every launch of the same file extracts into that same folder (its name comes from the file's content): each one re-makes
+  // its links, with the same targets, and leaves its existing files alone, so the manifest tells a link by its target and a file by its size and time.
   demand('the extracted app folder', manifestProblems(before.files, await d.manifest({ ...run, appDir: before.dir }), 'the extracted app folder'));
   d.log(`preflight:app: the extracted app folder of the first start is the same at the end of the run as at the first start (${before.files.size} files)`);
   demand('the fake programs', markerProblems(await d.markers()));
@@ -81,7 +82,7 @@ async function linuxAtEnd({ d, run, before, demand }) {
 const LINUX_STEPS = {
   words: { shell: PROGRAM_NAME.linux, proc: 'AppImage runtime', nodeProgram: "a program that is the app's own Node", nodes: 'Node', copy: 'AppImage', fuses: '', cause: '' },
   /**
-   * The app's folder, read from the shell's own program (the runtime extracts under the run's temp folder, a new folder for each launch, so it is never guessed and each start is read again); its Node and its
+   * The app's folder, read from the shell's own program (the runtime extracts under the run's temp folder, into a folder named by the file's content, so it is never guessed and each start is read again); its Node and its
    * tools follow from the layout. Returns the problems with the folder: it must be one the runtime made in the run's own temp folder.
    */
   learn: async (run, proc, list, arch) => {

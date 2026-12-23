@@ -1429,15 +1429,23 @@ function runAndTee(file, args, env = process.env) {
   });
 }
 
-/** The files under `dir` as `path -> "size:mtimeMs"`: what a manifest compares. */
-export function manifestOf(dir) {
+/** The real file system a manifest reads. */
+const MANIFEST_FS = { readdirSync, lstatSync, readlinkSync };
+
+/**
+ * The entries under `dir` as what each one is: a file as `path -> "size:mtimeMs"`, a symbolic link as `path -> "link:<target>"`; folders are walked. What a manifest compares. A link is told by its
+ * target and not its time: the AppImage's runtime re-makes every link of the folder it extracts into at each launch of the same file, with the same target, and that is not a write by the app.
+ * `fs` is the file system read (`readdirSync`, `lstatSync`, `readlinkSync`).
+ */
+export function manifestOf(dir, fs = MANIFEST_FS) {
   const entries = new Map();
   const walk = (folder) => {
-    for (const item of readdirSync(folder, { withFileTypes: true })) {
+    for (const item of fs.readdirSync(folder, { withFileTypes: true })) {
       const full = path.join(folder, item.name);
       if (item.isDirectory()) walk(full);
+      else if (item.isSymbolicLink()) entries.set(path.relative(dir, full), `link:${fs.readlinkSync(full)}`);
       else {
-        const stats = lstatSync(full);
+        const stats = fs.lstatSync(full);
         entries.set(path.relative(dir, full), `${stats.size}:${Math.trunc(stats.mtimeMs)}`);
       }
     }

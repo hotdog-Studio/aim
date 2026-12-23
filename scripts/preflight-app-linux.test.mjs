@@ -11,9 +11,9 @@ import { launchWaitLine } from '../apps/desktop/src/relaunch.ts';
 import { LOCK_REFUSED_LINE, SMOKE_FORMAT } from '../apps/desktop/src/smoke.ts';
 import { SANDBOX_OFF_LINE, portTakenText } from '../apps/desktop/src/texts.ts';
 import { NO_TRAY_HOST_LINE, TRAY_HOST_ANSWERED_LINE } from '../apps/desktop/src/tray-host-linux.ts';
-import { BRIDGE_KEYS } from './app-checks.mjs';
+import { BRIDGE_KEYS, manifestProblems } from './app-checks.mjs';
 import { FAKE_PROGRAMS, LINUX_DROPPED } from './app-linux.mjs';
-import { LIMITS, NOT_BUILT_LINE, NO_APPIMAGE_LINE, SMOKE_DIR, USAGE_LINE, appEnv, appSupported, argumentsOf, cardsCommand, main, processIo, runApp, runEnvironments, runPaths } from './preflight-app.mjs';
+import { LIMITS, NOT_BUILT_LINE, NO_APPIMAGE_LINE, SMOKE_DIR, USAGE_LINE, appEnv, appSupported, argumentsOf, cardsCommand, main, manifestOf, processIo, runApp, runEnvironments, runPaths } from './preflight-app.mjs';
 import { commandLineOf, listProcesses, programOf } from './preflight-native.mjs';
 
 const HOME = '/tmp/José Müller';
@@ -588,6 +588,53 @@ describe('runApp on Linux: the first start only, with the sandbox off', () => {
     const { world, logLines } = fakeLinuxWorld(mode, { markers: [{ program: 'exiftool', lines: ['exiftool -ver'] }] });
     assert.equal(await runApp(world), 1);
     assert.match(failed(logLines), /the program exiftool of the fakes folder was started by the app/);
+  });
+});
+
+/**
+ * A file system of records for `manifestOf`: `tree` maps a name to a folder (an object), a file (`{ size, mtimeMs }`) or a symlink (`{ link, mtimeMs }`). A symlink is made here without the
+ * privilege Windows asks for one, so the cases run on both systems; the real runtime's behaviour (every link re-made at each launch, files left alone) is the controller's run of the AppImage.
+ */
+function recordedFs(root, tree) {
+  const at = (full) => {
+    const rel = path.relative(root, full);
+    return rel === '' ? tree : rel.split(path.sep).reduce((node, name) => node[name], tree);
+  };
+  const isFolder = (node) => node.size === undefined && node.link === undefined;
+  return {
+    readdirSync: (folder) => Object.entries(at(folder)).map(([name, node]) => ({ name, isDirectory: () => isFolder(node), isSymbolicLink: () => node.link !== undefined })),
+    lstatSync: (full) => {
+      const node = at(full);
+      return { size: node.size ?? node.link.length, mtimeMs: node.mtimeMs };
+    },
+    readlinkSync: (full) => at(full).link,
+  };
+}
+
+describe('the manifest of the extracted app folder', () => {
+  const ROOT = path.join(path.sep, 'tmp', 'appimage_extracted_6d61696e');
+  const LIB = path.join('lib', 'libcom_err.so.2');
+  const folder = (link, file = { size: 10, mtimeMs: 1000 }) => ({ 'aim.png': file, lib: { 'libcom_err.so.2': link, 'libcom_err.so.2.0': { size: 20, mtimeMs: 1000 } } });
+  const manifest = (tree) => manifestOf(ROOT, recordedFs(ROOT, tree));
+  const first = manifest(folder({ link: 'libcom_err.so.2.0', mtimeMs: 1000 }));
+
+  it('records a link by its target and a file by its size and time', () => {
+    assert.equal(first.get(LIB), 'link:libcom_err.so.2.0');
+    assert.equal(first.get('aim.png'), '10:1000');
+    assert.equal(first.size, 3);
+  });
+
+  it('is the same when the runtime re-made a link to the same target at a later launch (a new time, nothing else)', () => {
+    assert.deepEqual(manifestProblems(first, manifest(folder({ link: 'libcom_err.so.2.0', mtimeMs: 9000 })), 'the extracted app folder'), []);
+  });
+
+  it('says a link re-made to another target changed', () => {
+    assert.deepEqual(manifestProblems(first, manifest(folder({ link: 'elsewhere.so', mtimeMs: 1000 })), 'the extracted app folder'), [`the extracted app folder: expected nothing changed, observed 1, for example ${LIB}`]);
+  });
+
+  it('says a file rewritten with another size changed, and a link replaced by a file of its own', () => {
+    assert.deepEqual(manifestProblems(first, manifest(folder({ link: 'libcom_err.so.2.0', mtimeMs: 1000 }, { size: 11, mtimeMs: 1000 })), 'the extracted app folder'), ['the extracted app folder: expected nothing changed, observed 1, for example aim.png']);
+    assert.deepEqual(manifestProblems(first, manifest(folder({ size: 17, mtimeMs: 1000 })), 'the extracted app folder'), [`the extracted app folder: expected nothing changed, observed 1, for example ${LIB}`]);
   });
 });
 
