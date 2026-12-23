@@ -13,7 +13,7 @@
 // nothing and says what to fetch once), copies it to a folder whose name has a space and a non-ASCII letter under dist/desktop-smoke (inside the checkout, so a
 // leftover process is found by its program lying inside the workspace), and starts it with a throw-away profile (also there), the fake devices, the test hooks,
 // an environment user for the browser path and a PATH that holds none of the tools. The shell is told `AIM_DESKTOP_SMOKE=<file>` and writes what it observed
-// (apps/desktop/src/smoke.ts); this script requires it, in the order below, and stops at the first red step with what it expected and what it saw:
+// (apps/desktop/src/smoke.ts; the run's app alone is told the run's file, every other launch a file of its own); this script requires it, in the order below, and stops at the first red step with what it expected and what it saw:
 //
 //   1  `AIM.exe --quit` with no AIM running: exit 0 at once.
 //   2  the first start: the shell's file (the window loaded the app signed in, the bridge, each tool and where it was found, the folders it reports all inside
@@ -275,6 +275,31 @@ export function appEnv({ base, run, systemRoot, platform = 'win32' }) {
   };
 }
 
+/** The name of a launch's own shell file in its run's work folder: the number counts the launches of the whole smoke, so no two have one name. */
+const launchFileName = (n) => `shell-launch-${n}.json`;
+/** Whether a file of the run's work folder is the shell file of one of its launches (kept with the logs). */
+const isLaunchFile = (name) => name.startsWith('shell-launch-') && name.endsWith('.json');
+
+/**
+ * The environments of the programs the smoke starts for a run. `app(run)` is the run's app's: it alone is told the run's shell file, which the steps read. `launch(run)` is every other
+ * program's (a second launch, each `--quit`, the hostile one, the `--quit` that asks for a stop): the same environment, with a shell file of its own in the run's work folder
+ * (`{ env, reportFile }`). Every process of the shell writes its whole file from the moment it loads, a launch that is refused the lock included, so two live processes told one
+ * file overwrite each other: a second launch's fresh file would hide the count the running app wrote of it.
+ */
+export function runEnvironments({ base, systemRoot, platform = 'win32' }) {
+  const join = platform === 'linux' ? path.posix.join : path.join;
+  const app = (run) => appEnv({ base, run, systemRoot, platform });
+  let launches = 0;
+  return {
+    app,
+    launch(run) {
+      launches += 1;
+      const reportFile = join(run.workDir, launchFileName(launches));
+      return { env: { ...app(run), [SMOKE_VARIABLE]: reportFile }, reportFile };
+    },
+  };
+}
+
 const json = (value) => JSON.stringify(value);
 
 /** What a program that is told to run as Node and to load a file of its caller's choosing would obey (the fuses of apps/desktop/electron-builder.config.mjs are what make AIM.exe ignore it). */
@@ -406,7 +431,8 @@ const KILL_GONE_MS = { win32: LIMITS.killGoneMs, linux: LIMITS.killGoneLinuxMs }
  *   start(run) -> { pid, result } (result is undefined until the process ended; { code, signal } or { startFailure } when it could not be started), report(run) -> the shell's file or undefined, removeReport(run),
  *   list() -> processes, lockPid(run), pidAlive(pid), inspect(pids, supervisor), commandLine(pid), kill(pid),
  *   startQuit(run) -> { pid, result } (`AIM.exe --quit` started and not waited for: the running AIM is asked to stop in order, and the launch goes on asking until it is ended),
- *   launch(run, args, limitMs, extraEnv) -> { code, ms, output, smokeLines, timedOut, startFailure } (startFailure, when the program could not be started: { code, message, syscall, afterMs }), runSmoke(run) -> exit code,
+ *   launch(run, args, limitMs, extraEnv) -> { code, ms, output, smokeLines, timedOut, startFailure, reportFile } (startFailure, when the program could not be started: { code, message, syscall, afterMs }; reportFile, the
+ *   shell file the launch was told, its own and never the run's, which only the run's app writes: `startQuit` and `launch` are told one each, `runEnvironments`), runSmoke(run) -> exit code,
  *   makeLongClip(run), plugLongCard(run), removeLongCard(run), plugBigCard(run) (a card of one file of BIG_FILE_BYTES, which the folder exporter's copy takes long over), removeBigCard(run, part) (the card, and the copy of its file that `part` was making), logSize(run), readLog(run, from), anonymousState(run), roamingEntries(run), fuses(run) -> [wire, options, expected], jobs(run), visit(run, paths), partFiles(run),
  *   placeImpostor(run) -> boolean, impostorRequests(), impostorListening(), ownName (the impostor's program: this script's Node), stopImpostor(),
  *   startStandin(run) -> { pid, path } (a stand-in made from the app's own server Node, waiting), holdStandin(run) -> boolean (it takes the web's port now), placeStandin(run) -> boolean
@@ -1109,9 +1135,9 @@ export async function runApp(deps) {
     d.log(`preflight:app: the first launch began ${d.now() - copiedAt.at} ms after the copy ended`);
     const nothing = await d.launch(run, ['--quit'], LIMITS.quitNothingMs);
     await requireQuitAtOnce(run, nothing, undefined, '--quit with no AIM running: expected exit 0 at once with no output');
-    // Smoke mode says it is on, once, naming the file (the one file it writes is how a left-over variable shows).
-    const named = nothing.smokeLines.length === 1 && nothing.smokeLines[0].includes(run.shellFile);
-    check(named, `smoke mode's line from --quit with no AIM running: expected exactly one, naming ${run.shellFile}, observed ${json(nothing.smokeLines)}`);
+    // Smoke mode says it is on, once, naming the launch's own file (the one file it writes is how a left-over variable shows; the run's shell file is the app's alone).
+    const named = nothing.smokeLines.length === 1 && nothing.smokeLines[0].includes(nothing.reportFile);
+    check(named, `smoke mode's line from --quit with no AIM running: expected exactly one, naming ${nothing.reportFile}, observed ${json(nothing.smokeLines)}`);
     d.log(`preflight:app: --quit with no AIM running: exit 0 after ${nothing.ms} ms, no output but smoke mode's own line`);
     await nothingRunsAfter('--quit with no AIM running');
     saysEngine('--quit with no AIM running', nothing);
@@ -1651,7 +1677,9 @@ export async function createWorld({ argv, options = {}, env = process.env, platf
       interrupted = true;
     });
   }
-  const runEnv = (run) => appEnv({ base: env, run, systemRoot, platform });
+  // Only the run's app writes the run's shell file; every other program of the run is told one of its own.
+  const environments = runEnvironments({ base: env, systemRoot, platform });
+  const runEnv = environments.app;
   /**
    * Linux: where a run's profile (its home) is and what follows from it. The main run's is exactly `/tmp/<user folder>`; every other run's is a folder of its own made under the system's temp folder. The run's temp
    * folder is inside it, and the worker's lock socket in that must fit the 108 bytes a socket's path may have.
@@ -1755,8 +1783,11 @@ export async function createWorld({ argv, options = {}, env = process.env, platf
     commandLine: (pid) => commandLineOf(platform, env, processIo, pid),
     kill: (pid) => execText(systemTool(env, 'taskkill.exe'), ['/PID', String(pid), '/F']),
     endProcess: (pid) => endTree(pid, { platform, grace: false }),
-    startQuit: (run) => startApp({ exe: run.exe, args: ['--quit'], cwd: SMOKE_DIR, env: runEnv(run), outFile: run.quitOutFile, fds: outFds }),
-    launch: (run, args, limitMs, extraEnv = {}) => launchApp({ exe: run.exe, args, cwd: SMOKE_DIR, env: { ...runEnv(run), ...extraEnv }, limitMs, platform }),
+    startQuit: (run) => startApp({ exe: run.exe, args: ['--quit'], cwd: SMOKE_DIR, env: environments.launch(run).env, outFile: run.quitOutFile, fds: outFds }),
+    async launch(run, args, limitMs, extraEnv = {}) {
+      const own = environments.launch(run);
+      return { ...(await launchApp({ exe: run.exe, args, cwd: SMOKE_DIR, env: { ...own.env, ...extraEnv }, limitMs, platform })), reportFile: own.reportFile };
+    },
     runSmoke: (run) =>
       exitCode(process.execPath, [path.join(ROOT, 'scripts', 'smoke.mjs')], {
         env: {
@@ -1908,7 +1939,8 @@ export async function createWorld({ argv, options = {}, env = process.env, platf
     keepLogs() {
       mkdirSync(LOGS_DIR, { recursive: true });
       for (const run of apps.values()) {
-        for (const file of [run.logFile, run.shellFile, run.outFile, run.relaunchShellFile, run.relaunchOutFile, run.quitOutFile]) {
+        const launchFiles = existsSync(run.workDir) ? readdirSync(run.workDir).filter((name) => isLaunchFile(name)).map((name) => path.join(run.workDir, name)) : [];
+        for (const file of [run.logFile, run.shellFile, run.outFile, run.relaunchShellFile, run.relaunchOutFile, run.quitOutFile, ...launchFiles]) {
           if (existsSync(file)) cpSync(file, path.join(LOGS_DIR, `${run.name}-${path.basename(file)}`));
         }
       }

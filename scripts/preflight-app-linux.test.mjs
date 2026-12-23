@@ -13,7 +13,7 @@ import { SANDBOX_OFF_LINE, portTakenText } from '../apps/desktop/src/texts.ts';
 import { NO_TRAY_HOST_LINE, TRAY_HOST_ANSWERED_LINE } from '../apps/desktop/src/tray-host-linux.ts';
 import { BRIDGE_KEYS } from './app-checks.mjs';
 import { FAKE_PROGRAMS, LINUX_DROPPED } from './app-linux.mjs';
-import { LIMITS, NOT_BUILT_LINE, NO_APPIMAGE_LINE, SMOKE_DIR, USAGE_LINE, appEnv, appSupported, argumentsOf, cardsCommand, main, processIo, runApp, runPaths } from './preflight-app.mjs';
+import { LIMITS, NOT_BUILT_LINE, NO_APPIMAGE_LINE, SMOKE_DIR, USAGE_LINE, appEnv, appSupported, argumentsOf, cardsCommand, main, processIo, runApp, runEnvironments, runPaths } from './preflight-app.mjs';
 import { commandLineOf, listProcesses, programOf } from './preflight-native.mjs';
 
 const HOME = '/tmp/José Müller';
@@ -96,6 +96,26 @@ describe('appEnv on Linux', () => {
   it('does not change the environment it is given', () => {
     assert.equal(CONTAINER.HOME, '/home/builder');
     assert.equal(CONTAINER.XDG_RUNTIME_DIR, '/run/user/1000');
+  });
+});
+
+describe('the environments of the programs of a run on Linux', () => {
+  it('tells only the run\'s app the run\'s shell file: each launch of a run gets one of its own in the run\'s work folder, never one another launch has, and nothing else differs', () => {
+    const envs = runEnvironments({ base: CONTAINER, platform: 'linux' });
+    const run = paths();
+    const relaunch = { ...run, shellFile: run.relaunchShellFile };
+    const other = paths('impostor', { profile: '/tmp/aim-smoke-x/José Müller', webPort: 8125 });
+    const app = envs.app(run);
+    assert.deepEqual(app, appEnv({ base: CONTAINER, run, platform: 'linux' }));
+    assert.equal(app.AIM_DESKTOP_SMOKE, run.shellFile);
+    const launches = [envs.launch(run), envs.launch(run), envs.launch(relaunch), envs.launch(other)];
+    for (const launch of launches) {
+      assert.equal(launch.env.AIM_DESKTOP_SMOKE, launch.reportFile);
+      assert.ok(![run.shellFile, run.relaunchShellFile, other.shellFile].includes(launch.reportFile), launch.reportFile);
+    }
+    assert.equal(path.posix.dirname(launches[0].reportFile), run.workDir);
+    assert.equal(new Set(launches.map((l) => l.reportFile)).size, launches.length);
+    assert.deepEqual({ ...launches[0].env, AIM_DESKTOP_SMOKE: undefined }, { ...app, AIM_DESKTOP_SMOKE: undefined });
   });
 });
 
@@ -218,6 +238,7 @@ function fakeLinuxWorld(mode = { expectSandbox: 'on', firstStartOnly: false }, f
   let standin = 0;
   let standins = 0;
   let quitProc;
+  let launchCount = 0;
   let stopping;
   let bigJob = 'none';
   let webUp = true;
@@ -351,8 +372,11 @@ function fakeLinuxWorld(mode = { expectSandbox: 'on', firstStartOnly: false }, f
           if (live.proc.result === undefined) live.proc.result = { code: 0, signal: null };
         }
         const lockLines = what === 'second' ? [LOCK_REFUSED_LINE, launchWaitLine({ kind: 'acknowledged' })] : [];
-        const says = [`aim smoke: AIM_DESKTOP_SMOKE is set: this run writes ${run.shellFile} and opens no link of the page in the system's browser`, ...lockLines];
-        return { code: 0, ms: 12, output: '', smokeLines: says, engineLines: [], timedOut: false };
+        // As the real world does, each launch is told a shell file of its own, never the run's (which only the run's app writes).
+        launchCount += 1;
+        const reportFile = path.posix.join(run.workDir, `shell-launch-${launchCount}.json`);
+        const says = [`aim smoke: AIM_DESKTOP_SMOKE is set: this run writes ${fail.launchToldAppFile ? run.shellFile : reportFile} and opens no link of the page in the system's browser`, ...lockLines];
+        return { code: 0, ms: 12, output: '', smokeLines: says, engineLines: [], timedOut: false, reportFile };
       });
     },
     runSmoke: () => { calls.push('smoke'); return Promise.resolve(0); },
@@ -446,6 +470,13 @@ describe('runApp on Linux: the whole smoke with the sandbox on', () => {
     const { world, logLines } = fakeLinuxWorld(undefined, { extractedAt: '/w/dist/desktop-smoke/José Müller app' });
     assert.equal(await runApp(world), 1);
     assert.match(failed(logLines), /^preflight:app: FAILED at first start: the app's folder:\n {2}- the folder the app runs from: expected a folder named appimage_extracted_<hex> directly inside the run's own temp folder \/tmp\/José Müller\/tmp, observed .*José Müller app/);
+  });
+
+  it('is red when the --quit with no AIM running says it writes the run\'s shell file, which only the run\'s app may write, naming the launch\'s own', async () => {
+    const { world, logLines } = fakeLinuxWorld(undefined, { launchToldAppFile: true });
+    assert.equal(await runApp(world), 1);
+    const own = path.posix.join(paths().workDir, 'shell-launch-1.json');
+    assert.ok(failed(logLines).includes(`smoke mode's line from --quit with no AIM running: expected exactly one, naming ${own}, observed`), failed(logLines));
   });
 
   it('is red when the shell says it runs from another AppImage than the copy the run started', async () => {

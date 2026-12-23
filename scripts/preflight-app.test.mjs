@@ -18,7 +18,7 @@ import { BRIDGE_KEYS } from './app-checks.mjs';
 import { ENCODE_LIMIT_MS } from './preflight-native.mjs';
 import {
   APP_FOLDER, LIMITS, foldersLine, NOT_BUILT_LINE, RUN_AS_NODE_LINE, SMOKE_DIR, USER_FOLDER, appEnv, appPath, appSupported, buildArgs, earlyQuitLimitMs, endOf, hasRunAsNode, impostorServer, launchApp, main, manifestOf, printedOf,
-  resultOf, runApp, runPaths, singletonWordsOf, stageOf, standinProcess, startApp, startFailureOf, stepFailure,
+  resultOf, runApp, runEnvironments, runPaths, singletonWordsOf, stageOf, standinProcess, startApp, startFailureOf, stepFailure,
 } from './preflight-app.mjs';
 
 const { fetch } = globalThis;
@@ -76,6 +76,35 @@ describe('appEnv', () => {
   it('does not change the environment it is given', () => {
     assert.equal(base.ELECTRON_RUN_AS_NODE, '1');
     assert.equal(base.USERPROFILE, String.raw`C:\Users\real`);
+  });
+});
+
+describe('the environments of the programs of a run', () => {
+  const base = { SystemRoot: SYSTEM_ROOT, Path: String.raw`C:\Windows\System32`, USERPROFILE: String.raw`C:\Users\real` };
+  const at = (name, webPort) => runPaths({ name, appDir: path.join(SMOKE_DIR, APP_FOLDER), webPort, workerPort: webPort + 1, version: '1.19.0' });
+
+  it('tells only the run\'s app the run\'s shell file: a launch of the same run (a second launch, a --quit, the one that asks for a stop) gets one of its own in the run\'s work folder, and nothing else differs', () => {
+    const envs = runEnvironments({ base, systemRoot: SYSTEM_ROOT });
+    const run = at('main', 8123);
+    const app = envs.app(run);
+    assert.deepEqual(app, appEnv({ base, run, systemRoot: SYSTEM_ROOT }));
+    assert.equal(app[SMOKE_VARIABLE], run.shellFile);
+    const launch = envs.launch(run);
+    assert.equal(launch.env[SMOKE_VARIABLE], launch.reportFile);
+    assert.notEqual(launch.reportFile, run.shellFile);
+    assert.notEqual(launch.reportFile, run.relaunchShellFile);
+    assert.equal(path.dirname(launch.reportFile), run.workDir);
+    assert.deepEqual({ ...launch.env, [SMOKE_VARIABLE]: undefined }, { ...app, [SMOKE_VARIABLE]: undefined });
+  });
+
+  it('never gives two launches one file: not two of one run, not the run started again after a quit, not two runs', () => {
+    const envs = runEnvironments({ base, systemRoot: SYSTEM_ROOT });
+    const main = at('main', 8123);
+    const relaunch = { ...main, shellFile: main.relaunchShellFile };
+    const impostor = at('impostor', 8125);
+    const files = [envs.launch(main), envs.launch(main), envs.launch(relaunch), envs.launch(impostor), envs.launch(main)].map((l) => l.reportFile);
+    assert.equal(new Set(files).size, files.length, files.join('\n'));
+    for (const file of files) assert.ok(![main.shellFile, main.relaunchShellFile, impostor.shellFile].includes(file), file);
   });
 });
 
@@ -435,12 +464,17 @@ function fakeWorld(fail = {}) {
     remove(procs.filter((p) => p.pid >= 100).map((p) => p.pid));
     live.proc.result = { code: fail.exitCode ?? 0, signal: null };
   };
-  /** What a launch that ended (or was cut at its bound) came to: its code, its time, and what smoke mode said. */
+  /** As the real world does, each launch is told a shell file of its own (never the run's, which only the run's app writes), numbered over the whole run. */
+  let launchCount = 0;
+  /** What a launch that ended (or was cut at its bound) came to: its code, its time, what smoke mode said, and the file it was told. */
   const outcomeOf = (what, run, limit, took) => {
-    const says = fail.noSmokeLine ? [] : [`aim smoke: AIM_DESKTOP_SMOKE is set: this run writes ${fail.otherFile ?? run.shellFile} and opens no link of the page in the system's browser`];
+    launchCount += 1;
+    const reportFile = path.join(run.workDir, `shell-launch-${launchCount}.json`);
+    const told = fail.otherFile === 'the app\'s' ? run.shellFile : (fail.otherFile ?? reportFile);
+    const says = fail.noSmokeLine ? [] : [`aim smoke: AIM_DESKTOP_SMOKE is set: this run writes ${told} and opens no link of the page in the system's browser`];
     const timedOut = took > limit;
     const during = what === 'second' && calls.includes('start quit') ? ' during quit' : '';
-    return { code: timedOut ? null : (fail[`launch ${what}${during}`] ?? 0), ms: Math.min(took, limit), output: '', smokeLines: fail.twoSmokeLines ? [...says, ...says] : [...says, ...lockLines(what)], engineLines: fail.engineLines ?? [], timedOut };
+    return { code: timedOut ? null : (fail[`launch ${what}${during}`] ?? 0), ms: Math.min(took, limit), output: '', smokeLines: fail.twoSmokeLines ? [...says, ...says] : [...says, ...lockLines(what)], engineLines: fail.engineLines ?? [], timedOut, reportFile };
   };
   /** What a launch says of the single-instance lock: one made while a live AIM runs is refused it and acknowledged by that AIM (`secondLines`: what it said instead). */
   const lockLines = (what) => {
@@ -1660,11 +1694,12 @@ describe('runApp', () => {
     assert.match(logLines.find((l) => l.includes('FAILED at')), /the job 7 of the long card: expected its message to say it was interrupted, observed "ffmpeg exited 1"/);
   });
 
-  it('is red when smoke mode did not say it is on, or said it twice, or for another file (the --quit with nothing running)', async () => {
-    for (const fail of [{ noSmokeLine: true }, { twoSmokeLines: true }, { otherFile: 'C:\\elsewhere.json' }]) {
+  it('is red when smoke mode did not say it is on, or said it twice, or for another file than the launch\'s own, the app\'s included (the --quit with nothing running)', async () => {
+    const own = path.join(runPaths({ name: 'main', appDir: APP, webPort: 8123, workerPort: 8124, version: '1.19.0' }).workDir, 'shell-launch-1.json');
+    for (const fail of [{ noSmokeLine: true }, { twoSmokeLines: true }, { otherFile: 'C:\\elsewhere.json' }, { otherFile: 'the app\'s' }]) {
       const { world, logLines } = fakeWorld(fail);
       assert.equal(await runApp(world), 1, JSON.stringify(fail));
-      assert.match(logLines.find((l) => l.includes('FAILED at')), /smoke mode's line from --quit with no AIM running: expected exactly one, naming .*shell\.json, observed/, JSON.stringify(fail));
+      assert.ok(logLines.find((l) => l.includes('FAILED at')).includes(`smoke mode's line from --quit with no AIM running: expected exactly one, naming ${own}, observed`), JSON.stringify(fail));
     }
   });
 
@@ -2196,7 +2231,8 @@ describe('the bare --quit that does not end as required is asked once more, as i
     const { world, calls, limits, logLines } = fakeWorld({ bareResults: [unstarted, { ms: 2301 }] });
     assert.equal(await runApp(world), 1);
     const run = runPaths({ name: 'main', appDir: APP, webPort: 8123, workerPort: 8124, version: '1.19.0' });
-    const line = `aim smoke: AIM_DESKTOP_SMOKE is set: this run writes ${run.shellFile} and opens no link of the page in the system's browser`;
+    // The launch asked once more is the run's second: it says the file of its own it was told.
+    const line = `aim smoke: AIM_DESKTOP_SMOKE is set: this run writes ${path.join(run.workDir, 'shell-launch-2.json')} and opens no link of the page in the system's browser`;
     assert.equal(
       logLines.find((l) => l.startsWith('preflight:app: FAILED at')),
       `preflight:app: FAILED at --quit with no AIM running: expected exit 0 at once with no output, observed could not be started (EPERM: spawn C:\\app\\AIM.exe EPERM) after 43401 ms; smoke mode's own line from it (the only sign that the program's own code ran): none printed; asked once more: exit 0 after 2301 ms, smoke mode's own line from it: 1 printed: ${JSON.stringify(line)}`,
