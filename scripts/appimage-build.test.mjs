@@ -403,6 +403,10 @@ function fakeDeps({ runExit = 0, missing = [], imageHere = true, archiveCode = 0
       dirs.push(dir);
       return Promise.resolve();
     },
+    removeFile: (file) => {
+      calls.push(['remove', file]);
+      return Promise.resolve();
+    },
     runSync: (command, args) => {
       calls.push([command, ...args]);
       return dockerAnswer(args, { imageHere, commitCode, createCode, failRm, noLogs, missing });
@@ -454,6 +458,7 @@ describe('buildAppImage', () => {
       ['docker', ...smokeArgs('on')],
       ['docker', ...smokeArgs('off')],
       ['mkdir', OUT],
+      ['remove', path.join(OUT, 'latest-linux.yml')],
       ['docker', 'create', '--name', COPY, SMOKE_IMAGE],
       ['docker', 'cp', `${COPY}:/home/builder/src/dist/desktop/${appImage}`, path.join(OUT, appImage)],
       ['docker', 'cp', `${COPY}:/home/builder/src/dist/desktop/latest-linux.yml`, path.join(OUT, 'latest-linux.yml')],
@@ -476,11 +481,23 @@ describe('buildAppImage', () => {
     );
   });
 
-  it('answers undefined for the update file when the build made none, and still succeeds', async () => {
-    const { deps, calls } = fakeDeps({ missing: [`${CONTAINER_OUT}/latest-linux.yml`] });
-    const result = await buildAppImage(O, deps);
-    assert.deepEqual(result, { appImage: path.join(OUT, 'AIM-1.20.0-linux-x86_64.AppImage'), updateFile: undefined });
+  it('fails naming the update file when the build made none: the release needs one, and the container is still removed', async () => {
+    const missing = `${CONTAINER_OUT}/latest-linux.yml`;
+    const { deps, calls } = fakeDeps({ missing: [missing] });
+    await assert.rejects(() => buildAppImage(O, deps), (error) => error.message.includes('no update file at') && error.message.includes(missing));
     assert.deepEqual(calls.at(-1), ['docker', 'rm', '-f', NAME]);
+  });
+
+  it('removes the update file of its architecture that is already in the output folder before it copies anything out, so a build that makes none leaves none', async () => {
+    for (const [arch, update] of [['x64', 'latest-linux.yml'], ['arm64', 'latest-linux-arm64.yml']]) {
+      const { deps, calls } = fakeDeps({ missing: [`${CONTAINER_OUT}/${update}`] });
+      await assert.rejects(() => buildAppImage({ ...O, arch }, deps), /no update file/);
+      const removed = calls.findIndex((call) => call[0] === 'remove');
+      assert.deepEqual(calls[removed], ['remove', path.join(OUT, update)], arch);
+      assert.ok(removed > calls.findIndex((call) => call[1] === 'run' && call.includes(SMOKE_OFF)), 'after the smoke runs');
+      assert.ok(removed < calls.findIndex((call) => call[1] === 'create'), 'before the copy-out container is made');
+      assert.equal(calls.filter((call) => call[0] === 'remove').length, 1, 'only the update file: nothing else of the folder is touched');
+    }
   });
 
   it('builds the image first when it is not there', async () => {
@@ -635,6 +652,7 @@ describe('buildAppImage', () => {
         ['docker', 'rm', '-f', NAME],
         ['docker', ...armOff],
         ['mkdir', OUT],
+        ['remove', path.join(OUT, 'latest-linux-arm64.yml')],
         ['docker', 'create', '--name', COPY, SMOKE_IMAGE],
         ['docker', 'cp', `${COPY}:/home/builder/src/dist/desktop/${ARM_FILE}`, path.join(OUT, ARM_FILE)],
         ['docker', 'cp', `${COPY}:/home/builder/src/dist/desktop/latest-linux-arm64.yml`, path.join(OUT, 'latest-linux-arm64.yml')],

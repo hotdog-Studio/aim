@@ -27,11 +27,11 @@
 // line that says where, how much is free and what the floor is. A small board whose disk holds the system, Docker's data and the agent's workspace together would otherwise fill the disk in the middle of the
 // build; the check makes that a clear failure of its own. Without the option there is no floor and nothing is measured.
 //
-// Everything that touches the system is injected (`deps`: `start` and `runSync` of scripts/run.mjs, `mkdir`, `statfs`, `log`), so scripts/appimage-build.test.mjs drives it with a fake
+// Everything that touches the system is injected (`deps`: `start` and `runSync` of scripts/run.mjs, `mkdir`, `removeFile`, `statfs`, `log`), so scripts/appimage-build.test.mjs drives it with a fake
 // Docker. `main` wires the real ones. Exit codes: 0 built; 1 the build failed; 2 a bad command line.
 import console from 'node:console';
 import { randomBytes } from 'node:crypto';
-import { mkdir, statfs as fsStatfs } from 'node:fs/promises';
+import { mkdir, rm, statfs as fsStatfs } from 'node:fs/promises';
 import path from 'node:path';
 import process from 'node:process';
 import { pathToFileURL } from 'node:url';
@@ -308,9 +308,9 @@ async function redSmoke({ o, out, mode, code, deps }) {
 
 /**
  * Builds the AppImage of `o.version` for `o.arch` from `git archive HEAD` in a container named `o.name` with `o.memory` as its memory and swap limit, runs the app smoke on it (once with the sandbox
- * on and once with it off, in containers of their own: `runSmokes`; with `o.headlessStart`, the sandbox-off run alone), and only when every run passed copies it (and its update file, when the build made one) into `o.out`. Resolves with
- * `{ appImage, updateFile }`, absolute paths (`updateFile` undefined when there is none). Throws, naming the failed step or the failed smoke run, when the build or a smoke run fails or the AppImage
- * is not where the packager writes it; every container this made and the smoke image are removed in every outcome once the build was started. With `o.minFree` the room is checked first (`roomProblem`, through `deps.statfs`): too little fails
+ * on and once with it off, in containers of their own: `runSmokes`; with `o.headlessStart`, the sandbox-off run alone), and only when every run passed copies it and its update file into `o.out` (an update file of this architecture already there is removed first, so a build that makes none leaves none). Resolves with
+ * `{ appImage, updateFile }`, absolute paths. Throws, naming the failed step or the failed smoke run, when the build or a smoke run fails or the AppImage or its update file
+ * is not where the packager writes it (the release needs the update file: the desktop app reads it to update itself); every container this made and the smoke image are removed in every outcome once the build was started. With `o.minFree` the room is checked first (`roomProblem`, through `deps.statfs`): too little fails
  * the build before anything starts. The copy-out reads a container made from the smoke image (`docker create`, never started) once every smoke run passed: the build container itself was removed after its commit.
  */
 export async function buildAppImage(o, deps) {
@@ -330,6 +330,7 @@ export async function buildAppImage(o, deps) {
     if (archiveCode !== 0) throw new Error(`AppImage build failed: git archive ended with exit ${archiveCode}`);
     await runSmokes({ o, out, made, deps });
     await deps.mkdir(out);
+    await deps.removeFile(path.join(out, updateFileName(o.arch)));
     const copy = copyName(o.name);
     const created = deps.runSync('docker', ['create', '--name', copy, smokeImageTag(o.name)]);
     if (created.status !== 0) throw new Error(`AppImage build failed: docker create of ${copy} ended with exit ${created.status}: ${String(created.stderr ?? '').trim()}`);
@@ -337,8 +338,8 @@ export async function buildAppImage(o, deps) {
     const appImage = copyOut({ name: copy, file: appImageFileName(o.version, o.arch), out, deps });
     if (appImage.path === undefined) throw new Error(`AppImage build failed: no AppImage at ${copy}:${appImage.from} in the container (${appImage.reason})`);
     const update = copyOut({ name: copy, file: updateFileName(o.arch), out, deps });
-    const updateNote = update.path === undefined ? 'no update file was built' : `update file ${update.path}`;
-    deps.log(`copied ${appImage.path} (${updateNote})`);
+    if (update.path === undefined) throw new Error(`AppImage build failed: no update file at ${copy}:${update.from} in the container (${update.reason})`);
+    deps.log(`copied ${appImage.path} (update file ${update.path})`);
     return { appImage: appImage.path, updateFile: update.path };
   } finally {
     for (const args of removalArgs({ name: o.name, ...made })) removeQuietly(args, deps);
@@ -360,9 +361,9 @@ async function main() {
   };
   removeOnSignal({ proc: process, remove, exit: (code) => process.exit(code) });
   try {
-    const built = await buildAppImage(options, { start, runSync, mkdir: (dir) => mkdir(dir, { recursive: true }), statfs: fsStatfs, log: console.log });
+    const built = await buildAppImage(options, { start, runSync, mkdir: (dir) => mkdir(dir, { recursive: true }), removeFile: (file) => rm(file, { force: true }), statfs: fsStatfs, log: console.log });
     console.log(`AppImage: ${built.appImage}`);
-    if (built.updateFile !== undefined) console.log(`Update file: ${built.updateFile}`);
+    console.log(`Update file: ${built.updateFile}`);
     return 0;
   } catch (error) {
     console.error(`appimage-build: ${error.message}`);
