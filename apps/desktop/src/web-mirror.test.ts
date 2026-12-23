@@ -49,6 +49,12 @@ function checkSource(web: string): string {
   return lines.join('\n');
 }
 
+/**
+ * The files read from disk, parsed once for every compile of this file: the compiler options are the same throughout, so a file's parsed tree does not depend on the compile. Keyed by
+ * name and language version. The made-up files (the check file and the copy of the web's declarations) are never kept: each compile gets its own.
+ */
+const parsed = new Map<string, ts.SourceFile>();
+
 /** The compiler's complaints about `source`, which sits beside the shell's files so its relative imports resolve. */
 function diagnosticsOf(source: string, overrides: Record<string, string> = {}): string[] {
   const virtual = path.join(SRC, '__web-mirror-check__.ts');
@@ -68,7 +74,14 @@ function diagnosticsOf(source: string, overrides: Record<string, string> = {}): 
   const files: Record<string, string> = { [virtual]: source, ...overrides };
   host.getSourceFile = (fileName, languageVersion, ...rest) => {
     const text = files[path.normalize(fileName)];
-    return text === undefined ? original(fileName, languageVersion, ...rest) : ts.createSourceFile(fileName, text, languageVersion, true);
+    if (text !== undefined) return ts.createSourceFile(fileName, text, languageVersion, true);
+    const key = `${path.normalize(fileName)}|${JSON.stringify(languageVersion)}`;
+    let file = parsed.get(key);
+    if (file === undefined) {
+      file = original(fileName, languageVersion, ...rest);
+      if (file !== undefined) parsed.set(key, file);
+    }
+    return file;
   };
   const exists = host.fileExists.bind(host);
   host.fileExists = (fileName) => path.normalize(fileName) in files || exists(fileName);

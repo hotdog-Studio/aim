@@ -4,9 +4,10 @@
 //
 // The format is the Desktop Entry Specification's: `[Desktop Entry]`, `Key=Value` lines, the string escapes in every value, and for `Exec` its own quoting
 // ("The Exec key"). The entry names `$APPIMAGE`, the file the user has, and never the program that runs, which sits inside the AppImage's temporary mount.
-import { mkdir, readFile, readdir, rename, rm, writeFile } from 'node:fs/promises';
+import { mkdir, readFile, readdir, rm, writeFile } from 'node:fs/promises';
 import { ENTRY_NAME, HIDDEN_ARGUMENT } from './autostart.ts';
 import { NO_HOME_MESSAGE, linuxBase, linuxHome } from './paths.ts';
+import { renameOnce, renameRetry } from './rename-retry.ts';
 
 /** The file system calls of an entry file. `read` answers `undefined` for a file that is not there and throws for any other failure; `remove` is no error for a file that is not there. */
 export interface EntryFs {
@@ -25,16 +26,18 @@ export interface MenuEntryFs extends EntryFs {
   copy: (from: string, to: string) => Promise<void>;
 }
 
-/** The three system calls an atomic write makes, so a test can make one of them fail. */
+/** The system calls an atomic write makes, so a test can make one of them fail. `move` is one try at putting a file in place: the write retries a refusal of it (`renameRetry`), waiting through `wait`. */
 export interface AtomicIo {
   writeFile: (file: string, data: string | Uint8Array) => Promise<void>;
-  rename: (from: string, to: string) => Promise<void>;
+  move: (from: string, to: string) => Promise<void>;
   rm: (file: string) => Promise<void>;
+  /** Waits `ms` milliseconds between two tries; the real one when missing. */
+  wait?: (ms: number) => Promise<void>;
 }
 
 const realAtomicIo: AtomicIo = {
   writeFile: (file, data) => writeFile(file, data),
-  rename,
+  move: renameOnce,
   rm: (file) => rm(file, { force: true }),
 };
 
@@ -49,7 +52,7 @@ export async function writeAtomically(file: string, data: string | Uint8Array, i
   const temporary = `${file}.${process.pid}.${temporaryCount++}.tmp`;
   try {
     await io.writeFile(temporary, data);
-    await io.rename(temporary, file);
+    await renameRetry(temporary, file, { rename: io.move, wait: io.wait });
   } catch (error) {
     await io.rm(temporary).catch(() => undefined);
     throw error;

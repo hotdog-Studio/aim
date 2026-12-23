@@ -1,3 +1,4 @@
+import { rename as renameFile } from 'node:fs/promises';
 import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { afterEach, describe, expect, it } from 'vitest';
@@ -22,7 +23,8 @@ const names = (folder: string): string[] => readdirSync(folder).toSorted();
 function realIo(broken: Partial<AtomicIo>): AtomicIo {
   return {
     writeFile: (file, data) => Promise.resolve(writeFileSync(file, data)),
-    rename: (from, to) => import('node:fs/promises').then((fs) => fs.rename(from, to)),
+    move: (from, to) => renameFile(from, to),
+    wait: () => Promise.resolve(),
     rm: (file) => Promise.resolve(rmSync(file, { force: true })),
     ...broken,
   };
@@ -63,9 +65,33 @@ describe('writing a file whole or not at all', () => {
     const folder = temporary();
     const file = `${folder}/io.github.hotdog-studio.aim.desktop`;
     writeFileSync(file, 'old text');
-    const io = realIo({ rename: () => Promise.reject(new Error('refused')) });
+    const io = realIo({ move: () => Promise.reject(new Error('refused')) });
     await expect(writeAtomically(file, 'new text', io)).rejects.toThrow('refused');
     expect(readFileSync(file, 'utf8')).toBe('old text');
+    expect(names(folder)).toEqual(['io.github.hotdog-studio.aim.desktop']);
+  });
+
+  it('a rename that is refused for a moment (EPERM) is tried again, and the entry lands whole', async () => {
+    const folder = temporary();
+    const file = `${folder}/io.github.hotdog-studio.aim.desktop`;
+    writeFileSync(file, 'old text');
+    const refusal = Object.assign(new Error('EPERM: operation not permitted'), { code: 'EPERM' });
+    const waits: number[] = [];
+    let tries = 0;
+    const io = realIo({
+      move: (from, to) => {
+        tries++;
+        return tries === 1 ? Promise.reject(refusal) : renameFile(from, to);
+      },
+      wait: (ms) => {
+        waits.push(ms);
+        return Promise.resolve();
+      },
+    });
+    await writeAtomically(file, 'new text', io);
+    expect(tries).toBe(2);
+    expect(waits).toEqual([20]);
+    expect(readFileSync(file, 'utf8')).toBe('new text');
     expect(names(folder)).toEqual(['io.github.hotdog-studio.aim.desktop']);
   });
 
