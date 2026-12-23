@@ -766,9 +766,9 @@ export function updaterInstallersIn(list, { installer, local }) {
 /** The programs the window watch looks at: the installer by its file name, the copy of the old uninstaller the installer runs (`old-uninstaller.exe`), NSIS's own copy of an uninstaller (`Au_.exe`) and `Uninstall AIM.exe` itself. */
 export const watchedPrograms = (installer) => [path.win32.basename(installer), 'old-uninstaller.exe', 'Au_.exe', 'Uninstall AIM.exe'];
 
-/** The script's arguments for the window watch: its mode, the programs, the result file, the file whose presence ends it and its own bound. */
-export function watchArgs({ installer, resultFile, stopFile }) {
-  return ['mode=watch', `exe=${watchedPrograms(installer).join(',')}`, `result=${resultFile}`, `stop=${stopFile}`, `seconds=${WATCH_SECONDS}`];
+/** The script's arguments for the window watch: its mode, the programs, the result file, the file whose presence ends it and its own bound (`seconds`: the limit of the phase the watch is for). */
+export function watchArgs({ installer, resultFile, stopFile, seconds = WATCH_SECONDS }) {
+  return ['mode=watch', `exe=${watchedPrograms(installer).join(',')}`, `result=${resultFile}`, `stop=${stopFile}`, `seconds=${seconds}`];
 }
 
 /**
@@ -796,9 +796,19 @@ export function installerWindowProblems({ watching, unwatched, unwatchedAfter, s
 /** A value of the registry in a sentence: the text in quotes, or that it is not there. */
 const valueWords = (value) => (value === undefined ? 'not there' : `\`${value}\``);
 
-/** What is wrong with the record and the tools' folders after the update: the record's bytes for the tools left out (`leftOut`), and each of `ids` there or not by it. */
-function keptRecordProblems(after, { leftOut, ids }) {
-  return [...recordProblems(after.record, leftOut), ...toolFolderProblems(after.present, leftOut, ids)];
+/** The record's bytes in a sentence: the text between quotes, or that it is not there. */
+const recordWords = (bytes) => (bytes === undefined ? 'nothing' : JSON.stringify(bytes.toString('latin1')));
+
+/** What is wrong with the record against what it was before the update: the same bytes (an update does not write another record than the one the install made). */
+export function recordKeptProblems(before, after) {
+  const same = before === undefined || after === undefined ? before === after : before.equals(after);
+  if (same) return [];
+  return [`${RECORD_NAME} is not as it was before the update: it held ${recordWords(before)}, it holds ${recordWords(after)}`];
+}
+
+/** What is wrong with the record and the tools' folders after the update: the record's bytes as they were (`before`) and right for the tools left out (`leftOut`), and each of `ids` there or not by it. */
+function keptRecordProblems(before, after, { leftOut, ids }) {
+  return [...recordKeptProblems(before.record, after.record), ...recordProblems(after.record, leftOut), ...toolFolderProblems(after.present, leftOut, ids)];
 }
 
 /** What is wrong with the Run value and the approval after the update: each must be byte for byte as it was (the approval without regard to the case of the hexadecimal). */
@@ -814,7 +824,7 @@ function keptStartEntryProblems(before, after) {
  * data and the approval's): the record still leaves `leftOut` out and its folder is absent, the shortcut (`link`) is there, the Run value and the approval are as they were.
  */
 export function keptChoicesProblems(before, after, { leftOut, ids, link }) {
-  return [...keptRecordProblems(after, { leftOut, ids }), ...shortcutProblems(link, after.shortcut, true), ...keptStartEntryProblems(before, after)];
+  return [...keptRecordProblems(before, after, { leftOut, ids }), ...shortcutProblems(link, after.shortcut, true), ...keptStartEntryProblems(before, after)];
 }
 
 /**
@@ -875,14 +885,17 @@ export const BOUNDS = Object.freeze({
 });
 
 /**
- * The window watch's own limit, in seconds: every wait of the update and a margin (`watchMargin`). The stop file is written when the update's waits are over, so a run that keeps its bounds never reaches it; the margin is for what
+ * The window watch's own limit, in seconds, for the silent update: every wait of the update and a margin (`watchMargin`). The stop file is written when the update's waits are over, so a run that keeps its bounds never reaches it; the margin is for what
  * happens between the watch's start and the end of the waits and is in none of them: the feed's and AIM's start before the first wait, each poll that overshoots the wait it ends, and a slow process list. A watch that does reach
  * the limit says so (`unwatched limit`) and the check fails on it. The margin is in no phase's bound, because the watch is told to stop at the end of the waits, so it costs the check no time.
  */
-export const WATCH_SECONDS = BOUNDS.updateReady + BOUNDS.updateStop + BOUNDS.updateAppear + BOUNDS.updateInstall + BOUNDS.restartAppear + BOUNDS.updateSettle + BOUNDS.watchMargin;
+export const WATCH_SECONDS = BOUNDS.updateReady + BOUNDS.updateStop + BOUNDS.updateAppear + BOUNDS.updateInstall + BOUNDS.updateSettle + BOUNDS.watchMargin;
+
+/** The restart update's watch limit: the same, and the wait for AIM to come back (`restartAppear`), which the silent update never spends. Each phase's watch has its own limit, so each phase counts what its own watch can take. */
+export const RESTART_WATCH_SECONDS = WATCH_SECONDS + BOUNDS.restartAppear;
 
 /**
- * The most the end of an update can wait for its window watch after the waits: the watch's own run is bounded by its limit and a minute (`close`), and the waits take at most its limit less the margin, so what is left is the margin and the minute. The watch is told to stop
+ * The most the end of an update can wait for its window watch after the waits: the watch's own run is bounded by its limit and a minute (`close`), and the waits take at most its limit less the margin (in each phase, with its own limit), so what is left is the margin and the minute. The watch is told to stop
  * when the waits are over and ends within seconds; this is the bound a watch that does not (it hangs, or the stop file is never seen) can take.
  */
 export const WATCH_END_SECONDS = BOUNDS.watchMargin + BOUNDS.close;
@@ -1692,7 +1705,7 @@ async function choicesNow(ctx, known) {
 function newUpdate(deps, label, act) {
   const next = nextPatch(deps.version);
   const restart = act === '1';
-  return { label, act, restart, next, installing: restart ? `${next} and starting it` : next, installerSeen: false, installerEnded: false, watching: undefined, unwatched: undefined, unwatchedAfter: undefined, watchEnded: undefined, watchError: undefined, shown: [], aimAfter: [], started: undefined, logOffset: 0 };
+  return { label, act, restart, watchSeconds: restart ? RESTART_WATCH_SECONDS : WATCH_SECONDS, next, installing: restart ? `${next} and starting it` : next, installerSeen: false, installerEnded: false, watching: undefined, unwatched: undefined, unwatchedAfter: undefined, watchEnded: undefined, watchError: undefined, shown: [], aimAfter: [], started: undefined, logOffset: 0 };
 }
 
 /** Starts the feed over the installer the lane built; a failure is the update's, said in its words. */
@@ -1831,7 +1844,7 @@ async function runUpdate(ctx, update) {
   try {
     feed = await startFeed(ctx, update);
     // the watch runs before AIM starts, and is not waited for until the update is over
-    watch = deps.runAhk(watchArgs({ installer: deps.installer, resultFile, stopFile }), { timeoutMs: (WATCH_SECONDS + BOUNDS.close) * 1000 }).catch((error) => ({ exitCode: null, timedOut: false, couldNotRun: true, output: String(error?.message ?? error) }));
+    watch = deps.runAhk(watchArgs({ installer: deps.installer, resultFile, stopFile, seconds: update.watchSeconds }), { timeoutMs: (update.watchSeconds + BOUNDS.close) * 1000 }).catch((error) => ({ exitCode: null, timedOut: false, couldNotRun: true, output: String(error?.message ?? error) }));
     update.started = deps.now();
     await startAim(ctx, feed, update);
     await waitForUpdate(ctx, update);
@@ -1853,7 +1866,7 @@ async function judgeKept(ctx, update, drive, before) {
   const around = { leftOut: drive.leftOut, ids: ctx.optionalIds, link };
   const after = await inStep(ctx, `${label}: the choices after the update`, () => choicesNow(ctx));
   if (after === undefined) return;
-  await inStep(ctx, `${label}: the record and the tools' folders`, () => judged(ctx, keptRecordProblems(after, around), `${label}: the record and the tools' folders are as they were (${drive.leftOut.join(', ')} left out)`));
+  await inStep(ctx, `${label}: the record and the tools' folders`, () => judged(ctx, keptRecordProblems(before, after, around), `${label}: the record and the tools' folders are as they were (${drive.leftOut.join(', ')} left out)`));
   await inStep(ctx, `${label}: the desktop shortcut`, () => judged(ctx, shortcutProblems(link, after.shortcut, true), `${label}: the desktop shortcut is there (${link})`));
   await inStep(ctx, `${label}: the Run value and the approval`, () => judged(ctx, keptStartEntryProblems(before, after), `${label}: the Run value and the approval are as they were: Run ${valueWords(before.run)}, StartupApproved ${before.approved}`));
 }

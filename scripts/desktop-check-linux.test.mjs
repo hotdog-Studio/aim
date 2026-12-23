@@ -2,7 +2,8 @@
 // which processes are the run's and which the clean-up may end. Pure and on fakes: no desktop, no app, no process of the system is touched. The run on a real desktop is the lane's.
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { chmodSync, existsSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import process from 'node:process';
@@ -20,6 +21,7 @@ import {
   appEnvironment, archOfFile, updateEnvironment, updateInstalledProblems, updateRestartedProblems, appImageMounts, ownMountPoints, recordObject, cleanUp, cleanUpPlan, cleanUpRecorded, cleanUpReport, desktopJsonText, earlierRunProcesses, endProcesses, entryTextProblems, failedLine, hiddenWindowProblems, isAlive,
   itemBusName, librariesProblems, mainWindowsOf, mountOf, mountPointPrinted, notificationProblems, parseArguments, parseBooleanReply, parseLddMissing, parseLdconfig, parseMonitor, parseMountinfo,
   parseState, parseStringArrayReply, parseUint32Reply, parseWmClass, parseXprop, parseXwininfo, passedLine, placesOf, processKey, realEntryPaths, recordPlaceOf, realEntryProblems, revealedWindowProblems,
+  createWorld, linkFallsBack, oldAimLineProblems, parseHealth, serversRootsUnder, shellsUnder,
   runCheck, runProcessesOf, runSteps, serversUnchangedProblems, sessionProblems, stateText, textDifferences, versionOfFile,
 } from './desktop-check-linux.mjs';
 
@@ -666,6 +668,8 @@ const OLD_MOUNT = '/tmp/.mount_AIM-1.OldOne';
 /** The update round: the AIM that updates itself and the AIM that comes back, each with its own mount, and the file the old one is replaced by. */
 const UPDATE_OLD_MOUNT = '/tmp/.mount_AIM-1.UpdOld';
 const NEW_MOUNT = '/tmp/.mount_AIM-1.NewOne';
+/** The mount of a second run of the new file: each run of an AppImage makes its own. */
+const SECOND_NEW_MOUNT = '/tmp/.mount_AIM-1.NewTwo';
 const NEW_FILE = `${WORKSPACE}/${DOWNLOADS}/${FIRST_FOLDER}/AIM-1.20.5-linux-x86_64.AppImage`;
 const FEED_LINK = `${WORKSPACE}/${CHECK_FOLDER}/feed/AIM-1.20.5-linux-x86_64.AppImage`;
 const FEED_URL = 'http://127.0.0.1:5151';
@@ -809,9 +813,16 @@ function fakeDesktop({ flaws = [], extra = {} } = {}) {
     if (!has('entry-not-repointed')) files.set(AUTOSTART_ENTRY, desktopEntryText({ appImage: NEW_FILE, autostart: true }));
     add(4400, 1, 'AIM-1.20.5-lin', NEW_FILE);
     mounts.add(NEW_MOUNT);
-    add(NEW_SHELL, 4400, 'aim', `${NEW_MOUNT}/aim`);
+    // the shell's process name may be renamed by the program itself; its program (the exe) is the file's own
+    add(NEW_SHELL, 4400, has('renamed-shell') ? 'electron' : 'aim', `${NEW_MOUNT}/aim`);
     addServers(NEW_SHELL, NEW_MOUNT);
-    if (has('two-aims')) add(4420, 1, 'aim', `${NEW_MOUNT}/aim`);
+    if (has('two-aims')) {
+      // a second run of the new file: its own runtime, its own mount, its own shell and server
+      add(4420, 1, 'AIM-1.20.5-lin', NEW_FILE);
+      mounts.add(SECOND_NEW_MOUNT);
+      add(4450, 4420, 'aim', `${SECOND_NEW_MOUNT}/aim`);
+      addServers(4450, SECOND_NEW_MOUNT);
+    }
     if (has('two-servers')) add(4430, NEW_SHELL, 'node', `${NEW_MOUNT}/resources/aim/node/bin/node`);
   };
   const updateOldEnds = () => {
@@ -837,7 +848,8 @@ function fakeDesktop({ flaws = [], extra = {} } = {}) {
     });
   };
   const updateQuit = () => {
-    drop(NEW_SHELL, NEW_SHELL + 1, NEW_SHELL + 2, NEW_SHELL + 3, 4400, 4420, 4430);
+    drop(NEW_SHELL, NEW_SHELL + 1, NEW_SHELL + 2, NEW_SHELL + 3, 4400, 4420, 4430, 4450, 4451, 4452, 4453);
+    mounts.delete(SECOND_NEW_MOUNT);
     if (has('new-quit-leaves')) add(4440, 1, 'crashpad', `${NEW_MOUNT}/chrome_crashpad_handler`);
     windows = [];
     mounts.delete(NEW_MOUNT);
@@ -926,7 +938,11 @@ function fakeDesktop({ flaws = [], extra = {} } = {}) {
     },
     httpGet: (url) => {
       gets.push(url);
-      return Promise.resolve(pageUp ? { status: 200 } : undefined);
+      if (!pageUp) return Promise.resolve(undefined);
+      if (has('health-redirect')) return Promise.resolve({ status: 307, body: '' });
+      if (has('health-starting')) return Promise.resolve({ status: 503, body: JSON.stringify({ status: 'starting' }) });
+      const version = has('wrong-version') ? '1.20.3' : '1.20.4';
+      return Promise.resolve({ status: 200, body: has('health-not-json') ? '<html>' : JSON.stringify({ status: 'ok', version, schema: 7 }) });
     },
     exists: (file) => files.has(file),
     systemProgram: (name) => (name === 'fusermount3' && has('no-fusermount3') ? undefined : `/usr/bin/${name}`),
@@ -956,6 +972,7 @@ function fakeDesktop({ flaws = [], extra = {} } = {}) {
       },
       link: (from, to) => {
         if (has('link-fails')) return Promise.reject(Object.assign(new Error(`EXDEV: link ${from}`), { code: 'EXDEV' }));
+        if (has('link-denied')) return Promise.reject(Object.assign(new Error(`EACCES: link ${from}`), { code: 'EACCES' }));
         files.set(to, files.get(from));
         linked.push([from, to]);
         return Promise.resolve();
@@ -1553,7 +1570,15 @@ describe('the update round', () => {
     assert.equal(outcome.ok, true);
     assert.deepEqual(desktop.linked, []);
     assert.equal(desktop.files.get(FEED_LINK), 'appimage', 'the same bytes, as a copy');
-    assert.match(desktop.lines[11], /a copy.*could not be linked/);
+    assert.match(desktop.lines[11], /a copy \(the file could not be linked: EXDEV\)/);
+  });
+
+  it('does not copy 400 MB for an error a copy cannot answer: a link that is refused for another reason fails the step, naming the code', async () => {
+    const { desktop, failed } = await failing(['link-denied']);
+    assert.deepEqual(failed.map((r) => r.id), ['update-ready']);
+    assert.match(failed[0].line, /the feed's file: expected a hard link of the AppImage, or a copy where the file system cannot link, observed EACCES: link /);
+    assert.equal(desktop.files.has(FEED_LINK), false, 'nothing was copied');
+    assert.deepEqual(desktop.feeds, []);
   });
 
   it('closes the feed at the end of the round, and when the round failed', async () => {
@@ -1611,10 +1636,23 @@ describe('the update round', () => {
     assert.match((await failing(['no-name-line'])).failed[0].line, /the line "the AppImage is now .*AIM-1\.20\.5-linux-x86_64\.AppImage" in shell\.log: expected it, observed none/);
   });
 
-  it('fails step 14 on two AIMs, naming both pids, and on a second server', async () => {
+  it('fails step 14 on a second run of the new file, with its own mount: two mounts, two shells and two servers, each named', async () => {
     const two = await failing(['two-aims']);
     assert.deepEqual(two.failed.map((r) => r.id), ['update-restarted']);
-    assert.match(two.failed[0].line, /the AIM shell under \/tmp\/\.mount_AIM-1\.NewOne: expected exactly one, observed 2: aim \(pid 4410\), aim \(pid 4420\)/);
+    const line = two.failed[0].line;
+    assert.match(line, /the run's new FUSE mounts: expected exactly one, observed 2: \["\/tmp\/\.mount_AIM-1\.NewOne","\/tmp\/\.mount_AIM-1\.NewTwo"\]/);
+    assert.match(line, /the AIM shell under \/tmp\/\.mount_AIM-1\.NewOne, \/tmp\/\.mount_AIM-1\.NewTwo: expected exactly one, observed 2: aim \(pid 4410\), aim \(pid 4450\)/);
+    assert.match(line, /the server node under .*: expected exactly one, observed 2: node \(pid 4411\), node \(pid 4451\)/);
+    const ended = two.outcome.cleanUp.ended.map((e) => e.pid);
+    assert.ok(ended.includes(4420) && ended.includes(4450), 'the clean-up ends the second run too, by the record');
+  });
+
+  it('finds the shell by its program, not by the name the process gives itself', async () => {
+    const { outcome, desktop } = await failing(['renamed-shell']);
+    assert.equal(outcome.ok, true, desktop.lines.join('\n'));
+  });
+
+  it('fails step 14 on a second server', async () => {
     const servers = await failing(['two-servers']);
     assert.match(servers.failed[0].line, /the server node under \/tmp\/\.mount_AIM-1\.NewOne: expected exactly one, observed 2: node \(pid 4411\), node \(pid 4430\)/);
   });
@@ -1628,8 +1666,15 @@ describe('the update round', () => {
   it('fails step 14 when the page is not served within a minute of the old AIM\'s end, asking for the one address', async () => {
     const { failed, desktop } = await failing(['no-page']);
     assert.deepEqual(failed.map((r) => r.id), ['update-restarted']);
-    assert.match(failed[0].line, /the page http:\/\/127\.0\.0\.1:18000\/: expected 200 within 60 s of the old AIM's end, observed no answer/);
-    assert.ok(desktop.gets.length > 10 && desktop.gets.every((url) => url === 'http://127.0.0.1:18000/'));
+    assert.match(failed[0].line, /the health route http:\/\/127\.0\.0\.1:18000\/api\/health: expected 200 within 60 s of the old AIM's end, observed no answer/);
+    assert.ok(desktop.gets.length > 10 && desktop.gets.every((url) => url === 'http://127.0.0.1:18000/api/health'));
+  });
+
+  it('fails step 14 on a health route that redirects or is still starting, and on a version that is not the build\'s, or an answer that is not the route\'s', async () => {
+    assert.match((await failing(['health-redirect'])).failed[0].line, /the health route .*: expected 200 within 60 s of the old AIM's end, observed 307/);
+    assert.match((await failing(['health-starting'])).failed[0].line, /the health route .*: expected 200 within 60 s of the old AIM's end, observed 503/);
+    assert.match((await failing(['wrong-version'])).failed[0].line, /the health route's version: expected 1\.20\.4 \(the build's own\), observed "1\.20\.3"/);
+    assert.match((await failing(['health-not-json'])).failed[0].line, /the health route's answer: expected \{"status":"ok","version":"1\.20\.4"/);
   });
 
   it('fails step 15 when the autostart entry is not re-pointed, naming the entry and the path it still names', async () => {
@@ -1672,23 +1717,168 @@ describe('what the update round judges, on its own', () => {
     assert.equal(updateInstalledProblems({ ...installed, log: '' }).length, 2);
   });
 
-  const restarted = { oldAlive: [], oldMountsLeft: [], newMount: NEW_MOUNT, shells: [{ pid: 7, name: 'aim' }], servers: [{ pid: 8, name: 'node' }], page: { port: 18000, status: 200 }, log: log('aim: update: the old AIM is gone after 120 ms; starting') };
+  const restarted = { oldAlive: [], oldMountsLeft: [], newMounts: [NEW_MOUNT], shells: [{ pid: 7, name: 'aim' }], servers: [{ pid: 8, name: 'node' }], page: { port: 18000, status: 200, answer: { status: 'ok', version: '1.20.4', schema: 7 } }, version: '1.20.4', log: log('aim: update: the old AIM is gone after 120 ms; starting') };
 
   it('finds nothing wrong with one old AIM gone, one shell, one server, a page and the new AIM\'s line about the old one', () => {
     assert.deepEqual(updateRestartedProblems(restarted), []);
-    assert.deepEqual(updateRestartedProblems({ ...restarted, log: log('aim: update: waiting for the old AIM (process 4300) to end before starting') }), []);
+    assert.deepEqual(updateRestartedProblems({ ...restarted, log: log('aim: update: waiting for the old AIM (process 4300) to end before starting', 'aim: update: the old AIM is gone after 4000 ms; starting') }), []);
   });
 
   it('names an old AIM that stays, an old mount that stays, no new mount, a wrong number of shells or servers, a page that does not answer 200, and a new AIM that never spoke of the old one', () => {
     const named = (change) => updateRestartedProblems({ ...restarted, ...change }).join('\n');
     assert.match(named({ oldAlive: [{ pid: 1, name: 'aim' }] }), /the old AIM's processes: expected all gone within 30 s, observed \["aim \(pid 1\)"\]/);
     assert.match(named({ oldMountsLeft: ['/tmp/x'] }), /the old AIM's FUSE mount: expected it gone, observed \["\/tmp\/x"\]/);
-    assert.match(named({ newMount: undefined, shells: [], servers: [] }), /the new AIM's FUSE mount: expected one new mount of the run, observed none/);
+    assert.match(named({ newMounts: [], shells: [], servers: [] }), /the run's new FUSE mounts: expected exactly one, observed none/);
+    assert.match(named({ newMounts: [NEW_MOUNT, SECOND_NEW_MOUNT] }), /the run's new FUSE mounts: expected exactly one, observed 2: \["\/tmp\/\.mount_AIM-1\.NewOne","\/tmp\/\.mount_AIM-1\.NewTwo"\]/);
     assert.match(named({ shells: [] }), /expected exactly one, observed 0/);
     assert.match(named({ servers: [{ pid: 1, name: 'node' }, { pid: 2, name: 'node' }] }), /the server node under .*: expected exactly one, observed 2: node \(pid 1\), node \(pid 2\)/);
-    assert.match(named({ page: { port: 18000, status: 503 } }), /the page http:\/\/127\.0\.0\.1:18000\/: expected 200 within 60 s of the old AIM's end, observed 503/);
-    assert.match(named({ log: log('aim: update: the old AIM (process 4300) was still running after 30 s; starting anyway') }), /the new AIM's line about the old one: expected "the old AIM is gone after <ms> ms; starting" or "waiting for the old AIM" in shell\.log, observed none/);
+    assert.match(named({ page: { port: 18000, status: 503, answer: undefined } }), /the health route http:\/\/127\.0\.0\.1:18000\/api\/health: expected 200 within 60 s of the old AIM's end, observed 503/);
+    assert.match(named({ page: { port: 18000, status: 200, answer: { status: 'ok', version: '1.20.3' } } }), /the health route's version: expected 1\.20\.4 \(the build's own\), observed "1\.20\.3"/);
+    assert.match(named({ page: { port: 18000, status: 200, answer: undefined } }), /the health route's answer: expected \{"status":"ok","version":"1\.20\.4"/);
   });
+
+  it('wants the line that says the old AIM is gone, and names a start that did not wait for it', () => {
+    const gone = 'aim: update: the old AIM is gone after 0 ms; starting';
+    const waiting = 'aim: update: waiting for the old AIM (process 4300) to end before starting';
+    const anyway = 'aim: update: the old AIM (process 4300) was still running after 30 s; starting anyway';
+    assert.deepEqual(oldAimLineProblems(log(gone)), []);
+    assert.deepEqual(oldAimLineProblems(log(waiting, gone)), []);
+    assert.match(oldAimLineProblems(log(waiting)).join(), /the new AIM's line about the old one: expected "the old AIM is gone after <ms> ms; starting" in shell\.log, observed none; /);
+    assert.match(oldAimLineProblems(log('')).join(), /observed none/);
+    const problem = oldAimLineProblems(log(waiting, anyway)).join();
+    assert.match(problem, /observed "aim: update: the old AIM \(process 4300\) was still running after 30 s; starting anyway": the new AIM started while the old one still ran/);
+    assert.equal(oldAimLineProblems(log(waiting, anyway)).length, 1);
+  });
+
+  it('reads the health route\'s answer: the route\'s JSON, or nothing', () => {
+    assert.deepEqual(parseHealth('{"status":"ok","version":"1.20.4","schema":7}'), { status: 'ok', version: '1.20.4', schema: 7 });
+    assert.equal(parseHealth('<html>'), undefined);
+    assert.equal(parseHealth(''), undefined);
+    assert.equal(parseHealth(undefined), undefined);
+    assert.equal(parseHealth('[1]'), undefined);
+    assert.equal(parseHealth('null'), undefined);
+  });
+
+  it('copies only where a copy is the answer: another file system, a file system that cannot link, too many links', () => {
+    for (const code of ['EXDEV', 'EPERM', 'EMLINK', 'ENOTSUP', 'EOPNOTSUPP']) assert.equal(linkFallsBack(code), true, code);
+    for (const code of ['EACCES', 'ENOENT', 'EEXIST', 'EROFS', 'ENOSPC', undefined]) assert.equal(linkFallsBack(code), false, String(code));
+  });
+
+  describe('which processes are the shell and which the servers', () => {
+    const proc = (pid, ppid, name, exe, state = 'S') => ({ pid, ppid, name, exe, state });
+    const one = '/tmp/.mount_AIM-1.One';
+    const two = '/tmp/.mount_AIM-1.Two';
+
+    it('takes the shell by its program, whatever the process calls itself, and leaves its helpers (the same program, its children) and the runtime out', () => {
+      const list = [proc(1, 0, 'AIM-1.20.5-lin', NEW_FILE), proc(10, 1, 'electron', `${one}/aim`), proc(11, 10, 'aim', `${one}/aim`), proc(12, 11, 'aim', `${one}/aim`), proc(13, 10, 'chrome_crashpad', `${one}/chrome_crashpad_handler`), proc(14, 1, 'aim', `${two}/aim`, 'Z')];
+      assert.deepEqual(shellsUnder(list, [one]).map((p) => p.pid), [10]);
+      assert.deepEqual(shellsUnder(list, [two]), [], 'a zombie is no shell');
+      assert.deepEqual(shellsUnder(list, []), []);
+    });
+
+    it('counts over every mount given: a shell under each is two shells, a helper of one is not another', () => {
+      const list = [proc(10, 1, 'aim', `${one}/aim`), proc(11, 10, 'aim', `${one}/aim`), proc(20, 2, 'aim', `${two}/aim`)];
+      assert.deepEqual(shellsUnder(list, [one, two]).map((p) => p.pid), [10, 20]);
+    });
+
+    it('counts the server roots over every mount given: a server that another of them started is not another server', () => {
+      const node = (pid, ppid, mount) => proc(pid, ppid, 'node', `${mount}/resources/aim/node/bin/node`);
+      const list = [node(11, 10, one), node(12, 11, one), node(13, 11, one), node(21, 20, two)];
+      assert.deepEqual(serversRootsUnder(list, [one]).map((p) => p.pid), [11]);
+      assert.deepEqual(serversRootsUnder(list, [one, two]).map((p) => p.pid), [11, 21]);
+    });
+  });
+});
+
+describe('the real parts of the update round: the page, the link and the mode', () => {
+  const asked = (world, url, timeoutMs = 2000) => world.httpGet(url, { timeoutMs });
+  const worldOf = () => createWorld({ env: process.env, log: () => undefined });
+
+  /** A real server on loopback, port 0: what it answers is by path. */
+  async function withServer(handler, body) {
+    const server = createServer(handler);
+    await new Promise((resolve) => {
+      server.listen(0, '127.0.0.1', resolve);
+    });
+    try {
+      return await body(`http://127.0.0.1:${server.address().port}`);
+    } finally {
+      server.closeAllConnections();
+      await new Promise((resolve) => {
+        server.close(resolve);
+      });
+    }
+  }
+
+  it('answers the status and the body of a page, and does not follow a redirect (the answer is the route\'s own, not the page it sends to)', async () => {
+    await withServer((request, response) => {
+      if (request.url === '/api/health') {
+        response.writeHead(200, { 'content-type': 'application/json' });
+        response.end('{"status":"ok","version":"1.20.4","schema":7}');
+      } else if (request.url === '/') {
+        response.writeHead(307, { location: '/login' });
+        response.end();
+      } else if (request.url === '/login') {
+        response.writeHead(200);
+        response.end('the sign-in page');
+      } else {
+        response.writeHead(503, { 'content-type': 'application/json' });
+        response.end('{"status":"starting"}');
+      }
+    }, async (base) => {
+      const world = worldOf();
+      assert.deepEqual(await asked(world, `${base}/api/health`), { status: 200, body: '{"status":"ok","version":"1.20.4","schema":7}' });
+      assert.deepEqual(await asked(world, `${base}/`), { status: 307, body: '' }, 'a redirect is reported as it is, so the sign-in page cannot pass for the route');
+      assert.deepEqual(await asked(world, `${base}/other`), { status: 503, body: '{"status":"starting"}' });
+    });
+  });
+
+  it('answers nothing for a connection that is refused', async () => {
+    const closed = await withServer((request, response) => response.end(), (base) => base);
+    assert.equal(await asked(worldOf(), `${closed}/api/health`), undefined);
+  });
+
+  it('answers nothing for a server that does not answer within the time of the one try', async () => {
+    await withServer(() => undefined, async (base) => {
+      assert.equal(await asked(worldOf(), `${base}/api/health`, 100), undefined);
+    });
+  });
+
+  it('links a file to a second name: the same bytes, the same file (two links), and reads its mode', async () => {
+    const dir = mkdtempSync(path.join(tmpdir(), 'desktop-check-link-'));
+    try {
+      const from = path.join(dir, 'AIM-1.20.4-linux-x86_64.AppImage');
+      const to = path.join(dir, 'AIM-1.20.5-linux-x86_64.AppImage');
+      writeFileSync(from, 'the file');
+      const world = worldOf();
+      await world.fs.link(from, to);
+      assert.equal(readFileSync(to, 'utf8'), 'the file');
+      assert.equal(statSync(from).nlink, 2);
+      assert.equal(statSync(from).ino, statSync(to).ino);
+      assert.equal(typeof (await world.fs.mode(to)), 'number');
+      assert.equal(await world.fs.mode(path.join(dir, 'none')), undefined);
+      await assert.rejects(world.fs.link(from, to), { code: 'EEXIST' }, 'a name that is taken is refused with its code, which the check names');
+      assert.equal(existsSync(to), true);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('reads the execute bits of a file (POSIX only: Windows files have no such bits)', { skip: process.platform === 'win32' && 'POSIX only: mode bits' }, async () => {
+    const dir = mkdtempSync(path.join(tmpdir(), 'desktop-check-mode-'));
+    try {
+      const file = path.join(dir, 'a.AppImage');
+      writeFileSync(file, 'x');
+      const world = worldOf();
+      chmodSync(file, 0o644);
+      assert.equal((await world.fs.mode(file)) & 0o111, 0);
+      chmodSync(file, 0o755);
+      assert.equal(await world.fs.mode(file), 0o755);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
 });
 
 describe('the programs the check starts', () => {

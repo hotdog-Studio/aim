@@ -95,6 +95,8 @@ import {
   valueIn,
   watchWhile,
   WATCH_SECONDS,
+  RESTART_WATCH_SECONDS,
+  recordKeptProblems,
   installRanProblems,
   installerWindowProblems,
   keptChoicesProblems,
@@ -1071,6 +1073,7 @@ describe('the silent update: the window watch', () => {
       String.raw`stop=C:\w\stop.txt`,
       `seconds=${WATCH_SECONDS}`,
     ]);
+    assert.equal(watchArgs({ installer: String.raw`C:\ws\AIM-1.19.18-win-x64-setup.exe`, resultFile: 'r', stopFile: 's', seconds: RESTART_WATCH_SECONDS }).at(-1), `seconds=${RESTART_WATCH_SECONDS}`, 'each phase gives the watch its own limit');
   });
 
   it('is read from the result: that it ran, and each window it saw (the program, the class, the title)', () => {
@@ -1108,12 +1111,27 @@ describe('the silent update: the window watch', () => {
   });
 });
 
+describe('the silent update: the record, byte for byte', () => {
+  it('is the same bytes before and after, or it is named with both', () => {
+    assert.deepEqual(recordKeptProblems(recordBytes(['ffmpeg']), recordBytes(['ffmpeg'])), []);
+    assert.deepEqual(recordKeptProblems(undefined, undefined), []);
+    assert.match(recordKeptProblems(recordBytes(['ffmpeg']), recordBytes(['hugin'])).join(), /left-out-at-install\.txt is not as it was before the update: it held "[^"]*ffmpeg[^"]*", it holds "[^"]*hugin/);
+    assert.match(recordKeptProblems(recordBytes(['ffmpeg']), undefined).join(), /it held "[^"]*ffmpeg[^"]*", it holds nothing/);
+    assert.match(recordKeptProblems(undefined, recordBytes([])).join(), /it held nothing, it holds "/);
+  });
+});
+
 describe('the silent update: what the choices are after it', () => {
   const before = { record: recordBytes(['ffmpeg']), present: ['rclone', 'restic', 'dnglab', 'hugin'], shortcut: true, run: `"${EXE}" --hidden`, approved: taskManagerOff(5) };
   const around = { leftOut: ['ffmpeg'], ids: ALL_IDS_FOR_PURE, link: String.raw`C:\Users\ci-agent\Desktop\AIM.lnk` };
 
   it('finds nothing wrong when the record, the tools\' folders, the shortcut, the Run value and the approval are as they were', () => {
     assert.deepEqual(keptChoicesProblems(before, { ...before }, around), []);
+  });
+
+  it('names a record that is not the bytes it was, even when it is right for the tools left out', () => {
+    const wrongBefore = { ...before, record: recordBytes(['ffmpeg', 'hugin']) };
+    assert.match(keptChoicesProblems(wrongBefore, { ...before }, around).join(), /is not as it was before the update/);
   });
 
   it('names each choice that was lost: the record, the left-out tool\'s folder, the shortcut, the Run value, the approval', () => {
@@ -1225,9 +1243,9 @@ const AIM_UPDATING = Object.freeze([
 ]);
 
 /** The last line a fake window watch writes: how it ended (by the stop file, by its own limit) or the error that killed it. */
-function watchLastLine(silent) {
+function watchLastLine(silent, seconds) {
   if (silent.watchDies) return ['error', 'the watch died'];
-  return silent.watchLimit ? ['unwatched', 'limit', WATCH_SECONDS] : ['unwatched', 'stopped', 3];
+  return silent.watchLimit ? ['unwatched', 'limit', seconds] : ['unwatched', 'stopped', 3];
 }
 
 /** How the fake window watch's process ended. */
@@ -1580,7 +1598,7 @@ function makeWorld(options = {}) {
         await new Promise((resolve) => {
           world.watchDone = resolve;
         });
-        const lines = [...(flaws.noWatch ? [] : [['watching', given.exe]]), ...world.shown.map((window) => ['shown', ...window]), watchLastLine(flaws)];
+        const lines = [...(flaws.noWatch ? [] : [['watching', given.exe]]), ...world.shown.map((window) => ['shown', ...window]), watchLastLine(flaws, Number(given.seconds))];
         world.put(given.result, Buffer.from(`${lines.map((line) => line.join('\t')).join('\n')}\n`));
         world.shown = [];
         return watchRun(flaws);
@@ -1999,6 +2017,7 @@ describe('the whole check: the silent update', () => {
     const { world, code, text } = await runWith({});
     assert.equal(code, 0, text);
     assert.equal(world.watches.length, 2, 'one watch for each update');
+    assert.deepEqual(world.watches.map((watch) => watch.seconds), [String(WATCH_SECONDS), String(RESTART_WATCH_SECONDS)], 'each with the limit of its own phase');
     for (const watch of world.watches) {
       assert.equal(watch.startedBeforeAim, true, 'the watch is running before AIM starts, so nothing is missed');
       assert.equal(watch.exe, 'AIM-1.19.18-win-x64-setup.exe,old-uninstaller.exe,Au_.exe,Uninstall AIM.exe');
@@ -2244,6 +2263,13 @@ describe('the whole check: the restart update', () => {
     assert.match(stays.text, /restartUpdate: ended AIM\.exe pid 600/);
     const quiet = await runWith({ noRestartingLine: true });
     assert.match(problemAt(quiet.text, 'restartUpdate: the update'), /AIM ended, but its shell log has no 'restarting to install 1\.19\.19' line: it did not stop to restart/);
+  });
+
+  it('names a record the restart rewrote in other bytes than it was, with both, beside what is wrong with it for the tools left out', async () => {
+    const { text } = await runWith({ wrongRecord: true });
+    const problem = problemAt(text, "restartUpdate: the record and the tools' folders");
+    assert.match(problem, /left-out-at-install\.txt is not as it was before the update: it held "[^"]*ffmpeg[^"]*", it holds "[^"]*hugin/);
+    assert.match(problem, /left-out-at-install\.txt holds .*hugin.*, it should hold .*ffmpeg/);
   });
 
   it('names what the restart changed of the choices: the tool that came back, the shortcut, the Run value and the approval', async () => {
@@ -2793,7 +2819,8 @@ describe('the bounds', () => {
     );
     assert.equal(WATCH_END_SECONDS, BOUNDS.watchMargin + BOUNDS.close, 'the run of the watch is bounded by its own limit and a minute: that is the most the end of the update can wait for it after the waits');
     assert.equal(BOUNDS.watchStop, undefined, 'the end of the watch is bounded by the watch\'s own run, not by a bound of its own');
-    assert.equal(WATCH_SECONDS, update + BOUNDS.restartAppear + BOUNDS.watchMargin, 'the watch\'s own limit is the update\'s waits and a margin: the stop file is written at the end of the waits, so a run that keeps its bounds never reaches it');
+    assert.equal(WATCH_SECONDS, update + BOUNDS.watchMargin, 'the silent update\'s watch has its own waits and a margin: the stop file is written at the end of the waits, so a run that keeps its bounds never reaches it');
+    assert.equal(WATCH_SECONDS + BOUNDS.close, update + WATCH_END_SECONDS, 'a watch that ignores the stop file runs to its limit and a minute from its start: the silent phase counts exactly that, the waits and the end');
     assert.equal(BOUNDS.watchMargin, 120, 'the margin covers the feed\'s and AIM\'s start before the first wait, each poll that overshoots its wait and a slow process list (two reads\' allowances), and costs the phase nothing: it is in no phase bound');
     assert.ok(BOUNDS.watchMargin >= 2 * BOUNDS.reads);
     assert.equal(BOUNDS.updateInstall, BOUNDS.upgradeInstall, 'a silent install extracts what the driven upgrade extracts');
@@ -2802,6 +2829,9 @@ describe('the bounds', () => {
   it('count the restart update\'s waits once each: another installer to end, the read of the choices, the update\'s waits and the wait for AIM to come back, the end of the watch, the judging reads, one dump and the quit', () => {
     const update = BOUNDS.updateReady + BOUNDS.updateStop + BOUNDS.updateAppear + BOUNDS.updateInstall + BOUNDS.restartAppear + BOUNDS.updateSettle;
     assert.equal(BOUNDS.restartAppear, 60, 'AIM is started by the installer as it ends: a minute after the end is a start that went wrong');
+    assert.equal(RESTART_WATCH_SECONDS, update + BOUNDS.watchMargin, 'the restart update\'s watch has the restart\'s waits (AIM\'s return too) and the margin');
+    assert.equal(RESTART_WATCH_SECONDS + BOUNDS.close, update + WATCH_END_SECONDS, 'and the phase counts exactly what a watch that ignores the stop file can take');
+    assert.ok(RESTART_WATCH_SECONDS > WATCH_SECONDS);
     assert.equal(
       PHASE_SECONDS.restartUpdate,
       BOUNDS.installerEnd + BOUNDS.reads + update + WATCH_END_SECONDS + 3 * BOUNDS.reads + BOUNDS.dump + BOUNDS.quit + BOUNDS.quitSettle,

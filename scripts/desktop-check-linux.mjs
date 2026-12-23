@@ -633,12 +633,11 @@ export function createWorld({ env, log = console.log, trace = false }) {
     exists,
     systemProgram: (name) => systemProgram(name, exists),
     feed: (request) => serveUpdateFeed(request),
-    // one GET of a page, cut at `timeoutMs`: `{ status }`, or undefined when nothing answered (a refused connection, a cut-off wait)
+    // one GET of a page, cut at `timeoutMs`: `{ status, body }` (the first 2,000 characters of the body), or undefined when nothing answered (a refused connection, a cut-off wait). A redirect is not followed: the answer is the page's own
     httpGet: async (url, { timeoutMs }) => {
       try {
-        const answer = await fetch(url, { signal: AbortSignal.timeout(timeoutMs) });
-        await answer.body?.cancel();
-        return { status: answer.status };
+        const answer = await fetch(url, { redirect: 'manual', signal: AbortSignal.timeout(timeoutMs) });
+        return { status: answer.status, body: (await answer.text()).slice(0, 2000) };
       } catch {
         return undefined;
       }
@@ -1410,9 +1409,6 @@ async function stepQuit(ctx) {
 
 // ── The update round ──────────────────────────────────────────────────────────────────────────────────────────────────────────
 
-/** The process name of the app's shell (the Electron program). */
-const SHELL_PROCESS = 'aim';
-
 /** The lines of a text that say `line`: what the shell log shows once the app has said it. */
 const says = (log, line) => log.includes(line);
 
@@ -1442,24 +1438,56 @@ export function updateInstalledProblems({ log, next, oldFile, oldExists, newFile
 }
 
 /**
- * What is wrong after the restart: the old AIM's processes (`oldAlive`: `[{ pid, name }]`) and mounts (`oldMountsLeft`) are gone, the run has one new mount (`newMount`) with exactly one AIM shell (`shells`) and
- * exactly one server (`servers`: the Node programs under it that no other Node program of it started) under it, the page answered 200 within a minute of the old AIM's end (`page`: `{ port, status }`), and the new
- * AIM's own lines in the shell log (since the round began) say it dealt with the old one (it waited for it, or found it gone).
+ * What is wrong after the restart: the old AIM's processes (`oldAlive`: `[{ pid, name }]`) and mounts (`oldMountsLeft`) are gone; the run has exactly one new mount (`newMounts`: every mount of the run that is not the old
+ * one: each run of an AppImage makes its own, so a second AIM of the new file has a second mount), and over all of them exactly one AIM shell (`shells`) and exactly one server (`servers`: the Node programs under them that
+ * no other Node program of them started); the health route answered 200 within a minute of the old AIM's end with the build's own version (`page`: `{ port, status, answer }`, `answer` the route's JSON, `version` the build's);
+ * and the new AIM's own lines in the shell log (since the round began) say it found the old one gone.
  */
-export function updateRestartedProblems({ oldAlive, oldMountsLeft, newMount, shells, servers, page, log }) {
+export function updateRestartedProblems({ oldAlive, oldMountsLeft, newMounts, shells, servers, page, version, log }) {
   const problems = [];
   if (oldAlive.length > 0) problems.push(`the old AIM's processes: expected all gone within ${seconds(OLD_END_MS)}, observed ${json(oldAlive.map((p) => describeProcess(p)))}`);
   if (oldMountsLeft.length > 0) problems.push(`the old AIM's FUSE mount: expected it gone, observed ${json(oldMountsLeft)}`);
-  if (newMount === undefined) problems.push("the new AIM's FUSE mount: expected one new mount of the run, observed none");
-  else {
-    if (shells.length !== 1) problems.push(exactlyOne(`the AIM shell under ${newMount}`, shells));
-    if (servers.length !== 1) problems.push(exactlyOne(`the server node under ${newMount}`, servers));
-  }
-  if (page.status !== 200) problems.push(`the page http://${LOOPBACK}:${page.port}/: expected 200 within ${seconds(RESTART_PAGE_MS)} of the old AIM's end, observed ${page.status ?? 'no answer'}`);
-  if (!/aim: update: the old AIM is gone after \d+ ms; starting/.test(log) && !says(log, 'aim: update: waiting for the old AIM')) {
-    problems.push(`the new AIM's line about the old one: expected "the old AIM is gone after <ms> ms; starting" or "waiting for the old AIM" in shell.log, observed none; ${logWords(log)}`);
-  }
+  const mountWords = newMounts.length === 0 ? 'none' : `${newMounts.length}: ${json(newMounts)}`;
+  if (newMounts.length !== 1) problems.push(`the run's new FUSE mounts: expected exactly one, observed ${mountWords}`);
+  const where = newMounts.length === 0 ? 'no new mount' : newMounts.join(', ');
+  if (shells.length !== 1) problems.push(exactlyOne(`the AIM shell under ${where}`, shells));
+  if (servers.length !== 1) problems.push(exactlyOne(`the server node under ${where}`, servers));
+  problems.push(...healthProblems(page, version), ...oldAimLineProblems(log));
   return problems;
+}
+
+/** The address of the app's health route: no sign-in, no redirect, 503 until the database fits and 200 with the version after. */
+const healthUrl = (port) => `http://${LOOPBACK}:${port}/api/health`;
+
+/** The health route's answer as an object (`{ status, version, schema }` when it is up), undefined when the text is not a JSON object. */
+export function parseHealth(body) {
+  try {
+    const answer = JSON.parse(body);
+    return typeof answer === 'object' && answer !== null && !Array.isArray(answer) ? answer : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/** What is wrong with the health route's answer (`page`: `{ port, status, answer }`): 200, the route's own JSON, and the build's version: the AIM that came back is the same build, not a leftover. */
+function healthProblems(page, version) {
+  const url = healthUrl(page.port);
+  if (page.status !== 200) return [`the health route ${url}: expected 200 within ${seconds(RESTART_PAGE_MS)} of the old AIM's end, observed ${page.status ?? 'no answer'}`];
+  const { answer } = page;
+  if (answer?.status !== 'ok' || typeof answer.version !== 'string') return [`the health route's answer: expected {"status":"ok","version":"${version}","schema":<n>}, observed ${json(answer)}`];
+  return answer.version === version ? [] : [`the health route's version: expected ${version} (the build's own), observed ${json(answer.version)}`];
+}
+
+/**
+ * What is wrong with the new AIM's lines about the old one (`log`: the shell log since the round began): it says the old one is gone (`the old AIM is gone after <ms> ms; starting`, said whether it waited or not), and
+ * never that it started anyway (`was still running after 30 s; starting anyway`: it did not wait for it).
+ */
+export function oldAimLineProblems(log) {
+  const anyway = log.split('\n').find((line) => /aim: update: the old AIM \(process \d+\) was still running after \d+ s; starting anyway/.test(line));
+  const expected = 'expected "the old AIM is gone after <ms> ms; starting" in shell.log';
+  if (anyway !== undefined) return [`the new AIM's line about the old one: ${expected}, observed ${json(anyway.slice(anyway.indexOf('aim: update:')))}: the new AIM started while the old one still ran`];
+  if (/aim: update: the old AIM is gone after \d+ ms; starting/.test(log)) return [];
+  return [`the new AIM's line about the old one: ${expected}, observed none; ${logWords(log)}`];
 }
 
 /** The sentence for `what` that should be exactly one process and is not: how many there are and each named. */
@@ -1468,15 +1496,19 @@ function exactlyOne(what, list) {
   return `${what}: expected exactly one, observed ${list.length}${named}`;
 }
 
-/** The AIM shells among `list` that run from `mount`: the shell's program, the file's own, whose parent is not another such process (Electron's helpers are the same program, children of the shell). */
-export function shellsUnder(list, mount) {
-  const live = list.filter((p) => p.state !== 'Z' && p.name === SHELL_PROCESS && p.exe !== undefined && p.exe.startsWith(`${mount}/`));
+/**
+ * The AIM shells among `list` that run from one of `mounts`: a process whose program (`exe`: the program cannot be renamed by the process, its name can) is `<mount>/aim`, whose parent is not another such process (Electron's
+ * helpers run the same program, as children of the shell).
+ */
+export function shellsUnder(list, mounts) {
+  const programs = new Set(mounts.map((mount) => `${mount}/aim`));
+  const live = list.filter((p) => p.state !== 'Z' && programs.has(p.exe));
   return live.filter((p) => !live.some((other) => other.pid === p.ppid));
 }
 
-/** The server programs among `list` that run from `mount` and were not started by another of them: the supervisor of the app, which starts the others. */
-export function serversRootsUnder(list, mount) {
-  const all = serverNodes(list, mount);
+/** The server programs among `list` that run from one of `mounts` and were not started by another of them: the supervisor of the app, which starts the others. */
+export function serversRootsUnder(list, mounts) {
+  const all = mounts.flatMap((mount) => serverNodes(list, mount));
   return all.filter((p) => !all.some((other) => other.pid === p.ppid));
 }
 
@@ -1488,14 +1520,23 @@ function updatePlanOf(ctx) {
   return { next, arch, release: path.posix.join(ctx.places.feedDir, fileName), newFile: path.posix.join(path.posix.dirname(ctx.places.copies[0]), fileName) };
 }
 
-/** A hard link of `from` at `to`, or a copy when the link cannot be made (another file system); says which. */
+/**
+ * The errors of a link for which a copy of the file (about 400 MB) is the answer: another file system (`EXDEV`), a file system that cannot make a hard link (`EPERM`, `ENOTSUP`, `EOPNOTSUPP`) and a file with too many links
+ * (`EMLINK`). Any other (a name that is taken, no permission, no space, a read-only folder) is not one a copy answers: it would fail the same way, after the copy.
+ */
+export function linkFallsBack(code) {
+  return ['EXDEV', 'EPERM', 'EMLINK', 'ENOTSUP', 'EOPNOTSUPP'].includes(code);
+}
+
+/** A hard link of `from` at `to`, or a copy where the link cannot be made (`linkFallsBack`); says which, and the error's code. Any other error fails the step. */
 async function linkOrCopy(world, from, to) {
   try {
     await world.fs.link(from, to);
     return 'a hard link';
-  } catch {
+  } catch (error) {
+    if (!linkFallsBack(error?.code)) throw new StepFailure([`the feed's file: expected a hard link of the AppImage, or a copy where the file system cannot link, observed ${error instanceof Error ? error.message : String(error)}`]);
     await world.fs.copy(from, to);
-    return 'a copy (the file could not be linked)';
+    return `a copy (the file could not be linked: ${error.code})`;
   }
 }
 
@@ -1517,7 +1558,7 @@ async function stepUpdateReady(ctx) {
   const made = await linkOrCopy(world, ctx.appImage, release);
   ctx.extraCopies.push(newFile); // the file the update makes is the run's: its server, its mount and what runs from it are recorded, ended by the clean-up, and judged by the quit
   const logs = logFilesOf(places);
-  ctx.update = { next, newFile, oldFile: places.copies[0], feed: undefined, handle: undefined, offsets: { shell: await logSize(ctx, logs.shell), aim: await logSize(ctx, logs.aim) }, oldKnown: [], oldMounts: new Set() };
+  ctx.update = { next, newFile, oldFile: places.copies[0], feed: undefined, handle: undefined, offsets: { shell: await logSize(ctx, logs.shell) }, oldKnown: [], oldMounts: new Set() };
   await track(ctx);
   try {
     ctx.update.feed = await world.feed({ file: release, version: ctx.version, updateFileName: updateFileName(arch) });
@@ -1571,21 +1612,21 @@ async function stepUpdateRestarted(ctx) {
     return left.alive.length === 0 && left.mounts.length === 0 ? left : undefined;
   });
   const old = gone ?? (await oldAimLeft(ctx));
-  const url = `http://${LOOPBACK}:${ctx.ports[0]}/`;
-  let status;
-  const answered = await pollUntil(world, Math.min(ctx.deadline, world.now() + RESTART_PAGE_MS), async () => {
+  const url = healthUrl(ctx.ports[0]);
+  let seen;
+  await pollUntil(world, Math.min(ctx.deadline, world.now() + RESTART_PAGE_MS), async () => {
     await track(ctx);
-    status = (await world.httpGet(url, { timeoutMs: 5000 }))?.status ?? status;
-    return status === 200 ? true : undefined;
+    seen = (await world.httpGet(url, { timeoutMs: 5000 })) ?? seen;
+    return seen?.status === 200 ? true : undefined;
   });
   const list = await track(ctx);
-  const newMount = (await runMounts(ctx)).find((mount) => !u.oldMounts.has(mount));
-  const shells = newMount === undefined ? [] : shellsUnder(list, newMount);
-  const servers = newMount === undefined ? [] : serversRootsUnder(list, newMount);
-  const problems = updateRestartedProblems({ oldAlive: old.alive, oldMountsLeft: old.mounts, newMount, shells, servers, page: { port: ctx.ports[0], status: answered === true ? 200 : status }, log: await shellSince(ctx) });
+  const newMounts = (await runMounts(ctx)).filter((mount) => !u.oldMounts.has(mount));
+  const shells = shellsUnder(list, newMounts);
+  const servers = serversRootsUnder(list, newMounts);
+  const page = { port: ctx.ports[0], status: seen?.status, answer: seen?.status === 200 ? parseHealth(seen.body) : undefined };
+  const problems = updateRestartedProblems({ oldAlive: old.alive, oldMountsLeft: old.mounts, newMounts, shells, servers, page, version: ctx.version, log: await shellSince(ctx) });
   if (problems.length > 0) throw new StepFailure(problems);
-  u.shellPid = shells[0].pid;
-  return `the old AIM and its mount are gone, one AIM shell (pid ${shells[0].pid}) and one server (pid ${servers[0].pid}) run from ${newMount}, ${url} answered 200, and the new AIM's log says it dealt with the old one`;
+  return `the old AIM and its mount are gone, one AIM shell (pid ${shells[0].pid}) and one server (pid ${servers[0].pid}) run from ${newMounts[0]}, ${url} answered 200 with the build's version ${ctx.version}, and the new AIM's log says the old one was gone`;
 }
 
 async function stepUpdateEntries(ctx) {
