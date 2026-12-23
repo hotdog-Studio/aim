@@ -9,6 +9,8 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync,
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import process from 'node:process';
+import { EventEmitter } from 'node:events';
+import { Readable, Writable } from 'node:stream';
 import { after, before, describe, it } from 'node:test';
 import { URL } from 'node:url';
 import { pinsOf } from './assert-lane-tools.mjs';
@@ -17,7 +19,7 @@ import {
   ANYWHERE_IMAGES,
   APP_DIR,
   APPIMAGE_ENTRY,
-  archiveOf,
+  CHUNK_SIZE,
   buildCheckProgram,
   CHECK_FILE,
   checkBuildOptions,
@@ -35,7 +37,7 @@ import {
   MAX_BUFFER,
   bufferedSpawnSync,
   expectedShipped,
-  hostRunSync,
+  hostStart,
   optionProblem,
   parseArgs,
   probesForAnywhere,
@@ -44,7 +46,9 @@ import {
   removalCommands,
   specOf,
   encodeSpec,
-  tarArchive,
+  streamExtraction,
+  tarEntries,
+  writeTar,
 } from './appimage-anywhere.mjs';
 import { probesForBundle } from './lane-tools.mjs';
 import { loadManifest, nodeOf, toolsOf } from './tools-manifest.mjs';
@@ -62,8 +66,6 @@ const ID = 'abc123';
 const VOLUME = `aim-anywhere-x64-${ID}`;
 const EXTRACT = `${VOLUME}-extract`;
 const DIGEST = /@sha256:[0-9a-f]{64}$/;
-/** What the fake archive of a run is: the one buffer the extraction container must be given on its stdin. */
-const TAR = Buffer.from('the tar of the appimage and the check program');
 
 /** The programs the Linux keys ship, as the build writes them in shipped-programs.txt: the provides and the alsoChecks of every tool the manifest ships. */
 const shippedOf = (key) => [...new Set(Object.values(toolsOf(MANIFEST, key)).filter((tool) => tool.ships === true).flatMap((tool) => [...tool.provides, ...(tool.alsoChecks ?? [])]))].toSorted();
@@ -284,7 +286,7 @@ describe('pullArgs', () => {
   });
 });
 
-/** The entries of a tar (ustar, as `tarArchive` writes it) read back by the rules of the format: the checksum of every header is checked on the way. */
+/** The entries of a tar (ustar, as `writeTar` writes it) read back by the rules of the format: the checksum of every header is checked on the way. */
 function readTar(buffer) {
   const field = (block, from, to) => {
     const text = block.toString('latin1', from, to);
@@ -305,10 +307,29 @@ function readTar(buffer) {
   return { entries, rest: buffer.subarray(offset) };
 }
 
-describe('tarArchive', () => {
-  it('holds each file under its name and mode with its bytes, every entry on whole 512-byte blocks, and ends with two empty blocks', () => {
+/** A Writable that keeps each chunk it is given, so the writes can be counted. */
+function sink() {
+  const chunks = [];
+  const out = new Writable({
+    write(chunk, _encoding, done) {
+      chunks.push(Buffer.from(chunk));
+      done();
+    },
+  });
+  return { out, chunks };
+}
+
+/** The bytes `writeTar` writes for `entries`, and the writes they came in. */
+async function tarOf(entries, options) {
+  const { out, chunks } = sink();
+  await writeTar(out, entries, options);
+  return { tar: Buffer.concat(chunks), chunks };
+}
+
+describe('writeTar', () => {
+  it('writes each entry under its name and mode with its bytes, every entry on whole 512-byte blocks, and ends with two empty blocks', async () => {
     const big = Buffer.alloc(1025, 7);
-    const tar = tarArchive([
+    const { tar } = await tarOf([
       { name: 'app.AppImage', mode: 0o755, data: big },
       { name: 'check.mjs', mode: 0o644, data: Buffer.from('export {};\n') },
       { name: 'empty', mode: 0o600, data: Buffer.alloc(0) },
@@ -322,34 +343,180 @@ describe('tarArchive', () => {
     assert.ok(rest.every((byte) => byte === 0));
   });
 
-  it('owns every file by root and gives it no time of its own, so the same files always make the same bytes', () => {
-    const tar = tarArchive([{ name: 'a', mode: 0o644, data: Buffer.from('a') }]);
+  it('owns every file by root and gives it no time of its own, so the same files always make the same bytes', async () => {
+    const entries = [{ name: 'a', mode: 0o644, data: Buffer.from('a') }];
+    const { tar } = await tarOf(entries);
     assert.equal(tar.toString('latin1', 108, 116), '0000000\0');
     assert.equal(tar.toString('latin1', 116, 124), '0000000\0');
     assert.equal(tar.toString('latin1', 136, 148), '00000000000\0');
-    assert.ok(tarArchive([{ name: 'a', mode: 0o644, data: Buffer.from('a') }]).equals(tar));
+    assert.ok((await tarOf(entries)).tar.equals(tar));
   });
 
-  it('refuses a name a ustar header cannot hold', () => {
-    assert.throws(() => tarArchive([{ name: 'x'.repeat(101), mode: 0o644, data: Buffer.alloc(0) }]), /name/);
-    assert.throws(() => tarArchive([{ name: '', mode: 0o644, data: Buffer.alloc(0) }]), /name/);
-  });
-});
-
-describe('archiveOf', () => {
-  it('reads the AppImage and the check program and makes the one tar the extraction unpacks: the AppImage executable under a fixed name, whatever its own name', () => {
+  it('writes a file as a stream, never whole: one larger than the chunk reaches the destination in several writes, none larger than the chunk, and the bytes are the file\'s', async () => {
     const dir = mkdtempSync(path.join(tmpdir(), 'aim-anywhere-test-'));
     try {
-      const appImage = path.join(dir, 'AIM 1,0.AppImage');
-      const checkFile = path.join(dir, CHECK_FILE);
-      writeFileSync(appImage, 'the appimage');
-      writeFileSync(checkFile, 'the check');
-      const { entries } = readTar(archiveOf({ appImage, checkFile }));
-      assert.deepEqual(entries.map(({ name, mode }) => [name, mode]), [[APPIMAGE_ENTRY, 0o755], [CHECK_FILE, 0o644]]);
-      assert.deepEqual(entries.map(({ data }) => data.toString()), ['the appimage', 'the check']);
+      const file = path.join(dir, 'big.bin');
+      const content = Buffer.alloc((3 * CHUNK_SIZE) + 10, 9);
+      writeFileSync(file, content);
+      const { tar, chunks } = await tarOf([{ name: 'app.AppImage', mode: 0o755, file }, { name: 'check.mjs', mode: 0o644, data: Buffer.from('x') }]);
+      const dataWrites = chunks.filter((chunk) => chunk.length > 512);
+      assert.ok(dataWrites.length >= 4, `the file came in ${dataWrites.length} writes`);
+      assert.ok(chunks.every((chunk) => chunk.length <= CHUNK_SIZE), 'no write is larger than a chunk');
+      const { entries } = readTar(tar);
+      assert.ok(entries[0].data.equals(content));
+      assert.equal(entries[1].data.toString(), 'x');
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
+  });
+
+  it('reads a file only through the stream it is given: the same tar for a file that is only there as a stream', async () => {
+    const opened = [];
+    const options = {
+      sizeOf: () => 10,
+      open: (file) => {
+        opened.push(file);
+        return Readable.from([Buffer.from('01234'), Buffer.from('56789')]);
+      },
+    };
+    const { tar, chunks } = await tarOf([{ name: 'f', mode: 0o644, file: '/nowhere/f' }], options);
+    assert.deepEqual(opened, ['/nowhere/f']);
+    assert.ok(chunks.length >= 4, 'header, two chunks, padding, the end');
+    assert.equal(readTar(tar).entries[0].data.toString(), '0123456789');
+  });
+
+  it('keeps the destination open for the next entry: one stream carries every entry', async () => {
+    const { out } = sink();
+    await writeTar(out, [{ name: 'f', mode: 0o644, file: 'f' }], { sizeOf: () => 2, open: () => Readable.from([Buffer.from('ab')]) });
+    assert.equal(out.writableEnded, false, 'the caller ends the stdin');
+  });
+
+  it('fails, writing nothing, for a name a ustar header cannot hold and for a file whose size cannot be read', async () => {
+    const { out, chunks } = sink();
+    await assert.rejects(() => writeTar(out, [{ name: 'ok', mode: 0o644, data: Buffer.alloc(0) }, { name: 'x'.repeat(101), mode: 0o644, data: Buffer.alloc(0) }]), /name/);
+    await assert.rejects(() => writeTar(out, [{ name: '', mode: 0o644, data: Buffer.alloc(0) }]), /name/);
+    await assert.rejects(() => writeTar(out, [{ name: 'f', mode: 0o644, file: 'f' }], { sizeOf: () => { throw new Error('ENOENT: no such file'); } }), /ENOENT/);
+    assert.equal(chunks.length, 0);
+  });
+
+  it('fails when the file gave more or fewer bytes than its size said (the tar would be wrong)', async () => {
+    const shorter = { sizeOf: () => 10, open: () => Readable.from([Buffer.from('0123')]) };
+    await assert.rejects(() => tarOf([{ name: 'f', mode: 0o644, file: 'f' }], shorter), /4 bytes.*10/);
+  });
+});
+
+describe('tarEntries', () => {
+  it('names the AppImage (executable, under a fixed name whatever its own name) and the check program, as files to stream', () => {
+    assert.deepEqual(tarEntries({ appImage: '/out/AIM 1,0.AppImage', checkFile: '/tmp/x/aim-anywhere-check.mjs' }), [
+      { name: APPIMAGE_ENTRY, mode: 0o755, file: '/out/AIM 1,0.AppImage' },
+      { name: CHECK_FILE, mode: 0o644, file: '/tmp/x/aim-anywhere-check.mjs' },
+    ]);
+  });
+});
+
+/**
+ * A fake of `docker run -i`: a child whose stdin keeps the writes it is given. It closes with `code` once its stdin ended, or at once when `early` is set (its stdin then fails every write, as a
+ * pipe to a process that is gone does).
+ */
+function fakeChild({ code = 0, stderr = '', early = false, signal = null } = {}) {
+  const writes = [];
+  const child = new EventEmitter();
+  // like a real process, it closes only once its stderr has ended (and, unless it left early, once its stdin did)
+  const waiting = new Set(early ? ['stderr'] : ['stderr', 'stdin']);
+  const ended = (what) => {
+    waiting.delete(what);
+    if (waiting.size === 0) child.emit('close', code, signal);
+  };
+  child.stdin = new Writable({
+    write(chunk, _encoding, done) {
+      if (early) done(Object.assign(new Error('write EPIPE'), { code: 'EPIPE' }));
+      else {
+        writes.push(Buffer.from(chunk));
+        done();
+      }
+    },
+    final(done) {
+      done();
+      ended('stdin');
+    },
+  });
+  child.stderr = Readable.from(stderr === '' ? [] : [Buffer.from(stderr)]);
+  child.stderr.once('end', () => ended('stderr'));
+  return { child, writes };
+}
+
+describe('streamExtraction', () => {
+  const entries = [{ name: 'a', mode: 0o644, data: Buffer.from('hello') }];
+  const ARGS = ['run', '-i', '--rm'];
+
+  it('starts docker with the arguments, a piped stdin, the time bound, and gives the container the tar on its stdin', async () => {
+    const { child, writes } = fakeChild();
+    const started = [];
+    const start = (command, args, options) => {
+      started.push([command, args, options]);
+      return child;
+    };
+    const result = await streamExtraction(start, { args: ARGS, entries, timeout: 99 });
+    assert.deepEqual(result, { status: 0, stderr: '' });
+    assert.deepEqual(started.map(([command, args]) => [command, args]), [['docker', ARGS]]);
+    assert.equal(started[0][2].timeout, 99);
+    assert.equal(started[0][2].stdio[0], 'pipe');
+    assert.equal(readTar(Buffer.concat(writes)).entries[0].data.toString(), 'hello');
+  });
+
+  it('gives a file larger than the chunk to the container\'s stdin in more than one write', async () => {
+    const dir = mkdtempSync(path.join(tmpdir(), 'aim-anywhere-test-'));
+    try {
+      const file = path.join(dir, 'big.bin');
+      writeFileSync(file, Buffer.alloc((2 * CHUNK_SIZE) + 5, 1));
+      const { child, writes } = fakeChild();
+      await streamExtraction(() => child, { args: ARGS, entries: [{ name: 'app.AppImage', mode: 0o755, file }], timeout: 1 });
+      assert.ok(writes.filter((chunk) => chunk.length > 512).length >= 3);
+      assert.ok(writes.every((chunk) => chunk.length <= CHUNK_SIZE));
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('reports the exit code and what docker said on stderr', async () => {
+    const { child } = fakeChild({ code: 126, stderr: 'sh: 1: ./app.AppImage: Exec format error\n' });
+    assert.deepEqual(await streamExtraction(() => child, { args: ARGS, entries, timeout: 1 }), { status: 126, stderr: 'sh: 1: ./app.AppImage: Exec format error\n' });
+  });
+
+  it('does not hang when the container ends before it read the tar: the exit code says why', async () => {
+    const { child } = fakeChild({ code: 125, stderr: 'docker: no such image\n', early: true });
+    const big = [{ name: 'a', mode: 0o644, data: Buffer.alloc(100_000) }];
+    assert.deepEqual(await streamExtraction(() => child, { args: ARGS, entries: big, timeout: 1 }), { status: 125, stderr: 'docker: no such image\n' });
+  });
+
+  it('says the container was ended when it ran out of its bound (a signal, no exit code)', async () => {
+    const { child } = fakeChild({ code: null, signal: 'SIGTERM' });
+    const result = await streamExtraction(() => child, { args: ARGS, entries, timeout: 1 });
+    assert.equal(result.status, null);
+    assert.match(result.error.message, /SIGTERM/);
+  });
+
+  it('says what it could not read when the tar cannot be made, ends the container and does not wait for a tar that will not come', async () => {
+    const { child } = fakeChild({ code: 1 });
+    let killed = false;
+    child.kill = () => {
+      killed = true;
+      return true;
+    };
+    const result = await streamExtraction(() => child, { args: ARGS, entries: [{ name: 'f', mode: 0o644, file: '/nowhere/f' }], timeout: 1 });
+    assert.equal(result.status, null);
+    assert.match(result.error.message, /ENOENT/);
+    assert.ok(killed);
+  });
+
+  it('says docker could not start when the process cannot be made', async () => {
+    const child = new EventEmitter();
+    child.stdin = new Writable({ write: (_chunk, _encoding, done) => done() });
+    child.stderr = Readable.from([]);
+    process.nextTick(() => child.emit('error', Object.assign(new Error('spawn docker ENOENT'), { code: 'ENOENT' })));
+    const result = await streamExtraction(() => child, { args: ARGS, entries, timeout: 1 });
+    assert.equal(result.status, null);
+    assert.match(result.error.message, /ENOENT/);
   });
 });
 
@@ -596,12 +763,13 @@ describe('imageLine', () => {
  * A fake `docker`: records every call (`[command, ...args]`), answers `image inspect` from `missing`, ends the extraction with `extractStatus` and answers the run of each image from
  * `results` (by the image of the run) or with a healthy document. `explode` makes the run of that image throw. A `docker pull` makes its image present, unless `pullFails` names it.
  */
-function fakeWorld({ arch = 'x64', missing = [], extractStatus = 0, results = {}, explode, buildFails = false, noDir = false, timeouts = false, pullFails, noArchive = false } = {}) {
+function fakeWorld({ arch = 'x64', missing = [], extractStatus = 0, results = {}, explode, buildFails = false, noDir = false, timeouts = false, pullFails, extractError } = {}) {
   const calls = [];
   const logs = [];
   const removed = [];
   const optionsOfRuns = [];
   const optionsOfPulls = [];
+  const extractions = [];
   const absent = new Set(missing);
   const images = ANYWHERE_IMAGES[arch];
   /** What docker answers to a pull: the image is here afterwards, unless it is the one that fails. */
@@ -614,10 +782,12 @@ function fakeWorld({ arch = 'x64', missing = [], extractStatus = 0, results = {}
   const deps = {
     id: ID,
     log: (line) => logs.push(line),
-    archive: ({ appImage, checkFile }) => {
-      calls.push(['archive', appImage, checkFile]);
-      if (noArchive) throw new Error('the AppImage cannot be read');
-      return TAR;
+    extract: ({ args, entries, timeout }) => {
+      calls.push(['docker', ...args]);
+      optionsOfRuns.push({ timeout });
+      extractions.push(entries);
+      if (extractError !== undefined) return Promise.resolve({ status: null, stderr: '', error: extractError });
+      return Promise.resolve({ status: extractStatus, stderr: extractStatus === 0 ? '' : 'sh: 1: ./app.AppImage: Exec format error\n' });
     },
     probes: PROBES,
     expectedNode: NODE_VERSION,
@@ -642,7 +812,6 @@ function fakeWorld({ arch = 'x64', missing = [], extractStatus = 0, results = {}
       if (args[0] === 'run') optionsOfRuns.push(options);
       if (args[0] === 'image' && args[1] === 'inspect') return { status: absent.has(args[2]) ? 1 : 0, stdout: '', stderr: '' };
       if (args[0] === 'pull') return answerPull(args, options);
-      if (args[0] === 'run' && args.includes(EXTRACT)) return { status: extractStatus, stdout: '', stderr: extractStatus === 0 ? '' : 'sh: 1: ./app.AppImage: Exec format error\n', options };
       if (args[0] === 'run') {
         const image = images.find((ref) => args.includes(ref));
         if (explode === image) throw new Error('docker vanished');
@@ -652,7 +821,7 @@ function fakeWorld({ arch = 'x64', missing = [], extractStatus = 0, results = {}
       return { status: 0, stdout: '', stderr: '' };
     },
   };
-  return { calls, logs, removed, optionsOfRuns, optionsOfPulls, deps };
+  return { calls, logs, removed, optionsOfRuns, optionsOfPulls, extractions, deps };
 }
 const verbs = (calls, ...verb) => calls.filter((call) => call[0] === 'docker' && verb.every((word, index) => call[index + 1] === word));
 const runsOf = (calls) => verbs(calls, 'run');
@@ -660,7 +829,7 @@ const runsOf = (calls) => verbs(calls, 'run');
 describe('proveAnywhere', () => {
   const O = { arch: 'x64', appimage: APPIMAGE };
 
-  it('checks every image is here, builds the check program, makes the tar, makes the volume, extracts once, runs each image in order and removes everything', async () => {
+  it('checks every image is here, builds the check program, makes the volume, extracts once, runs each image in order and removes everything', async () => {
     const { calls, deps, logs, removed } = fakeWorld();
     const result = await proveAnywhere(O, deps);
     assert.equal(result.ok, true);
@@ -672,26 +841,26 @@ describe('proveAnywhere', () => {
     );
     assert.deepEqual(calls[6], ['make-dir']);
     assert.deepEqual(calls[7], ['build-check', CHECK_DIR]);
-    assert.deepEqual(calls[8], ['archive', APPIMAGE, path.join(CHECK_DIR, CHECK_FILE)]);
-    assert.deepEqual(calls[9], ['docker', 'volume', 'create', VOLUME]);
-    assert.deepEqual(calls[10], ['docker', ...extractionArgs({ arch: 'x64', volume: VOLUME, name: EXTRACT })]);
+    assert.deepEqual(calls[8], ['docker', 'volume', 'create', VOLUME]);
+    assert.deepEqual(calls[9], ['docker', ...extractionArgs({ arch: 'x64', volume: VOLUME, name: EXTRACT })]);
     assert.equal(runsOf(calls).length, 7, 'one extraction and six images');
     assert.deepEqual(removed, [CHECK_DIR]);
     assert.equal(logs.filter((line) => line.startsWith('ok')).length, 6);
   });
 
-  it('sends the tar to the extraction container on its stdin and to no other container', async () => {
-    const { deps, optionsOfRuns } = fakeWorld();
+  it('streams the AppImage and the check program to the extraction container, within a time bound, and gives no other container a stdin', async () => {
+    const { deps, optionsOfRuns, extractions } = fakeWorld();
     await proveAnywhere(O, deps);
-    assert.equal(optionsOfRuns[0].input, TAR);
+    assert.deepEqual(extractions, [tarEntries({ appImage: APPIMAGE, checkFile: path.join(CHECK_DIR, CHECK_FILE) })]);
     assert.equal(typeof optionsOfRuns[0].timeout, 'number');
     for (const options of optionsOfRuns.slice(1)) assert.equal(options.input, undefined);
   });
 
-  it('makes no volume and starts no container when the AppImage cannot be read into the tar, and still removes the folder', async () => {
-    const { calls, deps, removed } = fakeWorld({ noArchive: true });
-    await assert.rejects(() => proveAnywhere(O, deps), /the AppImage cannot be read/);
-    assert.ok(!calls.some((call) => call[1] === 'volume' || call[1] === 'run' || call[1] === 'rm'));
+  it('stops with the reason when the AppImage cannot be read into the container, runs no image and still removes the volume, the container and the folder', async () => {
+    const { calls, deps, removed } = fakeWorld({ extractError: new Error('ENOENT: no such file or directory, stat the AppImage') });
+    await assert.rejects(() => proveAnywhere(O, deps), /the extraction of .*could not be done: ENOENT/);
+    assert.equal(runsOf(calls).length, 1);
+    assert.deepEqual(calls.slice(-2), [['docker', 'rm', '-f', EXTRACT], ['docker', 'volume', 'rm', '-f', VOLUME]]);
     assert.deepEqual(removed, [CHECK_DIR]);
   });
 
@@ -871,20 +1040,16 @@ describe('the real seams of the run', () => {
     assert.deepEqual(seen, [['docker', ['info'], { timeout: 5, stdio: 'ignore', maxBuffer: MAX_BUFFER }]]);
   });
 
-  it('runs every command from the repository, with the environment and text output the lane\'s runner gives, and passes the stdin (input), the time bound and the buffer on', () => {
+  it('starts a process from the repository with the environment and the call\'s own options (the stdin pipe, the time bound)', () => {
     const seen = [];
     const spawn = (command, args, options) => {
       seen.push([command, args, options]);
-      return { status: 0 };
+      return { pid: 1 };
     };
     const env = { PATH: '/bin' };
-    const input = Buffer.from('tar');
-    hostRunSync(spawn, '/repo', env)('docker', ['run', '-i'], { input, timeout: 9 });
-    hostRunSync(spawn, '/repo', env)('docker', ['info'], { stdio: 'ignore' });
-    assert.deepEqual(seen, [
-      ['docker', ['run', '-i'], { cwd: '/repo', env, encoding: 'utf8', input, timeout: 9, maxBuffer: MAX_BUFFER }],
-      ['docker', ['info'], { cwd: '/repo', env, encoding: 'utf8', stdio: 'ignore', maxBuffer: MAX_BUFFER }],
-    ]);
+    const stdio = ['pipe', 'ignore', 'pipe'];
+    assert.deepEqual(hostStart(spawn, '/repo', env)('docker', ['run', '-i'], { stdio, timeout: 9 }), { pid: 1 });
+    assert.deepEqual(seen, [['docker', ['run', '-i'], { cwd: '/repo', env, stdio, timeout: 9 }]]);
   });
 
   it('makes the folder of the check program under the temp folder and remembers it for a stop signal', async () => {

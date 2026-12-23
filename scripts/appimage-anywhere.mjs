@@ -4,8 +4,8 @@
 //   node scripts/appimage-anywhere.mjs --appimage <file> --arch x64|arm64 [--pull]
 //
 // The AppImage is extracted ONCE, in a container of the build image (scripts/appimage-image.mjs), into a fresh Docker volume: a volume keeps the links and modes of the tree on Windows. The
-// AppImage and the check program (scripts/appimage-anywhere-check.mjs, built here with the worker's own bundler options) go into that container as ONE tar on its stdin, so no folder of this
-// machine is mounted: where this script runs in a container that shares its host's Docker, a bind source would be a path the host does not have. The container unpacks the tar into the
+// AppImage and the check program (scripts/appimage-anywhere-check.mjs, built here with the worker's own bundler options) go into that container as ONE tar STREAMED to its stdin (the AppImage is read
+// in chunks, never whole into memory), so no folder of this machine is mounted: where this script runs in a container that shares its host's Docker, a bind source would be a path the host does not have. The container unpacks the tar into the
 // volume and moves the check program into the extracted `worker/dist`, beside `main.mjs`, so the packages and the bundled tools folder resolve exactly as they do for the worker. Then,
 // for each image of ANYWHERE_IMAGES, a container of that image (no network, an ordinary user, no capability, an empty HOME, the volume read-only) runs AIM's own Node from the extracted
 // app on the check program. The check asks (Node's version, the three native modules, each program of `shipped-programs.txt` through the worker's resolver, ExifTool on the shipped Perl)
@@ -20,18 +20,21 @@
 import { Buffer } from 'node:buffer';
 import { randomBytes } from 'node:crypto';
 import console from 'node:console';
-import { spawnSync } from 'node:child_process';
-import { existsSync, readFileSync, rmSync, statSync } from 'node:fs';
+import { spawn, spawnSync } from 'node:child_process';
+import { createReadStream, existsSync, readFileSync, rmSync, statSync } from 'node:fs';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import os from 'node:os';
 import path from 'node:path';
 import process from 'node:process';
+import { Transform } from 'node:stream';
+import { pipeline } from 'node:stream/promises';
 import { pathToFileURL, URL } from 'node:url';
 import { checkTools, PROBE_TIMEOUT_MS, pinsOf } from './assert-lane-tools.mjs';
 import { UBUNTU_IMAGE } from './appimage-image.mjs';
 import { removeOnSignal } from './lane-run.mjs';
 import { probesForBundle } from './lane-tools.mjs';
+import { runner } from './run.mjs';
 import { loadManifest, nodeOf, toolsOf } from './tools-manifest.mjs';
 
 const ROOT = path.join(import.meta.dirname, '..');
@@ -145,21 +148,101 @@ function tarHeader({ name, mode, size }) {
   return header;
 }
 
-/**
- * A tar (ustar) of `entries`, each `{ name, mode, data }` (a Buffer): the one stream the extraction container reads on its stdin. Every entry is a regular file of root's, its data padded to
- * whole 512-byte blocks, and the end is two empty blocks.
- */
-export function tarArchive(entries) {
-  const parts = entries.flatMap(({ name, mode, data }) => [tarHeader({ name, mode, size: data.length }), data, Buffer.alloc((BLOCK - (data.length % BLOCK)) % BLOCK)]);
-  return Buffer.concat([...parts, Buffer.alloc(2 * BLOCK)]);
+/** The size of one read of a file: no write to the container's stdin is larger. */
+export const CHUNK_SIZE = 64 * 1024;
+
+const realOpen = (file) => createReadStream(file, { highWaterMark: CHUNK_SIZE });
+const realSizeOf = (file) => statSync(file).size;
+const NO_IO = Object.freeze({});
+
+/** `buffer` written to `out`, resolved when the stream has taken it (so a slow reader slows the writer). */
+const write = (out, buffer) => new Promise((resolve, reject) => {
+  out.write(buffer, (error) => (error ? reject(error) : resolve()));
+});
+
+/** The zero bytes that bring `size` bytes of data to whole 512-byte blocks. */
+const paddingFor = (size) => Buffer.alloc((BLOCK - (size % BLOCK)) % BLOCK);
+
+/** The bytes of the file `file` written to `out` by chunks, `out` left open; fails when it gave other than the `size` the header says. */
+async function streamFile(out, { file, size }, open) {
+  let streamed = 0;
+  const count = new Transform({
+    transform(chunk, _encoding, done) {
+      streamed += chunk.length;
+      done(null, chunk);
+    },
+  });
+  await pipeline(open(file), count, out, { end: false });
+  if (streamed !== size) throw new Error(`${file} gave ${streamed} bytes, not the ${size} its size said`);
 }
 
-/** The tar the extraction container unpacks: the AppImage `appImage` (executable, under a fixed name) and the check program `checkFile`, both read whole. */
-export function archiveOf({ appImage, checkFile }) {
-  return tarArchive([
-    { name: APPIMAGE_ENTRY, mode: 0o755, data: readFileSync(appImage) },
-    { name: CHECK_FILE, mode: 0o644, data: readFileSync(checkFile) },
-  ]);
+/** One entry on `out`: its header, its bytes (a file as a stream, a Buffer whole) and the padding. */
+async function writeEntry(out, entry, open) {
+  await write(out, entry.header);
+  if (entry.file === undefined) {
+    if (entry.size > 0) await write(out, entry.data);
+  } else {
+    await streamFile(out, entry, open);
+  }
+  if (entry.size % BLOCK !== 0) await write(out, paddingFor(entry.size));
+}
+
+/**
+ * A tar (ustar) of `entries` written to the stream `out` (which stays open: the caller ends it): the one stream the extraction container reads on its stdin. Each entry is `{ name, mode, data }` (a
+ * Buffer) or `{ name, mode, file }` (a path: its bytes are streamed by chunks of CHUNK_SIZE, never read whole, so the memory stays small whatever the file's size). Every entry is a regular
+ * file of root's, its data padded to whole 512-byte blocks, and the end is two empty blocks. Every name and every size is checked before anything is written. `io`: `open(file)` (a
+ * readable stream) and `sizeOf(file)`, for the tests.
+ */
+export async function writeTar(out, entries, io = NO_IO) {
+  const { open = realOpen, sizeOf = realSizeOf } = io;
+  const prepared = entries.map((entry) => {
+    const size = entry.file === undefined ? entry.data.length : sizeOf(entry.file);
+    return { ...entry, size, header: tarHeader({ name: entry.name, mode: entry.mode, size }) };
+  });
+  await prepared.reduce((previous, entry) => previous.then(() => writeEntry(out, entry, open)), Promise.resolve());
+  await write(out, Buffer.alloc(2 * BLOCK));
+}
+
+/** The entries of the one tar the extraction container unpacks: the AppImage (executable, under a fixed name whatever its own) and the check program. */
+export const tarEntries = ({ appImage, checkFile }) => [
+  { name: APPIMAGE_ENTRY, mode: 0o755, file: appImage },
+  { name: CHECK_FILE, mode: 0o644, file: checkFile },
+];
+
+/** The errors of a write that mean the container is gone (it ended before it read the whole tar): its exit code says why, so these are not the failure to report. */
+const CONTAINER_GONE = new Set(['EPIPE', 'ECONNRESET', 'ERR_STREAM_DESTROYED', 'ERR_STREAM_WRITE_AFTER_END', 'ERR_STREAM_PREMATURE_CLOSE']);
+
+/** The most of the container's stderr that is kept. */
+const STDERR_KEEP = 64 * 1024;
+
+/**
+ * Runs the extraction container and streams the tar of `entries` to its stdin: `start('docker', args, options)` is an async spawn (child_process.spawn's shape), `timeout` ends the container when it
+ * has not finished in time. Resolves with `{ status, stderr }` (the exit code and what the container said), or `{ status: null, stderr, error }` when it could not start, was ended by a signal, or
+ * when the tar could not be made (a file that cannot be read: the container is ended). Waits for the container's end, so the stream's end and the exit are both in.
+ */
+export async function streamExtraction(start, { args, entries, timeout }) {
+  const child = start('docker', args, { stdio: ['pipe', 'ignore', 'pipe'], timeout });
+  let stderr = '';
+  child.stderr.on('data', (chunk) => {
+    stderr = `${stderr}${chunk}`.slice(-STDERR_KEEP);
+  });
+  const closed = new Promise((resolve) => {
+    child.once('error', (error) => resolve({ status: null, stderr, error }));
+    child.once('close', (status, signal) => resolve(signal === null ? { status, stderr } : { status: null, stderr, error: new Error(`the container was ended by ${signal}`) }));
+  });
+  child.stdin.on('error', () => undefined); // a container that ended before it read the tar says why through its exit code
+  let writeError;
+  try {
+    await writeTar(child.stdin, entries);
+  } catch (error) {
+    writeError = error;
+  }
+  child.stdin.end();
+  if (writeError !== undefined && !CONTAINER_GONE.has(writeError.code)) {
+    child.kill();
+    return { status: null, stderr, error: writeError };
+  }
+  return closed;
 }
 
 /** The shell script of the extraction container, run with `sh -c`: unpacks the tar on its stdin into the volume, extracts the AppImage, puts the check program beside the worker's main.mjs and opens the tree for reading. */
@@ -179,7 +262,7 @@ function extractionScript() {
 }
 
 /**
- * The arguments of `docker run` for the extraction: one container of the build image that reads its stdin (the tar of `archiveOf`), removed at its end, no network, nothing pulled. It mounts
+ * The arguments of `docker run` for the extraction: one container of the build image that reads its stdin (the tar of `writeTar`), removed at its end, no network, nothing pulled. It mounts
  * the fresh volume and nothing else: no folder of this machine is named, so it works where the Docker daemon is not on this machine's file system. The extraction needs no FUSE
  * (`--appimage-extract` reads the file itself).
  */
@@ -453,7 +536,7 @@ function pullMissing(arch, { runSync, log }) {
  * order; throws (nothing judged) when an image is not here (or, with `o.pull`, cannot be pulled), the check program cannot be built or the extraction fails. The volume, every container and the
  * check program's folder are removed in every outcome. `deps`: `runSync(command, args, options)` (spawnSync's result shape: `options.input` is the stdin), `log(line)`, `id` (names the volume),
  * `probes`, `expectedNode`, `jpeg` (a Buffer), `expectedShipped` (what the manifest ships for the key), `makeDir()` (makes the folder the check program is built in: resolves its path),
- * `buildCheck(dir)` (resolves `{ dir, file }`), `archive({ appImage, checkFile })` (the tar the extraction reads on its stdin: a Buffer) and `removeDir(dir)`, which runs in every outcome, a failed build included.
+ * `buildCheck(dir)` (resolves `{ dir, file }`), `extract({ args, entries, timeout })` (runs the extraction container and streams the tar of `entries` to its stdin: resolves with `{ status, stderr }` or `{ status, stderr, error }`) and `removeDir(dir)`, which runs in every outcome, a failed build included.
  */
 export async function proveAnywhere(o, deps) {
   const images = ANYWHERE_IMAGES[o.arch];
@@ -465,9 +548,8 @@ export async function proveAnywhere(o, deps) {
   const started = [];
   try {
     const built = await deps.buildCheck(dir);
-    // The tar is made before the volume: an AppImage that cannot be read starts nothing. runImages is synchronous (every docker call is a blocking runSync), so this return ends it inside the try: the clean-up below cannot start before it has.
-    const archive = deps.archive({ appImage: o.appimage, checkFile: built.file });
-    return runImages({ o, images, names, archive, started, deps });
+    // Awaited inside the try: the clean-up below cannot start before the runs have ended.
+    return await runImages({ o, images, names, built, started, deps });
   } finally {
     // The folder is removed whatever happened, its build failing included; the containers and the volume only when a container was started.
     if (started.length > 0) for (const args of removalCommands({ volume: names.volume, names: started })) deps.runSync('docker', args, { stdio: 'ignore' });
@@ -476,12 +558,13 @@ export async function proveAnywhere(o, deps) {
 }
 
 /** The extraction and the runs of each image, in order; `started` collects the names of the containers made, so the caller removes them whatever happens here. */
-function runImages({ o, images, names, archive, started, deps }) {
+async function runImages({ o, images, names, built, started, deps }) {
   const volumeMade = deps.runSync('docker', ['volume', 'create', names.volume]);
   if (volumeMade.status !== 0) throw new Error(`docker volume create ${names.volume} ended with exit ${volumeMade.status}: ${firstLines(volumeMade.stderr)}`);
   deps.log(`extracting ${path.basename(o.appimage)} once into the volume ${names.volume}`);
   started.push(names.extract);
-  const extracted = deps.runSync('docker', extractionArgs({ arch: o.arch, volume: names.volume, name: names.extract }), { timeout: EXTRACT_TIMEOUT_MS, input: archive });
+  const extracted = await deps.extract({ args: extractionArgs({ arch: o.arch, volume: names.volume, name: names.extract }), entries: tarEntries({ appImage: o.appimage, checkFile: built.file }), timeout: EXTRACT_TIMEOUT_MS });
+  if (extracted.error !== undefined) throw new Error(`the extraction of ${o.appimage} could not be done: ${extracted.error.message}`);
   if (extracted.status !== 0) throw new Error(`the extraction of ${o.appimage} ended with exit ${extracted.status}: ${firstLines(extracted.stderr)}`);
   const spec = encodeSpec(specOf({ probes: deps.probes, jpeg: deps.jpeg }));
   const results = images.map((image, index) => {
@@ -498,14 +581,8 @@ function runImages({ o, images, names, archive, started, deps }) {
 /** `spawnSync` that gives every call the buffer of MAX_BUFFER (the repo's runner passes none on: node's default is 1 MiB, and a document past it would end the call with ENOBUFS). */
 export const bufferedSpawnSync = (spawn) => (command, args, options) => spawn(command, args, { ...options, maxBuffer: MAX_BUFFER });
 
-/**
- * The `runSync` of the real run: `spawn` (spawnSync) from the folder `cwd` with the environment `env`, its output as text and the 16 MiB buffer, with the call's own `input` (the stdin of the
- * extraction), `stdio` and `timeout` passed on. The repository's runner (scripts/run.mjs) passes on no stdin, which the tar needs.
- */
-export const hostRunSync = (spawn, cwd, env) => {
-  const buffered = bufferedSpawnSync(spawn);
-  return (command, args, options = {}) => buffered(command, args, { cwd, env, encoding: 'utf8', ...options });
-};
+/** The `start` of the real run: `spawn` from the folder `cwd` with the environment `env`, and the call's own options (the stdin pipe, the time bound). */
+export const hostStart = (spawnChild, cwd, env) => (command, args, options = {}) => spawnChild(command, args, { cwd, env, ...options });
 
 /** Makes the folder the check program is built in, and remembers it in `tracked` for a stop signal; the run itself removes it in every outcome. */
 export async function makeCheckFolder(tracked) {
@@ -521,7 +598,8 @@ async function main() {
     return 2;
   }
   const { appimage, arch, pull } = parsed.options;
-  const runSync = hostRunSync(spawnSync, ROOT, process.env);
+  const { runSync } = runner(ROOT, process.env, { spawnSync: bufferedSpawnSync(spawnSync) });
+  const start = hostStart(spawn, ROOT, process.env);
   const id = randomBytes(4).toString('hex');
   const tracked = { dir: undefined };
   const names = containerNames(arch, id);
@@ -544,7 +622,7 @@ async function main() {
       {
         runSync,
         log: console.log,
-        archive: archiveOf,
+        extract: (job) => streamExtraction(start, job),
         id,
         probes: probesForAnywhere(pins),
         expectedNode: nodeOf(manifest, `linux-${arch}`).version,
