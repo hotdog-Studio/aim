@@ -11,6 +11,7 @@ import {
   bundledRefusal,
   BUNDLED_PLATFORM_KEYS,
   LEFT_OUT_FILE,
+  SHIPPED_FILE,
   bundledToolsDir,
   checkoutHasFetch,
   LEFT_OUT_ITEMS,
@@ -34,6 +35,7 @@ import {
   resolveTool,
   setToolResolver,
   shimRefusal,
+  shippedPrograms,
   toolsDir,
   toolsPlatform,
   withRunSettings,
@@ -1327,6 +1329,107 @@ describe.each<Platform>(['linux', 'win32'])('a tool left out at install, in the 
     const { resolver } = resolverOf();
     expect(await resolver.resolve('ffmpeg')).toMatchObject({ path: inBundle, via: 'bundled' });
     expect(resolver.leftOut!().size).toBe(0);
+  });
+});
+
+describe('shippedPrograms: the list a build writes of the programs it ships', () => {
+  const folderWith = (text: string | undefined): string => {
+    const folder = path.join(root, 'bundled');
+    fs.mkdirSync(folder, { recursive: true });
+    if (text !== undefined) fs.writeFileSync(path.join(folder, SHIPPED_FILE), text);
+    return folder;
+  };
+
+  it('is named shipped-programs.txt, as scripts/build-app.mjs writes it', () => {
+    expect(SHIPPED_FILE).toBe('shipped-programs.txt');
+  });
+
+  it('reads one program a line, CRLF or LF, ignoring blank lines, comment lines and a leading byte order mark, each program once', () => {
+    expect([...shippedPrograms(folderWith('﻿# the programs\r\nffmpeg\r\n\r\n  gphoto2  \n#ffprobe\nffmpeg\n'))].sort()).toEqual(['ffmpeg', 'gphoto2']);
+  });
+
+  it('lists nothing with no folder, no file or one that cannot be read (a checkout, the Docker image and an older build have none)', () => {
+    expect(shippedPrograms(undefined).size).toBe(0);
+    expect(shippedPrograms('').size).toBe(0);
+    expect(shippedPrograms(folderWith(undefined)).size).toBe(0);
+    fs.mkdirSync(path.join(root, 'bundled', SHIPPED_FILE));
+    expect(shippedPrograms(path.join(root, 'bundled')).size).toBe(0);
+  });
+});
+
+describe.each<Platform>(['linux', 'win32'])('a program the build ships, in the lookup on %s', (platform) => {
+  const file = (name: string): string => fileOf(platform, name);
+  const bundled = (): string => path.join(root, 'vendor', 'tools', `${platform}-x64`);
+  const resolverOf = () => {
+    const env: NodeJS.ProcessEnv = { PATH: path.join(root, 'onpath') };
+    let clock = 0;
+    const resolver = createToolResolver({ platform, env, toolsDir: path.join(root, 'tools'), now: () => clock, bundledDir: () => bundled(), log: () => undefined });
+    return { resolver, advance: (ms: number) => (clock += ms) };
+  };
+  const shipped = (...names: string[]): void => {
+    fs.mkdirSync(bundled(), { recursive: true });
+    fs.writeFileSync(path.join(bundled(), SHIPPED_FILE), `${names.join('\n')}\n`);
+  };
+  const fakesOnPath = (): void => {
+    for (const name of ['gphoto2', 'ffmpeg', 'perl', 'exiftool']) touch(`onpath/${file(name)}`);
+  };
+
+  it('is never taken from PATH when the bundled folder lacks it: the program is missing, and one the folder has is the bundled one', async () => {
+    fakesOnPath();
+    const own = touch(`vendor/tools/${platform}-x64/ffmpeg/bin/${file('ffmpeg')}`);
+    shipped('exiftool', 'ffmpeg', 'gphoto2', 'perl');
+    const { resolver } = resolverOf();
+    expect(await resolver.resolve('gphoto2')).toBeUndefined();
+    expect(await resolver.resolve('perl')).toBeUndefined();
+    expect(await resolver.resolve('exiftool')).toBeUndefined();
+    expect(await resolver.resolve('ffmpeg')).toMatchObject({ path: own, via: 'bundled' });
+  });
+
+  it('still takes a program the list does not name from PATH', async () => {
+    const fake = touch(`onpath/${file('ffprobe')}`);
+    shipped('ffmpeg');
+    const { resolver } = resolverOf();
+    expect(await resolver.resolve('ffprobe')).toMatchObject({ path: fake, via: 'path' });
+  });
+
+  it("still takes the person's own copy in the tools folder", async () => {
+    fakesOnPath();
+    const own = touch(`tools/${file('gphoto2')}`);
+    shipped('gphoto2');
+    const { resolver } = resolverOf();
+    expect(await resolver.resolve('gphoto2')).toMatchObject({ path: own, via: 'tools' });
+  });
+
+  it('takes a program the installer left out from PATH, the person having installed it themselves', async () => {
+    const fake = touch(`onpath/${file('rclone')}`);
+    touch(`onpath/${file('restic')}`);
+    shipped('rclone', 'restic');
+    fs.writeFileSync(path.join(bundled(), LEFT_OUT_FILE), 'rclone\r\n');
+    const { resolver } = resolverOf();
+    expect(await resolver.resolve('rclone')).toMatchObject({ path: fake, via: 'path' });
+    expect(await resolver.resolve('restic')).toBeUndefined();
+  });
+
+  it('changes nothing with no list: PATH is searched as before', async () => {
+    const fake = touch(`onpath/${file('gphoto2')}`);
+    const { resolver } = resolverOf();
+    expect(await resolver.resolve('gphoto2')).toMatchObject({ path: fake, via: 'path' });
+    expect(resolver.shipped!().size).toBe(0);
+  });
+
+  it('reads the list with the lookup: kept for the cache time, dropped by forget()', async () => {
+    const fake = touch(`onpath/${file('gphoto2')}`);
+    const { resolver, advance } = resolverOf();
+    expect(await resolver.resolve('gphoto2')).toMatchObject({ path: fake });
+    shipped('gphoto2');
+    expect(resolver.shipped!().size).toBe(0);
+    resolver.forget();
+    expect(await resolver.resolve('gphoto2')).toBeUndefined();
+    expect([...resolver.shipped!()]).toEqual(['gphoto2']);
+    fs.rmSync(path.join(bundled(), SHIPPED_FILE));
+    expect([...resolver.shipped!()]).toEqual(['gphoto2']);
+    advance(TOOL_CACHE_MS + 1);
+    expect(resolver.shipped!().size).toBe(0);
   });
 });
 

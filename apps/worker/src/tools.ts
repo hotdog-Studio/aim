@@ -337,11 +337,16 @@ export interface ToolResolver {
    * Read with the lookup, kept as long as an answer is, dropped by `forget()`. Absent on a stand-in that has no such record.
    */
   leftOut?(): ReadonlySet<string>;
+  /**
+   * The programs the build ships (`shipped-programs.txt` in the bundled folder, `shippedPrograms`): never looked up on PATH, unless the installer left them out. Read with the
+   * lookup, kept as long as an answer is, dropped by `forget()`. Absent on a stand-in that has no such list.
+   */
+  shipped?(): ReadonlySet<string>;
 }
 
 /**
  * A resolver for `platform`. A name is looked up in the tools folder, then in each direct subfolder of it, then in each subfolder's
- * `bin`, then in the copy that ships with AIM (`bundled`), then on PATH; the first file found wins. On Windows each folder is tried with
+ * `bin`, then in the copy that ships with AIM (`bundled`), then on PATH (never for a program the build lists as shipped, unless the installer left it out); the first file found wins. On Windows each folder is tried with
  * the extensions of PATHEXT (`.exe`, `.com`, `.cmd`, `.bat`) in the system's order, and a `.cmd` or `.bat` that is what the name resolves to comes back as not runnable. Off
  * Windows the name is tried as written and must be executable. Answers, missing ones too, are kept for 30 s.
  */
@@ -349,14 +354,17 @@ export function createToolResolver(opts: ToolResolverOptions): ToolResolver {
   const { platform, env } = opts;
   const now = opts.now ?? Date.now;
   const cache = new Map<string, { at: number; answer: Promise<ResolvedTool | undefined> }>();
-  let record: { at: number; folder: string | undefined; programs: ReadonlySet<string> } | undefined;
+  let record: { at: number; folder: string | undefined; programs: ReadonlySet<string>; shipped: ReadonlySet<string> } | undefined;
 
-  const leftOut = (): ReadonlySet<string> => {
+  /** What the bundled folder records about itself: the programs the installer left out and the programs the build ships. Read together, kept for the cache time. */
+  const recorded = (): NonNullable<typeof record> => {
     const at = now();
     const folder = opts.bundledDir?.();
-    if (record === undefined || record.folder !== folder || at - record.at >= TOOL_CACHE_MS) record = { at, folder, programs: leftOutPrograms(folder, opts.log) };
-    return record.programs;
+    if (record === undefined || record.folder !== folder || at - record.at >= TOOL_CACHE_MS) record = { at, folder, programs: leftOutPrograms(folder, opts.log), shipped: shippedPrograms(folder) };
+    return record;
   };
+  const leftOut = (): ReadonlySet<string> => recorded().programs;
+  const shipped = (): ReadonlySet<string> => recorded().shipped;
 
   const toolsPlaces = async (folder: string | undefined, via: ToolSource = 'tools'): Promise<Place[]> => {
     if (folder === undefined || folder === '') return [];
@@ -403,8 +411,12 @@ export function createToolResolver(opts: ToolResolverOptions): ToolResolver {
     const entry = opts.bundled?.(name);
     if (entry !== undefined) return { name, path: entry, via: 'bundled', runnable: true, entry: true };
     // A program the installer left out is never looked up in the bundled folder; the person's own copy (the tools folder above, PATH below) still counts.
-    const shipped = leftOut().has(name) ? undefined : await searchPlaces(name, await bundledPlaces(opts.bundledDir?.()));
-    if (shipped !== undefined) return shipped;
+    const left = leftOut().has(name);
+    const found = left ? undefined : await searchPlaces(name, await bundledPlaces(opts.bundledDir?.()));
+    if (found !== undefined) return found;
+    // A program the build ships is the bundled one or none: a copy of the same name on PATH is the system's, built for something else. The installer's own record says otherwise
+    // (the person installed it themselves).
+    if (!left && shipped().has(name)) return undefined;
     return searchPlaces(name, pathEntries(env, platform).map((dir): Place => ({ dir, via: 'path' })));
   };
 
@@ -427,6 +439,7 @@ export function createToolResolver(opts: ToolResolverOptions): ToolResolver {
       record = undefined;
     },
     leftOut,
+    shipped,
   };
 }
 
@@ -635,6 +648,26 @@ export const LEFT_OUT_PROGRAMS: Readonly<Record<string, readonly string[]>> = {
   restic: ['restic'],
   dnglab: ['dnglab'],
 };
+
+/**
+ * The list a build writes in the bundled tools folder of the programs it ships (`scripts/build-app.mjs`: every program of every tool it copied), one name a line. The worker
+ * never looks a program of the list up on PATH: a copy there is the system's, not the one AIM was built and tested with. An older build, a checkout and the Docker image have no list.
+ */
+export const SHIPPED_FILE = 'shipped-programs.txt';
+
+/**
+ * The programs the bundled `folder` lists as shipped (`SHIPPED_FILE`): ASCII, CRLF or LF; a line that starts with `#` and a blank line say nothing; a leading byte order mark is
+ * dropped. Empty with no folder, no file or one that cannot be read. A file read, nothing started.
+ */
+export function shippedPrograms(folder: string | undefined): ReadonlySet<string> {
+  if (folder === undefined || folder === '') return new Set();
+  try {
+    const lines = readFileSync(path.join(folder, SHIPPED_FILE), 'utf8').replace(/^\uFEFF/, '').split(/\r\n|\r|\n/);
+    return new Set(lines.map((line) => line.trim()).filter((line) => line !== '' && !line.startsWith('#')));
+  } catch {
+    return new Set();
+  }
+}
 
 /**
  * The record's text as its keys and its unknown words: ASCII, CRLF or LF; a line that starts with `#` and a blank line say nothing; a leading byte order mark is
