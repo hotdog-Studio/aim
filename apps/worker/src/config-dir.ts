@@ -179,10 +179,11 @@ export async function prepareConfigDir(dir: string, platform: Platform, deps: Co
   if (importRootInUse(env, platform)) await ensureImportRoot(env, platform, mkdir, deps.log);
 }
 
-/** The config folder of a Linux desktop install: made with 0700 (the folder holds the worker token and the database), made 0700 when it was there with more, then the import root. */
+/** The config folder of a Linux desktop install: made with 0700 (the folder holds the worker token and the database; a failure to make it throws as is), made 0700 when it was there with more, then the import root. */
 async function prepareLinuxDesktop(dir: string, env: NodeJS.ProcessEnv, mkdir: NonNullable<ConfigDirDeps['mkdir']>, deps: ConfigDirDeps): Promise<void> {
+  // A folder that cannot be made at all is not a privacy question: the creation error stops the start as it does everywhere else.
+  await mkdir(dir, { recursive: true, mode: PRIVATE_MODE });
   try {
-    await mkdir(dir, { recursive: true, mode: PRIVATE_MODE });
     const mode = (await (deps.statMode ?? readMode)(dir)) & 0o777;
     if (mode !== PRIVATE_MODE) {
       await (deps.chmod ?? fsChmod)(dir, PRIVATE_MODE);

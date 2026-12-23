@@ -13,10 +13,10 @@ import { canCopyVideo, ffmpegArgs, filterPathOf, HDR_CHAIN, HDR_FALLBACK_CHAIN, 
 import type { ArgsInput, VideoInfo } from './video-args.ts';
 import { derivedPath } from './paths.ts';
 
-/** The ways any folder is allowed on this machine: `*`, and, on Windows only (the desktop app), an unset list in desktop mode. */
+/** The ways any folder is allowed on this machine: `*`, and, on every system but macOS (where the desktop app does not run), an unset list in desktop mode. */
 const ANY_FOLDER_STUBS = [
   () => vi.stubEnv('AIM_ALLOWED_ROOTS', '*'),
-  ...(process.platform === 'win32' ? [() => { vi.stubEnv('AIM_ALLOWED_ROOTS', ''); vi.stubEnv('AIM_DESKTOP', '1'); }] : []),
+  ...(process.platform === 'darwin' ? [] : [() => { vi.stubEnv('AIM_ALLOWED_ROOTS', ''); vi.stubEnv('AIM_DESKTOP', '1'); }]),
 ];
 
 /** One ffprobe answer: an H.264 1080p30 clip with stereo AAC, changed by `over`. */
@@ -615,8 +615,8 @@ describe('video transformer: the config checks', () => {
     vi.stubEnv('AIM_ALLOWED_ROOTS', '*');
     expect(await problems({ lut })).toEqual([]);
     expect(await problems({ lut: 'luts/a.cube' })).toEqual([{ path: 'lut', message: 'Must be an absolute path' }]);
-    // An unset list is any folder in the desktop app, which is Windows-only.
-    if (process.platform === 'win32') {
+    // An unset list is any folder in the desktop app, which runs on every system but macOS.
+    if (process.platform !== 'darwin') {
       vi.stubEnv('AIM_ALLOWED_ROOTS', '');
       vi.stubEnv('AIM_DESKTOP', '1');
       expect(() => make({ lut })).not.toThrow();

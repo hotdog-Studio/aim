@@ -15,10 +15,10 @@ import { MetadataConfigSchema, createMetadataTransformer, locate, metadataTransf
 import type { MetadataConfig, TrackPoint } from './metadata.ts';
 import { derivedPath } from './paths.ts';
 
-/** The ways any folder is allowed on this machine: `*`, and, on Windows only (the desktop app), an unset list in desktop mode. */
+/** The ways any folder is allowed on this machine: `*`, and, on every system but macOS (where the desktop app does not run), an unset list in desktop mode. */
 const ANY_FOLDER_STUBS = [
   () => vi.stubEnv('AIM_ALLOWED_ROOTS', '*'),
-  ...(process.platform === 'win32' ? [() => { vi.stubEnv('AIM_ALLOWED_ROOTS', ''); vi.stubEnv('AIM_DESKTOP', '1'); }] : []),
+  ...(process.platform === 'darwin' ? [] : [() => { vi.stubEnv('AIM_ALLOWED_ROOTS', ''); vi.stubEnv('AIM_DESKTOP', '1'); }]),
 ];
 
 afterAll(async () => {
@@ -990,8 +990,8 @@ describe('validate and create', () => {
     vi.stubEnv('AIM_ALLOWED_ROOTS', '*');
     expect(await problems({ gpx_dir: outside })).toEqual([]);
     expect(await problems({ gpx_dir: 'tracks' })).toEqual([{ path: 'gpx_dir', message: 'Must be an absolute path' }]);
-    // An unset list is any folder in the desktop app, which is Windows-only.
-    if (process.platform === 'win32') {
+    // An unset list is any folder in the desktop app, which runs on every system but macOS.
+    if (process.platform !== 'darwin') {
       vi.stubEnv('AIM_ALLOWED_ROOTS', '');
       vi.stubEnv('AIM_DESKTOP', '1');
       expect(() => metadataTransformer.create('x', MetadataConfigSchema.parse({ gpx_dir: outside }))).not.toThrow();

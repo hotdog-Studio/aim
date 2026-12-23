@@ -1261,6 +1261,31 @@ describe('prepareConfigDir on a Linux desktop: a private config folder and the i
     expect(reports).toEqual([]);
   });
 
+  it('a config folder that cannot be created stops the start with the creation error itself, default or chosen: it is no privacy question, nothing is reported', async () => {
+    for (const [dir, env] of [
+      [CONFIG, HOME_ENV],
+      ['/srv/aim/config', { ...HOME_ENV, AIM_CONFIG_DIR: '/srv/aim/config' }],
+    ] as const) {
+      const fs = fakeFolders(undefined);
+      const reports: string[] = [];
+      const failed = await prepareConfigDir(dir, 'linux', {
+        ...fs.deps,
+        mkdir: () => Promise.reject(new Error('EACCES: permission denied, mkdir')),
+        report: (m) => void reports.push(m),
+        env,
+      }).then(
+        () => undefined,
+        (e: unknown) => e,
+      );
+      expect(failed).toBeInstanceOf(Error);
+      expect(failed).not.toBeInstanceOf(ConfigDirNotPrivate);
+      expect((failed as Error).message).toBe('EACCES: permission denied, mkdir');
+      expect(startFailure(failed)).toBeUndefined(); // a crash with its stack, as on a server
+      expect(reports).toEqual([]);
+      expect(fs.lines).toEqual([]);
+    }
+  });
+
   it('refuses the same way when the default folder\'s mode cannot be read', async () => {
     const fs = fakeFolders(0o755);
     const statMode = (): Promise<number> => Promise.reject(new Error('EACCES: permission denied'));
