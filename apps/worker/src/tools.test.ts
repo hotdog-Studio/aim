@@ -934,6 +934,90 @@ describe('a fetched Linux tool: where its programs are and the environment its m
     expect(await resolver().resolve('nona')).toHaveProperty('run');
   });
 
+  describe("a marker's env: names to values, with the tool's own folder as the one placeholder", () => {
+    const ENV = { CAMLIBS: '${dir}/usr/lib/camlibs', IOLIBS: '${dir}/usr/lib/iolibs' };
+    /** A single-archive program with a marker that has only `env` (no list). */
+    const camera = (env: unknown): string => {
+      const program = touch('vendor/tools/linux-x64/gphoto2/gphoto2');
+      marker('gphoto2', { schema: 1, tool: 'gphoto2', version: '1', kind: 'tar.xz', files: [], run: { env } });
+      return program;
+    };
+    const gphoto2Dir = (): string => path.join(BUNDLED(), 'gphoto2');
+
+    it('is valid alone, and ${dir} in a value is the tool\'s folder as found', async () => {
+      const program = camera(ENV);
+      expect(await resolver().resolve('gphoto2')).toEqual({
+        name: 'gphoto2',
+        path: program,
+        via: 'bundled',
+        runnable: true,
+        run: { libraryPath: [], path: [], env: { CAMLIBS: `${gphoto2Dir()}/usr/lib/camlibs`, IOLIBS: `${gphoto2Dir()}/usr/lib/iolibs` } },
+      });
+    });
+
+    it('replaces every ${dir} of a value, and keeps a value that has none as it is', async () => {
+      camera({ TWICE: '${dir}:${dir}/x', PLAIN: 'one-value', EMPTY: '' });
+      expect(await resolver().resolve('gphoto2')).toMatchObject({ run: { env: { TWICE: `${gphoto2Dir()}:${gphoto2Dir()}/x`, PLAIN: 'one-value', EMPTY: '' } } });
+    });
+
+    it('comes with the lists of a set, and a marker without env gives none', async () => {
+      nona();
+      marker('hugin', setOf({ ...RUN, env: { HUGIN_DATA: '${dir}/usr/share/hugin' } }));
+      expect(await resolver().resolve('nona')).toMatchObject({ run: { path: [inside('usr', 'bin')], env: { HUGIN_DATA: `${inside()}/usr/share/hugin` } } });
+      marker('hugin', setOf(RUN));
+      expect(await resolver().resolve('nona')).not.toHaveProperty('run.env');
+    });
+
+    it.each<[string, unknown]>([
+      ['a placeholder other than ${dir}', { CAMLIBS: '${HOME}/camlibs' }],
+      ['a placeholder with ${dir} inside its name', { CAMLIBS: '${dir2}/camlibs' }],
+      ['an unfinished placeholder', { CAMLIBS: '${dir' }],
+      ['a placeholder written in capitals', { CAMLIBS: '${DIR}/camlibs' }],
+      ['a name in lower case', { camlibs: '${dir}/x' }],
+      ['a name that starts with a digit', { '1LIBS': 'x' }],
+      ['a name with a dash', { 'CAM-LIBS': 'x' }],
+      ['an empty name', { '': 'x' }],
+      ['PATH, which the list owns', { PATH: '${dir}/bin' }],
+      ['LD_LIBRARY_PATH, which the list owns', { LD_LIBRARY_PATH: '${dir}/lib' }],
+      ['another LD_ name', { LD_PRELOAD: '${dir}/evil.so' }],
+      ['a value that is not text', { CAMLIBS: 4 }],
+      ['a value that is null', { CAMLIBS: null }],
+      ['a value with a newline', { CAMLIBS: 'a\nb' }],
+      ['a value with a NUL', { CAMLIBS: 'a\u0000b' }],
+      ['a value of 513 characters', { CAMLIBS: 'a'.repeat(513) }],
+      ['an env that is a list', ['CAMLIBS=x']],
+      ['an env that is text', 'CAMLIBS=x'],
+      ['an env that is null', null],
+      ['33 names', Object.fromEntries(Array.from({ length: 33 }, (_, i) => [`NAME${i}`, 'x']))],
+      ['nothing in it', {}],
+    ])('gives a marker with %s no run settings (the tool reads as it would with a broken marker)', async (_label, env) => {
+      const program = camera(env);
+      // A single archive's program is still found at its folder, only without run settings.
+      expect(await resolver().resolve('gphoto2')).toEqual({ name: 'gphoto2', path: program, via: 'bundled', runnable: true });
+    });
+
+    it('counts its names with the two lists toward the 32 entries, and keeps 32', async () => {
+      nona();
+      const names = (count: number): Record<string, string> => Object.fromEntries(Array.from({ length: count }, (_, i) => [`NAME${i}`, 'x']));
+      marker('hugin', setOf({ libraryPath: ['usr/lib'], path: ['usr/bin'], env: names(31) }));
+      expect(await resolver().resolve('nona')).toBeUndefined();
+      marker('hugin', setOf({ libraryPath: ['usr/lib'], path: ['usr/bin'], env: names(30) }));
+      expect(await resolver().resolve('nona')).toHaveProperty('run');
+    });
+
+    it('refuses the whole marker when one name is refused, even if the lists are fine', async () => {
+      nona();
+      marker('hugin', setOf({ ...RUN, env: { GOOD: 'x', PATH: 'y' } }));
+      expect(await resolver().resolve('nona')).toBeUndefined();
+    });
+
+    it('is refused when the tool folder holds the list delimiter, as the lists are', async () => {
+      const program = touch(`vendor/tools/linux-x64/gphoto2${path.delimiter}x/gphoto2`);
+      marker(`gphoto2${path.delimiter}x`, { schema: 1, tool: 'gphoto2', version: '1', kind: 'tar.xz', files: [], run: { env: ENV } });
+      expect(await resolver().resolve('gphoto2')).toEqual({ name: 'gphoto2', path: program, via: 'bundled', runnable: true });
+    });
+  });
+
   describe("an entry that exists must really be inside the tool's folder (a link is followed); one that does not exist is kept as text", () => {
     // A junction (a directory link that needs no privilege on Windows) is a plain symbolic link on Linux.
     const link = (from: string, to: string): void => {
@@ -1088,6 +1172,19 @@ describe('withRunSettings: the environment of one tool\'s spawn', () => {
     expect(withRunSettings(base, undefined)).toEqual(base);
     expect(withRunSettings(base, undefined)).not.toBe(base);
     expect(withRunSettings(base, { libraryPath: run.libraryPath, path: [] })).toEqual({ PATH: '/usr/bin', LD_LIBRARY_PATH: run.libraryPath.join(path.delimiter) });
+  });
+
+  it('sets each env entry over what the environment had, in a new object', () => {
+    const base = { CAMLIBS: '/system/camlibs', HOME: '/home/x' };
+    const env = withRunSettings(base, { env: { CAMLIBS: '/a/camlibs', IOLIBS: '/a/iolibs' } });
+    expect(env).toEqual({ CAMLIBS: '/a/camlibs', IOLIBS: '/a/iolibs', HOME: '/home/x' });
+    expect(base).toEqual({ CAMLIBS: '/system/camlibs', HOME: '/home/x' });
+  });
+
+  it('takes settings that have only env, only lists, or all three', () => {
+    expect(withRunSettings({ PATH: '/usr/bin' }, { env: { A: '1' } })).toEqual({ PATH: '/usr/bin', A: '1' });
+    expect(withRunSettings({ PATH: '/usr/bin' }, { path: run.path })).toEqual({ PATH: [...run.path, '/usr/bin'].join(path.delimiter) });
+    expect(withRunSettings({}, { ...run, env: { A: '1' } })).toEqual({ LD_LIBRARY_PATH: run.libraryPath.join(path.delimiter), PATH: run.path.join(path.delimiter), A: '1' });
   });
 });
 

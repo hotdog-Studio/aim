@@ -9,7 +9,7 @@ import { AppSettingsSchema } from '@aim/core/settings';
 import type { AppSettings } from '@aim/core/settings';
 import { usesRclone } from './exporters/restic.ts';
 import { builtinRegistry } from './plugins/load.ts';
-import { FETCHED_TOOLS, HELPER_TOOL, INSTALL_ON_LINUX, TOOL_NEEDS, allNeeds, bareToolNames, installText, isProductSource, missingToolWarnings, toolNames, toolsReport } from './tool-needs.ts';
+import { FETCHED_TOOLS, HELPER_TOOL, INSTALL_ON_LINUX, OPTIONAL_PROGRAMS, TOOL_NEEDS, allNeeds, bareToolNames, installText, isProductSource, missingToolWarnings, toolNames, toolsReport } from './tool-needs.ts';
 import type { ToolLookup } from './tool-needs.ts';
 import { LEFT_OUT_PROGRAMS } from './tools.ts';
 import type { ResolvedTool } from './tools.ts';
@@ -620,6 +620,7 @@ describe('every tool the product source runs is in TOOL_NEEDS', () => {
     'sources/block.ts': ['blkid', 'mount', 'umount', 'blockdev'],
     'sources/udisks.ts': ['udisksctl'],
     'sources/camera/gphoto2-transport.ts': ['gphoto2'],
+    'sources/camera/usb-access-linux.ts': ['gio'],
     'sources/index.ts': ['gphoto2'],
   };
 
@@ -668,7 +669,7 @@ describe('every tool the product source runs is in TOOL_NEEDS', () => {
     const files = readdirSync(WORKER_SRC, { recursive: true, encoding: 'utf8' }).filter(isProductSource);
     // A floor, not a count to match: the worker has about a hundred product files, and the scan reaches into each folder.
     expect(files.length).toBeGreaterThan(80);
-    const known = new Set(toolNames());
+    const known = new Set([...toolNames(), ...OPTIONAL_PROGRAMS]);
     const unknown: string[] = [];
     const seen = new Set<string>();
     const yielded = new Map<string, string[]>();
@@ -688,6 +689,8 @@ describe('every tool the product source runs is in TOOL_NEEDS', () => {
     // The other way round: a name in the table that nothing runs is a dead entry (or the scan lost a call shape).
     // The Windows helper is a file AIM starts through its own client (win-helper.ts), found by its path and never by this scan's runners.
     expect(toolNames().filter((name) => name !== HELPER_TOOL && !seen.has(name))).toEqual([]);
+    // An optional program is no row, but something must still start it, or it is dead too.
+    expect([...OPTIONAL_PROGRAMS].filter((name) => !seen.has(name))).toEqual([]);
   }, 20_000);
 });
 
@@ -830,6 +833,61 @@ describe('the card reader of the volumes type: the helper on Windows, lsblk and 
     const server = await toolsReport(everything, none, 'linux', new Set(), { arch: 'x64', checkout: false });
     expect(server.find((t) => t.name === 'lsblk')).toMatchObject({ install: INSTALL_ON_LINUX.lsblk });
     expect(server.find((t) => t.name === 'gphoto2')).toMatchObject({ install: INSTALL_ON_LINUX.gphoto2 });
+  });
+});
+
+describe('programs AIM starts only when the system has them (OPTIONAL_PROGRAMS)', () => {
+  const sources = (...types: string[]): AppSettings => doc({ sources: types.map((type) => instance(type, type)) });
+
+  it('is gio, which lets the Linux desktop go of a camera it holds', () => {
+    expect([...OPTIONAL_PROGRAMS]).toEqual(['gio']);
+  });
+
+  it('is no row of the table: a tool the report or the warnings could ask about', () => {
+    for (const name of OPTIONAL_PROGRAMS) expect(toolNames()).not.toContain(name);
+  });
+
+  it('is never in the report, on any platform, and never warned about, found or not', async () => {
+    const lookups = [lookupOf({}), lookupOf({ gio: '/usr/bin/gio', gphoto2: '/usr/bin/gphoto2' })];
+    const doc = sources('ptp', 'volumes', 'block');
+    for (const lookup of lookups) {
+      for (const platform of ['linux', 'win32', 'darwin'] as const) {
+        for (const desktop of [false, true]) {
+          const report = await toolsReport(doc, lookup, platform, new Set(), undefined, new Set(), desktop);
+          expect(report.map((t) => t.name), `${platform} ${desktop}`).not.toContain('gio');
+          expect((await missingToolWarnings(doc, lookup, platform, new Set(), new Set(), desktop)).join('\n')).not.toContain('gio');
+        }
+      }
+    }
+  });
+
+  it('is not asked of the lookup by the report', async () => {
+    const asked: string[] = [];
+    await toolsReport(sources('ptp'), (name) => {
+      asked.push(name);
+      return Promise.resolve(undefined);
+    }, 'linux', new Set(), undefined, new Set(), true);
+    expect(asked).not.toContain('gio');
+  });
+});
+
+describe('gphoto2 on a Linux desktop and on a Linux server', () => {
+  const cameras = doc({ sources: [instance('g', 'ptp')] });
+  const none = lookupOf({});
+
+  it('has an install sentence on the server and none on the desktop, which carries gphoto2 itself', async () => {
+    const server = await toolsReport(cameras, none, 'linux', new Set(), { arch: 'x64', checkout: false });
+    expect(server.find((t) => t.name === 'gphoto2')).toMatchObject({ found: false, install: 'sudo apt install gphoto2' });
+    const desktop = await toolsReport(cameras, none, 'linux', new Set(), { arch: 'x64', checkout: false }, new Set(), true);
+    expect(desktop.find((t) => t.name === 'gphoto2')).toMatchObject({ found: false });
+    expect(desktop.find((t) => t.name === 'gphoto2')).not.toHaveProperty('install');
+  });
+
+  it('is still a need of the camera type on both, and the camera is enabled by its instance', async () => {
+    for (const desktop of [false, true]) {
+      const report = await toolsReport(cameras, none, 'linux', new Set(), undefined, new Set(), desktop);
+      expect(report.find((t) => t.name === 'gphoto2')?.neededBy).toEqual([{ kind: 'source', typeId: 'ptp', enabled: true }]);
+    }
   });
 });
 

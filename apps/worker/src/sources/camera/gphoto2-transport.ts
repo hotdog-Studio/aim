@@ -19,6 +19,8 @@ import {
 import type { PtpFile } from '../gphoto2-parse.ts';
 import { UnreachableError, cameraLocalDir } from './transport.ts';
 import type { CameraFile, CameraIdentity, CameraListing, CameraPort, CameraTransport } from './transport.ts';
+import { CameraAccessError } from './usb-access-linux.ts';
+import type { UsbRelease } from './usb-access-linux.ts';
 
 /** `--auto-detect`: a camera that does not answer must not stall the device poll. */
 const DETECT_TIMEOUT_MS = 30_000;
@@ -57,12 +59,17 @@ function gphoto2Error(e: unknown): string {
   return line === undefined ? messageOf(e) : line.replace(/^\*{3} ?/, '').replace(/ ?\*{3}$/, '');
 }
 
+/** Whether a failed gphoto2 call says another program holds the camera. */
+const isBusyFailure = (e: unknown): boolean => e instanceof SysError && isBusyError(e.stderr);
+
 /**
  * What a failed gphoto2 call is to the core: `BusyError` when another program holds the camera; a network camera that failed in any
- * other way is `UnreachableError`, a USB one a plain `Error`; the message is gphoto2's own error line either way.
+ * other way is `UnreachableError`, a USB one a plain `Error`; the message is gphoto2's own error line either way. What the Linux desktop's
+ * recovery already made of a failure (the holder named in a `BusyError`, the access refusal) is given as it is.
  */
 function failureOf(port: CameraPort, e: unknown): Error {
-  if (e instanceof SysError && isBusyError(e.stderr)) return new BusyError();
+  if (e instanceof BusyError || e instanceof CameraAccessError) return e;
+  if (isBusyFailure(e)) return new BusyError();
   const message = gphoto2Error(e);
   return port.network ? new UnreachableError(message, { cause: e }) : new Error(message, { cause: e });
 }
@@ -93,9 +100,12 @@ export class Gphoto2Transport implements CameraTransport {
   private readonly run: Runner;
   /** The `ptpip:` port of every configured network camera. */
   private readonly networkPorts: string[];
+  /** On a Linux desktop: what lets the desktop go of a camera it holds (and names the program that still does). Absent everywhere else. */
+  private readonly usb: UsbRelease | undefined;
 
-  constructor(deps: { run: Runner; networkCameras?: readonly string[] }) {
+  constructor(deps: { run: Runner; networkCameras?: readonly string[]; release?: UsbRelease }) {
     this.run = deps.run;
+    this.usb = deps.release;
     this.networkPorts = (deps.networkCameras ?? []).map((a) => NETWORK_PORT_PREFIX + a);
   }
 
@@ -113,11 +123,20 @@ export class Gphoto2Transport implements CameraTransport {
     return [...detected, ...this.networkPorts.map((key) => this.portOf(key))];
   }
 
+  /**
+   * A gphoto2 call that claims the camera. On a Linux desktop a USB camera that cannot be claimed is handed to the recovery (the desktop lets go, one
+   * more try, the holder named); a network camera and every system without a recovery run the call once.
+   */
+  private claim(port: CameraPort, args: string[], opts: RunOptions): Promise<RunResult> {
+    const call = (): Promise<RunResult> => gphoto2(this.run, args, opts);
+    return this.usb === undefined || port.network ? call() : this.usb.claim(port.key, call, isBusyFailure);
+  }
+
   /** `--summary` claims the camera: its serial number, model and name. */
   async identify(port: CameraPort, timeoutMs: number): Promise<CameraIdentity> {
     let stdout: string;
     try {
-      ({ stdout } = await gphoto2(this.run, ['--port', port.key, '--summary'], { timeoutMs }));
+      ({ stdout } = await this.claim(port, ['--port', port.key, '--summary'], { timeoutMs }));
     } catch (e) {
       throw failureOf(port, e);
     }
@@ -127,7 +146,7 @@ export class Gphoto2Transport implements CameraTransport {
   async list(port: CameraPort): Promise<CameraListing> {
     let stdout: string;
     try {
-      ({ stdout } = await gphoto2(this.run, ['--port', port.key, '--list-files'], { timeoutMs: LIST_TIMEOUT_MS }));
+      ({ stdout } = await this.claim(port, ['--port', port.key, '--list-files'], { timeoutMs: LIST_TIMEOUT_MS }));
     } catch (e) {
       // Listing claims the camera as --summary does: another program holding it is the busy case.
       throw failureOf(port, e);

@@ -6,8 +6,11 @@ import type { Platform } from '@aim/core/platform';
 import type { SourceType } from '@aim/core/plugins';
 import { dropRootMessage, dropRootProblems } from '../drop-roots.ts';
 import { commandExists } from '../sys.ts';
+import type { Runner } from '../sys.ts';
 import { DEFAULT_DONE_DIR, DONE_DIR_MESSAGE, isDoneDirName } from './after-import.ts';
 import { BLOCK_CAPABILITIES, BlockSource } from './block.ts';
+import { usbReleaseOver } from './camera/usb-access-linux.ts';
+import type { UsbRelease } from './camera/usb-access-linux.ts';
 import { DROP_CAPABILITIES, DropSource } from './drop.ts';
 import { PTP_CAPABILITIES, PtpConfigSchema, PtpSource, networkCameraProblems } from './ptp.ts';
 import { ptpipType } from './ptpip.ts';
@@ -59,6 +62,11 @@ export interface BuiltinSourceContext {
    * It changes nothing on other platforms.
    */
   desktop?: boolean;
+  /**
+   * The seam of the camera's recovery on a Linux desktop: given the source's runner and log, what lets the desktop go of a camera it holds. Asked for a Linux
+   * desktop only (`desktop`), once for each camera source made; default `usbReleaseOver` (the real runner's `gio`, and `/proc`). A test names its own.
+   */
+  usbRelease?: (run: Runner, log: (line: string) => void) => UsbRelease;
   /**
    * The seam of the `volumes` card reader: given the platform, the type when a volume lister exists for it, else `undefined`
    * (`volumesTypeFor`; the worker fills it, Windows and a Linux desktop). Absent, no platform registers `volumes`. On Linux it is asked
@@ -112,6 +120,8 @@ const ptpType = (ctx: BuiltinSourceContext): SourceType<typeof PtpConfigSchema> 
       log: deps.log,
       networkCameras: config.network_cameras,
       reprobeMs: config.reprobe_s * 1000,
+      // The camera type is registered on Linux only, so a desktop here is a Linux desktop: the one place a camera may be held by the desktop's own file manager.
+      release: ctx.desktop === true ? (ctx.usbRelease ?? usbReleaseOver)(deps.run, deps.log) : undefined,
     }),
 });
 

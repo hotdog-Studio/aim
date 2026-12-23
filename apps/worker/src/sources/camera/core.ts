@@ -9,6 +9,7 @@ import { messageOf } from '../../errors.ts';
 import type { ManagerHooks } from '../hooks.ts';
 import { cameraLocalPath, folderSegments } from './transport.ts';
 import type { CameraFile, CameraListing, CameraPort, CameraTransport } from './transport.ts';
+import { CameraAccessError } from './usb-access-linux.ts';
 
 /** `identify` of a USB camera: one that does not answer must not stall the device poll. */
 const PROBE_TIMEOUT_MS = 30_000;
@@ -126,7 +127,8 @@ interface Probe {
   at: number;
 }
 
-type Summary = { busy: true } | { busy: false; serial: string | null; model: string | undefined; label: string | undefined };
+/** `message` is the transport's own, when it gave one (it names the program that holds the camera): the busy error the core throws carries it. */
+type Summary = { busy: true; message: string } | { busy: false; serial: string | null; model: string | undefined; label: string | undefined };
 
 /** What a source of the core's own is made of: its transport, and the settings of the rules the core applies. */
 export interface CameraSourceDeps {
@@ -423,7 +425,7 @@ export class CameraSource implements Source, ManagerHooks {
       const serial = identity.serial?.trim();
       return { busy: false, serial: serial === undefined || serial === '' ? null : serial, model: identity.model, label: identity.label };
     } catch (e) {
-      if (e instanceof BusyError) return { busy: true };
+      if (e instanceof BusyError) return { busy: true, message: e.message };
       throw e;
     }
   }
@@ -441,6 +443,8 @@ export class CameraSource implements Source, ManagerHooks {
     try {
       answer = await this.summary(port);
     } catch (e) {
+      // The Linux desktop's own refusal already says it all: nothing goes in front of it.
+      if (e instanceof CameraAccessError) throw e;
       if (!port.network) throw new Error(`Cannot open the camera: ${detailOf(e)}`, { cause: e });
       this.markStale(key);
       this.probeFailed(model, port, e);
@@ -450,7 +454,7 @@ export class CameraSource implements Source, ManagerHooks {
     this.answered(port);
     if (answer.busy) {
       this.markStale(key);
-      throw new BusyError();
+      throw new BusyError(answer.message);
     }
     this.probes.set(key, { model, serial: answer.serial, label: cameraName(port, model, answer.label), stale: false, at: this.now() });
     // A camera first seen busy is listed by its fallback ID; importing under it would split its dedupe index.
@@ -639,8 +643,9 @@ export class CameraSession implements SourceSession {
       // Listing claims the camera as `identify` does: another program holding it is the busy case.
       if (e instanceof BusyError) {
         this.onBusyListing?.();
-        throw new BusyError();
+        throw new BusyError(e.message);
       }
+      if (e instanceof CameraAccessError) throw e;
       throw new Error(`Cannot list the camera: ${detailOf(e)}`, { cause: e });
     }
     this.onListed?.();

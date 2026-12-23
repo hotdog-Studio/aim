@@ -66,6 +66,28 @@ describe('needsNotes on a feature whose missing tools a person installs (Linux)'
   });
 });
 
+describe('gphoto2 on a Linux desktop and on a Linux server', () => {
+  const camera = need('source', 'ptp');
+  /** What the worker sends for a Linux server (the install sentence of the table) and for a Linux desktop (none: the app carries its tools). */
+  const server: ToolView = { name: 'gphoto2', found: false, install: 'sudo apt install gphoto2', neededBy: [camera] };
+  const desktop: ToolView = { name: 'gphoto2', found: false, neededBy: [camera] };
+  const names = (n: ToolView['neededBy'][number]): string => `${n.kind}:${n.typeId}`;
+
+  it('tells a server how to install it in the camera\'s note, and tells a desktop no such thing', () => {
+    expect(needsNotes([server], 'source', 'ptp')).toEqual(['Needs gphoto2, which is not installed. To install: sudo apt install gphoto2']);
+    const notes = needsNotes([desktop], 'source', 'ptp');
+    expect(notes).toEqual(['Needs gphoto2, which is not installed']);
+    expect(notes.join('\n')).not.toContain('To install');
+    expect(notes.join('\n')).not.toContain('sudo');
+  });
+
+  it('says the same in the tool\'s own line: the install sentence on a server only', () => {
+    expect(toolLine(server, names)).toContain('To install: sudo apt install gphoto2');
+    expect(toolLine(desktop, names)).not.toContain('To install');
+    expect(toolLine(desktop, names)).not.toContain('sudo');
+  });
+});
+
 describe('needsNotes (the line on a feature that needs a tool that is not usable)', () => {
   const tools = [
     missing('pano_modify', need('transform', 'panorama')),

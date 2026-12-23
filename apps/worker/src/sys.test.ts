@@ -7,6 +7,7 @@ import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { EndTreeOptions } from './sys.ts';
 import { createToolResolver, setToolResolver, resolveTool } from './tools.ts';
+import type { RunnableTool } from './tools.ts';
 import { CIM_UTC_TICKS, LIST_TIMEOUT_MS, WINDOWS_LISTING, commandExists, setKillNote, descendantsOf, deviceHeld, endTree, parseWindowsListing, provenDescendants, realRun, runWindowsListing, run, setProcessTable, setRunner, setStreamRunner, setTreeEnd, setTreePlatform, startTimeOfStat, stream, runTaskkill, treeKiller, SysError } from './sys.ts';
 import type { ListedProcess } from './sys.ts';
 import { currentPlatform } from '@aim/core/platform';
@@ -1823,7 +1824,7 @@ describe('tools resolve through the one resolver', () => {
     const SHOW = 'console.log(JSON.stringify([process.env.LD_LIBRARY_PATH ?? null, process.env.PATH ?? null]))';
     // Windows keeps the system's `Path`; unsetting it leaves the one PATH this case sets (an undefined value unsets the inherited key).
     const base = { Path: undefined, PATH: path.dirname(node), LD_LIBRARY_PATH: path.join(path.sep, 'system', 'lib') };
-    const answers = (resolve: (name: string) => typeof withRun | typeof fakeNode): void =>
+    const answers = (resolve: (name: string) => RunnableTool): void =>
       setToolResolver({ platform: 'linux', resolve: (name) => Promise.resolve(resolve(name)), forget: () => undefined });
     const seen = (stdout: string): [string | null, string | null] => JSON.parse(stdout) as [string | null, string | null];
 
@@ -1835,6 +1836,16 @@ describe('tools resolve through the one resolver', () => {
       expect(onPath?.split(path.delimiter).slice(0, 2)).toEqual([bin, base.PATH]);
       expect(seen((await realRun('other', ['-e', SHOW], { env: base })).stdout)).toEqual([base.LD_LIBRARY_PATH, base.PATH]);
       expect({ ld: process.env.LD_LIBRARY_PATH, path: process.env.PATH }).toEqual(before);
+    }, 15_000); // two cold Node starts under the lane's load
+
+    it("run: a tool's env entries reach that spawn over the caller's, and never the worker's own environment or another tool", async () => {
+      const camera = { ...fakeNode, via: 'bundled' as const, run: { env: { AIM_TEST_CAMLIBS: path.join(path.sep, 'fetched', 'gphoto2', 'camlibs') } } };
+      answers((name) => (name === 'gphoto2' ? camera : fakeNode));
+      const show = 'console.log(JSON.stringify([process.env.AIM_TEST_CAMLIBS ?? null, process.env.PATH ?? null]))';
+      const stale = { ...base, AIM_TEST_CAMLIBS: 'the-callers-value' };
+      expect(seen((await realRun('gphoto2', ['-e', show], { env: stale })).stdout)).toEqual([camera.run.env.AIM_TEST_CAMLIBS, base.PATH]);
+      expect(seen((await realRun('other', ['-e', show], { env: stale })).stdout)[0]).toBe('the-callers-value');
+      expect(process.env.AIM_TEST_CAMLIBS).toBeUndefined();
     }, 15_000); // two cold Node starts under the lane's load
 
     it('stream: the same, line by line', async () => {

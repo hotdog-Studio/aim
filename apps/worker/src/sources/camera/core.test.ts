@@ -9,6 +9,7 @@ import { CameraSession, CameraSource, unsafePath, unsafeSegment } from './core.t
 import type { CameraSourceDeps } from './core.ts';
 import { UnreachableError, cameraLocalPath } from './transport.ts';
 import type { CameraFile, CameraIdentity, CameraListing, CameraPort, CameraTransport } from './transport.ts';
+import { CameraAccessError } from './usb-access-linux.ts';
 
 /**
  * The camera core against a fake transport: this is how the PTP/IP and WPD transports test their rules, and the
@@ -134,6 +135,35 @@ describe('CameraSource.poll (the rules over any transport)', () => {
 
     expect(await source.poll()).toEqual([{ ...CAMERA, id: `ptp-Nikon Z 6_2-${USB.key}`, busy: true }]);
     await expect(source.open(CAMERA)).rejects.toBeInstanceOf(BusyError);
+  });
+
+  it('keeps the message of the BusyError a transport gave when it refuses to open a busy camera, and the default one when it gave none', async () => {
+    const transport = new FakeTransport();
+    const naming = 'AIM cannot open the camera: darktable (pid 4321) is using it. Close that program and try again.';
+    transport.identities.set(USB.key, () => {
+      throw new BusyError(naming);
+    });
+    const { source } = sourceOf(transport);
+    // The camera is still listed as busy, as before.
+    expect(await source.poll()).toEqual([{ ...CAMERA, id: `ptp-Nikon Z 6_2-${USB.key}`, busy: true }]);
+    const named = await source.open(CAMERA).catch((e: unknown) => e);
+    expect(named).toBeInstanceOf(BusyError);
+    expect((named as BusyError).message).toBe(naming);
+
+    transport.identities.set(USB.key, () => {
+      throw new BusyError();
+    });
+    const plain = await sourceOf(transport).source.open(CAMERA).catch((e: unknown) => e);
+    expect((plain as BusyError).message).toBe('Camera busy or locked');
+  });
+
+  it('gives the access refusal of a transport as it is when opening, with no "Cannot open the camera" in front of it', async () => {
+    const transport = new FakeTransport();
+    const refusal = new CameraAccessError('AIM cannot open the camera: this system does not let your user use it.');
+    transport.identities.set(USB.key, () => {
+      throw refusal;
+    });
+    expect(await sourceOf(transport).source.open(CAMERA).catch((e: unknown) => e)).toBe(refusal);
   });
 
   it('leaves out a USB camera that does not answer and asks again only after the retry wait', async () => {
@@ -328,6 +358,28 @@ describe('CameraSession', () => {
     transport.listing = () => [];
     await collect(session.list());
     expect(events).toEqual(['busy', 'listed']);
+  });
+
+  it('keeps the message of the BusyError the transport gave when a listing finds the camera busy, and tells the source first', async () => {
+    const transport = new FakeTransport();
+    const events: string[] = [];
+    const session = sessionOf(transport, { onBusyListing: () => events.push('busy') });
+    transport.listing = () => {
+      throw new BusyError('AIM cannot open the camera: gimp (pid 9) is using it. Close that program and try again.');
+    };
+    const failure = await collect(session.list()).catch((e: unknown) => e);
+    expect(failure).toBeInstanceOf(BusyError);
+    expect((failure as BusyError).message).toBe('AIM cannot open the camera: gimp (pid 9) is using it. Close that program and try again.');
+    expect(events).toEqual(['busy']);
+  });
+
+  it('gives the access refusal of a transport as it is when listing, with no "Cannot list the camera" in front of it', async () => {
+    const transport = new FakeTransport();
+    const refusal = new CameraAccessError('AIM cannot open the camera: this system does not let your user use it.');
+    transport.listing = () => {
+      throw refusal;
+    };
+    expect(await collect(sessionOf(transport).list()).catch((e: unknown) => e)).toBe(refusal);
   });
 
   it('names the transport’s own message when a listing fails', async () => {

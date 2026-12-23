@@ -82,6 +82,13 @@ export const TOOL_NEEDS: Record<string, ToolNeed[]> = {
   ],
 };
 
+/**
+ * Programs AIM starts only when the system has them, which no feature needs: never in the report, never warned about. `gio` is the desktop's own file manager
+ * tool, which lets a Linux desktop go of a camera it mounted (`sources/camera/usb-access-linux.ts`): without it the camera works, the desktop just keeps its mount.
+ * The scan test knows them, and wants each started by something; `scripts/tools-set-programs.mjs` keeps them out of every fetched set.
+ */
+export const OPTIONAL_PROGRAMS: ReadonlySet<string> = new Set(['gio']);
+
 /** The table flat, in the order of its kinds. */
 export const allNeeds = (): ToolNeed[] => Object.values(TOOL_NEEDS).flat();
 

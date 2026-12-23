@@ -545,6 +545,12 @@
       "cases": 1
     },
     {
+      "file": "apps/worker/src/sources/camera/usb-access-linux.test.ts",
+      "title": "the holder search over the real /proc (Linux only: /proc is a Linux file system)",
+      "group": "posix-processes",
+      "cases": 1
+    },
+    {
       "file": "scripts/elf-needs.test.mjs",
       "title": "the machine's own Node program, a real ELF file",
       "group": "linux-real-elf",

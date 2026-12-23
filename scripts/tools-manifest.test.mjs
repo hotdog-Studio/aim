@@ -305,7 +305,8 @@ describe('the tools manifest', () => {
 
   it('keeps the list of system programs a set may not carry (the fetch\'s) in step with the worker\'s table: every program the worker asks for by name that no key fetches', async () => {
     const needs = await import(new URL('../apps/worker/src/tool-needs.ts', import.meta.url).href);
-    const asked = needs.toolNames().filter((name) => !needs.FETCHED_TOOLS.has(name));
+    // The table's names, and the programs AIM starts only when the system has them (OPTIONAL_PROGRAMS: no row, but a fetched set may not carry them either).
+    const asked = [...needs.toolNames(), ...needs.OPTIONAL_PROGRAMS].filter((name) => !needs.FETCHED_TOOLS.has(name));
     assert.deepEqual([...SYSTEM_PROGRAMS].toSorted((a, b) => a.localeCompare(b)), asked.toSorted((a, b) => a.localeCompare(b)));
     for (const key of Object.keys(manifest.platforms)) {
       const provided = new Set(Object.values(toolsOf(manifest, key)).flatMap((t) => [...t.provides, ...(t.alsoChecks ?? [])]));

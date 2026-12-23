@@ -1,0 +1,216 @@
+import { constants } from 'node:fs';
+import { access, readFile, readdir, readlink } from 'node:fs/promises';
+import { BusyError } from '@aim/core/plugins';
+import { messageOf } from '../../errors.ts';
+import { commandExists } from '../../sys.ts';
+import type { Runner } from '../../sys.ts';
+
+/*
+ * What a Linux desktop adds to a camera claim that failed: the desktop's own file manager (gvfs) mounts a camera it sees and holds its USB
+ * interface, so gphoto2 cannot claim it. This file knows the camera's node, whether the user may use that node, how to ask the desktop to let go,
+ * and which program still holds the node. It reads and runs through what it is given (`UsbDeps`), reads no platform of its own, and runs nothing as
+ * another user: the one-time fix for a node the user may not use is a rule the person adds themselves, written in AIM's docs.
+ */
+
+/** What is said when the user may not read and write the camera's node (the fix is a udev rule, which is not AIM's to write). */
+export const ACCESS_REFUSED_MESSAGE =
+  'AIM cannot open the camera: this system does not let your user use it. The one-time fix is in AIM\'s docs: deploy, "Cameras on Linux".';
+
+/** The program that has the camera's node open. */
+export interface Holder {
+  pid: number;
+  program: string;
+}
+
+/** What is said when another program holds the camera even after the desktop let go. */
+export const holderMessage = ({ pid, program }: Holder): string => `AIM cannot open the camera: ${program} (pid ${pid}) is using it. Close that program and try again.`;
+
+/** The user may not use the camera's node: not a busy camera, and no second try helps. */
+export class CameraAccessError extends Error {
+  constructor(message: string, options?: ErrorOptions) {
+    super(message, options);
+    this.name = 'CameraAccessError';
+  }
+}
+
+/** gphoto2's `usb:BBB,DDD`: the bus and the device, up to three digits each. */
+const USB_PORT = /^usb:(\d{1,3}),(\d{1,3})$/;
+
+/** The device node of a gphoto2 USB port (`usb:001,004` is `/dev/bus/usb/001/004`), or undefined for any other port. */
+export function usbNodeOf(portKey: string): string | undefined {
+  const match = USB_PORT.exec(portKey);
+  return match === null ? undefined : `/dev/bus/usb/${match[1]!.padStart(3, '0')}/${match[2]!.padStart(3, '0')}`;
+}
+
+/** The kinds of mount the desktop's file manager makes of a camera: PTP (`gphoto2://`) and MTP (`mtp://`). */
+const CAMERA_MOUNTS = ['gphoto2://', 'mtp://'];
+
+/**
+ * How long a camera that stayed held after the desktop let go is remembered as held. A USB camera that has never answered is asked at every poll, and each
+ * ask would run `gio` and search every process again: within this time the same answer is given after the one claim that is always made.
+ */
+const STILL_HELD_MS = 30_000;
+
+/** `gio` may be slow to answer while the desktop's volume service starts: a bound, so a stuck one cannot stall a poll. */
+const GIO_TIMEOUT_MS = 15_000;
+
+/** What `gio mount -l` printed, as the addresses of the camera mounts: each `Mount(N): <name> -> <uri>` line whose address is a camera's and is one word. */
+function cameraMountsOf(listing: string): string[] {
+  const uris = listing
+    .split(/\r?\n/)
+    .filter((line) => line.startsWith('Mount(') && line.includes(' -> '))
+    .map((line) => line.slice(line.lastIndexOf(' -> ') + 4).trim())
+    .filter((uri) => CAMERA_MOUNTS.some((scheme) => uri.startsWith(scheme)) && !/[\s\p{Cc}]/u.test(uri));
+  return [...new Set(uris)];
+}
+
+/** What the camera's recovery reads and runs: every real thing behind a seam, so a test gives it written answers. */
+export interface UsbDeps {
+  run: Runner;
+  /** Whether `gio` can be found (the tool resolver). */
+  gioFound: () => Promise<boolean>;
+  /** `fs.access`: rejects when the user may not do `mode` on `file`. */
+  access: (file: string, mode: number) => Promise<void>;
+  readdir: (dir: string) => Promise<string[]>;
+  readlink: (file: string) => Promise<string>;
+  readFile: (file: string) => Promise<string>;
+  /** The worker's own pid, which never counts as a holder. */
+  ownPid: number;
+  /** The clock `STILL_HELD_MS` is judged by (default `Date.now`). */
+  now?: () => number;
+  log?: (line: string) => void;
+}
+
+/**
+ * The recovery of a camera claim on a Linux desktop. Only the camera's USB port has a node; any other port is left as it is.
+ */
+export class UsbRelease {
+  private readonly deps: UsbDeps;
+  /** By node: when a camera was last found still held after the desktop let go, and the error that was given then. */
+  private readonly stillHeld = new Map<string, { at: number; error: unknown }>();
+
+  constructor(deps: UsbDeps) {
+    this.deps = deps;
+  }
+
+  /**
+   * `call` is a claim of the camera on gphoto2's port `portKey` (a gphoto2 call); `busy` tells whether a failure of it is "another program holds the
+   * camera". A failure of a USB camera is judged in this order: a node the user may not use gives `CameraAccessError`, with no release and no second try
+   * (an access problem does not always read as busy); a busy failure asks the desktop to let go and tries once more (nothing when `gio` is not found);
+   * a second busy failure names the holder when one is found (`BusyError` with its message). Every other failure is given as it was.
+   */
+  async claim<T>(portKey: string, call: () => Promise<T>, busy: (failure: unknown) => boolean): Promise<T> {
+    const node = usbNodeOf(portKey);
+    try {
+      const answer = await call();
+      if (node !== undefined) this.stillHeld.delete(node);
+      return answer;
+    } catch (firstError) {
+      if (node === undefined) throw firstError;
+      return await this.recover(node, firstError, call, busy);
+    }
+  }
+
+  private async recover<T>(node: string, first: unknown, call: () => Promise<T>, busy: (failure: unknown) => boolean): Promise<T> {
+    if (await this.accessRefused(node)) throw new CameraAccessError(ACCESS_REFUSED_MESSAGE, { cause: first });
+    if (!busy(first)) throw first;
+    const recent = this.stillHeld.get(node);
+    if (recent !== undefined && (this.deps.now ?? Date.now)() - recent.at < STILL_HELD_MS) throw recent.error ?? first;
+    if (!(await this.letGo())) throw first;
+    try {
+      const answer = await call();
+      this.stillHeld.delete(node);
+      return answer;
+    } catch (secondError) {
+      const holder = busy(secondError) ? await this.holder(node) : undefined;
+      const given = holder === undefined ? secondError : new BusyError(holderMessage(holder));
+      if (busy(secondError)) this.stillHeld.set(node, { at: (this.deps.now ?? Date.now)(), error: holder === undefined ? undefined : given });
+      throw given;
+    }
+  }
+
+  /** Whether the system refuses the user read and write on the node (a permission or an ownership refusal; a node that is gone is not one). */
+  async accessRefused(node: string): Promise<boolean> {
+    try {
+      await this.deps.access(node, constants.R_OK | constants.W_OK);
+      return false;
+    } catch (e) {
+      const code = (e as NodeJS.ErrnoException).code;
+      return code === 'EACCES' || code === 'EPERM';
+    }
+  }
+
+  /**
+   * Asks the desktop to let go of its camera mounts: `gio mount -l` lists them and `gio mount -u <uri>` unmounts each `gphoto2://` and `mtp://` one. A failure of
+   * `gio` is logged, never thrown. Resolves to whether a second try is worth making: only when `gio` was found.
+   */
+  async letGo(): Promise<boolean> {
+    if (!(await this.deps.gioFound())) return false;
+    const uris = await this.mounted();
+    await Promise.all(uris.map((uri) => this.unmount(uri)));
+    return true;
+  }
+
+  private async mounted(): Promise<string[]> {
+    try {
+      return cameraMountsOf((await this.deps.run('gio', ['mount', '-l'], { env: { LC_ALL: 'C' }, timeoutMs: GIO_TIMEOUT_MS })).stdout);
+    } catch (e) {
+      this.deps.log?.(`ptp: gio could not list the desktop's mounts: ${messageOf(e)}`);
+      return [];
+    }
+  }
+
+  private async unmount(uri: string): Promise<void> {
+    try {
+      await this.deps.run('gio', ['mount', '-u', uri], { env: { LC_ALL: 'C' }, timeoutMs: GIO_TIMEOUT_MS });
+    } catch (e) {
+      this.deps.log?.(`ptp: gio could not unmount ${uri}: ${messageOf(e)}`);
+    }
+  }
+
+  /**
+   * The program that has `node` open: the first by pid (the worker's own never counts) of the processes with a link to it in `/proc/<pid>/fd` that this
+   * user may read, named by `/proc/<pid>/comm`. Reads only; undefined when nobody is found.
+   */
+  async holder(node: string): Promise<Holder | undefined> {
+    const names = await this.deps.readdir('/proc').catch(() => [] as string[]);
+    const pids = names
+      .filter((name) => /^\d{1,10}$/.test(name))
+      .map(Number)
+      .filter((pid) => pid !== this.deps.ownPid)
+      .toSorted((a, b) => a - b);
+    const holds = await Promise.all(pids.map((pid) => this.holds(pid, node)));
+    const holders = pids.filter((_, i) => holds[i]);
+    const programs = await Promise.all(holders.map((pid) => this.programOf(pid)));
+    const found = programs.findIndex((program) => program !== undefined);
+    return found < 0 ? undefined : { pid: holders[found]!, program: programs[found]! };
+  }
+
+  /** Whether process `pid` has `node` open. A process that ended, or whose descriptors this user may not read, does not. */
+  private async holds(pid: number, node: string): Promise<boolean> {
+    const dir = `/proc/${pid}/fd`;
+    const fds = await this.deps.readdir(dir).catch(() => [] as string[]);
+    const links = await Promise.all(fds.map((fd) => this.deps.readlink(`${dir}/${fd}`).catch(() => undefined)));
+    return links.includes(node);
+  }
+
+  /** The name the kernel keeps for process `pid`, trimmed; undefined when it cannot be read, is blank, or holds a control character (it goes into a sentence). */
+  private async programOf(pid: number): Promise<string | undefined> {
+    const comm = (await this.deps.readFile(`/proc/${pid}/comm`).catch(() => '')).trim();
+    return comm === '' || /\p{Cc}/u.test(comm) ? undefined : comm;
+  }
+}
+
+/** The recovery over the worker's own runner, tool resolver and file system. */
+export function usbReleaseOver(run: Runner, log?: (line: string) => void): UsbRelease {
+  return new UsbRelease({
+    run,
+    gioFound: () => commandExists('gio'),
+    access: (file, mode) => access(file, mode),
+    readdir: (dir) => readdir(dir),
+    readlink: (file) => readlink(file),
+    readFile: (file) => readFile(file, 'utf8'),
+    ownPid: process.pid,
+    log,
+  });
+}

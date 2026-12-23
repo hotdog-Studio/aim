@@ -5,6 +5,7 @@ import type { Runner } from '../sys.ts';
 import { CameraSession, CameraSource, DEFAULT_REPROBE_S } from './camera/core.ts';
 import type { CameraSessionDeps } from './camera/core.ts';
 import { Gphoto2Transport } from './camera/gphoto2-transport.ts';
+import type { UsbRelease } from './camera/usb-access-linux.ts';
 import { portKeyOf } from './ptpip/transport.ts';
 
 /*
@@ -155,6 +156,7 @@ export { CAMERA_CAPABILITIES as PTP_CAPABILITIES } from './camera/core.ts';
 /** Cameras in PTP/MTP mode, through the gphoto2 CLI; their files are downloaded into the job's work dir. */
 export class PtpSource extends CameraSource {
   private readonly run: Runner;
+  private readonly release: UsbRelease | undefined;
 
   /**
    * `available`: whether gphoto2 is installed; without it no camera is polled and nothing fails (the
@@ -171,8 +173,10 @@ export class PtpSource extends CameraSource {
     networkCameras?: readonly string[];
     /** `reprobe_s` in ms; default 300 s. */
     reprobeMs?: number;
+    /** On a Linux desktop: what lets the desktop go of a camera it holds, and names the program that still does (`usbReleaseOver`). Absent everywhere else. */
+    release?: UsbRelease;
   }) {
-    const transport = new Gphoto2Transport({ run: deps.run, networkCameras: parseNetworkCameras(deps.networkCameras ?? []) });
+    const transport = new Gphoto2Transport({ run: deps.run, networkCameras: parseNetworkCameras(deps.networkCameras ?? []), release: deps.release });
     super({
       transport,
       kind: 'ptp',
@@ -186,6 +190,7 @@ export class PtpSource extends CameraSource {
       reprobeMs: deps.reprobeMs,
     });
     this.run = deps.run;
+    this.release = deps.release;
   }
 
   protected override openSession(deps: CameraSessionDeps): PtpSession {
@@ -193,6 +198,7 @@ export class PtpSource extends CameraSource {
       volumeId: deps.volumeId,
       port: deps.port.key,
       run: this.run,
+      release: this.release,
       batchSize: deps.batchSize,
       now: deps.now,
       onBusyListing: deps.onBusyListing,
@@ -204,9 +210,9 @@ export class PtpSource extends CameraSource {
 
 /** One camera, through gphoto2 on its port. Nothing is held between calls: the camera is free once no gphoto2 process runs. */
 export class PtpSession extends CameraSession {
-  constructor(deps: Omit<CameraSessionDeps, 'port' | 'transport'> & { port: string; run: Runner }) {
-    const { port, run, ...rest } = deps;
-    const transport = new Gphoto2Transport({ run });
+  constructor(deps: Omit<CameraSessionDeps, 'port' | 'transport'> & { port: string; run: Runner; release?: UsbRelease }) {
+    const { port, run, release, ...rest } = deps;
+    const transport = new Gphoto2Transport({ run, release });
     super({ ...rest, port: transport.portOf(port), transport });
   }
 }

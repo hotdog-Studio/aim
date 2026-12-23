@@ -29,10 +29,14 @@ export interface RunnableTool {
 /** The marker the fetch writes last in a tool's folder (`MARKER` in `scripts/tools-manifest.mjs`; a script test pins the two names together). */
 export const TOOL_MARKER = '.aim-tool.json';
 
-/** The marker's `run` made absolute: library folders for `LD_LIBRARY_PATH`, program folders for `PATH`, both inside the tool's own folder. */
+/**
+ * The marker's `run` made absolute: library folders for `LD_LIBRARY_PATH`, program folders for `PATH`, both inside the tool's own folder, and `env`,
+ * other variables the program needs (gphoto2's `CAMLIBS` and `IOLIBS`), with `${dir}` in a value already replaced by the tool's folder.
+ */
 export interface RunSettings {
-  libraryPath: string[];
-  path: string[];
+  libraryPath?: string[];
+  path?: string[];
+  env?: Record<string, string>;
 }
 
 /** A tool that was found but is a `.cmd` or `.bat` shim, which AIM never runs. */
@@ -207,20 +211,47 @@ async function walkMissing(realDir: string, current: string, rest: string[], dep
   }
 }
 
-/** The entries of the two lists made absolute (judged as text), or undefined when a list is not a list, they hold too many together, or one is refused. */
-function runEntries(dir: string, run: { libraryPath?: unknown; path?: unknown }): RunSettings | undefined {
+/** A variable name a marker may set: capitals, digits and `_`, starting with a letter. */
+const ENV_NAME = /^[A-Z][A-Z\d_]*$/;
+/** The one placeholder a value may hold: the tool's own folder. */
+const DIR_PLACEHOLDER = '${dir}';
+
+/** Whether a marker may set the variable `name`: not `PATH` and `LD_LIBRARY_PATH` (the two lists own them) nor any other `LD_` name (the loader's own switches). */
+const settable = (name: string): boolean => ENV_NAME.test(name) && name !== 'PATH' && !name.startsWith('LD_');
+
+/** The value of an `env` entry with `${dir}` replaced by `dir`, judged as text; undefined when it is not text, is over-long, has a control character, or holds another `${`. */
+function markerEnvValue(dir: string, value: unknown): string | undefined {
+  if (typeof value !== 'string' || value.length > MAX_ENTRY_LENGTH || /\p{Cc}/u.test(value)) return undefined;
+  const parts = value.split(DIR_PLACEHOLDER);
+  return parts.some((part) => part.includes('${')) ? undefined : parts.join(dir);
+}
+
+/** The `env` of a marker's `run` (names to text), `{}` when it has none; undefined when it is not an object of the shape above, holds more than `MAX_RUN_ENTRIES`, or one entry is refused. */
+function envEntries(dir: string, env: unknown): Record<string, string> | undefined {
+  if (env === undefined) return {};
+  if (typeof env !== 'object' || env === null || Array.isArray(env)) return undefined;
+  const entries = Object.entries(env);
+  if (entries.length > MAX_RUN_ENTRIES) return undefined;
+  const values = entries.map(([name, value]) => (settable(name) ? markerEnvValue(dir, value) : undefined));
+  return values.includes(undefined) ? undefined : Object.fromEntries(entries.map(([name], i) => [name, values[i] as string]));
+}
+
+/** The entries of the two lists made absolute (judged as text) and the `env` with its `${dir}`s replaced, or undefined when a list is not a list, they hold too many together, or one is refused. */
+function runEntries(dir: string, run: { libraryPath?: unknown; path?: unknown; env?: unknown }): RunSettings | undefined {
   // Only a list that is missing is absent: `null` is a garbled marker, refused by the array check below.
   const lists = [run.libraryPath === undefined ? [] : run.libraryPath, run.path === undefined ? [] : run.path];
-  if (!lists.every((list) => Array.isArray(list)) || lists.reduce((sum, list) => sum + (list as unknown[]).length, 0) > MAX_RUN_ENTRIES) return undefined;
+  const env = envEntries(dir, run.env);
+  if (env === undefined || !lists.every((list) => Array.isArray(list))) return undefined;
+  if (lists.reduce((sum, list) => sum + (list as unknown[]).length, Object.keys(env).length) > MAX_RUN_ENTRIES) return undefined;
   const [libraryPath, programs] = lists.map((list) => (list as unknown[]).map((entry) => insideTool(dir, entry)));
   if (libraryPath === undefined || programs === undefined || libraryPath.includes(undefined) || programs.includes(undefined)) return undefined;
-  return { libraryPath: libraryPath as string[], path: programs as string[] };
+  return { libraryPath: libraryPath as string[], path: programs as string[], ...(Object.keys(env).length === 0 ? {} : { env }) };
 }
 
 /**
- * The run settings of the fetched tool in `dir`, from its marker (`.aim-tool.json`: `run: { libraryPath, path }`, relative to the tool's folder).
- * Undefined, never a guess, when the tool has none (a single archive), the marker cannot be read or is not the schema 1 this reads, `run` is
- * not two lists, they hold more than `MAX_RUN_ENTRIES` together, an entry is refused (`insideTool`: as text; `reallyInside`: a link out), or the tool folder's
+ * The run settings of the fetched tool in `dir`, from its marker (`.aim-tool.json`: `run: { libraryPath, path, env }`, the lists relative to the tool's folder,
+ * `env` names to values with `${dir}` as the one placeholder). Undefined, never a guess, when the tool has none (a single archive), the marker cannot be read or is
+ * not the schema 1 this reads, `run` is not those, the lists and `env` hold more than `MAX_RUN_ENTRIES` together, an `env` name or value is refused (`envEntries`), an entry is refused (`insideTool`: as text; `reallyInside`: a link out), or the tool folder's
  * absolute path holds the list delimiter (it would split the variable: the set then reads as missing, which is the safe side).
  */
 async function readRunSettings(dir: string): Promise<RunSettings | undefined> {
@@ -235,14 +266,14 @@ async function readRunSettings(dir: string): Promise<RunSettings | undefined> {
   const run: unknown = (marker as { run?: unknown }).run;
   if (typeof run !== 'object' || run === null || Array.isArray(run)) return undefined;
   const settings = runEntries(dir, run);
-  if (settings === undefined || (settings.libraryPath.length === 0 && settings.path.length === 0)) return undefined;
+  if (settings === undefined || (settings.libraryPath?.length === 0 && settings.path?.length === 0 && settings.env === undefined)) return undefined;
   let realDir: string;
   try {
     realDir = await realpath(dir);
   } catch {
     return undefined;
   }
-  const inside = await Promise.all([...settings.libraryPath, ...settings.path].map((entry) => reallyInside(realDir, path.join(realDir, path.relative(dir, entry)))));
+  const inside = await Promise.all([...(settings.libraryPath ?? []), ...(settings.path ?? [])].map((entry) => reallyInside(realDir, path.join(realDir, path.relative(dir, entry)))));
   return inside.every(Boolean) ? settings : undefined;
 }
 
@@ -255,8 +286,9 @@ const listWith = (front: readonly string[], rest: string | undefined): string =>
  */
 export function withRunSettings<E extends Record<string, string | undefined>>(env: E, run: RunSettings | undefined): E {
   const next: Record<string, string | undefined> = { ...env };
-  if (run !== undefined && run.libraryPath.length > 0) next.LD_LIBRARY_PATH = listWith(run.libraryPath, env.LD_LIBRARY_PATH);
-  if (run !== undefined && run.path.length > 0) next.PATH = listWith(run.path, env.PATH);
+  if (run?.libraryPath !== undefined && run.libraryPath.length > 0) next.LD_LIBRARY_PATH = listWith(run.libraryPath, env.LD_LIBRARY_PATH);
+  if (run?.path !== undefined && run.path.length > 0) next.PATH = listWith(run.path, env.PATH);
+  Object.assign(next, run?.env);
   return next as E;
 }
 
@@ -348,7 +380,7 @@ export function createToolResolver(opts: ToolResolverOptions): ToolResolver {
       { dir: folder, via: 'bundled' },
       ...tools.map(({ sub, run }) => placeOf(sub, run)),
       ...tools.map(({ sub, run }) => placeOf(path.join(sub, 'bin'), run)),
-      ...tools.flatMap(({ run }) => (run === undefined ? [] : run.path.map((dir) => placeOf(dir, run)))),
+      ...tools.flatMap(({ run }) => (run?.path === undefined ? [] : run.path.map((dir) => placeOf(dir, run)))),
     ];
   };
 
