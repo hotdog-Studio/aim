@@ -575,8 +575,11 @@ export function createWorld({ env, log = console.log, trace = false }) {
       mountinfo: () => readFile('/proc/self/mountinfo', 'utf8'),
       environ: async (pid) => {
         try {
-          return await readFile(`/proc/${pid}/environ`, 'utf8');
-        } catch {
+          const text = await readFile(`/proc/${pid}/environ`, 'utf8');
+          say(`environ of ${pid}`, { names: text.split('\0').map((entry) => entry.split('=')[0]) }); // names only: a value may be a password
+          return text;
+        } catch (error) {
+          say(`environ of ${pid}`, { unreadable: error?.code ?? String(error) });
           return undefined;
         }
       },
@@ -864,11 +867,20 @@ async function stepPreconditions(ctx) {
   ctx.baselineMounts = new Set(parseMountinfo(await world.procs.mountinfo()).map((m) => m.mountPoint));
   await prepare(ctx);
   // the copies are made in the next step: the file the check was given is the same bytes, and the runtime needs it executable
-  await world.fs.chmod(ctx.appImage, 0o755);
+  await makeExecutable(world, ctx.appImage);
   const { checked, missing } = await missingLibraries(ctx, found.ldd);
   const lacking = librariesProblems({ missing, libraries });
   if (lacking.length > 0) throw new StepFailure(lacking);
   return `the session, ${WATCHER_NAME} and ${NOTIFICATIONS_NAME} are there, ${FUSE2_LIBRARY} is not known to ldconfig, ${fusermount3} is there, and the ${checked} programs of the app lack no library (${NOTIFY_LIBRARY} is there)`;
+}
+
+/** Makes the file executable; a file in a read-only place (a bind-mounted folder) is run as it is, and the first start says if it cannot be. */
+async function makeExecutable(world, file) {
+  try {
+    await world.fs.chmod(file, 0o755);
+  } catch (error) {
+    if (error?.code !== 'EROFS') throw error;
+  }
 }
 
 /** The processes of an earlier run on this machine, named and untouched. */

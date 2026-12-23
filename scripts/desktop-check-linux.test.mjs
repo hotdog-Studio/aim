@@ -704,7 +704,12 @@ function fakeDesktop({ flaws = [], extra = {} } = {}) {
         files.set(to, files.get(from));
         return Promise.resolve();
       },
-      chmod: () => Promise.resolve(),
+      chmod: (file) => {
+        const refuse = (code) => Promise.reject(Object.assign(new Error(`${code}: chmod ${file}`), { code }));
+        if (file !== GIVEN) return Promise.resolve(); // only the file the check was given lies in the read-only place
+        if (has('read-only-file')) return refuse('EROFS');
+        return has('chmod-denied') ? refuse('EACCES') : Promise.resolve();
+      },
       write: (file, text) => {
         files.set(file, text);
         const fakeDir = `${WORKSPACE}/${CHECK_FOLDER}/fake/`;
@@ -796,6 +801,15 @@ describe('the run on a desktop that goes wrong', () => {
     assert.match(failed[1].line, /FAILED: the menu entry's StartupWMClass: expected the window's class "io\.github\.hotdog-studio\.aim", observed "AIM"$/);
     assert.equal(outcome.results.length, 11);
     assert.equal(outcome.ok, false);
+  });
+
+  it('runs the file it was given as it is when its folder is read-only, and still fails on any other chmod error', async () => {
+    const readOnly = await failing(['read-only-file']);
+    assert.deepEqual(readOnly.failed, []);
+    assert.equal(readOnly.ids.length, STEPS.length);
+    const denied = await failing(['chmod-denied']);
+    assert.deepEqual(denied.ids, ['preconditions']);
+    assert.match(denied.failed[0].line, /FAILED: .*EACCES/);
   });
 
   it('fails the preconditions on a libfuse.so.2 that is known, before it copies or starts anything', async () => {
