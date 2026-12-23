@@ -124,7 +124,7 @@ const WRAPPER = "not a socket: a method named listen of this file's own wrapper 
 const EXCEPTIONS = [
   { file: 'apps/desktop/src/free-port.test.ts', key: '{ port: 0, host }, ready', gated: true, reason: 'the holder of a WILDCARD address that proves a program on every address, or on the dual-stack default, is seen as taken; it refuses to listen unless the wildcard variable is set, and its cases are skipped without it' },
   { file: 'apps/desktop/src/lock-reader.test.ts', key: 'name, resolve', reason: PIPE },
-  { file: 'apps/desktop/src/port-holder-system.test.ts', key: 'lockPipeName(token), resolve', reason: PIPE },
+  { file: 'apps/desktop/src/port-holder-system.test.ts', key: 'lockPipeName(token, platform), resolve', reason: PIPE },
   { file: 'apps/desktop/src/port-holder.test.ts', key: 'dgram', reason: "a string in the list of modules that port-holder.ts must never import ('node:dgram'): text, not a UDP socket" },
   { file: 'apps/worker/src/app.ts', key: '{ port: opts.port ?? 8001, host: opts.host ?? __LOOPBACK_LITERAL__ }', reason: "the worker's API: its host defaults to 127.0.0.1 and nothing passes another (the supervisor, the shell and every test give none)" },
   { file: 'apps/worker/src/config-dir.ts', key: 'name, () => { listening = true; server.unref(); resolve(stop); }', reason: PIPE },

@@ -1,10 +1,13 @@
 // The shell's reader of the config folder's lock: the worker's own evidence in the worker's own order, a lock that cannot be read held, and a test that reads the worker's
-// source so the copy cannot drift from `heldBy` of apps/worker/src/config-dir.ts.
+// source so the copy cannot drift from `heldBy` of apps/worker/src/config-dir.ts. The Linux rules (the boot id and the two start times) are also run through the worker's own
+// lock acquisition, so the answer the shell gives for a record is the one the worker gives.
+import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { readFileSync } from 'node:fs';
 import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { AlreadyRunning, acquireInstanceLock } from '../../worker/src/config-dir.ts';
 import { BOOT_SLACK_MS, PROOF_TIMEOUT_MS, lockIsHeld, lockPipeName, lockTokenOf, somethingListensOn } from './lock-reader.ts';
 import type { LockEvidence } from './lock-reader.ts';
 
@@ -68,12 +71,12 @@ describe('lockIsHeld: the worker\'s evidence, in the worker\'s order', () => {
     expect(await held(JSON.stringify({ pid: 4242 }))).toBe(true);
   });
 
-  it('the boot id and the start time of /proc are not read: they belong to a Linux worker, and the desktop app is Windows-only', async () => {
+  it('with no boot id and no start time to read (Windows, or a /proc that cannot be read), only the lock\'s own start decides, whatever else the lock says', async () => {
     const old = lockOf({ proof: undefined, started: '2020-01-01T00:00:00.000Z', bootId: 'boot-a', procStart: '777' });
-    // Only the lock's own start decides, and it is long before this boot: stale, whatever else the lock says.
     expect(await held(old)).toBe(false);
     const fresh = lockOf({ proof: undefined, bootId: 'boot-a', procStart: '777' });
     expect(await held(fresh)).toBe(true);
+    expect(await held(old, { bootId: () => Promise.resolve(undefined), startTimeOf: () => Promise.resolve(undefined) })).toBe(false);
   });
 
   it('a lock that cannot be read or understood is held: nothing is proven free', async () => {
@@ -86,6 +89,108 @@ describe('lockIsHeld: the worker\'s evidence, in the worker\'s order', () => {
   });
 });
 
+describe('lockIsHeld on Linux: the boot id and the two start times (the worker\'s order)', () => {
+  const OLD = '2020-01-01T00:00:00.000Z';
+  const boot = (id: string | undefined): Partial<LockEvidence> => ({ bootId: () => Promise.resolve(id) });
+  const started = (ticks: string | undefined): Partial<LockEvidence> => ({ startTimeOf: () => Promise.resolve(ticks) });
+
+  it('another boot id is stale, and the same boot id is held without asking the clock', async () => {
+    const old = lockOf({ proof: undefined, started: OLD, bootId: 'boot-a' });
+    expect(await held(old, boot('boot-b'))).toBe(false);
+    expect(await held(old, boot('boot-a'))).toBe(true);
+  });
+
+  it('two start times tell the pid from one that was taken: equal is held, different is a stranger on the pid', async () => {
+    const timed = lockOf({ proof: undefined, bootId: 'boot-a', procStart: '777' });
+    expect(await held(timed, { ...boot('boot-a'), ...started('777') })).toBe(true);
+    expect(await held(timed, { ...boot('boot-a'), ...started('888') })).toBe(false);
+    expect(await held(timed, { ...boot('boot-a'), ...started(undefined) })).toBe(true);
+  });
+
+  it('the start times decide before the boot id says "the same", and a different boot id before the start times', async () => {
+    const timed = lockOf({ proof: undefined, started: OLD, bootId: 'boot-a', procStart: '777' });
+    expect(await held(timed, { ...boot('boot-a'), ...started('888') })).toBe(false);
+    expect(await held(timed, { ...boot('boot-b'), ...started('777') })).toBe(false);
+    expect(await held(timed, { ...boot(undefined), ...started('777') })).toBe(true);
+    expect(await held(timed, { ...boot(undefined), ...started('888') })).toBe(false);
+  });
+
+  it('with no boot id of the lock\'s own, or none to compare, the start against the boot decides last', async () => {
+    const beforeBoot = new Date(NOW.getTime() - UPTIME_S * 1000 - BOOT_SLACK_MS - 1000).toISOString();
+    expect(await held(lockOf({ proof: undefined, started: beforeBoot }), { ...boot('boot-a'), ...started(undefined) })).toBe(false);
+    expect(await held(lockOf({ proof: undefined, started: beforeBoot, bootId: 'boot-a' }), { ...boot(undefined), ...started(undefined) })).toBe(false);
+    expect(await held(lockOf({ proof: undefined }), { ...boot('boot-a'), ...started(undefined) })).toBe(true);
+  });
+
+  it('a pipe proof is asked before the boot id, and a stale boot id does not undo an answering pipe', async () => {
+    const answering = lockOf({ started: OLD, bootId: 'boot-a', procStart: '777' });
+    expect(await held(answering, { ...boot('boot-b'), ...started('888'), pipeAnswers: () => Promise.resolve(true) })).toBe(true);
+    expect(await held(answering, { ...boot('boot-a'), ...started('777'), pipeAnswers: () => Promise.resolve(false) })).toBe(false);
+  });
+
+  it('a boot id or a start time that cannot be read at all is held, never free', async () => {
+    const timed = lockOf({ proof: undefined, bootId: 'boot-a', procStart: '777' });
+    expect(await held(timed, { bootId: () => Promise.reject(new Error('EACCES')) })).toBe(true);
+    expect(await held(timed, { ...boot('boot-a'), startTimeOf: () => Promise.reject(new Error('EACCES')) })).toBe(true);
+  });
+});
+
+describe('lockIsHeld answers what the worker\'s own lock acquisition answers for the same record (the worker is run)', () => {
+  const folders: string[] = [];
+  afterEach(async () => {
+    await Promise.all(folders.splice(0).map((folder) => rm(folder, { recursive: true, force: true })));
+  });
+
+  /** True when the worker refuses to start beside the lock (held), false when it takes the lock over (stale). */
+  async function workerHolds(record: Record<string, unknown>, own: { bootId?: string; start?: string }): Promise<boolean> {
+    const folder = await mkdtemp(path.join(os.tmpdir(), 'aim-worker-lock-'));
+    folders.push(folder);
+    await writeFile(path.join(folder, 'aim.lock'), JSON.stringify(record));
+    try {
+      const release = await acquireInstanceLock(folder, {
+        pid: 7,
+        now: () => NOW,
+        uptimeS: () => UPTIME_S,
+        isAlive: () => true,
+        bootIdOf: () => own.bootId,
+        startTimeOf: (pid) => (pid === 4242 ? own.start : undefined),
+        sleep: () => Promise.resolve(),
+        log: () => undefined,
+      });
+      await release();
+      return false;
+    } catch (e) {
+      if (e instanceof AlreadyRunning) return true;
+      throw e;
+    }
+  }
+
+  const beforeBoot = new Date(NOW.getTime() - UPTIME_S * 1000 - BOOT_SLACK_MS - 1000).toISOString();
+  const cases: Array<[string, Record<string, unknown>, { bootId?: string; start?: string }, boolean]> = [
+    ['another boot id', { pid: 4242, started: '2026-11-21T11:30:00.000Z', bootId: 'boot-a' }, { bootId: 'boot-b' }, false],
+    ['the same boot id, a start long before this boot', { pid: 4242, started: beforeBoot, bootId: 'boot-a' }, { bootId: 'boot-a' }, true],
+    ['the same start time', { pid: 4242, started: beforeBoot, bootId: 'boot-a', procStart: '777' }, { bootId: 'boot-a', start: '777' }, true],
+    ['another start time (the pid was taken)', { pid: 4242, started: '2026-11-21T11:30:00.000Z', bootId: 'boot-a', procStart: '777' }, { bootId: 'boot-a', start: '888' }, false],
+    ['no start time to read, the same boot id', { pid: 4242, started: beforeBoot, bootId: 'boot-a', procStart: '777' }, { bootId: 'boot-a' }, true],
+    ['no boot id to read, a start long before this boot', { pid: 4242, started: beforeBoot, bootId: 'boot-a' }, {}, false],
+    ['nothing to read, a recent start', { pid: 4242, started: '2026-11-21T11:30:00.000Z' }, {}, true],
+    ['nothing to read, a start long before this boot', { pid: 4242, started: beforeBoot }, {}, false],
+  ];
+
+  it.each(cases)('%s', async (_title, record, own, expected) => {
+    const mine = await lockIsHeld({
+      read: () => Promise.resolve(JSON.stringify(record)),
+      isAlive: () => true,
+      bootId: () => Promise.resolve(own.bootId),
+      startTimeOf: () => Promise.resolve(own.start),
+      now: () => NOW,
+      uptimeS: () => UPTIME_S,
+    });
+    expect(mine).toBe(expected);
+    expect(await workerHolds(record, own)).toBe(expected);
+  });
+});
+
 describe('lockTokenOf', () => {
   it('is the token a lock names, and undefined for a lock that names none or is not one', () => {
     expect(lockTokenOf(lockOf())).toBe(TOKEN);
@@ -95,14 +200,15 @@ describe('lockTokenOf', () => {
 });
 
 describe('somethingListensOn and lockPipeName (real sockets)', () => {
-  it('names the pipe the worker names on Windows', () => {
-    expect(lockPipeName('abc')).toBe(String.raw`\\.\pipe\aim-lock-abc`);
+  it('names the pipe the worker names on Windows, and the socket file in the temp folder it names on Linux', () => {
+    expect(lockPipeName('abc', 'win32')).toBe(String.raw`\\.\pipe\aim-lock-abc`);
+    expect(lockPipeName('abc', 'linux')).toBe(path.join(os.tmpdir(), 'aim-lock-abc.sock'));
   });
 
   it('answers true for something that listens, false for a name that does not exist', async () => {
-    // A pipe on a Windows host; a socket file in the temp folder on any other, where the test is run (the product reads pipes only).
+    // A pipe on a Windows host; a socket file in the temp folder on any other.
     const unique = `lock-reader-test-${process.pid}-${Date.now()}`;
-    const name = process.platform === 'win32' ? lockPipeName(unique) : path.join(os.tmpdir(), `aim-lock-${unique}.sock`);
+    const name = lockPipeName(unique, process.platform === 'win32' ? 'win32' : 'linux');
     expect(await somethingListensOn(name)).toBe(false);
     const server = net.createServer((socket) => socket.destroy());
     await new Promise<void>((resolve) => server.listen(name, resolve));
@@ -121,10 +227,12 @@ describe('the copy and the worker\'s rules cannot drift (the worker\'s source is
   it('has the same constants and the same pipe name', () => {
     expect(worker).toContain(`export const BOOT_SLACK_MS = ${BOOT_SLACK_MS / 60_000} * 60_000;`);
     expect(worker).toContain(`const PROOF_TIMEOUT_MS = ${PROOF_TIMEOUT_MS};`);
-    expect(squash(worker)).toContain(squash("platform === 'win32' ? String.raw`\\\\.\\pipe\\aim-lock-` + token : path.join(os.tmpdir(), `aim-lock-${token}.sock`)"));
+    const name = squash("platform === 'win32' ? String.raw`\\\\.\\pipe\\aim-lock-` + token : path.join(os.tmpdir(), `aim-lock-${token}.sock`)");
+    expect(squash(worker)).toContain(name);
+    expect(squash(readFileSync(new URL('./lock-reader.ts', import.meta.url), 'utf8'))).toContain(name);
   });
 
-  it('decides in the same order: the pid, the pipe, the start against the boot (the worker\'s boot id and start-time rules sit between, and are not copied)', () => {
+  it('decides in the same order: the pid, the pipe, the boot id, the two start times, the same boot id, the start against the boot', () => {
     const body = /async function heldBy\([^)]*\): Promise<boolean> \{([\s\S]*?)\n\}/.exec(worker)?.[1];
     expect(body).toBeDefined();
     const rules = squash(body ?? '');
@@ -135,6 +243,10 @@ describe('the copy and the worker\'s rules cannot drift (the worker\'s source is
       '!p.isAlive(holder.pid)) return false',
       "holder.proof === 'pipe' && holder.token !== undefined && p.proof !== undefined",
       'return await p.proof.answers(holder.token)',
+      'holder.bootId !== undefined && p.bootId !== undefined && holder.bootId !== p.bootId) return false',
+      'p.startTimeOf(holder.pid)',
+      'holder.procStart !== undefined && now !== undefined) return now === holder.procStart',
+      'holder.bootId !== undefined && holder.bootId === p.bootId) return true',
       'return !startedBeforeBoot(holder.started, p)',
     ];
     let at = -1;
@@ -147,6 +259,10 @@ describe('the copy and the worker\'s rules cannot drift (the worker\'s source is
       'if (!e.isAlive(holder.pid)) return false',
       "holder.proof === 'pipe' && holder.token !== undefined && e.pipeAnswers !== undefined",
       'return await e.pipeAnswers(holder.token)',
+      'holder.bootId !== undefined && bootId !== undefined && holder.bootId !== bootId) return false',
+      'await e.startTimeOf?.(holder.pid)',
+      'holder.procStart !== undefined && now !== undefined) return now === holder.procStart',
+      'holder.bootId !== undefined && holder.bootId === bootId) return true',
       'return !startedBeforeBoot(holder.started, e)',
     ];
     at = -1;

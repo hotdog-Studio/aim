@@ -98,7 +98,7 @@ function runShell(plan: Extract<BootPlan, { ok: true }>): void {
   if (plan.platform === 'win32') applyAppUserModelId((id) => app.setAppUserModelId(id));
 
   // The lock the shell reads is the one the worker keeps in ITS config folder: the shell's AIM_CONFIG_DIR over the plan's.
-  const locks = lockReadersFor(process.env, plan.paths.configDir);
+  const locks = lockReadersFor(process.env, plan.paths.configDir, plan.platform);
   // This launch's id for the single-instance lock, and the folder where a running AIM writes the ack of a launch it was told of (userData is shared by every launch of this profile).
   const launchId = randomUUID();
   const acks = createAckFiles(path.join(app.getPath('userData'), ACK_FOLDER), nodeAckIo, () => Date.now());
@@ -274,7 +274,7 @@ enter({
       releaseLock: () => app.releaseSingleInstanceLock(),
       // An override that is no full path was left out of the plan (planBoot): the lock is looked for where the running AIM keeps it. The environment is copied only then (as planBoot does):
       // its names are not case-sensitive, and a plain copy of it is.
-      configLockHeld: lockReadersFor(overrideProblem(process.env, plan.platform) === undefined ? process.env : withoutBadOverrides(process.env, plan.platform), plan.paths.configDir).lockHeld,
+      configLockHeld: lockReadersFor(overrideProblem(process.env, plan.platform) === undefined ? process.env : withoutBadOverrides(process.env, plan.platform), plan.paths.configDir, plan.platform).lockHeld,
       programsRunning: createProgramsRunning({ platform: plan.platform, env: process.env, run: runTool, installDir: plan.aimDir }),
       // A stopping AIM that is finishing a file says so with its mark: the wait lasts as long as it does, unless the launch is bounded (the silent installer, which never waits without end).
       finishing: () => createFinishingMark(app.getPath('userData'), nodeAckIo, () => Date.now()).fresh(),

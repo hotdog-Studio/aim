@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import { lockPipeName } from './lock-reader.ts';
+import type { ProcFs } from './proc-linux.ts';
 import { effectiveConfigDir } from './server.ts';
 import type { RunTool } from './port-holder.ts';
 import { configLockHeld, configLockToken, lockReadersFor, processAlive, runTool, textOrUndefined, tokenSid } from './port-holder-system.ts';
@@ -107,6 +108,8 @@ describe('processAlive', () => {
   });
 });
 
+const PLATFORMS = ['win32', 'linux'] as const;
+
 describe('configLockHeld (the one reader of the config folder lock, over a real folder)', () => {
   const folders: string[] = [];
   const folderWith = async (lock: string | undefined): Promise<string> => {
@@ -120,27 +123,69 @@ describe('configLockHeld (the one reader of the config folder lock, over a real 
   });
 
   it('is false when there is no lock, or it names a process that is gone', async () => {
-    expect(await configLockHeld(await folderWith(undefined))).toBe(false);
-    expect(await configLockHeld(await folderWith(JSON.stringify({ pid: 2_147_483_000 })))).toBe(false);
+    for (const platform of PLATFORMS) {
+      expect(await configLockHeld(await folderWith(undefined), platform), platform).toBe(false);
+      expect(await configLockHeld(await folderWith(JSON.stringify({ pid: 2_147_483_000 })), platform), platform).toBe(false);
+    }
   });
 
-  // The product reads Windows pipes alone: off Windows this name would be a file in the working folder.
-  it.skipIf(process.platform !== 'win32')('a stale lock whose pid is alive (this process stands for the stranger that took it) is free when the pipe it names does not exist, and held when it answers (Windows only: a real named pipe; the product reads pipes only on Windows)', async () => {
+  // The host's own name: a Windows named pipe, or a socket file in the temp folder, which is what the worker listens on there.
+  it('a stale lock whose pid is alive (this process stands for the stranger that took it) is free when the pipe or socket it names does not exist, and held when it answers (a real one)', async () => {
+    const platform = process.platform === 'win32' ? 'win32' : 'linux';
     const token = randomUUID();
     const lock = JSON.stringify({ pid: process.pid, started: new Date().toISOString(), token, proof: 'pipe' });
-    expect(await configLockHeld(await folderWith(lock))).toBe(false);
+    expect(await configLockHeld(await folderWith(lock), platform)).toBe(false);
     const server = net.createServer((socket) => socket.destroy());
-    await new Promise<void>((resolve) => server.listen(lockPipeName(token), resolve));
+    await new Promise<void>((resolve) => server.listen(lockPipeName(token, platform), resolve));
     try {
-      expect(await configLockHeld(await folderWith(lock))).toBe(true);
+      expect(await configLockHeld(await folderWith(lock), platform)).toBe(true);
     } finally {
       await new Promise<void>((resolve) => server.close(() => resolve()));
     }
   });
 
   it('is true when the lock names a live process (this one), and when it cannot be understood', async () => {
-    expect(await configLockHeld(await folderWith(JSON.stringify({ pid: process.pid })))).toBe(true);
-    expect(await configLockHeld(await folderWith('not json'))).toBe(true);
+    for (const platform of PLATFORMS) {
+      expect(await configLockHeld(await folderWith(JSON.stringify({ pid: process.pid })), platform), platform).toBe(true);
+      expect(await configLockHeld(await folderWith('not json'), platform), platform).toBe(true);
+    }
+  });
+
+  describe('on Linux, the worker\'s own lock (its boot id and the start time of its pid, read from /proc)', () => {
+    const BOOT = '0b9c1f64-3d7e-4a52-9c8e-6f1a2b3c4d5e';
+    /** A /proc with this pid's stat and the boot id (each undefined when it is not there), made the way the kernel prints them. */
+    function procWith(over: { stat?: string; boot?: string }): ProcFs {
+      const files = new Map<string, string>();
+      if (over.boot !== undefined) files.set('/proc/sys/kernel/random/boot_id', `${over.boot}\n`);
+      if (over.stat !== undefined) files.set(`/proc/${process.pid}/stat`, over.stat);
+      const refuse = (path: string): Promise<never> => Promise.reject(Object.assign(new Error(`ENOENT: ${path}`), { code: 'ENOENT' }));
+      return { readText: (path) => (files.has(path) ? Promise.resolve(files.get(path) ?? '') : refuse(path)), readLink: refuse, list: refuse };
+    }
+    const statOf = (ticks: number): string => `${process.pid} (a) b) S 1 1 1 0 -1 4194560 10 0 0 0 1 1 0 0 20 0 1 0 ${ticks} 1000 100`;
+    /** The lock the worker writes on Linux: no proof, the pid, its boot id and its start ticks. */
+    const lockWith = (over: Record<string, unknown> = {}): string =>
+      JSON.stringify({ pid: process.pid, started: '2020-01-01T00:00:00.000Z', token: randomUUID(), bootId: BOOT, procStart: '5000', ...over });
+
+    it('is held when the boot id and the start time of the pid are the lock\'s, however old its clock stamp is', async () => {
+      expect(await configLockHeld(await folderWith(lockWith()), 'linux', procWith({ boot: BOOT, stat: statOf(5000) }))).toBe(true);
+    });
+
+    it('is free when the lock is from another boot, or its pid has been taken by a process that started at another time', async () => {
+      expect(await configLockHeld(await folderWith(lockWith()), 'linux', procWith({ boot: 'another-boot', stat: statOf(5000) }))).toBe(false);
+      expect(await configLockHeld(await folderWith(lockWith()), 'linux', procWith({ boot: BOOT, stat: statOf(6000) }))).toBe(false);
+    });
+
+    it('is held when /proc says nothing and the lock\'s boot id is all there is (the same boot id is held without the clock), and free when its stamp is old and there is nothing to compare', async () => {
+      expect(await configLockHeld(await folderWith(lockWith()), 'linux', procWith({ boot: BOOT }))).toBe(true);
+      expect(await configLockHeld(await folderWith(lockWith({ bootId: undefined })), 'linux', procWith({}))).toBe(false);
+    });
+
+    it('reads no /proc on Windows: the same lock is judged by its stamp alone', async () => {
+      const reads: string[] = [];
+      const proc: ProcFs = { ...procWith({}), readText: (path) => (reads.push(path), Promise.reject(new Error('no /proc'))) };
+      expect(await configLockHeld(await folderWith(lockWith()), 'win32', proc)).toBe(false);
+      expect(reads).toEqual([]);
+    });
   });
 });
 
@@ -186,23 +231,23 @@ describe('the config folder the shell reads is the one the worker uses (serverEn
   it('every reader reads the override\'s folder: a lock placed only there is seen, a lock placed only in the default folder is not', async () => {
     const override = await folder({ ...held, token: 'in-override' });
     const fallback = await folder({ ...held, token: 'in-default' });
-    const withOverride = lockReadersFor({ AIM_CONFIG_DIR: override }, fallback);
+    const withOverride = lockReadersFor({ AIM_CONFIG_DIR: override }, fallback, process.platform === 'win32' ? 'win32' : 'linux');
     expect(await withOverride.lockToken()).toBe('in-override');
     expect(await withOverride.lockHeld()).toBe(true);
     // A folder with no lock of its own is free, whatever the default folder holds.
     const empty = await folder();
-    const readers = lockReadersFor({ AIM_CONFIG_DIR: empty }, fallback);
+    const readers = lockReadersFor({ AIM_CONFIG_DIR: empty }, fallback, process.platform === 'win32' ? 'win32' : 'linux');
     expect(await readers.lockToken()).toBeUndefined();
     expect(await readers.lockHeld()).toBe(false);
     // With no override the plan's folder is read.
-    const plain = lockReadersFor({}, fallback);
+    const plain = lockReadersFor({}, fallback, process.platform === 'win32' ? 'win32' : 'linux');
     expect(await plain.lockToken()).toBe('in-default');
     expect(await plain.lockHeld()).toBe(true);
   });
 
   it('a start with the override is not delayed: the worker\'s new token in the override\'s folder is seen as a change from the one before', async () => {
     const override = await folder({ ...held, token: 'previous-run' });
-    const readers = lockReadersFor({ AIM_CONFIG_DIR: override }, await folder());
+    const readers = lockReadersFor({ AIM_CONFIG_DIR: override }, await folder(), process.platform === 'win32' ? 'win32' : 'linux');
     const before = await readers.lockToken();
     await writeFile(path.join(override, 'aim.lock'), JSON.stringify({ ...held, token: 'this-start' }));
     const now = await readers.lockToken();

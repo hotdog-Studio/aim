@@ -73,10 +73,10 @@
   },
   "skips": [
     {
-      "file": "apps/desktop/src/port-holder-system.test.ts",
-      "title": "a stale lock whose pid is alive (this process stands for the stranger that took it) is free when the pipe it names does not exist, and held when it answers (Windows only: a real named pipe; the product reads pipes only on Windows)",
-      "group": "windows-real-os",
-      "cases": 1
+      "file": "apps/desktop/src/proc-linux.test.ts",
+      "title": "the real /proc (Linux only: this process's own files; Windows has no /proc)",
+      "group": "posix-processes",
+      "cases": 3
     },
     {
       "file": "apps/web/cypress/tasks.test.ts",

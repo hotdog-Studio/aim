@@ -3,8 +3,12 @@ import { execFile } from 'node:child_process';
 import { readFile } from 'node:fs/promises';
 import path from 'node:path';
 import { lockIsHeld, lockPipeName, lockTokenOf, somethingListensOn } from './lock-reader.ts';
+import type { LockEvidence } from './lock-reader.ts';
+import type { DesktopPlatform } from './paths.ts';
 import { systemTool } from './port-holder.ts';
 import type { RunTool } from './port-holder.ts';
+import { bootIdOf, parseStat, realProcFs } from './proc-linux.ts';
+import type { ProcFs } from './proc-linux.ts';
 import { effectiveConfigDir } from './server.ts';
 
 /** The most a system program may print (a netstat table of a busy machine is a few hundred KB). */
@@ -60,15 +64,34 @@ export function processAlive(pid: number, kill: (pid: number, signal: 0) => unkn
   }
 }
 
+/** The start time of `pid` as the worker writes it into its lock (`procStart`: field 22 of /proc/<pid>/stat as text); undefined when /proc cannot be read or is no stat line. */
+async function startTimeOf(proc: ProcFs, pid: number): Promise<string | undefined> {
+  try {
+    const stat = parseStat(await proc.readText(`/proc/${pid}/stat`));
+    return stat === undefined ? undefined : String(stat.startTicks);
+  } catch {
+    return undefined;
+  }
+}
+
+/** What the shell can read of the system for a lock: the pid, the pipe or socket of the lock's token on either system, and on Linux the boot id and the start time of /proc too. */
+function lockEvidenceFor(platform: DesktopPlatform, proc: ProcFs): LockEvidence {
+  const common: LockEvidence = {
+    isAlive: (pid) => processAlive(pid, (target, signal) => process.kill(target, signal)),
+    pipeAnswers: (token) => somethingListensOn(lockPipeName(token, platform)),
+  };
+  return platform === 'linux' ? { ...common, bootId: () => bootIdOf(proc), startTimeOf: (pid) => startTimeOf(proc, pid) } : common;
+}
+
 /**
- * Whether a live AIM holds the config folder `configDir`'s lock, by the worker's own evidence (`lock-reader.ts`: the pid, the lock's named pipe, then the lock's start against the boot):
- * the shell's wait for a previous run, the installer's `--quit` and the port module's judgement of a leftover all ask it. A lock that cannot be read counts as held.
+ * Whether a live AIM holds the config folder `configDir`'s lock, by the worker's own evidence (`lock-reader.ts`: the pid, the lock's named pipe or socket, on Linux the boot id and the two
+ * start times, then the lock's start against the boot): the shell's wait for a previous run, the installer's `--quit` and the port module's judgement of a leftover all ask it.
+ * A lock that cannot be read counts as held. `proc` is the real /proc unless a test gives another.
  */
-export function configLockHeld(configDir: string): Promise<boolean> {
+export function configLockHeld(configDir: string, platform: DesktopPlatform, proc: ProcFs = realProcFs): Promise<boolean> {
   return lockIsHeld({
     read: () => textOrUndefined((file) => readFile(file, 'utf8'), path.join(configDir, 'aim.lock')),
-    isAlive: (pid) => processAlive(pid, (target, signal) => process.kill(target, signal)),
-    pipeAnswers: (token) => somethingListensOn(lockPipeName(token)),
+    ...lockEvidenceFor(platform, proc),
   });
 }
 
@@ -86,7 +109,11 @@ export async function configLockToken(configDir: string): Promise<string | undef
  * The three readers of the config folder's lock the shell wires, for the folder the worker really uses (`effectiveConfigDir`: the shell's own `AIM_CONFIG_DIR` over the plan's):
  * whether a live AIM holds it (the wait for a previous run, `--quit` and the port module) and its token (the wait for a start's worker).
  */
-export function lockReadersFor(env: NodeJS.ProcessEnv, defaultDir: string): { lockHeld: () => Promise<boolean>; lockToken: () => Promise<string | undefined> } {
+export function lockReadersFor(
+  env: NodeJS.ProcessEnv,
+  defaultDir: string,
+  platform: DesktopPlatform,
+): { lockHeld: () => Promise<boolean>; lockToken: () => Promise<string | undefined> } {
   const dir = effectiveConfigDir(env, defaultDir);
-  return { lockHeld: () => configLockHeld(dir), lockToken: () => configLockToken(dir) };
+  return { lockHeld: () => configLockHeld(dir, platform), lockToken: () => configLockToken(dir) };
 }
