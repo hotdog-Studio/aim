@@ -156,6 +156,8 @@ function startShell(plan: Extract<BootPlan, { ok: true }>, parts: StartParts): v
   const sandboxOff = plan.platform === 'linux' && app.commandLine.hasSwitch('no-sandbox');
   const info = desktopInfo({ version: app.getVersion(), platform: plan.platform, importFolderNote: plan.importFolderNote, sandboxOff, menuEntry: parts.menuKind });
   smoke?.recordApp(smokeAppFacts());
+  // The shell makes a tray only where a tray host answered: the smoke reads which it was.
+  smoke?.recordTray(trayHost);
   // What was found of the tray host is told once, in the shell's own log too (Linux only: Windows always has a tray).
   if (plan.platform === 'linux') {
     const line = trayHost ? TRAY_HOST_ANSWERED_LINE : NO_TRAY_HOST_LINE;

@@ -75,7 +75,7 @@ export interface PageFacts {
   stateWaitedMs?: number;
   hasRequire: boolean;
   hasProcess: boolean;
-  bridge: { keys: string[]; version: unknown; platform: unknown; importFolderNote: unknown } | null;
+  bridge: { keys: string[]; version: unknown; platform: unknown; importFolderNote: unknown; sandboxOff?: unknown } | null;
   settings?: unknown;
   settingsError?: string;
   tools?: ToolFact[];
@@ -131,6 +131,10 @@ export interface SmokeReport {
   /** What `typeof window.aimDesktop` said on each of the shell's own pages (`file:`), and the text the page showed (its inline script ran under its CSP, and set text from the address). */
   shellPages: Array<{ url: string; bridge: string; shown: string }>;
   page?: PageFacts;
+  /** What the page's bridge says of Chromium's sandbox (`sandboxOff`, the value the Settings pane shows), copied once the app page was asked; absent when the bridge said none. */
+  sandboxOff?: boolean;
+  /** What the shell did about the tray: made when a tray host answered, else none (Linux desktops without one; Windows always has a tray). Absent until the shell has asked. */
+  tray?: 'made' | 'no tray host';
   processes?: ProcessFact[];
   probes?: ProbeFacts;
   navigation?: NavigationFacts;
@@ -247,6 +251,8 @@ export interface Smoke {
   lockRefused: () => void;
   /** What the refused launch did next (the running AIM acknowledged it, it waits for an AIM that is ending, it took the lock, it gave up): one line each. */
   launchWait: (event: LaunchWaitEvent) => void;
+  /** What the shell found out about the tray host before it built itself: a tray is made only when one answered. */
+  recordTray: (hostAnswered: boolean) => void;
   /** Stands in for the system's browser: records the address. */
   openExternal: (url: string) => void;
   /** Stands in for the native right-click menu: records the labels of its items (the smoke shows none, which would wait for a person). */
@@ -322,7 +328,7 @@ export const SETTINGS_PUSH_PROBE = `(async (bridge, waitMs, quietMs) => {
 export const PAGE_SCRIPT = String.raw`(async () => {
   const facts = { url: location.href, title: document.title, hasRequire: typeof require !== 'undefined', hasProcess: typeof process !== 'undefined' };
   const bridge = window.aimDesktop;
-  facts.bridge = bridge ? { keys: Object.keys(bridge).sort(), version: bridge.version, platform: bridge.platform, importFolderNote: bridge.importFolderNote } : null;
+  facts.bridge = bridge ? { keys: Object.keys(bridge).sort(), version: bridge.version, platform: bridge.platform, importFolderNote: bridge.importFolderNote, sandboxOff: bridge.sandboxOff } : null;
   if (bridge) {
     try { facts.settings = await bridge.getSettings(); } catch (error) { facts.settingsError = String(error && error.message); }
     try { await bridge.setSettings({ webPort: 9 }); facts.settingsRefused = 'accepted'; } catch (error) { facts.settingsRefused = String(error && error.message); }
@@ -538,6 +544,8 @@ export function startSmoke(deps: SmokeDeps): Smoke | undefined {
 
   async function checkApp(contents: SmokeContents): Promise<void> {
     report.page = (await contents.executeJavaScript(PAGE_SCRIPT)) as PageFacts;
+    const sandboxOff = report.page.bridge?.sandboxOff;
+    if (typeof sandboxOff === 'boolean') report.sandboxOff = sandboxOff;
     await waitForWorker(contents, report.page);
     // Electron's metrics carry memory and CPU figures that change at every look: only what identifies a process and says how it is confined is kept.
     report.processes = deps.metrics().map(({ pid, type, name, sandboxed, integrityLevel }) => ({ pid, type, name, sandboxed, integrityLevel }));
@@ -638,6 +646,10 @@ export function startSmoke(deps: SmokeDeps): Smoke | undefined {
     },
     secondInstance: () => {
       report.secondInstances += 1;
+      flush();
+    },
+    recordTray: (hostAnswered) => {
+      report.tray = hostAnswered ? 'made' : 'no tray host';
       flush();
     },
     launchFailed: (mode, message) => deps.log(launchFailedLine(mode, message)),

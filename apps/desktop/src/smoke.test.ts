@@ -1095,3 +1095,31 @@ describe('the probe of the settings push, run inside the app page (the pane\'s s
     expect(PAGE_SCRIPT).not.toContain('openLogFolder');
   });
 });
+
+describe('the sandbox and the tray, which the Linux smoke judges', () => {
+  it('the page script reads the sandbox fact of the bridge (the value the Settings pane shows)', () => {
+    expect(PAGE_SCRIPT).toContain('sandboxOff: bridge.sandboxOff');
+  });
+
+  it('the report holds what the page\'s bridge said of the sandbox, once the app page was asked: off, on, or nothing when the bridge said none', async () => {
+    for (const [said, kept] of [[true, true], [false, false], [undefined, undefined]] as const) {
+      const h = harness();
+      const smoke = startSmoke(h.deps);
+      const page = fakeContents({ page: { ...PAGE, bridge: { ...PAGE.bridge, sandboxOff: said } } });
+      smoke?.watch(page.contents, WINDOW);
+      await page.load(APP_URL);
+      await vi.waitFor(() => expect(h.last().stage).toBe('checked'));
+      expect(h.last().sandboxOff).toBe(kept);
+    }
+  });
+
+  it('the tray: made when a tray host answered, "no tray host" when none did, and absent until the shell says', () => {
+    const h = harness();
+    const smoke = startSmoke(h.deps);
+    expect(h.last().tray).toBeUndefined();
+    smoke?.recordTray(false);
+    expect(h.last().tray).toBe('no tray host');
+    smoke?.recordTray(true);
+    expect(h.last().tray).toBe('made');
+  });
+});
