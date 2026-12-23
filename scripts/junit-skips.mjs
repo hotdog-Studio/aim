@@ -6,13 +6,15 @@
 // - the real-tool lane: `node scripts/junit-skips.mjs --lane results/vitest-lane/test-results.xml` exits 1 when a case was skipped that
 //   is not on LANE_ALLOWED_SKIPS, or when a suite of LANE_SUITES ran no case at all, so a suite that skips itself (a tool its own probe
 //   cannot find) is a red build even if scripts/assert-lane-tools.mjs found the tool. `--allow=windows` adds WINDOWS_ALLOWED_SKIPS (what
-//   cannot exist on Windows, each with its reason) to the allowed list: the native real-tool gate, scripts/preflight-lane-native.mjs.
+//   cannot exist on Windows, each with its reason) to the allowed list: single cases that may skip, and the suites that have no Windows form
+//   (WINDOWS_WHOLE_SUITES), which may skip every case and run none: the native real-tool gate, scripts/preflight-lane-native.mjs.
+//   `--allow=windows-no-hugin` adds Hugin's suites the same way, for a Windows PC whose Hugin installer did not unpack.
 // Exit 2: the report is missing or empty.
 import console from 'node:console';
 import { readFileSync } from 'node:fs';
 import process from 'node:process';
 import { pathToFileURL } from 'node:url';
-import { allowedSkipMatchers, HUGIN_SUITES, LANE_ALLOWED_SKIPS, LANE_SUITES, sameSuite, WINDOWS_ALLOWED_SKIPS } from './lane-suites.mjs';
+import { allowedSkipMatchers, HUGIN_SUITES, LANE_ALLOWED_SKIPS, LANE_SUITES, sameSuite, WINDOWS_ALLOWED_SKIPS, WINDOWS_WHOLE_SUITES } from './lane-suites.mjs';
 
 const ENTITIES = [
   ['&lt;', '<'],
@@ -87,8 +89,8 @@ export function laneProblems(xml, suites = LANE_SUITES, allowed = LANE_ALLOWED_S
 }
 
 const USAGE = 'usage: junit-skips.mjs [--lane [--allow=windows] [--allow=windows-no-hugin]] <junit.xml>';
-/** The lists `--allow=<name>` adds: single cases (`cases`), or whole suites that may also run no case (`suites`). */
-const ALLOW_LISTS = { windows: { cases: WINDOWS_ALLOWED_SKIPS }, 'windows-no-hugin': { suites: HUGIN_SUITES } };
+/** The lists `--allow=<name>` adds: single cases (`cases`), or whole suites that may also run no case (`suites`). `windows` has both: its case entries and its whole-suite entries. */
+const ALLOW_LISTS = { windows: { cases: WINDOWS_ALLOWED_SKIPS, suites: WINDOWS_WHOLE_SUITES }, 'windows-no-hugin': { suites: HUGIN_SUITES } };
 
 function main(argv) {
   const lane = argv.includes('--lane');
@@ -103,7 +105,7 @@ function main(argv) {
   // `--allow=<list>` adds that list's cases (WINDOWS_ALLOWED_SKIPS: what cannot exist on Windows) to the lane's own allowed skips.
   const lists = options.map((a) => ALLOW_LISTS[a.slice('--allow='.length)]);
   const extra = lists.flatMap((list) => allowedSkipMatchers(list.cases ?? []));
-  // A whole suite: any case of it may skip, and it may run none (the suite skips itself for want of a Hugin program).
+  // A whole suite: any case of it may skip, and it may run none (it skips itself for want of a Hugin program, or has no Windows form).
   const wholeSuites = lists.flatMap((list) => list.suites ?? []);
   extra.push({ test: (text) => wholeSuites.some((suite) => sameSuite(text.slice(0, Math.max(text.indexOf(' '), 0)), suite)) });
   let xml;

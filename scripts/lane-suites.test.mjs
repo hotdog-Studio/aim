@@ -5,7 +5,7 @@ import { existsSync, readFileSync } from 'node:fs';
 import { readdir } from 'node:fs/promises';
 import { join } from 'node:path';
 import { describe, it } from 'node:test';
-import { allowedSkipMatchers, HUGIN_SUITES, LANE_ALLOWED_SKIPS, LANE_SUITES, NOT_LANE_SUITES, WINDOWS_ALLOWED_SKIPS } from './lane-suites.mjs';
+import { allowedSkipMatchers, HUGIN_SUITES, LANE_ALLOWED_SKIPS, LANE_SUITES, NOT_LANE_SUITES, WINDOWS_ALLOWED_SKIPS, WINDOWS_WHOLE_SUITES } from './lane-suites.mjs';
 
 const ROOT = join(import.meta.dirname, '..');
 
@@ -64,38 +64,45 @@ describe("the suite of ExifTool on the app's own Perl", () => {
     assert.ok(!LANE_ALLOWED_SKIPS.some((re) => re.test(`${SUITE} ExifTool on the shipped Perl, with a perl that fails first on PATH > reads`)), 'no Linux skip is allowed for it');
   });
 
-  it('may skip on Windows only, whole, for the reason that no Perl is fetched there', () => {
+  it('may run no case on Windows only, as a whole suite, for the reason that no Perl is fetched there', () => {
     const entries = WINDOWS_ALLOWED_SKIPS.filter((entry) => entry.suite === SUITE);
     assert.equal(entries.length, 1);
-    assert.ok(entries[0].title.test('ExifTool on the shipped Perl, with a perl that fails first on PATH > writes a capture date'));
+    assert.equal(entries[0].whole, true);
     assert.match(entries[0].reason, /no Perl is fetched/);
+    assert.deepEqual(WINDOWS_WHOLE_SUITES, [SUITE]);
   });
 });
 
 describe('the Windows allow-list: what can NOT exist on Windows, each with its reason', () => {
-  it('gives every entry a suite of the lane, a title pattern, and a reason of its own', () => {
+  /** The entries that name one case by its title, and those that name a whole suite with no Windows form. */
+  const cases = WINDOWS_ALLOWED_SKIPS.filter((entry) => entry.whole !== true);
+  const wholes = WINDOWS_ALLOWED_SKIPS.filter((entry) => entry.whole === true);
+
+  it('gives every entry a suite of the lane and a reason of its own, and either a title pattern or `whole: true`, never both and never neither', () => {
     assert.ok(WINDOWS_ALLOWED_SKIPS.length > 0);
     for (const entry of WINDOWS_ALLOWED_SKIPS) {
       assert.ok(LANE_SUITES.includes(entry.suite), `${entry.suite} is not a lane suite`);
-      assert.ok(entry.title instanceof RegExp, `${entry.suite}: the title is not a pattern`);
       assert.equal(typeof entry.reason, 'string');
-      assert.ok(entry.reason.trim().length >= 20, `${entry.suite} ${entry.title}: the reason is missing or too short to be one`);
+      assert.ok(entry.reason.trim().length >= 20, `${entry.suite}: the reason is missing or too short to be one`);
+      if (entry.whole === true) assert.equal(entry.title, undefined, `${entry.suite}: a whole-suite entry has no title`);
+      else assert.ok(entry.title instanceof RegExp, `${entry.suite}: the entry is neither whole nor names a case title`);
+      assert.ok(entry.whole === undefined || entry.whole === true, `${entry.suite}: whole is true or absent`);
     }
     const reasons = WINDOWS_ALLOWED_SKIPS.map((e) => e.reason);
     assert.equal(new Set(reasons).size, reasons.length, 'a reason copied from another entry is not a reason');
   });
 
   it('names a suite that exists and a title that is still in it, so an entry cannot outlive its test', () => {
-    for (const entry of WINDOWS_ALLOWED_SKIPS) {
-      assert.ok(existsSync(join(ROOT, entry.suite)), `${entry.suite} does not exist`);
+    for (const entry of WINDOWS_ALLOWED_SKIPS) assert.ok(existsSync(join(ROOT, entry.suite)), `${entry.suite} does not exist`);
+    for (const entry of cases) {
       const source = readFileSync(join(ROOT, entry.suite), 'utf8').replaceAll(String.raw`\'`, "'");
       assert.ok(entry.title.test(source), `${entry.suite} holds no title for ${entry.title}`);
     }
   });
 
   it('allows a skip only in the suite the entry names, and not the Linux list’s own cases twice', () => {
-    const [entry] = WINDOWS_ALLOWED_SKIPS;
-    const matchers = allowedSkipMatchers(WINDOWS_ALLOWED_SKIPS);
+    const [entry] = cases;
+    const matchers = allowedSkipMatchers(cases);
     // The text of a title as the suite's source holds it (a case's name in the JUnit report is that text).
     const source = readFileSync(join(ROOT, entry.suite), 'utf8').replaceAll(String.raw`\'`, "'");
     const title = entry.title.exec(source)[0];
@@ -104,11 +111,26 @@ describe('the Windows allow-list: what can NOT exist on Windows, each with its r
     assert.ok(!matchers.some((m) => m.test(`apps/worker/src/thumbs.test.ts ${title}`)), 'the same title in another suite is not allowed');
   });
 
-  it('does not allow what is merely red: no entry covers a whole suite or a suite’s every case', () => {
-    for (const entry of WINDOWS_ALLOWED_SKIPS) {
+  it('does not allow what is merely red: no case entry covers a suite’s every case', () => {
+    for (const entry of cases) {
       assert.ok(!entry.title.test('x'), `${entry.suite}: the title pattern matches anything`);
       assert.ok(entry.title.source.length >= 12, `${entry.suite}: the title pattern is too loose to be one case`);
     }
+  });
+
+  it('lists the whole suites once each, as WINDOWS_WHOLE_SUITES, and gives a suite either its cases or the whole of it', () => {
+    assert.ok(wholes.length > 0);
+    assert.deepEqual(WINDOWS_WHOLE_SUITES, wholes.map((entry) => entry.suite));
+    assert.equal(new Set(WINDOWS_WHOLE_SUITES).size, WINDOWS_WHOLE_SUITES.length);
+    for (const suite of WINDOWS_WHOLE_SUITES) assert.ok(!cases.some((entry) => entry.suite === suite), `${suite} is a whole-suite entry and has case entries too`);
+  });
+
+  it('lets a whole-suite entry allow any case of its suite, and no case of another', () => {
+    const [entry] = wholes;
+    const matchers = allowedSkipMatchers(wholes);
+    assert.ok(matchers.some((m) => m.test(`${entry.suite} any case at all`)));
+    assert.ok(matchers.some((m) => m.test(`${entry.suite.replace('apps/worker/', '')} any case at all`)));
+    assert.ok(!matchers.some((m) => m.test('apps/worker/src/thumbs.test.ts any case at all')));
   });
 });
 

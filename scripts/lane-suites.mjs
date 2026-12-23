@@ -75,9 +75,12 @@ export function sameSuite(file, suite) {
 }
 
 /**
- * Cases the real-tool lane may skip on Windows (`junit-skips.mjs --lane --allow=windows`): what CANNOT exist there, not what
- * is red (a red case is fixed, never listed). Each entry names its suite (a lane suite), a pattern for the one case's title, and the reason.
- * scripts/lane-suites.test.mjs fails an entry with no reason, in no lane suite, or whose title is no longer in its suite.
+ * What the real-tool lane may leave unrun on Windows (`junit-skips.mjs --lane --allow=windows`): what CANNOT exist there, not what
+ * is red (a red case is fixed, never listed). Each entry names its suite (a lane suite) and the reason, and is one of two shapes:
+ * - a case: `title`, a pattern for the one case's title; only that case may skip, and the suite's other cases must run;
+ * - a whole suite: `whole: true` and no title; the suite has no Windows form, so every case of it may skip and it may run none, and the report still lists it
+ *   with why it ran nothing. `WINDOWS_WHOLE_SUITES` lists these; the Linux lane never allows it (a suite that ran no case there is a red build).
+ * scripts/lane-suites.test.mjs fails an entry with no reason, in no lane suite, with neither shape (or both), or a case entry whose title is no longer in its suite.
  */
 export const WINDOWS_ALLOWED_SKIPS = [
   {
@@ -97,8 +100,8 @@ export const WINDOWS_ALLOWED_SKIPS = [
   },
   {
     suite: 'apps/worker/src/exiftool-options.lane.test.ts',
-    title: /ExifTool on the shipped Perl, with a perl that fails first on PATH/,
-    reason: "The suite starts ExifTool on the Perl that the Linux app ships, found in the folder of the Linux tools that the lane image fetched; the Windows app's ExifTool is a program of its own, no Perl is fetched there, and the Windows lane has no such folder, so the suite has no Windows form. It skips whole where the folder has no Perl set, and a Linux lane that skips it fails.",
+    whole: true,
+    reason: "The suite starts ExifTool on the Perl that the Linux app ships, found in the folder of the Linux tools that the lane image fetched; the Windows app's ExifTool is a program of its own, no Perl is fetched there, and the Windows lane has no such folder, so the suite has no Windows form. It skips whole where the folder has no Perl set, so on Windows it runs no case, and a Linux lane in which it runs no case fails.",
   },
 ];
 
@@ -117,12 +120,18 @@ export const HUGIN_SUITES = [
   'apps/worker/src/transforms/panorama.lane.test.ts',
 ];
 
-/** `{ test(text) }` matchers for `entries`, to be used where a list of patterns is (`text` is "<file> <case name>"): the suite must match too. */
+/**
+ * `{ test(text) }` matchers for `entries`, to be used where a list of patterns is (`text` is "<file> <case name>"): the suite must match too. An entry with a title allows the
+ * cases that title matches; a whole-suite entry (`whole: true`, no title) allows every case of its suite.
+ */
 export function allowedSkipMatchers(entries) {
   return entries.map(({ suite, title }) => ({
     test: (text) => {
       const space = text.indexOf(' ');
-      return space > 0 && sameSuite(text.slice(0, space), suite) && title.test(text.slice(space + 1));
+      return space > 0 && sameSuite(text.slice(0, space), suite) && (title === undefined || title.test(text.slice(space + 1)));
     },
   }));
 }
+
+/** The suites of `WINDOWS_ALLOWED_SKIPS` that have no Windows form (`whole: true`): they may run no case in the Windows lane, each with its reason in the list. */
+export const WINDOWS_WHOLE_SUITES = WINDOWS_ALLOWED_SKIPS.filter((entry) => entry.whole === true).map((entry) => entry.suite);

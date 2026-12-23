@@ -9,7 +9,7 @@ import { join } from 'node:path';
 import process from 'node:process';
 import { after, before, describe, it } from 'node:test';
 import { laneProblems, skippedCases, testCases } from './junit-skips.mjs';
-import { HUGIN_SUITES, LANE_SUITES, WINDOWS_ALLOWED_SKIPS } from './lane-suites.mjs';
+import { HUGIN_SUITES, LANE_SUITES, WINDOWS_ALLOWED_SKIPS, WINDOWS_WHOLE_SUITES } from './lane-suites.mjs';
 
 const SCRIPT = join(import.meta.dirname, 'junit-skips.mjs');
 
@@ -141,7 +141,7 @@ describe('--allow=windows: the Windows list joins the lane’s own, and nothing 
   });
 
   const run = (args) => spawnSync(process.execPath, [SCRIPT, ...args], { encoding: 'utf8' });
-  const [first] = WINDOWS_ALLOWED_SKIPS;
+  const first = WINDOWS_ALLOWED_SKIPS.find((entry) => entry.whole !== true);
   /** One case per lane suite that ran, so only the skips decide the outcome. */
   const everySuiteRan = LANE_SUITES.map((file) => ({ file, name: 'ran', skipped: false }));
 
@@ -159,7 +159,7 @@ describe('--allow=windows: the Windows list joins the lane’s own, and nothing 
 
   it('still fails a skip that no list allows, and a suite that ran no case, with the option on', async () => {
     const xml = join(dir, 'red.xml');
-    await writeFile(xml, report([...everySuiteRan.slice(1), { file: 'apps/worker/src/thumbs.test.ts', name: 'some real case', skipped: true }]));
+    await writeFile(xml, report([...everySuiteRan.slice(0, -1), { file: 'apps/worker/src/thumbs.test.ts', name: 'some real case', skipped: true }]));
     const out = run(['--lane', '--allow=windows', xml]);
     assert.equal(out.status, 1);
     assert.match(out.stderr, /SKIPPED in the real-tool lane: apps\/worker\/src\/thumbs\.test\.ts: some real case/);
@@ -179,6 +179,79 @@ describe('--allow=windows: the Windows list joins the lane’s own, and nothing 
     const xml = join(dir, 'loop.xml');
     await writeFile(xml, report(everySuiteRan));
     assert.equal(run(['--allow=windows', xml]).status, 2);
+  });
+});
+
+describe('--allow=windows: a suite with no Windows form may run no case, with its reason', () => {
+  let dir;
+  before(async () => {
+    dir = await mkdtemp(join(tmpdir(), 'aim-junit-skips-whole-'));
+  });
+  after(async () => {
+    await rm(dir, { recursive: true, force: true });
+  });
+
+  const run = (args) => spawnSync(process.execPath, [SCRIPT, ...args], { encoding: 'utf8' });
+  const [PERL_SUITE] = WINDOWS_WHOLE_SUITES;
+  const elsewhere = LANE_SUITES.filter((suite) => suite !== PERL_SUITE).map((file) => ({ file, name: 'ran', skipped: false }));
+  /** What the Windows lane writes for that suite: its describe skipped, so every case of it is skipped. */
+  const perlSkipped = ['resolves the shipped perl', 'writes a capture date', 'runs every ExifTool process as the shipped perl'].map((name) => ({
+    file: PERL_SUITE,
+    name: `ExifTool on the shipped Perl, with a perl that fails first on PATH > ${name}`,
+    skipped: true,
+  }));
+
+  it('is the ExifTool suite on the shipped Perl, which the Windows app has no use for', () => {
+    assert.equal(PERL_SUITE, 'apps/worker/src/exiftool-options.lane.test.ts');
+  });
+
+  it('passes a Windows-shaped report in which that suite skipped every case and every other suite ran, with --allow=windows', async () => {
+    const xml = join(dir, 'windows.xml');
+    await writeFile(xml, report([...elsewhere, ...perlSkipped]));
+    const out = run(['--lane', '--allow=windows', xml]);
+    assert.equal(out.status, 0, out.stderr);
+    assert.match(out.stdout, /every lane suite ran/);
+  });
+
+  it('fails the same report without the option, saying that no case of the suite ran', async () => {
+    const xml = join(dir, 'windows-plain.xml');
+    await writeFile(xml, report([...elsewhere, ...perlSkipped]));
+    const out = run(['--lane', xml]);
+    assert.equal(out.status, 1);
+    assert.match(out.stderr, /NO CASE RAN in the real-tool lane: apps\/worker\/src\/exiftool-options\.lane\.test\.ts/);
+    assert.match(out.stderr, /SKIPPED in the real-tool lane: apps\/worker\/src\/exiftool-options\.lane\.test\.ts/);
+  });
+
+  it('also passes when the suite is in the report with no case of it at all, with the option', async () => {
+    const xml = join(dir, 'absent.xml');
+    await writeFile(xml, report(elsewhere));
+    assert.equal(run(['--lane', '--allow=windows', xml]).status, 0);
+  });
+
+  it('still fails another lane suite that ran no case, with the option on', async () => {
+    const xml = join(dir, 'other-empty.xml');
+    await writeFile(xml, report([...elsewhere.slice(1), ...perlSkipped]));
+    const out = run(['--lane', '--allow=windows', xml]);
+    assert.equal(out.status, 1);
+    const emptied = elsewhere[0].file.replaceAll('.', String.raw`\.`);
+    assert.match(out.stderr, new RegExp(`NO CASE RAN in the real-tool lane: ${emptied}`));
+    assert.ok(!/NO CASE RAN.*exiftool-options/.test(out.stderr), 'the whole-suite entry covers its own suite only');
+  });
+
+  it('fails a skip in another suite, with the option on, though the Perl suite skipped whole', async () => {
+    const xml = join(dir, 'other-skip.xml');
+    await writeFile(xml, report([...elsewhere, ...perlSkipped, { file: 'apps/worker/src/thumbs.test.ts', name: 'a real case', skipped: true }]));
+    const out = run(['--lane', '--allow=windows', xml]);
+    assert.equal(out.status, 1);
+    assert.match(out.stderr, /SKIPPED in the real-tool lane: apps\/worker\/src\/thumbs\.test\.ts: a real case/);
+  });
+
+  it('fails a Linux run, which names no list, in which the suite ran no case (the fetched Perl set is not there)', async () => {
+    const xml = join(dir, 'linux.xml');
+    await writeFile(xml, report(elsewhere));
+    const out = run(['--lane', xml]);
+    assert.equal(out.status, 1);
+    assert.match(out.stderr, /NO CASE RAN in the real-tool lane: apps\/worker\/src\/exiftool-options\.lane\.test\.ts/);
   });
 });
 
