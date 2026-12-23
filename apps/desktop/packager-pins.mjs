@@ -1,8 +1,7 @@
-// The programs the desktop packager downloads for the desktop app, pinned in ONE small place: Electron's own zip, for each target. Three readers hold the same facts and none of them types them again: the packager's configuration
-// (apps/desktop/electron-builder.config.mjs: Electron's version and the zips' hashes it gives the packager), the build (scripts/build-desktop.mjs: what the packager
-// would have to download, checked before any slow step) and the fetcher that puts them where the packager looks (scripts/fetch-packager.mjs, run once as a layer of the
-// lane image). The lane image's hash takes in THIS file and the fetcher and nothing else of them, so a change to the build or the configuration that is not a pin
-// does not fetch the zips again: keep every other kind of fact out of here. A data module: it imports nothing and reads nothing.
+// The programs the desktop packager downloads for the desktop app, pinned in ONE small place: Electron's own zip, for each target. Two readers hold the same facts and neither of them types them again: the packager's configuration
+// (apps/desktop/electron-builder.config.mjs: Electron's version and the zips' hashes it gives the packager) and the build (scripts/build-desktop.mjs: what the packager
+// would have to download, checked before any slow step). The packager itself does the download, once, when the build runs with `--fetch` (the AppImage build does, in its
+// container), and keeps the zips in its own cache; no other script fetches them. Keep every other kind of fact out of here. A data module: it imports nothing and reads nothing.
 
 /** Electron's version, pinned: the installed package's own (scripts/desktop-config.test.mjs compares them). */
 export const ELECTRON_VERSION = '45.3.4';
@@ -20,5 +19,5 @@ export const ELECTRON_CHECKSUMS = {
   [electronZipName('linux', 'arm64')]: '619d0431bc7653acb10af4f803538322b8665926daf0938b87e6139ffb004b9d',
 };
 
-/** The hosts the fetcher may ask, and the hosts a redirect may lead to (by name: the downloader refuses any other, and a subdomain of one is the same host). */
+/** The hosts the packager's downloads may come from, and the hosts a redirect may lead to (by name: the downloader refuses any other, and a subdomain of one is the same host). */
 export const PACKAGER_HOSTS = { allowed: ['github.com'], redirects: ['github.com', 'githubusercontent.com'] };

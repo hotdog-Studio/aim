@@ -445,7 +445,7 @@ describe('createSupervisor on win32: a stop asks the worker, it never signals it
   });
 });
 
-describe('createSupervisor on win32: a stop before the worker is up (finding C)', () => {
+describe('createSupervisor on win32: a stop before the worker is up', () => {
   const noToken = () => Object.assign(new Error("ENOENT: no such file or directory, open 'C:\\cfg\\worker.token'"), { code: 'ENOENT' });
   const refusedConnection = () => Object.assign(new TypeError('fetch failed'), { cause: Object.assign(new Error('connect ECONNREFUSED 127.0.0.1:8001'), { code: 'ECONNREFUSED' }) });
   /** A supervisor whose worker answers the stop request from `upAt` ms on (never when undefined); before that it fails with `failure()`. */

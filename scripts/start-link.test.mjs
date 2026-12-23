@@ -774,7 +774,7 @@ describe('the real supervisor under a parent link, over a fake tree (both machin
     assert.equal((await sup.exited).code, 0);
   });
 
-  describe('a stop that comes before the worker has written its token (finding C)', () => {
+  describe('a stop that comes before the worker has written its token', () => {
     it('waits for the token and asks the worker, which stops in order: no force, exit 0, no kill delay', { timeout: 30_000 }, async () => {
       const began = Date.now();
       const sup = linked({ FAKE_TOKEN_DELAY_MS: '1500' });

@@ -1137,7 +1137,7 @@ AIM passes the proxy variables, `NODE_USE_ENV_PROXY` and the CA variables on to 
 The worker checks these variables once at start and writes one line to its log for each mistake it can see, so a proxy that is
 set up half way does not fail quietly:
 
-- `proxy variables are set but NODE_USE_ENV_PROXY is not 1: AIM's own requests ignore the proxy (docs/deploy.md, Behind a proxy)`
+- `proxy variables are set but NODE_USE_ENV_PROXY is not 1: AIM's own requests ignore the proxy (docs/deploy.md, Behind a proxy for AIM's own requests)`
   appears when `HTTP_PROXY` or `HTTPS_PROXY` is set (in either letter case, and not empty) and `NODE_USE_ENV_PROXY` is not `1`.
 - `NODE_USE_ENV_PROXY=1 without 127.0.0.1,localhost in NO_PROXY: AIM's loopback calls would go to the proxy` appears when
   `NODE_USE_ENV_PROXY=1` and the `NO_PROXY` list (commas between the names) holds neither `127.0.0.1` nor `localhost`. One of the

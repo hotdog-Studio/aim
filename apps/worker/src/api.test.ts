@@ -163,7 +163,7 @@ describe('POST /shutdown', () => {
 
 describe('the proxy variables at start-up', () => {
   const NOT_USED =
-    "proxy variables are set but NODE_USE_ENV_PROXY is not 1: AIM's own requests ignore the proxy (docs/deploy.md, Behind a proxy)";
+    "proxy variables are set but NODE_USE_ENV_PROXY is not 1: AIM's own requests ignore the proxy (docs/deploy.md, Behind a proxy for AIM's own requests)";
   const LOOPBACK = "NODE_USE_ENV_PROXY=1 without 127.0.0.1,localhost in NO_PROXY: AIM's loopback calls would go to the proxy";
 
   it.each([

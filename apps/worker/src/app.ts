@@ -373,7 +373,7 @@ export function proxyWarnings(env: NodeJS.ProcessEnv): string[] {
   const proxied = envEither(env, 'HTTP_PROXY') !== '' || envEither(env, 'HTTPS_PROXY') !== '';
   if (env.NODE_USE_ENV_PROXY !== '1') {
     return proxied
-      ? ["proxy variables are set but NODE_USE_ENV_PROXY is not 1: AIM's own requests ignore the proxy (docs/deploy.md, Behind a proxy)"]
+      ? ["proxy variables are set but NODE_USE_ENV_PROXY is not 1: AIM's own requests ignore the proxy (docs/deploy.md, Behind a proxy for AIM's own requests)"]
       : [];
   }
   const exempt = envEither(env, 'NO_PROXY')

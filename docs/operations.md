@@ -1304,7 +1304,7 @@ worker migrates the database, loads the settings and recovers from the last run,
 
 Then it starts device polling and its API. Right after the `aim v<version> starting` line the worker checks the proxy variables
 and writes one line for each mistake: `proxy variables are set but NODE_USE_ENV_PROXY is not 1: AIM's own requests ignore the
-proxy (docs/deploy.md, Behind a proxy)` when `HTTP_PROXY` or `HTTPS_PROXY` is set without `NODE_USE_ENV_PROXY=1`, and
+proxy (docs/deploy.md, Behind a proxy for AIM's own requests)` when `HTTP_PROXY` or `HTTPS_PROXY` is set without `NODE_USE_ENV_PROXY=1`, and
 `NODE_USE_ENV_PROXY=1 without 127.0.0.1,localhost in NO_PROXY: AIM's loopback calls would go to the proxy` when the switch is on
 and `NO_PROXY` names neither. Neither stops the start; see [Behind a proxy](deploy.md#behind-a-proxy-for-aims-own-requests).
 
