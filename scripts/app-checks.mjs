@@ -444,15 +444,15 @@ export function startLeftoverProblems({ report, ex, port, standin, remaining, ou
   return problems;
 }
 
-/** A folder's manifest (`path -> "size:mtimeMs"`) compared with another: what was added, removed or changed, as sentences (at most five named). */
-export function manifestProblems(before, after) {
+/** A folder's manifest (`path -> "size:mtimeMs"`) compared with another: what was added, removed or changed, as sentences (at most five named); `folder` names the folder in each. */
+export function manifestProblems(before, after, folder = 'the read-only app folder') {
   const problems = [];
-  if (before.size === 0) problems.push('the read-only app folder: expected a manifest of its files, observed none (a folder that could not be read cannot be said to be unchanged)');
+  if (before.size === 0) problems.push(`${folder}: expected a manifest of its files, observed none (a folder that could not be read cannot be said to be unchanged)`);
   const added = [...after.keys()].filter((name) => !before.has(name));
   const removed = [...before.keys()].filter((name) => !after.has(name));
   const changed = [...before.keys()].filter((name) => after.has(name) && after.get(name) !== before.get(name));
   for (const [what, list] of [['written', added], ['removed', removed], ['changed', changed]]) {
-    if (list.length > 0) problems.push(`the read-only app folder: expected nothing ${what}, observed ${list.length}, for example ${list.slice(0, 5).join(', ')}`);
+    if (list.length > 0) problems.push(`${folder}: expected nothing ${what}, observed ${list.length}, for example ${list.slice(0, 5).join(', ')}`);
   }
   return problems;
 }

@@ -6,7 +6,7 @@ import { SMOKE_FORMAT, PROBE_KINDS } from '../apps/desktop/src/smoke.ts';
 import { SANDBOX_OFF_LINE } from '../apps/desktop/src/texts.ts';
 import { NO_TRAY_HOST_LINE, TRAY_HOST_ANSWERED_LINE } from '../apps/desktop/src/tray-host-linux.ts';
 import {
-  BRIDGE_KEYS, PROGRAM_NAME, SANDBOX_OFF_SWITCHES, SYSTEM_PROGRAMS, appProblems, fuseProblems, isChromiumChild, isUnder, killedShellProblems, leftAfterKillProblems, markerProblems, processProblems, reportProblems,
+  BRIDGE_KEYS, PROGRAM_NAME, SANDBOX_OFF_SWITCHES, SYSTEM_PROGRAMS, appProblems, fuseProblems, isChromiumChild, isUnder, killedShellProblems, leftAfterKillProblems, manifestProblems, markerProblems, processProblems, reportProblems,
   sandboxHelperProblems, sandboxProblems, sandboxRunProblems, sandboxSummary, splitSmokeOutput, toolProblems, trayProblems, unreadableLines, windowProblems,
 } from './app-checks.mjs';
 
@@ -459,5 +459,15 @@ describe('fuseProblems names the program', () => {
     const options = { RunAsNode: 0 };
     assert.match(fuseProblems([49], options, { runAsNode: false })[0], /the fuse RunAsNode of AIM\.exe: expected off, observed on/);
     assert.match(fuseProblems([49], options, { runAsNode: false }, 'aim')[0], /the fuse RunAsNode of aim: expected off/);
+  });
+});
+
+describe('manifestProblems names the folder it compares', () => {
+  const before = new Map([['a', '1:1'], ['b', '1:1']]);
+
+  it('says the read-only app folder as before, and any other folder it is given: the extracted app of the Linux run', () => {
+    assert.equal(manifestProblems(before, new Map([['a', '1:1'], ['b', '1:2']]))[0], 'the read-only app folder: expected nothing changed, observed 1, for example b');
+    assert.equal(manifestProblems(before, new Map([['a', '1:1'], ['b', '1:2']]), 'the extracted app folder')[0], 'the extracted app folder: expected nothing changed, observed 1, for example b');
+    assert.match(manifestProblems(new Map(), new Map(), 'the extracted app folder')[0], /^the extracted app folder: expected a manifest of its files, observed none/);
   });
 });

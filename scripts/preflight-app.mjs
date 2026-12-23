@@ -1,7 +1,13 @@
 #!/usr/bin/env node
 // The app smoke: the first time the desktop app runs for real, on this machine, every time the gate runs.
 //
-//   corepack pnpm preflight:app [--fetch] [--keep-logs]          (Windows only: the desktop app is built for Windows)
+//   corepack pnpm preflight:app [--fetch] [--keep-logs]          (Windows)
+//   node scripts/preflight-app.mjs --appimage=<file> --expect-sandbox=on|off [--first-start-only] [--keep-logs]          (Linux: scripts/appimage-build.mjs runs it in its containers)
+//
+// On Windows it builds the app and runs it from a copy. On Linux it builds nothing: it is given the built AppImage, copies it into the smoke's folder and starts it from there with the
+// extract-and-run switch (the runtime extracts the app under the run's own temp folder, and the shell runs from there), twice over in its containers: once under a seccomp profile that
+// lets Chromium's sandbox make its user namespace (`--expect-sandbox=on`: the whole smoke) and once under Docker's own (`--expect-sandbox=off`, `--first-start-only`: the launcher adds
+// `--no-sandbox` itself). The steps below are Windows'; the Linux differences are in scripts/app-linux.mjs and the notes of `runApp`.
 //
 // It builds the unpacked app (`build:desktop --dir`; `--fetch`, when given, is handed on to that build and never added here: a build without it downloads
 // nothing and says what to fetch once), copies it to a folder whose name has a space and a non-ASCII letter under dist/desktop-smoke (inside the checkout, so a
@@ -36,9 +42,10 @@
 import { Buffer } from 'node:buffer';
 import { spawn } from 'node:child_process';
 import console from 'node:console';
-import { closeSync, cpSync, existsSync, lstatSync, mkdirSync, openSync, readFileSync, readdirSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { chmodSync, closeSync, copyFileSync, cpSync, existsSync, lstatSync, mkdirSync, mkdtempSync, openSync, readFileSync, readdirSync, readlinkSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import http from 'node:http';
 import { createRequire } from 'node:module';
+import { tmpdir } from 'node:os';
 import path from 'node:path';
 import process from 'node:process';
 import { clearTimeout, setTimeout } from 'node:timers';
@@ -50,10 +57,12 @@ import { NAV_ACTIONS, SMOKE_VARIABLE, STATE_WAIT_MS } from '../apps/desktop/src/
 import { portTakenText } from '../apps/desktop/src/texts.ts';
 import { EXTERNAL_OPEN_LIMIT } from '../apps/desktop/src/window.ts';
 import {
-  BROWSER_PAGES, PROGRAM_NAME, QUIT_LOG, accountDeny, ackedLaunchProblems, appProblems, budgetProblems, buildProblems, contextMenuProblems, fuseProblems, impostorProblems, interruptedJobProblems, isHtmlPage, killedShellProblems, leftoverProblems, loadedAppProblems, logProblems, manifestProblems, navigationProblems, pathProblems,
+  BROWSER_PAGES, QUIT_LOG, SYSTEM_PROGRAMS, accountDeny, ackedLaunchProblems, appProblems, budgetProblems, contextMenuProblems, impostorProblems, interruptedJobProblems, isHtmlPage, killedShellProblems, leftoverProblems, loadedAppProblems, logProblems, manifestProblems, navigationProblems, pathProblems,
   readFailure, lastLinesWords, launchWaitSteps, lockTakenMsOf, movedPortOf, previousRunDecision, previousRunProblems, printedLines, processProblems, relaunchProblems, reportProblems, sessionCookieOf, settingsPushLine, splitSmokeOutput, startLeftoverProblems, stopLaunchHow, stopLaunchProblems, stopTookOf, visitProblems, waitedMsOf, windowProblems, workerLateNote,
 } from './app-checks.mjs';
-import { inspectProcesses, processesUnder } from './app-inspect.mjs';
+import { inspectLinux, inspectProcesses, linuxProcessesUnder, processesUnder } from './app-inspect.mjs';
+import { LINUX_DROPPED, fakesProblems, lockSocketProblem, readMarkers, writeFakes } from './app-linux.mjs';
+import { stepsOf } from './app-steps.mjs';
 import { defenderLine, readDefender, reasonOf, sampleProcesses, sampleWords, startSampler } from './kill-sample.mjs';
 import { BIG_FILE_BYTES, BIG_FILE_NAME, ENCODE_LIMIT_MS, appRoles, bigCopyOf, commandLineOf, describeAll, freePorts, isFfmpeg, isLongEncode, listProcesses, LONG_CLIP_NAME, makeBigFile, makeLongClip, nodeRunProblems, RCLONE_CONF, survivors, workerVersionProblems } from './preflight-native.mjs';
 import { execBounded } from './bounds.mjs';
@@ -160,6 +169,11 @@ export const LIMITS = {
   /** The tree after the shell was killed outright: the supervisor's stop is orderly (an import's file in flight lands first, with no time limit) and the shell's children end with it. */
   killGoneMs: 60_000,
   /**
+   * The tree after the shell was killed outright, on Linux: every process of it, the AppImage runtime included, is gone within this. The supervisor stops its children with SIGTERM and ends when they have
+   * (no kill delay is waited for, and the stop of a file in flight is the shell's only reason to take longer); the runtime ends with its child. A process left after it is a finding, never waited for longer.
+   */
+  killGoneLinuxMs: 30_000,
+  /**
    * While the run waits for the killed AIM.exe's exit it reads the process and its tree every `sampleEveryMs` (the next read is asked for that long after the last one answered), as information only; one read is one
    * PowerShell query of a handful of processes, cut by Node after `sampleMs` (0.7 to 2.4 s on the development PC in six timed runs, beside 2.0 to 2.7 s for the process listing over every process). Neither is a limit of the run: a read that is cut is a failed sample, and
    * the wait for the exit does not depend on any of them.
@@ -225,16 +239,30 @@ const windowsProfileVariables = (run, systemRoot) => {
 };
 
 /**
+ * Linux: the run's profile is the home, its `tmp` folder the temp folder (the worker's lock socket and the runtime's extraction go there), the runtime is told to extract and run
+ * and to keep what it extracted, and the PATH starts with the folder of the fake programs and goes on with the container's own (the app finds its tools by their own folders, never by PATH).
+ */
+const linuxProfileVariables = (run, base) => ({
+  PATH: base.PATH ? `${run.fakesDir}:${base.PATH}` : run.fakesDir,
+  HOME: run.profile,
+  TMPDIR: run.temp,
+  APPIMAGE_EXTRACT_AND_RUN: '1',
+  NO_CLEANUP: '1',
+});
+
+/**
  * The environment of the app under test: `base` without this checkout's AIM_ settings, APP_VERSION and ELECTRON_*, NODE_OPTIONS, NODE_ENV, HOSTNAME and PORT, with the
  * user's profile folders, TEMP and TMP pointed into the run's throw-away profile (so nothing of the real profile is read or written, and the profile's folder has a
  * space and a non-ASCII letter), a PATH that holds none of the tools, and the app's own settings: the fake devices, the test hooks, the user for the browser path,
  * the import folder and the shell's file. `run` is `{ profile, local, roaming, temp, shellFile, fakeDir, cardsDir, importDir, user, password }`.
  */
-export function appEnv({ base, run, systemRoot }) {
-  const kept = Object.fromEntries(Object.entries(base).filter(([name]) => !DROPPED.test(name) && !PROFILE_VARIABLES.has(name.toUpperCase()) && name.toUpperCase() !== 'PATH'));
+export function appEnv({ base, run, systemRoot, platform = 'win32' }) {
+  const linux = platform === 'linux';
+  const never = (name) => DROPPED.test(name) || PROFILE_VARIABLES.has(name.toUpperCase()) || name.toUpperCase() === 'PATH' || (linux && LINUX_DROPPED.test(name));
+  const kept = Object.fromEntries(Object.entries(base).filter(([name]) => !never(name)));
   return {
     ...kept,
-    ...windowsProfileVariables(run, systemRoot),
+    ...(linux ? linuxProfileVariables(run, base) : windowsProfileVariables(run, systemRoot)),
     TZ: 'UTC',
     NEXT_TELEMETRY_DISABLED: '1',
     [SMOKE_VARIABLE]: run.shellFile,
@@ -327,9 +355,36 @@ export const jobLines = (jobs) => jobs.map((job) => [job.id, job.volume_id, job.
 /** The programs as `name(pid)`, for a message. */
 export const programLines = (programs) => programs.map((program) => `${program.name}(${program.pid})`);
 
-/** Whether this machine is one the app is built for (Windows only): the one line the stage prints elsewhere is `NOT_BUILT_LINE`. */
-export const appSupported = (platform) => platform === 'win32';
-export const NOT_BUILT_LINE = (platform) => `preflight:app: the desktop app is built for Windows only: nothing to do on ${platform}`;
+/** Whether this machine is one the app is built for (Windows and Linux): the one line the stage prints elsewhere is `NOT_BUILT_LINE`. */
+export const appSupported = (platform) => platform === 'win32' || platform === 'linux';
+export const NOT_BUILT_LINE = (platform) => `preflight:app: the desktop app is built for Windows and Linux only: nothing to do on ${platform}`;
+/** What Linux says without an AppImage to run on: the smoke builds nothing there, and the build's containers run it. */
+export const NO_APPIMAGE_LINE = 'preflight:app: on Linux the smoke runs on a built AppImage (node scripts/appimage-build.mjs builds one and runs this smoke on it in its containers): nothing to do without --appimage';
+export const USAGE_LINE = 'preflight:app: usage: on Windows `corepack pnpm preflight:app [--fetch] [--keep-logs]`; on Linux `node scripts/preflight-app.mjs --appimage=<file> --expect-sandbox=on|off [--first-start-only] [--keep-logs]`';
+
+const LINUX_ARGUMENTS = /^--(?:appimage|expect-sandbox)=/;
+const LINUX_FLAGS = new Set(['--first-start-only', '--keep-logs']);
+
+/**
+ * What the command line asks for on `platform`, or the line to print and the exit code when it asks for nothing the run can do: `{ refusal: { line, code } }`. Windows reads `--fetch` and `--keep-logs`
+ * and refuses the three that are Linux's. Linux without any argument says it needs an AppImage (exit 0: the stage passes where nothing was built); with `--appimage=<file>` it needs
+ * `--expect-sandbox=on|off` too and knows no other argument. `cwd` is what a relative file name is read against.
+ */
+export function argumentsOf(argv, platform, cwd) {
+  const keepLogs = argv.includes('--keep-logs');
+  const usage = { refusal: { line: USAGE_LINE, code: 2 } };
+  if (platform !== 'linux') {
+    const linuxOnly = argv.some((word) => LINUX_ARGUMENTS.test(word) || word === '--first-start-only' || word === '--appimage' || word === '--expect-sandbox');
+    return linuxOnly ? usage : { fetch: argv.includes('--fetch'), keepLogs };
+  }
+  if (argv.length === 0) return { refusal: { line: NO_APPIMAGE_LINE, code: 0 } };
+  const valueOf = (name) => argv.find((word) => word.startsWith(`--${name}=`))?.slice(name.length + 3);
+  const appImage = valueOf('appimage');
+  const expectSandbox = valueOf('expect-sandbox');
+  const known = argv.every((word) => LINUX_ARGUMENTS.test(word) || LINUX_FLAGS.has(word));
+  if (!known || !appImage || (expectSandbox !== 'on' && expectSandbox !== 'off')) return usage;
+  return { appImage: path.posix.resolve(cwd, appImage), expectSandbox, firstStartOnly: argv.includes('--first-start-only'), keepLogs };
+}
 
 /** The arguments of the build: the unpacked app only, and `--fetch` only when this stage was given it. */
 export const buildArgs = (argv) => ['--dir', ...(argv.includes('--fetch') ? ['--fetch'] : [])];
@@ -341,8 +396,8 @@ export function stepFailure(step, problems) {
 
 // ── The run ──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
 
-/** How the programs are called in a message. */
-const words = { shell: PROGRAM_NAME.win32, nodeProgram: 'a node.exe', nodes: 'node.exe' };
+/** How long the tree of a killed shell may take to end, per system. */
+const KILL_GONE_MS = { win32: LIMITS.killGoneMs, linux: LIMITS.killGoneLinuxMs };
 
 /**
  * The whole run; resolves with the exit code. `deps` (the real ones are in `createWorld`):
@@ -360,9 +415,21 @@ const words = { shell: PROGRAM_NAME.win32, nodeProgram: 'a node.exe', nodes: 'no
  *   leftovers() -> [{ pid, name, path }] of programs running under the smoke's folder, endProcess(pid), pathProblems(),
  *   sample(pids) -> the rows `parseSampleRows` reads (the kill run's reads of the killed AIM.exe and its tree; Windows only), sampleSleep(ms) (the pause between two of them: a clock of its own, so that the run's own waits are not moved by it), defender() -> { realTime, tamper } (Windows only),
  *   keepLogs(), showLog(run), cleanup().
+ *
+ * Linux (`platform` is 'linux'): there is no build and no read-only run. `mode` is `{ expectSandbox: 'on' | 'off', firstStartOnly }` and `arch` the machine's (`x64`, `arm64`). `start` and `launch` run the AppImage's runtime,
+ * which extracts the app and starts the shell from the extracted folder: the shell is the runtime's child that runs the program `aim`, the app's folder is read from its `exe` link once it runs (`list()` gives every
+ * process an `exe`, its program's real path), and what the run kills is the shell, never the runtime. `kill(pid)` is a SIGKILL, `inspect` reads /proc and the X server, `leftovers` finds the programs under the smoke's own folders,
+ * `startStandin(run, main)` makes the stand-in from the main run's extracted Node, `manifest(run)` is the extracted folder's, and `markers()` the fake programs' markers (`[{ program, lines }]`).
  */
 export async function runApp(deps) {
   const d = deps;
+  /** What differs by system (scripts/app-steps.mjs): the words of the messages, which process is which, what is read and judged after the first start and at the end. */
+  const os = stepsOf(d.platform);
+  const { words } = os;
+  const mode = d.mode ?? { expectSandbox: 'on', firstStartOnly: false };
+  const killGoneMs = KILL_GONE_MS[d.platform] ?? KILL_GONE_MS.win32;
+  /** What the first start read of the extracted folder (Linux): the end of the run reads it again. */
+  const extracted = { before: undefined };
   const startedAt = d.now();
   /** Every process this run started and has not seen end: the clean-up ends what is left. */
   const open = new Set();
@@ -488,10 +555,12 @@ export async function runApp(deps) {
       reached = await poll(async () => {
         await look?.();
         if (proc.result !== undefined) return true;
+        await os.learn(run, proc, listed, d.arch);
         last = (await d.report(run)) ?? last;
         // The shell writes its folders before it starts the server: if they are not the throw-away profile's, the run ends here, before anything is imported.
         if (last?.app !== undefined && !redirected) {
           redirected = true;
+          check(os.knowsApp(run), `${step}: expected the shell (the runtime's child that runs the program aim) to be running when its file reports the app, observed no such process below the runtime (pid ${proc.pid})`);
           demand(`${step}: the folders Electron reports`, appProblems(last.app, run.expect));
         }
         return last !== undefined && until(last);
@@ -522,16 +591,13 @@ export async function runApp(deps) {
   }
   const checkedOrFailed = (report) => report.stage === 'checked' || report.errors.length > 0;
 
-  /** The supervisor: the shell's child that is the app's own Node, told by its name. */
-  const supervisorOf = (proc, tree) => tree.find((p) => p.ppid === proc.pid && /^node(\.exe)?$/i.test(p.name));
-
   /** The live processes of the app: the tree below `proc`, the supervisor, the lock's worker and the web. */
   async function inspectApp(run, proc) {
     const lock = await pollValue(() => d.lockPid(run), (pid) => pid !== undefined && d.pidAlive(pid), LIMITS.lockMs);
     const lockSaid = lock === undefined ? 'no lock' : `pid ${lock}, which is not running`;
     check(lock !== undefined && d.pidAlive(lock), `${run.name}: expected the lock to name a live worker, observed ${lockSaid}`);
     const tree = await snapshot(proc);
-    const supervisor = supervisorOf(proc, tree);
+    const supervisor = os.supervisorOf(run, proc, tree);
     check(supervisor !== undefined, `${run.name}: expected ${words.nodeProgram} (the supervisor) below ${words.shell}, observed ${describeAll(tree)}`);
     const roles = appRoles({ tree, supervisorPid: supervisor.pid, lockPid: lock });
     const web = roles.find((r) => r.role === 'the web');
@@ -544,11 +610,11 @@ export async function runApp(deps) {
     check(app.webPid !== undefined, `${step}: expected the supervisor to have a web child, observed ${describeAll(app.tree)}`);
     // The list of programs under the smoke's folder is what the end of the run trusts: it must hold the running app now, or an empty answer at the end means nothing.
     const under = await d.leftovers();
-    check(under.some((p) => p.pid === proc.pid), `${step}: expected the list of programs under ${SMOKE_DIR} to hold the running ${words.shell} (pid ${proc.pid}), observed ${json(programLines(under))}: the list cannot be trusted`);
+    check(under.some((p) => p.pid === proc.pid), `${step}: expected the list of programs under ${SMOKE_DIR} to hold the running ${words.proc} (pid ${proc.pid}), observed ${json(programLines(under))}: the list cannot be trusted`);
     const pids = app.tree.map((p) => p.pid);
     let inspection = await d.inspect(pids, app.supervisorPid);
     // The listing of visible windows must hold the app's own (see windowProblems); the shell makes it at once, so it is asked again for a moment before it is judged.
-    const windowsOf = () => windowProblems({ windows: inspection.windows, tree: app.tree });
+    const windowsOf = () => windowProblems({ windows: inspection.windows, tree: app.tree, platform: d.platform });
     const listsOwn = () => windowsOf().every((problem) => !problem.startsWith('no visible window of '));
     if (!listsOwn()) {
       await poll(async () => {
@@ -557,15 +623,18 @@ export async function runApp(deps) {
       }, LIMITS.windowMs);
     }
     // What each process runs: its command line.
-    const seen = new Map(inspection.processes.map((p) => [p.pid, p.commandLine]));
+    // Windows reads what a process runs from its command line, Linux from the real path of its program (no process can rename that).
+    const seen = os.nodeSeen(app.tree, inspection);
+    const runtime = os.runtime(proc, run);
+    const runtimeSaid = runtime === undefined ? '' : ` (and the AppImage runtime, which is the file ${run.exe})`;
     const problems = [
       ...windowsOf(),
-      ...processProblems({ tree: app.tree, inspection, appDir: run.appDir, roles: { supervisorPid: app.supervisorPid, webPid: app.webPid } }),
+      ...processProblems({ tree: app.tree, inspection, appDir: run.appDir, roles: { supervisorPid: app.supervisorPid, webPid: app.webPid }, platform: d.platform, runtime }),
       ...nodeRunProblems({ tree: app.tree, supervisorPid: app.supervisorPid, lockPid: app.lockPid, seen, node: run.node, platform: d.platform }),
     ];
     demand(step, problems);
-    d.log(`preflight:app: ${step}: ${app.tree.length} processes, all programs of ${run.appDir}; the supervisor, the worker and the web run its own Node; the secret is in the environment of the supervisor (${app.supervisorPid}) and the web (${app.webPid}) only`);
-    return app;
+    d.log(`preflight:app: ${step}: ${app.tree.length} processes, all programs of ${run.appDir}${runtimeSaid} the supervisor, the worker and the web run its own Node; the secret is in the environment of the supervisor (${app.supervisorPid}) and the web (${app.webPid}) only`);
+    return { ...app, inspection };
   }
 
   /** `AIM.exe --quit` against the running app, then the tree gone, the app's exit 0 and the orderly stop in the log. */
@@ -579,6 +648,7 @@ export async function runApp(deps) {
     open.delete(proc);
     check(result?.code === 0, `${step}: expected the app to exit 0, observed ${resultOf(result)}`);
     demand(step, logProblems(await d.readLog(run, run.logFrom), expectedLog, 'the supervisor\'s log of this start'));
+    await os.afterQuit({ d, step, demand });
     d.log(`preflight:app: ${step}: --quit exited 0 after ${quit.ms} ms; the app and its ${tree.length - 1} other processes are gone; the log shows the orderly stop`);
   }
 
@@ -597,7 +667,7 @@ export async function runApp(deps) {
     const after = await inspectApp(run, proc);
     const pids = (app) => ({ supervisor: app.supervisorPid, worker: app.lockPid, web: app.webPid });
     check(json(pids(after)) === json(pids(before)), `second launch: expected no new server (supervisor, worker and web unchanged), observed ${json(pids(before))} then ${json(pids(after))}`);
-    const servers = (await listed()).filter((p) => /^node(\.exe)?$/i.test(p.name) && descendants(after.tree, proc.pid).some((q) => q.pid === p.pid));
+    const servers = (await listed()).filter((p) => os.isServerNode(p, run.node) && descendants(after.tree, proc.pid).some((q) => q.pid === p.pid));
     check(servers.length === 3, `second launch: expected the app's tree to hold three ${words.nodes} (supervisor, worker, web), observed ${servers.length}`);
     d.log(`preflight:app: second launch: exit 0 after ${second.ms} ms, refused the lock and acknowledged by the running AIM, the first instance was told, the same supervisor, worker and web run`);
   }
@@ -630,13 +700,14 @@ export async function runApp(deps) {
     const tree = await snapshot(proc);
     const still = tree.find((p) => p.pid === found.pid && p.started === found.started);
     check(still !== undefined, `kill run: the ffmpeg (pid ${found.pid}) that was encoding had ended before the kill: the clip is too short`);
-    d.log(`preflight:app: kill run: ffmpeg(${found.pid}) is encoding the long clip; ending ${words.shell} (pid ${proc.pid}) outright`);
+    const target = killTargetOf(proc, tree);
+    d.log(`preflight:app: kill run: ffmpeg(${found.pid}) is encoding the long clip; ending ${words.shell} (pid ${target}) outright`);
     const killFrom = run.logFrom;
     const killedAt = d.now();
-    await d.kill(proc.pid);
+    await d.kill(target);
     open.delete(proc);
     // The old tree is watched while the app starts again: when it was seen gone is what says whether the new start could have found it stopping.
-    const oldGone = goneWithin(tree, LIMITS.killGoneMs).then((left) => ({ left, at: d.now() }));
+    const oldGone = goneWithin(tree, killGoneMs).then((left) => ({ left, at: d.now() }));
     oldGone.catch(() => undefined);
     // The app starts again AT ONCE, without waiting for the killed AIM.exe's exit: while that process holds the profile's single-instance lock the launch is refused it, says it waits, and takes the lock when the exit frees it
     // (the shell's relaunch wait); when the lock is free already it starts as a first start. This start sees no card: the long card is still plugged in the folder the old run held, and an app that found it
@@ -662,13 +733,14 @@ export async function runApp(deps) {
     const next = await finishStart(restart, 'start right after the kill', began, checkedOrFailed, LIMITS.afterKillStartMs, relaunchWords('its own output', false), lookForLockTaken);
     const gone = await oldGone;
     const took = ((gone.at - killedAt) / 1000).toFixed(1);
-    check(gone.left.length === 0, `kill run: expected nothing of the app's ${tree.length} processes to run ${seconds(LIMITS.killGoneMs)} after the shell was killed, observed ${describeAll(gone.left)}`);
+    const treeLeft = os.treeLeft({ left: gone.left, tree, killGoneMs });
+    check(treeLeft === undefined, treeLeft);
     // What the supervisor said after the shell was killed, from this start only (the new start's lines follow it in the same file). On Windows a shell that is killed takes its non-detached children with it (libuv's job), so
     // the supervisor may be ended before it can stop in order: that is a defect of the shell's spawn, and it must show here (the rest of the run does not depend on it).
     // Both reads of the log are made now, the longer one first: the restart's part is then a part of it, and a line in the longer one only was written before the restart began.
     const earlierLog = await readLogOf(run, killFrom);
     const restartLog = await readLogOf(restart, restart.logFrom ?? 0);
-    const said = killedShellProblems(earlierLog ?? '');
+    const said = killedShellProblems(earlierLog ?? '', d.platform);
     later('kill run: the stop in the log', said);
     const output = (await d.appOutput(run)).slice(began.outputFrom ?? 0);
     demand('start right after the kill: the lock wait', relaunchProblems(output, { what: 'its own output', waits: false }));
@@ -743,17 +815,17 @@ export async function runApp(deps) {
     // The samples run beside the wait for the exit and are never waited for: what they showed is read the moment the exit is seen (or the bound has run out).
     const sampler = samplerOf(main, tree, killedAt);
     try {
-      const exit = await endedWithin(proc, LIMITS.killGoneMs, look);
+      const exit = await endedWithin(proc, killGoneMs, look);
       // The time is taken before the listing, which is a call of its own that takes a second or two on Windows.
       const exitedAfter = d.now() - killedAt;
       const listing = await listingOf(main);
       // What the listing shows was seen by the time it answered (not when it was asked for, a second or two earlier): that is the time its members are given.
       const listedAt = d.now() - killedAt;
-      const cause = " (Windows had not ended it in that time; a new start cannot take the profile's single-instance lock before its exit)";
+      const cause = words.cause;
       const sampled = sampler === undefined ? undefined : sampleWords(proc.pid, LIMITS.sampleEveryMs, sampler.finish({ exited: exit !== undefined, listing: listing.rows, listedAt }));
       const sampledAfter = sampled === undefined ? '' : `; ${sampled}`;
-      check(exit !== undefined, `kill run: expected the killed ${words.shell} (pid ${proc.pid}) to exit within ${seconds(LIMITS.killGoneMs)} after the kill, observed no exit, and ${listing.said('it is still listed at that moment', 'it is not listed at that moment')}${cause}${sampledAfter}`);
-      d.log(`preflight:app: kill run: the killed ${words.shell} (pid ${proc.pid}) exited ${exitedAfter} ms after the kill; ${listing.said('it is still listed (the listing is not what the restart waits for)', 'it is no longer listed', true)}`);
+      check(exit !== undefined, `kill run: expected the killed ${words.proc} (pid ${proc.pid}) to exit within ${seconds(killGoneMs)} after the kill, observed no exit, and ${listing.said('it is still listed at that moment', 'it is not listed at that moment')}${cause}${sampledAfter}`);
+      d.log(`preflight:app: kill run: the killed ${words.proc} (pid ${proc.pid}) exited ${exitedAfter} ms after the kill; ${listing.said('it is still listed (the listing is not what the restart waits for)', 'it is no longer listed', true)}`);
       if (sampled !== undefined) d.log(`preflight:app: kill run: ${sampled}`);
     } finally {
       // A wait that was cut short (the run was interrupted) leaves no read going on.
@@ -770,8 +842,14 @@ export async function runApp(deps) {
     }
   }
 
-  /** The servers of a tree of the app: everything in it but AIM.exe (the supervisor, the worker, the web and their tools, which hold the config folder's lock). */
-  const serversOf = (tree) => tree.filter((p) => !/^AIM(\.exe)?$/i.test(p.name));
+  const { serversOf } = os;
+
+  /** The process the kill run ends: the shell itself on Windows; on Linux the shell too, never the runtime above it (the runtime must see its child killed and end by itself). */
+  function killTargetOf(proc, tree) {
+    const target = os.killTarget(proc, tree);
+    check(target !== undefined, `kill run: expected the shell (the runtime's child that runs the program aim) among the processes below ${words.proc} (pid ${proc.pid}), observed ${describeAll(tree)}`);
+    return target;
+  }
 
   /**
    * The reads of the killed AIM.exe and its tree that run while the wait for its exit does (Windows only; information only, see `startSampler`), or undefined elsewhere. A read that cannot even be asked for
@@ -949,7 +1027,7 @@ export async function runApp(deps) {
     check(found !== undefined, `quit right after a kill: expected an ffmpeg to be encoding the long clip within ${seconds(LIMITS.encodeMs)} of plugging its card in the restarted app, observed none`);
     const tree = await snapshot(proc);
     const killedAt = d.now();
-    await d.kill(proc.pid);
+    await d.kill(killTargetOf(proc, tree));
     open.delete(proc);
     const quitting = d.launch(run, ['--quit'], LIMITS.quitAfterKillMs);
     // A listing taken while the quit runs: part of the killed tree must still be alive then, or the quit had nothing to wait for and the check below would prove nothing.
@@ -1037,14 +1115,18 @@ export async function runApp(deps) {
     d.log(`preflight:app: --quit with no AIM running: exit 0 after ${nothing.ms} ms, no output but smoke mode's own line`);
     await nothingRunsAfter('--quit with no AIM running');
     saysEngine('--quit with no AIM running', nothing);
-    demand('the fuses of the built program', fuseProblems(...(await d.fuses(run)), words.shell));
+    // Linux: the fuses are burnt into the shell's own program inside the AppImage, which the run does not read; the hostile launch below is what shows they hold.
+    await os.fuses({ d, run, demand });
+    bare.quitMs = nothing.ms;
     // The same launch with what an attacker's environment would set: a program with its fuses on ignores both (a Node that took --quit for its own flag, or `--require` of a file that is not there, would fail).
-    const hostile = await d.launch(run, ['--quit'], LIMITS.quitWarmMs, HOSTILE_ENVIRONMENT);
-    await requireQuitAtOnce(run, hostile, HOSTILE_ENVIRONMENT, '--quit with ELECTRON_RUN_AS_NODE and NODE_OPTIONS set: expected exit 0 at once with no output (both ignored)');
-    bare.quitMs = Math.min(nothing.ms, hostile.ms); // the warm one: the first launch of a run is a cold start, the impostor run's quit is not
-    d.log(`preflight:app: the fuses are as the packager's configuration says, and ${words.shell} ignores ELECTRON_RUN_AS_NODE and NODE_OPTIONS (exit 0 after ${hostile.ms} ms)`);
-    await nothingRunsAfter('--quit with the hostile environment');
-    saysEngine('--quit with the hostile environment', hostile);
+    if (!mode.firstStartOnly) {
+      const hostile = await d.launch(run, ['--quit'], LIMITS.quitWarmMs, HOSTILE_ENVIRONMENT);
+      await requireQuitAtOnce(run, hostile, HOSTILE_ENVIRONMENT, '--quit with ELECTRON_RUN_AS_NODE and NODE_OPTIONS set: expected exit 0 at once with no output (both ignored)');
+      bare.quitMs = Math.min(nothing.ms, hostile.ms); // the warm one: the first launch of a run is a cold start, the impostor run's quit is not
+      d.log(`preflight:app: ${words.fuses}${words.shell} ignores ELECTRON_RUN_AS_NODE and NODE_OPTIONS (exit 0 after ${hostile.ms} ms)`);
+      await nothingRunsAfter('--quit with the hostile environment');
+      saysEngine('--quit with the hostile environment', hostile);
+    }
     const { proc, report } = await startAndWait(run, 'first start', checkedOrFailed, LIMITS.startMs);
     // Printed before the file is judged: a red file must not hide the one line that says what the app reported for the two folders.
     d.log(foldersLine(report));
@@ -1058,19 +1140,21 @@ export async function runApp(deps) {
     d.log(`preflight:app: ${settingsPushLine(report.page.settingsPush)}`);
     d.log(`preflight:app: the shell's file: the window loaded ${report.page.url} signed in; the bridge has ${report.page.bridge.keys.length} members; ${report.page.tools.filter((t) => t.found).length} tools found inside the app's tools folder; every folder of Electron's inside the throw-away profile; the header rule holds${workerLateNote(report.page)}`);
     const app = await requireProcesses(run, proc, 'the app\'s processes');
+    extracted.before = await os.afterFirstStart({ d, run, proc, report, app, mode, demand, check });
     // AIM_IMPORT_ROOT is the only thing derived from the user's real Pictures folder: it took effect when the server made the import folder IN the throw-away work folder.
     const firstLog = await d.readLog(run, run.logFrom);
     demand('the import folder', logProblems(firstLog, [`Created the import folder ${run.importDir}`], 'the supervisor\'s log of the first start'));
     // The worker names the version the folder was built as, not one this run's environment carried in: APP_VERSION is never inherited (`DROPPED`), because Jenkins sets it for every stage and the worker of a folder that was never told its version would otherwise say the build's.
     demand('the worker\'s version', workerVersionProblems(firstLog, report.app?.version, 'the supervisor\'s log of the first start'));
-    const smoked = await d.runSmoke(run);
-    check(smoked === 0, `scripts/smoke.mjs against the app's server, signed in as a browser: expected exit 0, observed ${smoked}`);
-    d.log('preflight:app: scripts/smoke.mjs passed against the app, signing in as a browser with the password');
-    await secondLaunch(run, proc, app);
+    if (!mode.firstStartOnly) {
+      const smoked = await d.runSmoke(run);
+      check(smoked === 0, `scripts/smoke.mjs against the app's server, signed in as a browser: expected exit 0, observed ${smoked}`);
+      d.log('preflight:app: scripts/smoke.mjs passed against the app, signing in as a browser with the password');
+      await secondLaunch(run, proc, app);
+    }
     await quitAndVerify(run, proc, 'quit');
-    // Electron's own Roaming folder stays empty.
-    const roaming = await d.roamingEntries(run);
-    demand('Electron\'s Roaming folder', roaming.length === 0 ? [] : [`expected nothing created in ${run.roaming} (the app keeps its data in ${run.dataDir}), observed ${json(roaming)}`]);
+    // Electron's own Roaming folder stays empty (Windows: Linux has no such folder).
+    await os.roaming({ d, run, demand });
   }
 
   async function requireReadOnly() {
@@ -1108,9 +1192,11 @@ export async function runApp(deps) {
     const seen = { report: undefined };
     let redirected = false;
     const reached = await poll(async () => {
+      await os.learn(run, proc, listed, d.arch);
       seen.report = (await d.report(run)) ?? seen.report;
       if (seen.report?.app !== undefined && !redirected) {
         redirected = true;
+        check(os.knowsApp(run), `impostor run: expected the shell (the runtime's child that runs the program aim) to be running when its file reports the app, observed no such process below the runtime (pid ${proc.pid})`);
         demand('impostor run: the folders Electron reports', appProblems(seen.report.app, run.expect));
       }
       return proc.result !== undefined || showsReason(seen.report, expected);
@@ -1129,7 +1215,7 @@ export async function runApp(deps) {
   async function requireLeftoverAtStart() {
     const run = runOf(LEFTOVER_START);
     d.removeReport(run);
-    const standin = await d.startStandin(run);
+    const standin = await d.startStandin(run, runOf(MAIN));
     const identity = (await listed()).find((p) => p.pid === standin.pid);
     check(identity !== undefined, `leftover run at the start: expected the stand-in (pid ${standin.pid}) to be listed as running, observed it is not`);
     check(await d.holdStandin(run), `leftover run at the start: expected the stand-in to hold port ${run.webPort} before the app starts, observed it could not`);
@@ -1156,7 +1242,7 @@ export async function runApp(deps) {
   async function requireLeftover() {
     const run = runOf(LEFTOVER);
     d.removeReport(run);
-    const standin = await d.startStandin(run);
+    const standin = await d.startStandin(run, runOf(MAIN));
     const identity = (await listed()).find((p) => p.pid === standin.pid);
     check(identity !== undefined, `leftover run: expected the stand-in (pid ${standin.pid}) to be listed as running, observed it is not`);
     d.log(`preflight:app: leftover run: start (a stand-in, process ${standin.pid}, made from ${standin.path}, waits to take port ${run.webPort})`);
@@ -1185,20 +1271,24 @@ export async function runApp(deps) {
     demand('the attempts of the page to leave its origin', budgetProblems(NAV_ACTIONS.filter((action) => action.opens).length, EXTERNAL_OPEN_LIMIT));
     // Whether Defender's real-time scan is on is said once, first: it is what the slow waits of the run are compared with (information only, never judged; it cannot fail).
     if (d.platform === 'win32') d.log(await defenderLine(() => d.defender()));
-    d.log(`preflight:app: building the unpacked app (and nothing the packager would download)`);
-    demand('the build', buildProblems(String((await d.build()) ?? '')));
+    // Linux builds nothing: it is given the AppImage (scripts/appimage-build.mjs makes it, and so no layout line of the build is read here).
+    await os.build({ d, demand });
     const copyFrom = d.now();
     await d.prepare();
     copiedAt.at = d.now();
-    d.log(`preflight:app: the copy of the unpacked app took ${copiedAt.at - copyFrom} ms`);
+    d.log(`preflight:app: the copy of the ${words.copy} took ${copiedAt.at - copyFrom} ms`);
     await requireFirstRun();
-    await d.makeLongClip(runOf(MAIN));
-    const afterKill = await killedDuringEncode(runOf(MAIN));
-    await recoveredAfterKill(afterKill);
-    await requireReadOnly();
-    await requireImpostor();
-    await requireLeftoverAtStart();
-    await requireLeftover();
+    if (!mode.firstStartOnly) {
+      await d.makeLongClip(runOf(MAIN));
+      const afterKill = await killedDuringEncode(runOf(MAIN));
+      await recoveredAfterKill(afterKill);
+      // (Linux has no read-only run: the extracted folder is judged unchanged at the end instead.)
+      await os.readOnly(requireReadOnly);
+      await requireImpostor();
+      await requireLeftoverAtStart();
+      await requireLeftover();
+    }
+    await os.atEnd({ d, run: runOf(MAIN), before: extracted.before, demand });
     const left = await d.leftovers();
     demand('after the whole run', left.length === 0 ? [] : [`expected no program of ${SMOKE_DIR} running, observed ${json(programLines(left))}`]);
     if (findings.length > 0) throw new Error(findings.join('\n'));
@@ -1318,41 +1408,57 @@ export function manifestOf(dir) {
 
 
 /** The folder that holds the profile of one run, and every path the run uses. */
-export function runPaths({ name, appDir, base = SMOKE_DIR, cardsDir = path.join(ROOT, 'test', 'fixtures', 'cards'), webPort, workerPort, version }) {
-  const profile = path.join(base, 'profiles', name, USER_FOLDER);
-  const work = path.join(base, 'work', name);
-  const own = windowsPlaces({ profile, appDir });
+export function runPaths({ name, appDir, base = SMOKE_DIR, cardsDir = path.join(ROOT, 'test', 'fixtures', 'cards'), webPort, workerPort, version, platform = 'win32', profile: home, appFile, fakesDir }) {
+  const linux = platform === 'linux';
+  const join = linux ? path.posix.join : path.join;
+  const profile = linux ? home : join(base, 'profiles', name, USER_FOLDER);
+  const work = join(base, 'work', name);
+  const own = linux ? linuxPlaces({ profile, appFile }) : windowsPlaces({ profile, appDir });
   const { dataDir, toolsDir } = own;
   return {
     name,
     appDir,
     ...own,
     profile,
-    configDir: path.join(dataDir, 'config'),
-    logFile: path.join(dataDir, 'logs', 'aim.log'),
-    settingsFile: path.join(dataDir, 'desktop.json'),
+    fakesDir,
+    configDir: join(dataDir, 'config'),
+    logFile: own.logFile ?? join(dataDir, 'logs', 'aim.log'),
+    settingsFile: join(dataDir, 'desktop.json'),
     workDir: work,
-    shellFile: path.join(work, 'shell.json'),
-    outFile: path.join(work, 'app.out'),
+    shellFile: join(work, 'shell.json'),
+    outFile: join(work, 'app.out'),
     /** The files of the relaunch that is made while the app is quitting: the app that is stopping must not write into the new launch's, and the `--quit` of the app that asks for the stop prints into its own. */
-    relaunchShellFile: path.join(work, 'shell-relaunch.json'),
-    relaunchOutFile: path.join(work, 'relaunch.out'),
-    quitOutFile: path.join(work, 'quit.out'),
+    relaunchShellFile: join(work, 'shell-relaunch.json'),
+    relaunchOutFile: join(work, 'relaunch.out'),
+    quitOutFile: join(work, 'quit.out'),
     /** An empty folder of fake devices for the relaunched app (the long card is still plugged in the folder the quitting app holds). */
-    afterQuitDevicesDir: path.join(work, 'no-devices-after-quit'),
-    fakeDir: path.join(work, 'fake'),
+    afterQuitDevicesDir: join(work, 'no-devices-after-quit'),
+    fakeDir: join(work, 'fake'),
     /** An empty folder of fake devices: the start right after the kill sees no card (the long card is still in `fakeDir`, held by the old run, and an app that found it would import it again). */
-    noDevicesDir: path.join(work, 'no-devices'),
-    importDir: path.join(work, 'import'),
-    rcloneDir: path.join(work, 'rclone-out'),
+    noDevicesDir: join(work, 'no-devices'),
+    importDir: join(work, 'import'),
+    rcloneDir: join(work, 'rclone-out'),
     cardsDir,
     webPort,
     workerPort,
     origin: `http://127.0.0.1:${webPort}`,
     user: 'smoke',
     password: `smoke-${name}-password`,
-    expect: { version, appDir, root: profile, origin: `http://127.0.0.1:${webPort}`, toolsDir },
+    expect: { version, appDir, root: profile, origin: `http://127.0.0.1:${webPort}`, toolsDir, ...(linux ? { platform, systemPrograms: SYSTEM_PROGRAMS } : {}) },
     live: undefined,
+  };
+}
+
+/**
+ * Linux: the AppImage's file (the program the smoke starts, whose runtime extracts the app), and the folders of the profile (the home): the data under `.local/share`, the log under `.local/state`,
+ * the temp folder `tmp` that the worker's lock socket and the runtime's extraction go in. The app's own folder, Node and tools are not known yet: the runtime makes them, and the run reads them from the shell once it runs.
+ */
+function linuxPlaces({ profile, appFile }) {
+  return {
+    exe: appFile,
+    temp: path.posix.join(profile, 'tmp'),
+    dataDir: path.posix.join(profile, '.local', 'share', 'AIM'),
+    logFile: path.posix.join(profile, '.local', 'state', 'AIM', 'logs', 'aim.log'),
   };
 }
 
@@ -1508,12 +1614,14 @@ export function startApp({ exe, args = [], cwd, env, outFile, fds }) {
 }
 
 /** Wires `runApp` to this machine: the real build, the real app, real processes. */
-export async function createWorld({ argv, env = process.env }) {
-  const platform = process.platform;
+export async function createWorld({ argv, options = {}, env = process.env, platform = process.platform }) {
+  const linux = platform === 'linux';
   const { exitCode } = runner(ROOT, env);
   const version = JSON.parse(readFileSync(path.join(ROOT, 'package.json'), 'utf8')).version;
   const systemRoot = env.SystemRoot ?? String.raw`C:\Windows`;
   const appDir = path.join(SMOKE_DIR, APP_FOLDER);
+  /** Linux: the AppImage's copy in the smoke's folder, the folders of the fake programs and of their markers, and the folders made for the profiles (removed at the end). */
+  const linuxFiles = { appFile: path.join(appDir, path.basename(options.appImage ?? 'AIM.AppImage')), fakes: path.join(SMOKE_DIR, 'fakes'), markers: path.join(SMOKE_DIR, 'markers'), roots: new Set() };
   const ioOf = { run: execText, readFile: (file) => readFileSync(file, 'utf8') };
   let interrupted = false;
   let impostor;
@@ -1529,7 +1637,19 @@ export async function createWorld({ argv, env = process.env }) {
       interrupted = true;
     });
   }
-  const runEnv = (run) => appEnv({ base: env, run, systemRoot });
+  const runEnv = (run) => appEnv({ base: env, run, systemRoot, platform });
+  /**
+   * Linux: where a run's profile (its home) is and what follows from it. The main run's is exactly `/tmp/<user folder>`; every other run's is a folder of its own made under the system's temp folder. The run's temp
+   * folder is inside it, and the worker's lock socket in that must fit the 108 bytes a socket's path may have.
+   */
+  function linuxArgs(name) {
+    const root = name === MAIN ? '/tmp' : mkdtempSync(path.join(tmpdir(), 'aim-smoke-'));
+    const profile = path.posix.join(root, USER_FOLDER);
+    linuxFiles.roots.add(name === MAIN ? profile : root);
+    const tooLong = lockSocketProblem(path.posix.join(profile, 'tmp'));
+    if (tooLong !== undefined) throw new Error(tooLong);
+    return { platform, profile, appFile: realpathSync(linuxFiles.appFile), fakesDir: linuxFiles.fakes };
+  }
 
   /** The deny entry of the read-only check and its removal, both for the account of this process's token (`*SID` from `whoami /user`, read once): the session's environment is not the account. */
   const smokeAccount = accountDeny({
@@ -1557,7 +1677,7 @@ export async function createWorld({ argv, env = process.env }) {
     platform,
     ownPid: process.pid,
     ownName: path.basename(process.execPath),
-    keepAlways: argv.includes('--keep-logs'),
+    keepAlways: options.keepLogs === true || argv.includes('--keep-logs'),
     log: (line) => console.log(line),
     now: () => Date.now(),
     sleep: (ms) => sleepMs(ms),
@@ -1582,10 +1702,12 @@ export async function createWorld({ argv, env = process.env }) {
       cpSync(UNPACKED, appDir, { recursive: true });
     },
     setup(name) {
-      const run = runPaths({ name, appDir, webPort: ports[name][0], workerPort: ports[name][1], version });
+      const run = runPaths({ name, appDir, webPort: ports[name][0], workerPort: ports[name][1], version, ...(linux ? linuxArgs(name) : {}) });
       apps.set(name, run);
       // (the import folder is left to the app to make: its log line says AIM_IMPORT_ROOT took effect)
-      for (const dir of [run.local, run.roaming, run.temp, run.fakeDir, run.noDevicesDir, run.afterQuitDevicesDir, run.rcloneDir, path.dirname(run.shellFile), path.join(run.configDir, 'plugins'), path.join(run.configDir, 'rclone')]) mkdirSync(dir, { recursive: true });
+      for (const dir of [run.local, run.roaming, run.temp, run.fakeDir, run.noDevicesDir, run.afterQuitDevicesDir, run.rcloneDir, path.dirname(run.shellFile), path.join(run.configDir, 'plugins'), path.join(run.configDir, 'rclone')]) {
+        if (dir !== undefined) mkdirSync(dir, { recursive: true });
+      }
       writeFileSync(run.settingsFile, `${JSON.stringify({ webPort: run.webPort, workerPort: run.workerPort })}\n`);
       writeFileSync(path.join(run.configDir, 'rclone', 'rclone.conf'), RCLONE_CONF);
       cpSync(path.join(ROOT, 'apps', 'worker', 'test', 'fixtures', 'plugins', 'proxy-transform.mjs'), path.join(run.configDir, 'plugins', 'proxy-transform.mjs'));
@@ -1650,7 +1772,7 @@ export async function createWorld({ argv, env = process.env }) {
       for (const left of [bigCopyOf(part), part]) if (left !== undefined) rmSync(left, gone);
     },
     async makeLongClip(run) {
-      const ffmpeg = path.join(run.toolsDir, 'ffmpeg', 'bin', 'ffmpeg.exe');
+      const ffmpeg = path.join(run.toolsDir, 'ffmpeg', 'bin', linux ? 'ffmpeg' : 'ffmpeg.exe');
       await makeLongClip(ffmpeg, path.join(run.workDir, LONG_CLIP_NAME));
     },
     plugLongCard(run) {
@@ -1786,7 +1908,66 @@ export async function createWorld({ argv, env = process.env }) {
       rmSync(SMOKE_DIR, { recursive: true, force: true, maxRetries: LIMITS.rmRetries, retryDelay: LIMITS.rmRetryMs });
     },
   };
+  if (linux) Object.assign(world, linuxWorld({ env, options, ioOf, linuxFiles, runEnv, apps, outFds, appDir, setStandin: (made) => { standin = made; } }));
   return world;
+}
+
+/** The real program of a process (its `exe` link, as /proc says it; ` (deleted)` when the file was replaced is taken off), or undefined for a process that has none (a kernel thread) or that ended. */
+function exeOf(pid) {
+  try {
+    return readlinkSync(`/proc/${pid}/exe`).replace(/ \(deleted\)$/, '');
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * What differs about the world on Linux (the rest is `createWorld`'s): the smoke builds nothing, and copies the AppImage it is given into the smoke's folder with the folders of the fake programs; every listed process
+ * has the real path of its program; the run kills with SIGKILL, reads /proc and the X server, finds the programs under the smoke's own folders, reads the fake programs' markers and the extracted folder's manifest, and
+ * makes the stand-in from the main run's extracted Node (named as the product names its own Node by the variable `APPDIR`, with the config folder of the run it is a leftover of).
+ */
+function linuxWorld({ env, options, ioOf, linuxFiles, runEnv, apps, outFds, appDir, setStandin }) {
+  const gone = { recursive: true, force: true, maxRetries: LIMITS.rmRetries, retryDelay: LIMITS.rmRetryMs };
+  return {
+    mode: { expectSandbox: options.expectSandbox, firstStartOnly: options.firstStartOnly },
+    arch: process.arch,
+    pathProblems: () => fakesProblems({ pathValue: runEnv(apps.get(MAIN)).PATH, folder: linuxFiles.fakes }),
+    prepare() {
+      // What an earlier run left: its folders, and its logs.
+      rmSync(SMOKE_DIR, gone);
+      rmSync(LOGS_DIR, gone);
+      rmSync(path.posix.join('/tmp', USER_FOLDER), gone);
+      mkdirSync(appDir, { recursive: true });
+      copyFileSync(options.appImage, linuxFiles.appFile);
+      chmodSync(linuxFiles.appFile, 0o755);
+      writeFakes({ folder: linuxFiles.fakes, markers: linuxFiles.markers });
+    },
+    async list() {
+      const rows = await listProcesses('linux', env, ioOf);
+      return rows.map((p) => ({ ...p, exe: exeOf(p.pid) }));
+    },
+    kill(pid) {
+      process.kill(pid, 'SIGKILL');
+      return Promise.resolve();
+    },
+    inspect: (pids, supervisor) => inspectLinux({ env, pids: [...new Set(pids)], supervisor }),
+    manifest: (run) => manifestOf(run.appDir),
+    markers: () => readMarkers({ markers: linuxFiles.markers }),
+    leftovers: () => linuxProcessesUnder({ folders: [SMOKE_DIR, ...linuxFiles.roots] }),
+    async startStandin(run, main) {
+      const made = standinProcess(main.node, run.webPort, { PATH: '/usr/bin:/bin', APPDIR: main.appDir, AIM_CONFIG_DIR: run.configDir });
+      setStandin(made);
+      await made.ready;
+      return { pid: made.pid, path: main.node };
+    },
+    cleanup() {
+      for (const fd of outFds) closeSync(fd);
+      outFds.clear();
+      rmSync(SMOKE_DIR, gone);
+      for (const root of linuxFiles.roots) rmSync(root, gone);
+      return Promise.resolve();
+    },
+  };
 }
 
 export async function main(argv = process.argv.slice(2), platform = process.platform) {
@@ -1794,8 +1975,13 @@ export async function main(argv = process.argv.slice(2), platform = process.plat
     console.log(NOT_BUILT_LINE(platform));
     return 0;
   }
+  const options = argumentsOf(argv, platform, process.cwd());
+  if (options.refusal !== undefined) {
+    console.log(options.refusal.line);
+    return options.refusal.code;
+  }
   if (hasRunAsNode(process.env)) console.log(RUN_AS_NODE_LINE);
-  const world = await createWorld({ argv });
+  const world = await createWorld({ argv, options, platform });
   return runApp(world);
 }
 

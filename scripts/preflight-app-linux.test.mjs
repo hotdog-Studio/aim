@@ -1,0 +1,508 @@
+// The app smoke on Linux (scripts/preflight-app.mjs), run on a fake world: no AppImage, no Electron, no container. The real run is `node scripts/preflight-app.mjs --appimage=<file> --expect-sandbox=on|off`
+// inside the build container (scripts/appimage-build.mjs starts it, once with the sandbox on and once with it off). The Windows runs are in scripts/preflight-app.test.mjs and are unchanged.
+import assert from 'node:assert/strict';
+import console from 'node:console';
+import path from 'node:path';
+import { describe, it } from 'node:test';
+import { launchWaitLine } from '../apps/desktop/src/relaunch.ts';
+import { LOCK_REFUSED_LINE, SMOKE_FORMAT } from '../apps/desktop/src/smoke.ts';
+import { SANDBOX_OFF_LINE, portTakenText } from '../apps/desktop/src/texts.ts';
+import { NO_TRAY_HOST_LINE, TRAY_HOST_ANSWERED_LINE } from '../apps/desktop/src/tray-host-linux.ts';
+import { BRIDGE_KEYS } from './app-checks.mjs';
+import { FAKE_PROGRAMS, LINUX_DROPPED } from './app-linux.mjs';
+import { LIMITS, NOT_BUILT_LINE, NO_APPIMAGE_LINE, SMOKE_DIR, USAGE_LINE, appEnv, appSupported, argumentsOf, main, runApp, runPaths } from './preflight-app.mjs';
+
+const HOME = '/tmp/José Müller';
+const FOLDER = path.posix.join(SMOKE_DIR.replaceAll('\\', '/'), 'José Müller app');
+const APPIMAGE = `${FOLDER}/AIM-1.20.0-linux-x86_64.AppImage`;
+const FAKES = '/w/dist/desktop-smoke/fakes';
+const OWN = 1;
+
+const paths = (name = 'main', over = {}) => runPaths({ name, platform: 'linux', arch: 'x64', profile: HOME, appFile: APPIMAGE, fakesDir: FAKES, cardsDir: '/w/test/fixtures/cards', webPort: 8123, workerPort: 8124, version: '1.20.0', ...over });
+
+/** The environment of the smoke's own process in the build container (and a few things that must never reach the app). */
+const CONTAINER = {
+  PATH: '/usr/local/bin:/usr/bin:/bin', HOME: '/home/builder', DISPLAY: ':99', LANG: 'C.UTF-8', TZ: 'Europe/Paris', XDG_RUNTIME_DIR: '/run/user/1000', DBUS_SESSION_BUS_ADDRESS: 'unix:path=/run/user/1000/bus',
+  CHROME_DEVEL_SANDBOX: '/x/chrome-sandbox', ELECTRON_RUN_AS_NODE: '1', NODE_OPTIONS: '--inspect', AIM_CONFIG_DIR: '/real/config', AIM_PASSWORD: 'real', APP_VERSION: '1.20.0', HOSTNAME: 'box', PORT: '3000', TMPDIR: '/var/tmp', http_proxy: 'http://proxy:3128',
+};
+
+describe('runPaths on Linux', () => {
+  const run = paths();
+
+  it('starts the AppImage copy, keeps every folder of the run inside the profile (the home), and does not know the app folder yet: the runtime extracts it', () => {
+    assert.equal(run.exe, APPIMAGE);
+    assert.equal(run.appDir, undefined);
+    assert.equal(run.node, undefined);
+    assert.equal(run.toolsDir, undefined);
+    assert.equal(run.profile, HOME);
+    assert.equal(run.temp, `${HOME}/tmp`);
+    assert.equal(run.dataDir, `${HOME}/.local/share/AIM`);
+    assert.equal(run.configDir, `${HOME}/.local/share/AIM/config`);
+    assert.equal(run.settingsFile, `${HOME}/.local/share/AIM/desktop.json`);
+    assert.equal(run.logFile, `${HOME}/.local/state/AIM/logs/aim.log`);
+    assert.equal(run.fakesDir, FAKES);
+    assert.equal(run.roaming, undefined);
+  });
+
+  it('expects the profile as the root of every folder, and says the platform and the programs of the system the tools may come from', () => {
+    assert.equal(run.expect.platform, 'linux');
+    assert.equal(run.expect.root, HOME);
+    assert.equal(run.expect.origin, 'http://127.0.0.1:8123');
+    assert.deepEqual(run.expect.systemPrograms, ['lsblk', 'blkid', 'mount', 'umount', 'blockdev', 'udisksctl']);
+  });
+});
+
+describe('appEnv on Linux', () => {
+  const run = paths();
+  const env = appEnv({ base: CONTAINER, run, platform: 'linux' });
+
+  it('is exactly the base without what the app never inherits, with the run\'s own variables, the extraction switches and a PATH that starts with the fakes', () => {
+    assert.deepEqual(env, {
+      LANG: 'C.UTF-8', DISPLAY: ':99', TZ: 'UTC', http_proxy: 'http://proxy:3128',
+      PATH: `${FAKES}:/usr/local/bin:/usr/bin:/bin`,
+      HOME,
+      TMPDIR: `${HOME}/tmp`,
+      APPIMAGE_EXTRACT_AND_RUN: '1',
+      NO_CLEANUP: '1',
+      NEXT_TELEMETRY_DISABLED: '1',
+      AIM_DESKTOP_SMOKE: run.shellFile,
+      AIM_FAKE_DEVICES: run.fakeDir,
+      AIM_TEST_CARDS: run.cardsDir,
+      AIM_TEST_HOOKS: '1',
+      AIM_USERNAME: run.user,
+      AIM_PASSWORD: run.password,
+      AIM_IMPORT_ROOT: run.importDir,
+    });
+  });
+
+  it('drops every XDG, DBUS and CHROME variable and gives one PATH only', () => {
+    assert.ok(Object.keys(env).every((name) => !LINUX_DROPPED.test(name)));
+    assert.equal(Object.keys(env).filter((name) => name.toUpperCase() === 'PATH').length, 1);
+    assert.equal(env.HOME, HOME);
+  });
+
+  it('does not change the environment it is given', () => {
+    assert.equal(CONTAINER.HOME, '/home/builder');
+    assert.equal(CONTAINER.XDG_RUNTIME_DIR, '/run/user/1000');
+  });
+});
+
+describe('the command line', () => {
+  it('runs on Windows and Linux, and says so for any other system', () => {
+    assert.equal(appSupported('win32'), true);
+    assert.equal(appSupported('linux'), true);
+    assert.equal(appSupported('darwin'), false);
+    assert.equal(NOT_BUILT_LINE('darwin'), 'preflight:app: the desktop app is built for Windows and Linux only: nothing to do on darwin');
+  });
+
+  it('reads --appimage, --expect-sandbox and --first-start-only on Linux, the file resolved against the working folder', () => {
+    assert.deepEqual(argumentsOf(['--appimage=dist/desktop/a.AppImage', '--expect-sandbox=on'], 'linux', '/w'), { appImage: path.posix.resolve('/w', 'dist/desktop/a.AppImage'), expectSandbox: 'on', firstStartOnly: false, keepLogs: false });
+    assert.deepEqual(argumentsOf(['--appimage=/x/a.AppImage', '--expect-sandbox=off', '--first-start-only', '--keep-logs'], 'linux', '/w'), { appImage: '/x/a.AppImage', expectSandbox: 'off', firstStartOnly: true, keepLogs: true });
+  });
+
+  it('says in one line, with exit 0, that the Linux smoke runs on a built AppImage when none is given', () => {
+    assert.deepEqual(argumentsOf([], 'linux', '/w'), { refusal: { line: NO_APPIMAGE_LINE, code: 0 } });
+    assert.match(NO_APPIMAGE_LINE, /^preflight:app: on Linux the smoke runs on a built AppImage .*node scripts\/appimage-build\.mjs/);
+    assert.ok(!NO_APPIMAGE_LINE.includes('\n'));
+  });
+
+  it('refuses, with the usage line and exit 2, an AppImage with no --expect-sandbox, a value that is not on or off, an empty file name and an unknown argument', () => {
+    for (const argv of [['--appimage=/x/a.AppImage'], ['--appimage=/x/a.AppImage', '--expect-sandbox=maybe'], ['--appimage=', '--expect-sandbox=on'], ['--appimage=/x/a', '--expect-sandbox=on', '--nothing']]) {
+      assert.deepEqual(argumentsOf(argv, 'linux', '/w'), { refusal: { line: USAGE_LINE, code: 2 } }, argv.join(' '));
+    }
+    assert.match(USAGE_LINE, /^preflight:app: usage: /);
+  });
+
+  it('refuses on Windows the three that are Linux\'s, with the usage line and exit 2, and reads what it always read', () => {
+    for (const argv of [['--appimage=/x/a.AppImage'], ['--expect-sandbox=on'], ['--first-start-only']]) {
+      assert.deepEqual(argumentsOf(argv, 'win32', 'C:\\w'), { refusal: { line: USAGE_LINE, code: 2 } }, argv.join(' '));
+    }
+    assert.deepEqual(argumentsOf(['--fetch', '--keep-logs'], 'win32', 'C:\\w'), { fetch: true, keepLogs: true });
+  });
+
+  it('main prints the line and passes on Linux without an AppImage, and the usage line with 2 on Windows with one, and builds and starts nothing', async () => {
+    const said = async (argv, platform) => {
+      const lines = [];
+      const log = console.log;
+      console.log = (line) => lines.push(line);
+      try {
+        return { code: await main(argv, platform), lines };
+      } finally {
+        console.log = log;
+      }
+    };
+    assert.deepEqual(await said([], 'linux'), { code: 0, lines: [NO_APPIMAGE_LINE] });
+    assert.deepEqual(await said(['--appimage=/x/a.AppImage'], 'win32'), { code: 2, lines: [USAGE_LINE] });
+    assert.deepEqual(await said(['--appimage=/x/a.AppImage', '--expect-sandbox=nope'], 'linux'), { code: 2, lines: [USAGE_LINE] });
+  });
+});
+
+// ── runApp on a fake Linux world ───────────────────────────────────────────────────────────────────────────────────────────────────
+
+const USERNS = { main: 'user:[1]', renderer: 'user:[2]' };
+
+/** The shell's file of a right start of `run` on Linux. `over` replaces members of the file; `pageOver` members of its `page`. */
+function shellFile(run, mode, { pageOver = {}, ...over } = {}) {
+  const data = `${run.profile}/.local/share/AIM/window`;
+  const tools = ['ffmpeg', 'ffprobe', 'rclone'].map((name) => ({ name, found: true, path: path.posix.join(run.toolsDir, name, 'bin', name), bundled: true, unavailable: false }));
+  const sandboxOff = mode.expectSandbox === 'off';
+  return {
+    format: SMOKE_FORMAT, pid: 100, startedAt: 'x', stage: 'checked',
+    app: {
+      version: '1.20.0', electron: '45', chrome: '1', node: '24', platform: 'linux', arch: 'x64', packaged: true, execPath: `${run.appDir}/aim`, resourcesPath: `${run.appDir}/resources`, appPath: 'x',
+      paths: { userData: data, sessionData: data, logs: `${data}/logs`, crashDumps: `${data}/Crashpad`, temp: run.temp, appData: `${run.profile}/.config`, home: run.profile, pictures: `${run.profile}/Pictures` },
+    },
+    loads: ['file:///x/starting.html', `${run.origin}/`],
+    shellPages: [{ url: 'file:///x/starting.html', bridge: 'undefined', shown: 'Starting AIM…' }],
+    page: {
+      url: `${run.origin}/`, title: 'AIM', stateStatus: 200, serviceOk: true, hasRequire: false, hasProcess: false,
+      bridge: { keys: [...BRIDGE_KEYS], version: '1.20.0', platform: 'linux', importFolderNote: null, sandboxOff }, settings: { revision: 1 }, frameBridge: 'undefined',
+      settingsPush: { before: true, heard: [{ openOnCard: false, revision: 2 }, { openOnCard: true, revision: 3 }], late: 0, restored: true },
+      settingsRefused: "Error invoking remote method 'aim:settings:set': Error: AIM refused this call",
+      permissions: { geolocation: 'denied', notifications: 'denied', camera: 'denied', microphone: 'denied', 'clipboard-read': 'denied' }, notificationPermission: 'denied', tools, ...pageOver,
+    },
+    sandboxOff,
+    tray: 'no tray host',
+    processes: [{ pid: 100, type: 'Browser' }, { pid: 105, type: 'Tab' }],
+    probes: {
+      finished: true, foreign: [], truncated: false, steps: [], outcomes: Object.fromEntries(['fetch', 'image', 'events', 'api', 'hop', 'localhost', 'port'].map((kind) => [kind, 'ok'])),
+      hits: [
+        { server: 'origin', path: '/redirect', kind: 'fetch', header: true, host: '127.0.0.1:1' }, { server: 'origin', path: '/redirect', kind: 'image', header: true, host: '127.0.0.1:1' },
+        { server: 'origin', path: '/redirect', kind: 'events', header: true, host: '127.0.0.1:1' }, { server: 'origin', path: '/api', kind: 'api', header: true, host: '127.0.0.1:1' },
+        { server: 'origin', path: '/hop', kind: 'hop', header: true, host: '127.0.0.1:1' }, { server: 'origin', path: '/api', kind: 'hop', header: true, host: '127.0.0.1:1' },
+        { server: 'origin', path: '/api', kind: 'localhost', header: false, host: 'localhost:1' }, { server: 'echo', path: '/api', kind: 'port', header: false, host: '127.0.0.1:2' },
+      ],
+    },
+    menuIsNull: true,
+    windowTitle: 'Dashboard · AIM',
+    inputs: { delivered: ['f5', 'ctrl+r', 'ctrl+shift+i'], devToolsOpened: false, loadsBefore: 2, loadsAfter: 2, loadStartsBefore: 1, loadStartsAfter: 1 },
+    contextMenu: { at: [470, 470], popups: [['Back', 'Forward', 'Reload']] },
+    navigation: {
+      actions: [
+        { name: 'location to an https address', opened: ['https://example.com/aim-smoke-location'], events: [{ event: 'will-frame-navigate', url: 'https://example.com/aim-smoke-location' }], url: `${run.origin}/` },
+        { name: 'window.open of an https address', opened: ['https://example.com/aim-smoke-open'], events: [], url: `${run.origin}/` },
+        { name: 'a form posted to another origin', opened: ['https://example.com/aim-smoke-post'], events: [{ event: 'will-frame-navigate', url: 'https://example.com/aim-smoke-post' }], url: `${run.origin}/` },
+        { name: 'an iframe of another origin', opened: [], events: [{ event: 'will-frame-navigate', url: 'https://example.com/aim-smoke-frame' }], url: `${run.origin}/` },
+      ],
+      events: [],
+    },
+    openedExternal: ['https://example.com/aim-smoke-location', 'https://example.com/aim-smoke-open', 'https://example.com/aim-smoke-post'], secondInstances: 0, errors: [], ...over,
+  };
+}
+
+/**
+ * A Linux world in which the app is a few records: starting it adds the AppImage runtime (its program is the file), the shell `aim` (a child of the runtime, from the folder the runtime extracted), a renderer, and the
+ * supervisor, worker and web of the app's own Node; `--quit` removes them; a kill of the shell removes it and its renderer at once, and the runtime with it, and the supervisor's tree OLD_STOP_MS later.
+ * `mode` is what the run is told (`expectSandbox`, `firstStartOnly`); `fail` names what goes wrong.
+ */
+function fakeLinuxWorld(mode = { expectSandbox: 'on', firstStartOnly: false }, fail = {}) {
+  const calls = [];
+  const logLines = [];
+  const procs = [{ pid: OWN, ppid: 0, name: 'node', started: '0', state: 'S', exe: '/usr/bin/node' }];
+  const runs = new Map();
+  let clock = 0;
+  let nextPid = 100;
+  let live;
+  let standin = 0;
+  let standins = 0;
+  let quitProc;
+  let stopping;
+  let bigJob = 'none';
+  let webUp = true;
+  const OLD_STOP_MS = 8000;
+  /** What each run's start printed so far (the file keeps every start of the run): the shell's lines, and for a leftover run the line that says it ended the stand-in. */
+  const outputs = new Map();
+  const printed = (run) => {
+    const ended = run.name.startsWith('leftover') ? `\naim: ended a leftover AIM that held port ${run.webPort}: process ${standin} (${extracted(runs.get('main'))}/resources/aim/node/bin/node)` : '';
+    outputs.set(run.name, `${outputs.get(run.name) ?? ''}${shellOutput()}${ended}\n`);
+  };
+  const extracted = (run) => `${run.profile}/tmp/appimage_extracted_${run.name}`;
+  const remove = (pids) => { for (const pid of pids) { const at = procs.findIndex((p) => p.pid === pid); if (at !== -1) procs.splice(at, 1); } };
+  const settle = () => {
+    if (stopping !== undefined && clock >= stopping.at) {
+      remove(stopping.pids);
+      if (stopping.ends !== undefined) stopping.ends.result = { code: 0, signal: null };
+      stopping = undefined;
+    }
+  };
+  const reachWeb = () => (webUp ? Promise.resolve() : Promise.reject(Object.assign(new TypeError('fetch failed'), { cause: Object.assign(new Error('connect ECONNREFUSED 127.0.0.1:8123'), { code: 'ECONNREFUSED' }) })));
+  const launched = (run, proc) => {
+    webUp = true;
+    const base = proc.pid;
+    const appDir = extracted(run);
+    const node = `${appDir}/resources/aim/node/bin/node`;
+    const record = (offset, ppid, name, exe, extra = {}) => ({ pid: base + offset, ppid, name, started: String(base), state: 'S', exe, ...extra });
+    procs.push(
+      record(0, OWN, 'AIM-1.20.0-linu', run.exe),
+      record(1, base, 'aim', `${appDir}/aim`),
+      record(2, base + 1, 'aim', `${appDir}/aim`, { line: `${appDir}/aim --type=renderer` }),
+      record(3, base + 1, 'MainThread', node),
+      record(4, base + 3, 'MainThread', node),
+      record(5, base + 3, 'next-server (v1', node),
+    );
+    live = { proc, run, base, appDir };
+  };
+  const start = (run) => {
+    settle();
+    const proc = { pid: nextPid, result: undefined };
+    nextPid += 10;
+    launched(run, proc);
+    printed(run);
+    return proc;
+  };
+  const inspection = () => ({
+    secretFound: true,
+    windows: [{ pid: live.base + 1, className: 'aim', title: 'Dashboard · AIM' }],
+    processes: procs.filter((p) => p.pid >= 100).map((p) => {
+      const holds = p.pid === live.base + 3 || p.pid === live.base + 5;
+      const renderer = p.pid === live.base + 2;
+      const sandboxed = renderer ? { userNamespace: USERNS.renderer, nspid: [p.pid, 17, 1], seccompFilters: 3 } : { userNamespace: USERNS.main, nspid: [p.pid], seccompFilters: 2 };
+      const off = mode.expectSandbox === 'off' && p.pid === live.base + 1 ? ' --no-sandbox' : '';
+      return {
+        pid: p.pid, name: p.name, path: p.exe, commandLine: (p.line ?? p.exe) + off, readable: true, error: undefined, holdsSecretVariable: holds, secretInVariables: holds ? ['AIM_DESKTOP_SECRET'] : [],
+        secretInCommandLine: false, sandboxVariables: [], ppid: p.ppid, state: 'S', seccomp: 2, ...sandboxed,
+      };
+    }),
+  });
+  const failedReport = (run) => {
+    const reason = portTakenText(run.webPort, [{ pid: OWN, name: 'node' }]);
+    const failed = `file:///x/failed.html?reason=${encodeURIComponent(reason)}`;
+    return shellFile(run, mode, { stage: 'starting', loads: ['file:///x/starting.html', failed], shellPages: [{ url: 'file:///x/starting.html', bridge: 'undefined', shown: 'Starting AIM…' }, { url: failed, bridge: 'undefined', shown: reason }], page: undefined });
+  };
+  /** What the shell printed: the smoke line, the tray line (and the sandbox line when the sandbox is off) of each start. */
+  const shellOutput = () => [`aim smoke: AIM_DESKTOP_SMOKE is set: this run writes x and opens no link of the page in the system's browser`, fail.trayLine ?? NO_TRAY_HOST_LINE, ...(mode.expectSandbox === 'off' ? [SANDBOX_OFF_LINE] : [])].join('\n');
+  const world = {
+    platform: 'linux',
+    arch: 'x64',
+    mode,
+    ownPid: OWN,
+    ownName: 'node',
+    log: (line) => logLines.push(line),
+    now: () => { settle(); return clock; },
+    sleep: (ms) => { clock += ms; return Promise.resolve(); },
+    interrupted: () => false,
+    pathProblems: () => fail.path ?? [],
+    prepare: () => { calls.push('prepare'); },
+    setup: (name) => { const run = paths(name, { webPort: 8123 + runs.size * 2, workerPort: 8124 + runs.size * 2 }); runs.set(name, run); return run; },
+    start: (run) => {
+      calls.push(`start ${run.name}`);
+      if (run.name === 'leftover-start') remove([standin]);
+      return start(run);
+    },
+    report: (run) => {
+      if (run.name === 'impostor') return failedReport(run);
+      return shellFile({ ...run, appDir: extracted(run), toolsDir: `${extracted(run)}/resources/aim/tools/linux-x64` }, mode, { secondInstances: calls.filter((c) => c === 'launch second').length, ...fail.report });
+    },
+    removeReport: () => {},
+    list: () => { settle(); return Promise.resolve(procs.map((p) => ({ ...p }))); },
+    lockPid: () => Promise.resolve(live.base + 4),
+    pidAlive: (pid) => procs.some((p) => p.pid === pid),
+    inspect: () => { calls.push('inspect'); return Promise.resolve({ ...inspection(), ...fail.inspection }); },
+    commandLine: (pid) => Promise.resolve(inspection().processes.find((p) => p.pid === pid)?.commandLine ?? procs.find((p) => p.pid === pid)?.line ?? ''),
+    kill: (pid) => {
+      calls.push(`kill ${pid}`);
+      const family = procs.filter((p) => p.pid >= pid - 1 && p.pid < pid + 9).map((p) => p.pid);
+      const shell = [pid - 1, pid, pid + 1];
+      remove(shell);
+      stopping = { pids: family.filter((p) => !shell.includes(p)), at: clock + (fail.oldStopMs ?? OLD_STOP_MS) };
+      if (fail.runtimeStays !== true) live.proc.result = { code: 137, signal: null };
+      return Promise.resolve();
+    },
+    startQuit: () => {
+      calls.push('start quit');
+      webUp = false;
+      if (bigJob !== 'none') bigJob = 'stopped';
+      stopping = { pids: procs.filter((p) => p.pid >= live.base && p.pid < live.base + 10).map((p) => p.pid), at: clock + OLD_STOP_MS, ends: live.proc };
+      live.proc.result = undefined;
+      quitProc = { pid: nextPid, result: undefined };
+      nextPid += 10;
+      return quitProc;
+    },
+    launch: (run, args, limit, extraEnv) => {
+      const what = args.length === 0 ? 'second' : args[0].slice(2);
+      calls.push(extraEnv === undefined ? `launch ${what}` : `launch ${what} hostile`);
+      const hadApp = procs.some((p) => p.pid >= 100);
+      const waited = what === 'quit' && stopping !== undefined;
+      if (what === 'quit' && hadApp && stopping === undefined) {
+        remove(procs.filter((p) => p.pid >= 100).map((p) => p.pid));
+        live.proc.result = { code: 0, signal: null };
+      }
+      return Promise.resolve().then(() => {
+        if (waited && stopping !== undefined) {
+          clock = Math.max(clock, stopping.at);
+          settle();
+          if (live.proc.result === undefined) live.proc.result = { code: 0, signal: null };
+        }
+        const lockLines = what === 'second' ? [LOCK_REFUSED_LINE, launchWaitLine({ kind: 'acknowledged' })] : [];
+        const says = [`aim smoke: AIM_DESKTOP_SMOKE is set: this run writes ${run.shellFile} and opens no link of the page in the system's browser`, ...lockLines];
+        return { code: 0, ms: 12, output: '', smokeLines: says, engineLines: [], timedOut: false };
+      });
+    },
+    runSmoke: () => { calls.push('smoke'); return Promise.resolve(0); },
+    makeLongClip: () => { calls.push('clip'); },
+    plugLongCard: () => {
+      calls.push('plug');
+      procs.push({ pid: live.base + 6, ppid: live.base + 4, name: 'ffmpeg', started: String(live.base + 1000), state: 'S', exe: `${live.appDir}/resources/aim/tools/linux-x64/ffmpeg/bin/ffmpeg`, line: 'ffmpeg -c:v libx264 LONG0001.MP4 out.mp4' });
+    },
+    removeLongCard: () => { calls.push('unplug'); },
+    plugBigCard: () => { calls.push('plug big'); bigJob = 'copying'; },
+    removeBigCard: () => { calls.push('unplug big'); },
+    logSize: () => Promise.resolve(0),
+    anonymousState: () => reachWeb().then(() => 401),
+    readLog: () => Promise.resolve(['Created the import folder ' + (runs.get('main')?.importDir ?? ''), 'aim v1.20.0 starting', 'start: stop: the line "stop" on stdin', 'start: stop: stdin closed: the parent is gone', `start: stop: the worker exited with 0 (${OLD_STOP_MS} ms)`, 'start: stopped, exit 0'].join('\n')),
+    jobs: async () => {
+      await reachWeb();
+      const killed = [{ id: 7, volume_id: 'fake-long', status: 'failed', message: 'interrupted' }];
+      const stopped = calls.includes('plug big') ? [{ id: 8, volume_id: 'fake-big', status: bigJob === 'stopped' ? 'failed' : 'running', message: bigJob === 'stopped' ? 'interrupted' : null }] : [];
+      return [...stopped, ...killed];
+    },
+    visit: () => Promise.reject(new Error('the Linux smoke has no read-only run')),
+    partFiles: () => Promise.resolve(bigJob === 'copying' ? ['/tmp/import/.BIG00001.JPG.0123456789ab.part'] : []),
+    placeImpostor: () => Promise.resolve(true),
+    impostorRequests: () => [{ method: 'GET', url: '/api/health', header: false }],
+    impostorListening: () => true,
+    startStandin: (run, main) => {
+      calls.push(`start standin from ${main.name}`);
+      standin = 777 + standins++;
+      procs.push({ pid: standin, ppid: 0, name: 'node', started: String(standin), state: 'S', exe: `${extracted(main)}/resources/aim/node/bin/node` });
+      return Promise.resolve({ pid: standin, path: `${extracted(main)}/resources/aim/node/bin/node` });
+    },
+    holdStandin: () => { calls.push('hold standin'); return Promise.resolve(true); },
+    placeStandin: () => { calls.push('place standin'); remove([standin]); return Promise.resolve(true); },
+    readSettings: (run) => Promise.resolve(JSON.stringify({ webPort: run.webPort, workerPort: run.workerPort })),
+    appOutput: (run) => Promise.resolve(outputs.get(run.name) ?? ''),
+    stopStandin: () => { calls.push('stop standin'); remove([standin]); },
+    stopImpostor: () => { calls.push('stop impostor'); },
+    manifest: () => Promise.resolve(new Map(fail.manifestChanged === true && calls.includes('start impostor') ? [['x', '1:2']] : [['x', '1:1']])),
+    markers: () => Promise.resolve(fail.markers ?? []),
+    leftovers: () => Promise.resolve([...procs.filter((p) => p.pid >= 100).map((p) => ({ pid: p.pid, name: p.name, path: p.exe, started: p.started })), ...(calls.some((c) => c.startsWith('start ')) ? (fail.stray ?? []) : [])]),
+    endProcess: (pid) => { calls.push(`end ${pid}`); remove([pid]); if (pid === quitProc?.pid) quitProc.result = { code: null, signal: 'SIGKILL' }; return Promise.resolve(); },
+    showLog: (run) => { calls.push(`show ${run.name}`); },
+    keepLogs: () => { calls.push('keep'); },
+    cleanup: () => { calls.push('cleanup'); },
+    procs,
+  };
+  return { world, calls, logLines };
+}
+
+const failed = (logLines) => logLines.find((l) => l.startsWith('preflight:app: FAILED at'));
+
+describe('runApp on Linux: the whole smoke with the sandbox on', () => {
+  it('passes when every step is right: builds nothing, makes no read-only run, proves the sandbox from outside and the tray from its line, and ends the stand-ins from the main run\'s own Node', async () => {
+    const { world, calls, logLines } = fakeLinuxWorld();
+    assert.equal(await runApp(world), 0, logLines.join('\n'));
+    assert.ok(!calls.includes('build'));
+    assert.ok(!calls.some((c) => c === 'read-only' || c === 'writable' || c.startsWith('start read-only')), 'no read-only run on Linux');
+    assert.deepEqual(calls.filter((c) => !c.startsWith('end ') && c !== 'inspect'), [
+      'prepare',
+      'launch quit', 'launch quit hostile', 'start main', 'smoke', 'launch second', 'launch quit',
+      'clip', 'start main', 'plug', 'kill 111', 'start main', 'unplug',
+      'plug big', 'start quit', 'launch second', 'unplug big', 'start main', 'plug', 'kill 141', 'launch quit',
+      'start impostor', 'launch quit',
+      'start standin from main', 'hold standin', 'start leftover-start', 'launch quit',
+      'start standin from main', 'start leftover', 'place standin', 'launch quit',
+      'stop impostor', 'stop standin', 'cleanup',
+    ]);
+    const log = logLines.join('\n');
+    assert.match(log, /Chromium's sandbox is on, proved from outside: 1 renderer\(s\) \(pid 102\): user namespace user:\[2\] against the main program's user:\[1\]/);
+    assert.match(log, /the sandbox of this run is on, as its profile makes it: the bridge says sandboxOff false, the shell's command line has no --no-sandbox, and the shell wrote no sandbox-off line/);
+    assert.match(log, /the tray: no tray host answered, and the shell.s own line says the same/);
+    assert.match(log, /none of the four fake programs \(gphoto2, ffmpeg, perl, exiftool\) was started/);
+    assert.match(log, /the extracted app folder is the same at the end of the run as at the first start \(1 files\)/);
+    assert.match(logLines.at(-1), /^preflight:app PASSED in [\d.]+ min$/);
+  });
+
+  it('starts the stand-ins of both leftover runs from the main run\'s extracted Node and not from their own', async () => {
+    const { world, calls } = fakeLinuxWorld();
+    await runApp(world);
+    assert.deepEqual(calls.filter((c) => c.startsWith('start standin')), ['start standin from main', 'start standin from main']);
+  });
+
+  it('reads where the app is from the shell, once it runs, and judges the shell\'s own folders against it', async () => {
+    const { world, logLines } = fakeLinuxWorld(undefined, { report: { app: { version: '1.20.0', packaged: true, execPath: '/elsewhere/aim', resourcesPath: '/elsewhere/resources', paths: {} } } });
+    assert.equal(await runApp(world), 1);
+    assert.match(failed(logLines), /first start: the folders Electron reports:\n {2}- the program that runs: expected .*\/appimage_extracted_main\/aim, observed \/elsewhere\/aim/);
+  });
+
+  it('is red, naming the program and its arguments, when a fake program of the PATH was started', async () => {
+    const { world, logLines } = fakeLinuxWorld(undefined, { markers: [{ program: 'perl', lines: ['perl -e 1'] }] });
+    assert.equal(await runApp(world), 1);
+    assert.match(failed(logLines), /the program perl of the fakes folder was started by the app: expected none of the four to be started, observed 1 start, the first with the arguments "-e 1"/);
+  });
+
+  it('is red when a process of the killed app still runs 30 seconds after the kill, naming its pid and program, and the runtime among them', async () => {
+    assert.equal(LIMITS.killGoneLinuxMs, 30_000);
+    const { world, logLines } = fakeLinuxWorld(undefined, { oldStopMs: 40_000 });
+    assert.equal(await runApp(world), 1);
+    assert.match(failed(logLines), /process \d+ \(.*\/resources\/aim\/node\/bin\/node\) of the app is still running 30 s after the shell was killed: expected every process of the app gone, the AppImage runtime included/);
+  });
+
+  it('is red when the runtime of the killed shell stays', async () => {
+    const { world, logLines } = fakeLinuxWorld(undefined, { runtimeStays: true });
+    assert.equal(await runApp(world), 1);
+    assert.match(failed(logLines), /kill run: expected the killed AppImage runtime \(pid \d+\) to exit within 30 s after the kill, observed no exit/);
+  });
+
+  it('is red when the page says the sandbox is off in the run that has it on, naming both', async () => {
+    const { world, logLines } = fakeLinuxWorld(undefined, { report: { sandboxOff: true, pageOver: { bridge: { keys: [...BRIDGE_KEYS], version: '1.20.0', platform: 'linux', importFolderNote: null, sandboxOff: true } } } });
+    assert.equal(await runApp(world), 1);
+    assert.match(failed(logLines), /the sandbox of the run with the sandbox on: expected the page's bridge to say sandboxOff false, observed sandboxOff true/);
+  });
+
+  it('is red when the tray the file reports is not the line the shell said', async () => {
+    const { world, logLines } = fakeLinuxWorld(undefined, { trayLine: TRAY_HOST_ANSWERED_LINE });
+    assert.equal(await runApp(world), 1);
+    assert.match(failed(logLines), /the shell's line about the tray host: expected "tray: no tray host on this desktop; closing the window quits AIM"/);
+  });
+
+  it('is red when the extracted app folder changed during the run', async () => {
+    const { world, logLines } = fakeLinuxWorld(undefined, { manifestChanged: true });
+    assert.equal(await runApp(world), 1);
+    assert.match(failed(logLines), /the extracted app folder: expected nothing changed, observed 1, for example x/);
+  });
+
+  it('is red when a program of the smoke folder is left at the end', async () => {
+    const { world, logLines } = fakeLinuxWorld(undefined, { stray: [{ pid: 4000, name: 'x', path: '/w/dist/desktop-smoke/x', started: '9' }] });
+    assert.equal(await runApp(world), 1);
+    assert.match(failed(logLines), /after the whole run:\n {2}- expected no program of .* running, observed \["x\(4000\)"\]/);
+  });
+
+  it('lets a leftover that the shell does not end through: the stand-in must be gone', async () => {
+    const { world, logLines } = fakeLinuxWorld();
+    world.placeStandin = () => Promise.resolve(true);
+    assert.equal(await runApp(world), 1);
+    assert.match(failed(logLines), /the leftover AIM \(process 778\) that held port \d+: expected ended by the shell, observed still running/);
+  });
+});
+
+describe('runApp on Linux: the first start only, with the sandbox off', () => {
+  const mode = { expectSandbox: 'off', firstStartOnly: true };
+
+  it('quits with none running, starts once to the window signed in, judges the sandbox and the tray, quits, and leaves nothing and no marker', async () => {
+    const { world, calls, logLines } = fakeLinuxWorld(mode);
+    assert.equal(await runApp(world), 0, logLines.join('\n'));
+    assert.deepEqual(calls.filter((c) => !c.startsWith('end ') && c !== 'inspect'), ['prepare', 'launch quit', 'start main', 'launch quit', 'stop impostor', 'stop standin', 'cleanup']);
+    const log = logLines.join('\n');
+    assert.match(log, /the sandbox of this run is off, as its profile makes it: the bridge says sandboxOff true, the shell's command line has --no-sandbox, and the shell wrote the sandbox-off line/);
+    assert.ok(!log.includes("Chromium's sandbox is on, proved from outside"), 'the proof of a sandbox that is on is not made in the run that has it off');
+    assert.match(logLines.at(-1), /^preflight:app PASSED in [\d.]+ min$/);
+  });
+
+  it('is red when the page says the sandbox is on although the profile is Docker\'s own', async () => {
+    const { world, logLines } = fakeLinuxWorld(mode, { report: { sandboxOff: false, pageOver: { bridge: { keys: [...BRIDGE_KEYS], version: '1.20.0', platform: 'linux', importFolderNote: null, sandboxOff: false } } } });
+    assert.equal(await runApp(world), 1);
+    assert.match(failed(logLines), /the sandbox of the run with the sandbox off: expected the page's bridge to say sandboxOff true, observed sandboxOff false/);
+  });
+
+  it('is red, naming the program, when a fake was started in it too', async () => {
+    const { world, logLines } = fakeLinuxWorld(mode, { markers: [{ program: 'exiftool', lines: ['exiftool -ver'] }] });
+    assert.equal(await runApp(world), 1);
+    assert.match(failed(logLines), /the program exiftool of the fakes folder was started by the app/);
+  });
+});
+
+describe('the fakes of a run', () => {
+  it('are the four of app-linux.mjs', () => {
+    assert.deepEqual(FAKE_PROGRAMS, ['gphoto2', 'ffmpeg', 'perl', 'exiftool']);
+  });
+});
