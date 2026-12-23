@@ -22,7 +22,7 @@
 // folder needs AIM's own Node (`corepack pnpm tools:fetch --only=node`) and every program the build ships (`corepack pnpm tools:fetch`, fetched already on the development PC);
 // both are looked for where `AIM_BUNDLED_TOOLS_DIR` names, else in the checkout's `vendor/tools/<platform>-<arch>`, and a build that cannot find them stops before it builds anything.
 import { createHash } from 'node:crypto';
-import { createReadStream, lstatSync, readFileSync, readdirSync, rmSync, statSync } from 'node:fs';
+import { createReadStream, lstatSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import path from 'node:path';
 import process from 'node:process';
@@ -481,6 +481,29 @@ export function packagerArgs({ cli, dirOnly, arch = BUILT.arch, configFile = CON
   return [...head, '--win', `--${arch}`, '--publish', 'never', ...(dirOnly ? ['--dir'] : [])];
 }
 
+/**
+ * Where the module that is the packager's configuration for a Linux build of `arch` is written: `dist/desktop-config/electron-builder.linux-<arch>.config.mjs` (`dist` is git-ignored and this build's own).
+ */
+export const linuxConfigFile = (root, arch) => path.join(root, 'dist', 'desktop-config', `electron-builder.linux-${arch}.config.mjs`);
+
+/**
+ * Writes the packager's configuration for a Linux build and answers its path. The packager reads the DEFAULT EXPORT of the file it is given, and the default export of
+ * apps/desktop/electron-builder.config.mjs is the Windows configuration; the packager calls nothing with a platform. So a Linux build gives it this small module instead: it imports `createConfig`
+ * from the real file and exports the Linux configuration, with the run's values written as literals. No environment variable is read, and the real file is unchanged.
+ */
+export function writeLinuxConfig({ root, arch, version, serverDir, outputDir, configFile = CONFIG_FILE }) {
+  const file = linuxConfigFile(root, arch);
+  const text = [
+    `import { createConfig } from ${JSON.stringify(pathToFileURL(configFile).href)};`,
+    '',
+    `export default createConfig({ platform: 'linux', arch: ${JSON.stringify(arch)}, version: ${JSON.stringify(version)}, serverDir: ${JSON.stringify(serverDir)}, outputDir: ${JSON.stringify(outputDir)}, toolIds: [] });`,
+    '',
+  ].join('\n');
+  mkdirSync(path.dirname(file), { recursive: true });
+  writeFileSync(file, text);
+  return file;
+}
+
 /** The packager's own command file, found from the desktop app's folder (the root package.json does not depend on it). */
 export function packagerCli(app = APP) {
   const packageFile = createRequire(path.join(app, 'package.json')).resolve('electron-builder/package.json');
@@ -613,10 +636,12 @@ const downloadWords = ({ fetch }) => (fetch ? 'may download programs: --fetch' :
  * made from it (`--prepackaged`), so an app above the floor never becomes an AppImage. `--dir` stops after the checks. No tool is left out of the server folder, so nothing is put back.
  * Returns `{ version, unpacked, appImage }` (`appImage` undefined with `--dir`).
  */
-async function buildLinux({ options, root, app, cli, outDir, version, arch, names, step, log, checkFloor }) {
+async function buildLinux({ options, root, app, cli, outDir, serverDir, version, arch, names, step, log, checkFloor }) {
   clearOutput(outDir, root);
   const unpacked = path.join(outDir, names.unpacked);
-  await step(`electron-builder (the unpacked app; ${downloadWords(options)})`, packagerArgs({ cli, arch, platform: 'linux' }), app, packagerEnv(options));
+  // The packager's configuration is a module written here, in dist/desktop-config (git-ignored, this build's own folder), not the real file: that file's default export is the Windows configuration.
+  const configFile = writeLinuxConfig({ root, arch, version, serverDir, outputDir: outDir });
+  await step(`electron-builder (the unpacked app; ${downloadWords(options)})`, packagerArgs({ cli, arch, platform: 'linux', configFile }), app, packagerEnv(options));
   const floor = await checkFloor(unpacked);
   const problems = [...checkLayout(unpacked, { version, arch, platform: 'linux' }), ...floor.problems];
   if (problems.length > 0) throw new Error(`the build is wrong (${problems.length} problem(s)):\n  ${problems.join('\n  ')}`);
@@ -624,7 +649,7 @@ async function buildLinux({ options, root, app, cli, outDir, version, arch, name
   log(linuxLayoutLine(arch));
   log(`build-desktop: ${unpacked}`);
   if (options.dirOnly) return { version, unpacked };
-  await step(`electron-builder (the AppImage, made from the unpacked app; ${downloadWords(options)})`, packagerArgs({ cli, arch, platform: 'linux', prepackaged: unpacked }), app, packagerEnv(options));
+  await step(`electron-builder (the AppImage, made from the unpacked app; ${downloadWords(options)})`, packagerArgs({ cli, arch, platform: 'linux', configFile, prepackaged: unpacked }), app, packagerEnv(options));
   const outputs = checkOutputs(outDir, version, { arch, platform: 'linux' });
   if (outputs.length > 0) throw new Error(`the build is wrong (${outputs.length} problem(s)):\n  ${outputs.join('\n  ')}`);
   return { version, unpacked, ...madeFiles({ files: { appImage: names.appImage }, outDir, log }) };

@@ -28,6 +28,7 @@ import {
   clearOutput,
   floorProblems,
   hostProblem,
+  linuxConfigFile,
   modulesCheck,
   packagerArgs,
   packagerCli,
@@ -37,6 +38,7 @@ import {
   requiredFiles,
   serverInputProblems,
   toolsProblems,
+  writeLinuxConfig,
 } from './build-desktop.mjs';
 import { FLOOR } from './elf-needs.mjs';
 import { makeElf } from './elf-fixture.mjs';
@@ -438,6 +440,7 @@ describe('the build', () => {
     assert.equal(calls[0].cwd, root);
     assert.equal(calls[1].cwd, path.join(root, 'apps', 'desktop'));
     assert.deepEqual(calls[1].argv.slice(5), ['--x64', '--publish', 'never']);
+    assert.equal(existsSync(path.join(root, 'dist', 'desktop-config')), false, 'a Windows build writes no configuration module: the packager reads the real file');
     assert.deepEqual(calls[0].env, {}, 'the build of the shell is run as it is');
     assert.deepEqual(calls[1].env, { NO_UPDATE_NOTIFIER: '1', ELECTRON_DOWNLOAD_CACHE_MODE: '0' }, 'without --fetch the packager asks no registry and reads its cache');
     assert.equal(existsSync(path.join(root, 'dist', 'desktop', 'stale-from-an-older-build.txt')), false, 'an older build\'s files are cleared first');
@@ -883,6 +886,54 @@ describe('the outputs of a full Linux build', () => {
   });
 });
 
+describe('the configuration the packager reads, loaded the way it loads a config file', () => {
+  /** The packager's own reader (app-builder-lib's `getConfig`, which `readConfig` serves: the file's default export, called with the request when it is a function), without starting a build. */
+  async function loadLikeThePackager(file) {
+    const fromDesktop = createRequire(path.join(ROOT, 'apps', 'desktop', 'package.json'));
+    const fromBuilder = createRequire(fromDesktop.resolve('electron-builder/package.json'));
+    const libDir = path.dirname(fromBuilder.resolve('app-builder-lib/package.json'));
+    const { getConfig } = createRequire(path.join(libDir, 'package.json'))(path.join(libDir, 'out', 'util', 'config', 'load.js'));
+    return (await getConfig({ projectDir: path.join(ROOT, 'apps', 'desktop'), packageKey: 'build', configFilename: 'electron-builder' }, file)).result;
+  }
+
+  it('is the Linux configuration for x64 and for arm64 when the generated module is the file: the linux block, the static runtime, the desktop name, the icons and the file name', async () => {
+    for (const arch of ['x64', 'arm64']) {
+      const root = path.join(dir, 'repo-' + arch);
+      const serverDir = path.join(root, 'dist', 'desktop-aim');
+      const outputDir = path.join(root, 'dist', 'desktop');
+      const file = writeLinuxConfig({ root, arch, version: '1.20.3', serverDir, outputDir });
+      const result = await loadLikeThePackager(file);
+      assert.deepEqual(result.linux.target, [{ target: 'AppImage', arch: [arch] }], arch);
+      assert.equal(result.linux.executableName, 'aim');
+      assert.equal(result.linux.icon, 'icons/linux');
+      assert.equal(result.linux.artifactName, 'AIM-${version}-linux-${arch}.${ext}');
+      assert.deepEqual(result.toolsets, { appimage: '1.0.3' });
+      assert.deepEqual(result.extraMetadata, { name: 'AIM', version: '1.20.3', desktopName: 'io.github.hotdog-studio.aim.desktop' });
+      assert.equal(result.win, undefined);
+      assert.equal(result.directories.output, outputDir);
+      assert.deepEqual(result.extraResources[0], { from: serverDir, to: 'aim', filter: ['**/*'] }, 'nothing is left out of the server folder');
+    }
+  });
+
+  it('is still the Windows configuration when the real file is the one read: no linux block, no toolset, no desktop name', async () => {
+    const result = await loadLikeThePackager(CONFIG_FILE);
+    assert.equal(result.linux, undefined);
+    assert.equal(result.toolsets, undefined);
+    assert.equal(result.extraMetadata.desktopName, undefined);
+    assert.deepEqual(result.win.target, [{ target: 'nsis', arch: ['x64'] }, { target: 'zip', arch: ['x64'] }]);
+  });
+
+  it('writes a module whose whole text is the import of the real file by its address and one default export with the run\'s values as literals', () => {
+    const root = path.join(dir, 'repo-text');
+    const file = writeLinuxConfig({ root, arch: 'arm64', version: '1.20.3', serverDir: path.join(root, 'a "b"'), outputDir: path.join(root, 'out') });
+    const text = readFileSync(file, 'utf8');
+    assert.ok(text.includes(`import { createConfig } from ${JSON.stringify(pathToFileURL(CONFIG_FILE).href)};`));
+    assert.ok(text.includes("platform: 'linux'") && text.includes('arch: "arm64"') && text.includes('toolIds: []'));
+    assert.ok(text.includes(`serverDir: ${JSON.stringify(path.join(root, 'a "b"'))}`), 'a quote in a path is escaped');
+    assert.equal(text.includes('process.env'), false, 'no environment variable is read');
+  });
+});
+
 describe('the Linux build', () => {
   const VERSION_LINUX = '1.20.3';
   const optionsFor = (arch, extra = {}) => ({ dirOnly: false, target: 'linux', arch, fetch: false, ...extra });
@@ -942,8 +993,8 @@ describe('the Linux build', () => {
     assert.deepEqual(steps, ['downloads:{"full":true}', 'icons', 'server:desktop-aim', 'unpacked', 'appimage']);
     assert.deepEqual(calls.map((c) => c.argv.slice(0, 5)), [
       ['corepack', 'pnpm', '--filter', '@aim/desktop', 'build'],
-      [process.execPath, path.join(root, 'cli.js'), '--config', CONFIG_FILE, '--linux'],
-      [process.execPath, path.join(root, 'cli.js'), '--config', CONFIG_FILE, '--prepackaged'],
+      [process.execPath, path.join(root, 'cli.js'), '--config', linuxConfigFile(root, 'x64'), '--linux'],
+      [process.execPath, path.join(root, 'cli.js'), '--config', linuxConfigFile(root, 'x64'), '--prepackaged'],
     ]);
     const unpacked = path.join(root, 'dist', 'desktop', unpackedName);
     assert.deepEqual(calls[1].argv.slice(5), ['dir', '--x64', '--publish', 'never']);
@@ -954,6 +1005,29 @@ describe('the Linux build', () => {
     assert.equal(made.version, VERSION_LINUX);
     assert.equal(made.unpacked, unpacked);
     assert.equal(made.appImage, path.join(root, 'dist', 'desktop', 'AIM-1.20.3-linux-x86_64.AppImage'));
+  });
+
+  it('hands both packager runs a generated module as the configuration, not the real file (whose default export is the Windows configuration)', async () => {
+    for (const arch of ['x64', 'arm64']) {
+      const { input, calls, root } = linuxWorld({ arch });
+      await buildDesktop({ ...input, options: optionsFor(arch) });
+      const generated = path.join(root, 'dist', 'desktop-config', `electron-builder.linux-${arch}.config.mjs`);
+      assert.equal(linuxConfigFile(root, arch), generated);
+      assert.deepEqual(calls.slice(1).map((c) => c.argv[c.argv.indexOf('--config') + 1]), [generated, generated], arch);
+      assert.equal(existsSync(generated), true, 'the module is left where the packager read it');
+      assert.ok(generated.startsWith(path.join(root, 'dist') + path.sep), 'in dist, which git ignores');
+    }
+  });
+
+  it('writes the generated module before the first packager run', async () => {
+    const { input, root } = linuxWorld();
+    let seen;
+    const run = async (argv, request) => {
+      if (argv[0] === process.execPath && seen === undefined) seen = existsSync(linuxConfigFile(root, 'x64'));
+      return input.run(argv, request);
+    };
+    await buildDesktop({ ...input, run, options: optionsFor('x64') });
+    assert.equal(seen, true);
   });
 
   it('runs none of the Windows steps: no archives of optional tools, no installer list, no tools put back, and no PE reading', async () => {
