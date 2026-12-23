@@ -254,11 +254,20 @@ function fakeLinuxWorld(mode = { expectSandbox: 'on', firstStartOnly: false }, f
   const starts = new Map();
   const extracted = (run) => fail.extractedAt ?? `${run.profile}/tmp/appimage_extracted_${Buffer.from(run.name).toString('hex')}${(starts.get(run.name) ?? 0).toString(16)}`;
   const remove = (pids) => { for (const pid of pids) { const at = procs.findIndex((p) => p.pid === pid); if (at !== -1) procs.splice(at, 1); } };
+  /**
+   * What of the tree killed in the quit right after a kill stays listed after the quit answered, and until when: `fail.orphan` keeps the killed shell's renderer (a Chromium child: the shell's own
+   * program) `lingerMs` after the old server's stop; `fail.serverLingers` keeps the old server's ffmpeg a minute after it.
+   */
+  let lingering;
   const settle = () => {
     if (stopping !== undefined && clock >= stopping.at) {
       remove(stopping.pids);
       if (stopping.ends !== undefined) stopping.ends.result = { code: 0, signal: null };
       stopping = undefined;
+    }
+    if (lingering !== undefined && clock >= lingering.at) {
+      remove(lingering.pids);
+      lingering = undefined;
     }
   };
   const reachWeb = () => (webUp ? Promise.resolve() : Promise.reject(Object.assign(new TypeError('fetch failed'), { cause: Object.assign(new Error('connect ECONNREFUSED 127.0.0.1:8123'), { code: 'ECONNREFUSED' }) })));
@@ -329,7 +338,9 @@ function fakeLinuxWorld(mode = { expectSandbox: 'on', firstStartOnly: false }, f
     },
     report: (run) => {
       if (run.name === 'impostor') return failedReport(run);
-      return shellFile({ ...run, appDir: extracted(run), toolsDir: `${extracted(run)}/resources/aim/tools/linux-x64` }, mode, { secondInstances: calls.filter((c) => c === 'launch second').length, ...fail.report });
+      // The killed shell's file names its Chromium children by type (`app.getAppMetrics()`): the one that lingers is its Network Service.
+      const types = fail.orphan === undefined ? {} : { processes: [{ pid: 140, type: 'Browser' }, { pid: 142, type: 'Utility', name: 'Network Service' }, { pid: 145, type: 'Tab' }] };
+      return shellFile({ ...run, appDir: extracted(run), toolsDir: `${extracted(run)}/resources/aim/tools/linux-x64` }, mode, { secondInstances: calls.filter((c) => c === 'launch second').length, ...types, ...fail.report });
     },
     removeReport: () => {},
     list: () => { settle(); return Promise.resolve(procs.map((p) => ({ ...p }))); },
@@ -341,8 +352,12 @@ function fakeLinuxWorld(mode = { expectSandbox: 'on', firstStartOnly: false }, f
       calls.push(`kill ${pid}`);
       const family = procs.filter((p) => p.pid >= pid - 1 && p.pid < pid + 9).map((p) => p.pid);
       const shell = [pid - 1, pid, pid + 1];
-      remove(shell);
-      stopping = { pids: family.filter((p) => !shell.includes(p)), at: clock + (fail.oldStopMs ?? OLD_STOP_MS) };
+      // The second kill is the quit right after a kill's.
+      const second = calls.filter((c) => c.startsWith('kill ')).length === 2;
+      const stays = [...(second && fail.orphan !== undefined ? [pid + 1] : []), ...(second && fail.serverLingers === true ? [pid + 5] : [])];
+      remove(shell.filter((p) => !stays.includes(p)));
+      stopping = { pids: family.filter((p) => !shell.includes(p) && !stays.includes(p)), at: clock + (fail.oldStopMs ?? OLD_STOP_MS) };
+      if (stays.length > 0) lingering = { pids: stays, at: stopping.at + (fail.orphan?.lingerMs ?? 60_000) };
       if (fail.runtimeStays !== true) live.proc.result = { code: 137, signal: null };
       return Promise.resolve();
     },
@@ -477,6 +492,25 @@ describe('runApp on Linux: the whole smoke with the sandbox on', () => {
     assert.equal(await runApp(world), 1);
     const own = path.posix.join(paths().workDir, 'shell-launch-1.json');
     assert.ok(failed(logLines).includes(`smoke mode's line from --quit with no AIM running: expected exactly one, naming ${own}, observed`), failed(logLines));
+  });
+
+  it('passes the quit right after a kill when a Chromium child of the killed shell is still listed when --quit answers and ends a little later, naming it with its type and how long it took', async () => {
+    const { world, logLines } = fakeLinuxWorld(undefined, { orphan: { lingerMs: 1500 } });
+    assert.equal(await runApp(world), 0, logLines.join('\n'));
+    const line = logLines.find((l) => l.startsWith('preflight:app: quit right after a kill:'));
+    assert.match(line, /none of its server was left when it answered; 1 Chromium child of the killed shell was still listed then, aim\(142, Utility "Network Service"\), and ended within \d+ ms of the answer$/);
+  });
+
+  it('is red at the quit right after a kill when a process of the old server (its ffmpeg) is still listed when --quit answers, with the words of the step', async () => {
+    const { world, logLines } = fakeLinuxWorld(undefined, { serverLingers: true });
+    assert.equal(await runApp(world), 1);
+    assert.match(failed(logLines), /^preflight:app: FAILED at quit right after a kill: expected nothing of the killed app's 7 processes to run when --quit answered 0 \(its server still held the config folder\), observed ffmpeg\(146\)$/m);
+  });
+
+  it('is red at the quit right after a kill when a Chromium child of the killed shell is still listed at the bound after the answer, naming it with its type', async () => {
+    const { world, logLines } = fakeLinuxWorld(undefined, { orphan: { lingerMs: LIMITS.goneMs + 5000 } });
+    assert.equal(await runApp(world), 1);
+    assert.match(failed(logLines), new RegExp(`^preflight:app: FAILED at quit right after a kill: expected the Chromium children of the killed shell still listed when --quit answered 0 \\(aim\\(142, Utility "Network Service"\\)\\) to end within ${LIMITS.goneMs / 1000} s of the answer, observed aim\\(142, Utility "Network Service"\\) still running`, 'm'));
   });
 
   it('is red when the shell says it runs from another AppImage than the copy the run started', async () => {

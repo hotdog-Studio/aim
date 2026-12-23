@@ -96,6 +96,12 @@ describe('the Linux steps find the app by the real path of its programs, never b
     assert.equal(LIN.treeLeft({ left: [], tree: TREE, killGoneMs: 30_000 }), undefined);
     assert.match(LIN.treeLeft({ left: [TREE[3]], tree: TREE, killGoneMs: 30_000 }), /^kill run: process 13 \(.*\/node\/bin\/node\) of the app is still running 30 s after the shell was killed: expected every process of the app gone, the AppImage runtime included$/);
   });
+
+  it('takes for the killed shell\'s own Chromium children what of a killed tree runs the shell\'s own program, and never the shell, the runtime, a server or a tool', () => {
+    assert.deepEqual(LIN.chromiumOrphans({ left: TREE, tree: TREE, shellPid: 11 }).map((p) => p.pid), [12]);
+    assert.deepEqual(LIN.chromiumOrphans({ left: [TREE[3], TREE[5]], tree: TREE, shellPid: 11 }), []);
+    assert.deepEqual(LIN.chromiumOrphans({ left: TREE, tree: TREE.filter((p) => p.pid !== 11), shellPid: 11 }), [], 'a shell the tree does not hold names no program');
+  });
 });
 
 describe('the Windows steps are what the run always did', () => {
@@ -120,6 +126,11 @@ describe('the Windows steps are what the run always did', () => {
     assert.deepEqual([...WIN.nodeSeen([], { processes: [{ pid: 6, commandLine: 'node.exe x' }] })], [[6, 'node.exe x']]);
     assert.equal(WIN.treeLeft({ left: [], tree: [], killGoneMs: 60_000 }), undefined);
     assert.match(WIN.treeLeft({ left: [{ pid: 6, name: 'node.exe' }], tree: [{}, {}], killGoneMs: 60_000 }), /^kill run: expected nothing of the app's 2 processes to run 60 s after the shell was killed, observed /);
+  });
+
+  it('allows no Chromium child of a killed shell to outlive the quit\'s answer: Windows ends them with the killed program', () => {
+    const tree = [{ pid: 5, ppid: 1, name: 'AIM.exe' }, { pid: 6, ppid: 5, name: 'node.exe' }, { pid: 7, ppid: 5, name: 'AIM.exe' }];
+    assert.deepEqual(WIN.chromiumOrphans({ left: tree.slice(1), tree, shellPid: 5 }), []);
   });
 
   it('says AIM.exe in its words and has nothing to add after a first start, a quit or the end of a run', async () => {

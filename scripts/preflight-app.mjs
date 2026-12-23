@@ -380,6 +380,20 @@ export const jobLines = (jobs) => jobs.map((job) => [job.id, job.volume_id, job.
 /** The programs as `name(pid)`, for a message. */
 export const programLines = (programs) => programs.map((program) => `${program.name}(${program.pid})`);
 
+/**
+ * Names processes as `name(pid)`, with Chromium's type and service name when the shell's file `report` lists the pid (its `processes`, from `app.getAppMetrics()`): `aim(1594, Utility "Network Service")`.
+ * @returns {(list: { pid: number, name: string }[]) => string} the names of a list, joined by commas
+ */
+const chromiumTyped = (report) => (list) =>
+  list
+    .map((p) => {
+      const fact = report?.processes?.find((known) => known.pid === p.pid);
+      if (fact === undefined) return `${p.name}(${p.pid})`;
+      const service = fact.name ? ` ${json(fact.name)}` : '';
+      return `${p.name}(${p.pid}, ${fact.type}${service})`;
+    })
+    .join(', ');
+
 /** Whether this machine is one the app is built for (Windows and Linux): the one line the stage prints elsewhere is `NOT_BUILT_LINE`. */
 export const appSupported = (platform) => platform === 'win32' || platform === 'linux';
 export const NOT_BUILT_LINE = (platform) => `preflight:app: the desktop app is built for Windows and Linux only: nothing to do on ${platform}`;
@@ -1053,7 +1067,8 @@ export async function runApp(deps) {
     check(found !== undefined, `quit right after a kill: expected an ffmpeg to be encoding the long clip within ${seconds(LIMITS.encodeMs)} of plugging its card in the restarted app, observed none`);
     const tree = await snapshot(proc);
     const killedAt = d.now();
-    await d.kill(killTargetOf(proc, tree));
+    const shellPid = killTargetOf(proc, tree);
+    await d.kill(shellPid);
     open.delete(proc);
     const quitting = d.launch(run, ['--quit'], LIMITS.quitAfterKillMs);
     // A listing taken while the quit runs: part of the killed tree must still be alive then, or the quit had nothing to wait for and the check below would prove nothing.
@@ -1061,9 +1076,23 @@ export async function runApp(deps) {
     const quit = await quitting;
     check(aliveWhileQuitting.length > 0, `quit right after a kill: expected part of the killed app's ${tree.length} processes to be still running when --quit had begun (the check proves a wait only then), observed none: the old run ended before the quit could meet it`);
     check(exitedZero(quit), `quit right after a kill: ${words.shell} --quit: expected exit 0 within ${seconds(LIMITS.quitAfterKillMs)}, observed ${endOf(quit)}${printedOf(quit)}`);
+    const answeredAt = d.now();
     const left = survivors(tree, await listed());
-    check(left.length === 0, `quit right after a kill: expected nothing of the killed app's ${tree.length} processes to run when --quit answered 0 (its server still held the config folder), observed ${describeAll(left)}`);
-    d.log(`preflight:app: quit right after a kill: the app was killed, ${words.shell} --quit answered 0 ${d.now() - killedAt} ms later (it ran for ${quit.ms} ms), ${aliveWhileQuitting.length} of the killed app's ${tree.length} processes were still running while it waited, and none was left when it answered`);
+    // Linux: the killed shell's own Chromium children end by themselves once they find it gone, which can come after the server's stop that --quit waits for; they are given LIMITS.goneMs after the answer.
+    // Nothing of the server (its Node processes and every tool they started) may outlive the answer. Windows ends the children with the killed program: none is set apart there.
+    const orphans = os.chromiumOrphans({ left, tree, shellPid });
+    const rest = left.filter((p) => !orphans.includes(p));
+    check(rest.length === 0, `quit right after a kill: expected nothing of the killed app's ${tree.length} processes to run when --quit answered 0 (its server still held the config folder), observed ${describeAll(rest)}`);
+    const answered = `${words.shell} --quit answered 0 ${answeredAt - killedAt} ms later (it ran for ${quit.ms} ms), ${aliveWhileQuitting.length} of the killed app's ${tree.length} processes were still running while it waited`;
+    if (orphans.length === 0) {
+      d.log(`preflight:app: quit right after a kill: the app was killed, ${answered}, and none was left when it answered`);
+      return;
+    }
+    const typed = chromiumTyped(await d.report(run));
+    const still = await goneWithin(orphans, LIMITS.goneMs);
+    check(still.length === 0, `quit right after a kill: expected the Chromium children of the killed shell still listed when --quit answered 0 (${typed(orphans)}) to end within ${seconds(LIMITS.goneMs)} of the answer, observed ${typed(still)} still running`);
+    const children = orphans.length === 1 ? '1 Chromium child of the killed shell was' : `${orphans.length} Chromium children of the killed shell were`;
+    d.log(`preflight:app: quit right after a kill: the app was killed, ${answered}, and none of its server was left when it answered; ${children} still listed then, ${typed(orphans)}, and ended within ${d.now() - answeredAt} ms of the answer`);
   }
 
   /**

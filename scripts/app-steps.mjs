@@ -39,6 +39,8 @@ const WINDOWS_STEPS = {
     demand("Electron's Roaming folder", roaming.length === 0 ? [] : [`expected nothing created in ${run.roaming} (the app keeps its data in ${run.dataDir}), observed ${json(roaming)}`]);
   },
   atEnd: () => Promise.resolve(),
+  /** None: Windows ends a killed program's Chromium children with it, so nothing of a killed tree may outlive the quit's answer. */
+  chromiumOrphans: () => [],
 };
 
 /** The lines that say what the run's profile made of Chromium's sandbox: the three signs, and the proof from outside when it is on. */
@@ -108,6 +110,14 @@ const LINUX_STEPS = {
   /** What the run kills: the shell, never the runtime above it (the runtime must see its child killed and end by itself). */
   killTarget: (proc, tree) => shellOf(proc.pid, tree)?.pid,
   treeLeft: ({ left, killGoneMs }) => (left.length === 0 ? undefined : `kill run: ${leftAfterKillProblems({ left: left.map((p) => ({ pid: p.pid, name: p.exe ?? p.name })), seconds: killGoneMs / 1000 }).join('; ')}`),
+  /**
+   * The killed shell's own Chromium children among `left` (what of the killed `tree` still runs): the processes that run the shell's own program, the shell excepted. Nothing ends them with
+   * their parent on Linux: each ends by itself once it finds its parent gone, which under load can come after the server's orderly stop, so `--quit` (which waits for the server) cannot wait for them.
+   */
+  chromiumOrphans: ({ left, tree, shellPid }) => {
+    const program = tree.find((p) => p.pid === shellPid)?.exe;
+    return program === undefined ? [] : left.filter((p) => p.pid !== shellPid && p.exe === program);
+  },
   /**
    * The fixture cards the smoke plugs (`test/fixtures/cards` is generated and not in the checkout's archive) are made first, as the Windows run does when it builds, unless the run only starts the app once.
    * They are test data written with the machine's own Perl (the build image's `perl-base`, with ExifTool's own modules): the app never reads them through its Perl.
