@@ -1,0 +1,213 @@
+#!/usr/bin/env node
+// Builds the Linux AppImage in a container of the build image (scripts/appimage-image.mjs: Ubuntu 22.04, so the result runs on Ubuntu 22.04 and newer).
+//
+//   node scripts/appimage-build.mjs --arch x64|arm64 --version <MAJOR.MINOR.PATCH> --out <folder> [--memory 3g] [--name <container name>]
+//
+// `git archive HEAD` goes into `docker run -i` on stdin; inside, a script unpacks it and runs the steps below in order, each named in the log. A step that fails ends the run with
+// its own exit code (STEP_EXIT_BASE + its place), which says here which step it was. The container is not started with --rm: the copy-out needs it stopped but present, and
+// `docker rm -f` removes it in every outcome (a stop signal included). The pnpm store, the fetched tools and the packager's downloads live in three named volumes per
+// architecture, so a later build downloads nothing it already has; each download is pinned by a checksum or an exact version. The container is never privileged.
+//
+// Everything that touches the system is injected (`deps`: `start` and `runSync` of scripts/run.mjs, `mkdir`, `log`), so scripts/appimage-build.test.mjs drives it with a fake
+// Docker. `main` wires the real ones. Exit codes: 0 built; 1 the build failed; 2 a bad command line.
+import console from 'node:console';
+import { randomBytes } from 'node:crypto';
+import { mkdir } from 'node:fs/promises';
+import path from 'node:path';
+import process from 'node:process';
+import { pathToFileURL } from 'node:url';
+import { APPIMAGE_ARCHES, CACHE_DIRS, ensureAppImageImage, exitCodeOf } from './appimage-image.mjs';
+import { removeOnSignal } from './lane-run.mjs';
+import { runner } from './run.mjs';
+
+const ROOT = path.join(import.meta.dirname, '..');
+
+/** Where the archive is unpacked in the container, and the packager's output folder under it (`dist/desktop`). */
+const CONTAINER_SRC = '/home/builder/src';
+export const CONTAINER_OUT = path.posix.join(CONTAINER_SRC, 'dist', 'desktop');
+
+/** The first exit code of the steps: step number `i` ends the container with `STEP_EXIT_BASE + i` (above the codes a shell or docker use for themselves). */
+export const STEP_EXIT_BASE = 20;
+
+const DEFAULT_MEMORY = '3g';
+
+/** The architecture word of the AppImage's file name: the packager calls x64 `x86_64`. */
+const FILE_ARCH = { x64: 'x86_64', arm64: 'arm64' };
+
+/** The file name of the AppImage of `version` for `arch`: the one rule the copy-out and the packager's `artifactNames` share. */
+export function appImageFileName(version, arch) {
+  if (FILE_ARCH[arch] === undefined) throw new Error(`'${arch}' is not an architecture the AppImage is built for (${APPIMAGE_ARCHES.join(' or ')})`);
+  return `AIM-${version}-linux-${FILE_ARCH[arch]}.AppImage`;
+}
+
+/** The update file the packager writes beside the AppImage: `latest-linux.yml` for x64, `latest-linux-arm64.yml` for arm64. */
+export function updateFileName(arch) {
+  if (FILE_ARCH[arch] === undefined) throw new Error(`'${arch}' is not an architecture the AppImage is built for (${APPIMAGE_ARCHES.join(' or ')})`);
+  return arch === 'x64' ? 'latest-linux.yml' : `latest-linux-${arch}.yml`;
+}
+
+/**
+ * The steps the container runs, in order: `{ name, command }`. The packaged app's smoke runs here, after the packager and before the copy-out, once it exists: it is added with
+ * the smoke itself, as one more step.
+ */
+export function buildSteps({ arch, version }) {
+  return [
+    { name: 'unpack the source', command: 'tar -xf -' },
+    { name: 'stamp the version', command: `env VERSION=${version} node scripts/ci-desktop.mjs stamp` },
+    { name: 'install the dependencies', command: 'corepack pnpm install --frozen-lockfile' },
+    { name: 'fetch the tools', command: `corepack pnpm tools:fetch --to=${toolsDir(arch)}` },
+    { name: 'build the app folder', command: 'corepack pnpm build:app --with-node' },
+    { name: 'build the AppImage', command: `corepack pnpm build:desktop --target=linux --arch=${arch} --fetch` },
+  ];
+}
+
+/** The folder `tools:fetch` fills and the build reads (`AIM_BUNDLED_TOOLS_DIR`): the platform's folder inside the tools volume. */
+const toolsDir = (arch) => `${CACHE_DIRS.tools}/linux-${arch}`;
+
+/**
+ * The shell script `docker run` runs (`sh -c`). It stands in the folder of the unpacked archive, points the caches at the volumes, and runs each step through `step`, which
+ * prints the step's name to stderr and, when the step fails, its name again with the exit code, then ends the container with the step's own code. stdin is the archive.
+ */
+export function buildScript({ arch, version }) {
+  const env = [
+    `npm_config_store_dir=${CACHE_DIRS.pnpm}/store`,
+    `COREPACK_HOME=${CACHE_DIRS.pnpm}/corepack`,
+    'COREPACK_ENABLE_DOWNLOAD_PROMPT=0',
+    `ELECTRON_CACHE=${CACHE_DIRS.packager}/electron`,
+    `ELECTRON_BUILDER_CACHE=${CACHE_DIRS.packager}/builder`,
+    `AIM_BUNDLED_TOOLS_DIR=${toolsDir(arch)}`,
+    'CYPRESS_INSTALL_BINARY=0',
+    'NO_UPDATE_NOTIFIER=1',
+    'npm_config_update_notifier=false',
+  ];
+  const steps = buildSteps({ arch, version }).map((step, index) => `step ${STEP_EXIT_BASE + index} '${step.name}' ${step.command}`);
+  return [
+    'set -u',
+    `export ${env.join(' ')}`,
+    'step() { code=$1; name=$2; shift 2; echo "aim-appimage: step: $name" >&2; "$@" || { status=$?; echo "aim-appimage: step failed: $name (exit $status)" >&2; exit "$code"; }; }',
+    `mkdir -p ${CONTAINER_SRC} "$AIM_BUNDLED_TOOLS_DIR" && cd ${CONTAINER_SRC} || exit 1`,
+    ...steps,
+    '',
+  ].join('\n');
+}
+
+/** The arguments of `docker run` for the build: the memory cap as both limits, the three volumes of the architecture, the container's name, never privileged and no `--rm`. */
+export function runArgs({ tag, arch, version, memory, name }) {
+  const volumes = Object.entries(CACHE_DIRS).flatMap(([cache, dir]) => ['-v', `aim-appimage-${cache}-${arch}:${dir}`]);
+  return ['run', '-i', '--name', name, '--memory', memory, '--memory-swap', memory, ...volumes, '--user', 'builder', tag, 'sh', '-c', buildScript({ arch, version })];
+}
+
+/** The first thing wrong with the options of a build, as a sentence naming the option, or undefined. */
+export function optionProblem({ arch, version, out, memory, name }) {
+  if (!APPIMAGE_ARCHES.includes(arch)) return `--arch must be ${APPIMAGE_ARCHES.join(' or ')} (got '${arch}')`;
+  if (!/^\d+\.\d+\.\d+$/.test(version ?? '')) return `--version must be MAJOR.MINOR.PATCH (got '${version}')`;
+  if (typeof out !== 'string' || out === '') return '--out must be a folder';
+  if (!/^[1-9]\d*[kmg]$/i.test(memory ?? '')) return `--memory must be a size such as 3g (got '${memory}')`;
+  if (!/^[A-Za-z0-9][A-Za-z0-9_.-]*$/.test(name ?? '')) return `--name must be a container name of letters, digits, '_', '.' and '-' (got '${name}')`;
+  return undefined;
+}
+
+/** The names of the options the command line takes. */
+const OPTION_NAMES = new Set(['--arch', '--version', '--out', '--memory', '--name']);
+
+/**
+ * The options of a command line: `{ options }` (`out` resolved against `cwd`, `memory` defaulted, `name` left undefined when not given: `main` makes one) or `{ error }`.
+ * The name is checked only when given, the rest always, so that nothing starts on a wrong value.
+ */
+export function parseArgs(argv, cwd = process.cwd()) {
+  const given = {};
+  for (let at = 0; at < argv.length; at += 2) {
+    const option = argv[at];
+    if (!OPTION_NAMES.has(option)) return { error: `unknown option ${option}` };
+    if (argv[at + 1] === undefined) return { error: `${option} needs a value` };
+    given[option.slice(2)] = argv[at + 1];
+  }
+  for (const required of ['arch', 'version', 'out']) if (given[required] === undefined) return { error: `--${required} is required` };
+  const options = { arch: given.arch, version: given.version, out: path.resolve(cwd, given.out), memory: given.memory ?? DEFAULT_MEMORY, name: given.name };
+  const problem = optionProblem({ ...options, name: options.name ?? 'placeholder' });
+  return problem === undefined ? { options } : { error: problem };
+}
+
+/** The sentence for a container that ended with `code`: the step it names, or its own exit code. */
+function failureText(code, { arch, version, memory }) {
+  const step = buildSteps({ arch, version })[code - STEP_EXIT_BASE];
+  if (step !== undefined) return `the step '${step.name}' failed (exit ${code})`;
+  const hint = code === 137 ? ` (killed: the memory limit ${memory} is the usual cause)` : '';
+  return `the container ended with exit ${code}${hint}`;
+}
+
+/**
+ * Runs the build container: `git archive HEAD` into `docker run -i`. Resolves with `{ code, archiveCode }`, the exit codes of the container and of git (a container that
+ * ended early makes git fail on its pipe, so the container's code is read first).
+ */
+async function runContainer({ tag, o, deps }) {
+  const archive = deps.start('git', ['archive', '--format=tar', 'HEAD'], { stdio: ['ignore', 'pipe', 'inherit'] });
+  const docker = deps.start('docker', runArgs({ tag, ...o }), { stdio: ['pipe', 'inherit', 'inherit'] });
+  docker.stdin.on('error', () => undefined); // a container that ended before it read the archive says why through its exit code
+  archive.stdout.pipe(docker.stdin);
+  const archiveDone = exitCodeOf(archive, (line) => deps.log(`git could not start: ${line.replace(/^docker could not start: /, '')}`));
+  const [code, archiveCode] = await Promise.all([exitCodeOf(docker, deps.log), archiveDone]);
+  return { code, archiveCode };
+}
+
+/** `docker cp` of one file of the container into `out`: the path it was copied to, or undefined with docker's words in `reason` when it could not. */
+function copyOut({ name, file, out, deps }) {
+  const to = path.join(out, file);
+  const from = path.posix.join(CONTAINER_OUT, file);
+  const copied = deps.runSync('docker', ['cp', `${name}:${from}`, to]);
+  return copied.status === 0 ? { path: to, from } : { path: undefined, from, reason: String(copied.stderr ?? '').trim() };
+}
+
+/**
+ * Builds the AppImage of `o.version` for `o.arch` from `git archive HEAD` in a container named `o.name` with `o.memory` as its memory and swap limit, and copies it (and its update file,
+ * when the build made one) into `o.out`. Resolves with `{ appImage, updateFile }`, absolute paths (`updateFile` undefined when there is none). Throws, naming the failed step, when the
+ * build fails or the AppImage is not where the packager writes it; the container is removed in every outcome once it was started.
+ */
+export async function buildAppImage(o, deps) {
+  const problem = optionProblem(o);
+  if (problem !== undefined) throw new Error(problem);
+  const out = path.resolve(o.out);
+  const tag = await ensureAppImageImage(o.arch, deps);
+  try {
+    deps.log(`building AIM ${o.version} for ${o.arch} in container ${o.name} (memory and swap ${o.memory})`);
+    const { code, archiveCode } = await runContainer({ tag, o, deps });
+    if (code !== 0) throw new Error(`AppImage build failed: ${failureText(code, o)}`);
+    if (archiveCode !== 0) throw new Error(`AppImage build failed: git archive ended with exit ${archiveCode}`);
+    await deps.mkdir(out);
+    const appImage = copyOut({ name: o.name, file: appImageFileName(o.version, o.arch), out, deps });
+    if (appImage.path === undefined) throw new Error(`AppImage build failed: no AppImage at ${o.name}:${appImage.from} in the container (${appImage.reason})`);
+    const update = copyOut({ name: o.name, file: updateFileName(o.arch), out, deps });
+    const updateNote = update.path === undefined ? 'no update file was built' : `update file ${update.path}`;
+    deps.log(`copied ${appImage.path} (${updateNote})`);
+    return { appImage: appImage.path, updateFile: update.path };
+  } finally {
+    const removed = deps.runSync('docker', ['rm', '-f', o.name]);
+    if (removed.status !== 0) deps.log(`docker rm -f ${o.name} ended with exit ${removed.status}`);
+  }
+}
+
+async function main() {
+  const parsed = parseArgs(process.argv.slice(2));
+  if (parsed.error !== undefined) {
+    console.error(`appimage-build: ${parsed.error}`);
+    console.error('usage: appimage-build.mjs --arch x64|arm64 --version <MAJOR.MINOR.PATCH> --out <folder> [--memory 3g] [--name <container name>]');
+    return 2;
+  }
+  const options = { ...parsed.options, name: parsed.options.name ?? `aim-appimage-build-${parsed.options.arch}-${randomBytes(4).toString('hex')}` };
+  const { start, runSync } = runner(ROOT, process.env);
+  const remove = () => runSync('docker', ['rm', '-f', options.name], { stdio: 'ignore' });
+  removeOnSignal({ proc: process, remove, exit: (code) => process.exit(code) });
+  try {
+    const built = await buildAppImage(options, { start, runSync, mkdir: (dir) => mkdir(dir, { recursive: true }), log: console.log });
+    console.log(`AppImage: ${built.appImage}`);
+    if (built.updateFile !== undefined) console.log(`Update file: ${built.updateFile}`);
+    return 0;
+  } catch (error) {
+    console.error(`appimage-build: ${error.message}`);
+    return 1;
+  }
+}
+
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+  process.exitCode = await main();
+}

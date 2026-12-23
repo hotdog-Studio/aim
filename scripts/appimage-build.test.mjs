@@ -1,0 +1,307 @@
+// Tests for the container build of the AppImage (scripts/appimage-build.mjs): the file names, the script the container runs, the arguments of `docker run`, the copy-out
+// and the clean-up. Nothing here starts Docker or git: every command goes through a runner of the test's own that records what was asked and fails the step it is told to.
+import assert from 'node:assert/strict';
+import { EventEmitter } from 'node:events';
+import path from 'node:path';
+import { PassThrough } from 'node:stream';
+import { describe, it } from 'node:test';
+import { setImmediate } from 'node:timers';
+import { appImageImageTag } from './appimage-image.mjs';
+import { appImageFileName, buildAppImage, buildScript, buildSteps, CONTAINER_OUT, optionProblem, parseArgs, runArgs, STEP_EXIT_BASE, updateFileName } from './appimage-build.mjs';
+
+const OUT = path.resolve('aim-appimage-out');
+const NAME = 'aim-appimage-test';
+const TAG = appImageImageTag('x64');
+const O = { arch: 'x64', version: '1.20.0', out: OUT, memory: '3g', name: NAME };
+const DOCKER_OF = (calls, verb) => calls.filter((call) => call[0] === 'docker' && call[1] === verb);
+
+describe('the artifact names', () => {
+  it('names the AppImage of each architecture the way the packager does (x64 is x86_64)', () => {
+    assert.equal(appImageFileName('1.20.0', 'x64'), 'AIM-1.20.0-linux-x86_64.AppImage');
+    assert.equal(appImageFileName('1.20.0', 'arm64'), 'AIM-1.20.0-linux-arm64.AppImage');
+  });
+
+  it("names the update file of each architecture (electron-builder's latest-linux files)", () => {
+    assert.equal(updateFileName('x64'), 'latest-linux.yml');
+    assert.equal(updateFileName('arm64'), 'latest-linux-arm64.yml');
+  });
+
+  it('refuses an architecture it does not know', () => {
+    assert.throws(() => appImageFileName('1.20.0', 'ia32'), /ia32/);
+    assert.throws(() => updateFileName('ia32'), /ia32/);
+  });
+});
+
+describe('buildSteps and buildScript', () => {
+  it('lists the steps in order, each with a name and its command', () => {
+    assert.deepEqual(buildSteps({ arch: 'x64', version: '1.20.0' }), [
+      { name: 'unpack the source', command: 'tar -xf -' },
+      { name: 'stamp the version', command: 'env VERSION=1.20.0 node scripts/ci-desktop.mjs stamp' },
+      { name: 'install the dependencies', command: 'corepack pnpm install --frozen-lockfile' },
+      { name: 'fetch the tools', command: 'corepack pnpm tools:fetch --to=/caches/tools/linux-x64' },
+      { name: 'build the app folder', command: 'corepack pnpm build:app --with-node' },
+      { name: 'build the AppImage', command: 'corepack pnpm build:desktop --target=linux --arch=x64 --fetch' },
+    ]);
+  });
+
+  it('builds for the architecture it is asked for', () => {
+    const steps = buildSteps({ arch: 'arm64', version: '2.0.1' });
+    assert.ok(steps.some((step) => step.command === 'corepack pnpm build:desktop --target=linux --arch=arm64 --fetch'));
+    assert.ok(steps.some((step) => step.command === 'corepack pnpm tools:fetch --to=/caches/tools/linux-arm64'));
+    assert.ok(steps.some((step) => step.command === 'env VERSION=2.0.1 node scripts/ci-desktop.mjs stamp'));
+  });
+
+  it('runs each step under its own exit code, so a failure names itself', () => {
+    const script = buildScript({ arch: 'x64', version: '1.20.0' });
+    buildSteps({ arch: 'x64', version: '1.20.0' }).forEach((step, index) => {
+      assert.ok(script.includes(`step ${STEP_EXIT_BASE + index} '${step.name}' ${step.command}`), `${step.name} runs as exit ${STEP_EXIT_BASE + index}`);
+    });
+    assert.ok(script.includes('aim-appimage: step failed: $name'));
+    assert.ok(script.includes('exit "$code"'));
+  });
+
+  it('keeps the three caches where the volumes are mounted, and points the tools at them', () => {
+    const script = buildScript({ arch: 'arm64', version: '1.20.0' });
+    for (const line of ['npm_config_store_dir=/caches/pnpm/store', 'COREPACK_HOME=/caches/pnpm/corepack', 'ELECTRON_CACHE=/caches/packager/electron', 'ELECTRON_BUILDER_CACHE=/caches/packager/builder', 'AIM_BUNDLED_TOOLS_DIR=/caches/tools/linux-arm64']) {
+      assert.ok(script.includes(line), `${line} is set`);
+    }
+  });
+
+  it('puts the app smoke nowhere yet: no step pretends to run it', () => {
+    assert.ok(!buildScript({ arch: 'x64', version: '1.20.0' }).includes('smoke'));
+  });
+
+  it('puts the artifacts where the packager writes them, under the folder the archive was unpacked in', () => {
+    assert.equal(CONTAINER_OUT, '/home/builder/src/dist/desktop');
+    assert.ok(buildScript({ arch: 'x64', version: '1.20.0' }).includes('cd /home/builder/src'));
+  });
+});
+
+describe('runArgs', () => {
+  const args = runArgs({ tag: TAG, ...O });
+
+  it('names the container, caps its memory as both limits and runs as builder', () => {
+    assert.deepEqual(args.slice(0, 8), ['run', '-i', '--name', NAME, '--memory', '3g', '--memory-swap', '3g']);
+    assert.equal(args[args.indexOf('--user') + 1], 'builder');
+  });
+
+  it('mounts the three named volumes of the architecture', () => {
+    const mounts = args.flatMap((arg, at) => (args[at - 1] === '-v' ? [arg] : []));
+    assert.deepEqual(mounts, ['aim-appimage-pnpm-x64:/caches/pnpm', 'aim-appimage-tools-x64:/caches/tools', 'aim-appimage-packager-x64:/caches/packager']);
+    assert.deepEqual(runArgs({ tag: appImageImageTag('arm64'), ...O, arch: 'arm64' }).filter((arg) => arg.includes(':/caches/')), ['aim-appimage-pnpm-arm64:/caches/pnpm', 'aim-appimage-tools-arm64:/caches/tools', 'aim-appimage-packager-arm64:/caches/packager']);
+  });
+
+  it('never runs privileged, never removes the container itself and does not detach', () => {
+    for (const flag of ['--privileged', '--rm', '-d', '--detach', '--cap-add', '--device', '--network', '--pid', '--security-opt']) assert.ok(!args.includes(flag), `${flag} is not used`);
+    assert.ok(!args.some((arg) => arg.startsWith('--privileged')));
+  });
+
+  it('ends with the image, then the shell that runs the script', () => {
+    assert.deepEqual(args.slice(-4, -1), [TAG, 'sh', '-c']);
+    assert.equal(args.at(-1), buildScript({ arch: 'x64', version: '1.20.0' }));
+  });
+});
+
+describe('optionProblem', () => {
+  it('accepts the options of a build', () => {
+    assert.equal(optionProblem(O), undefined);
+    assert.equal(optionProblem({ ...O, arch: 'arm64', memory: '512m' }), undefined);
+  });
+
+  it('names the option that is wrong', () => {
+    assert.match(optionProblem({ ...O, arch: 'x86' }), /arch/);
+    assert.match(optionProblem({ ...O, version: '1.20' }), /version/);
+    assert.match(optionProblem({ ...O, version: '1.20.0; rm -rf /' }), /version/);
+    assert.match(optionProblem({ ...O, memory: '3' }), /memory/);
+    assert.match(optionProblem({ ...O, memory: '0g' }), /memory/);
+    assert.match(optionProblem({ ...O, memory: '3g --privileged' }), /memory/);
+    assert.match(optionProblem({ ...O, name: '-x' }), /name/);
+    assert.match(optionProblem({ ...O, name: 'a b' }), /name/);
+    assert.match(optionProblem({ ...O, out: '' }), /out/);
+  });
+});
+
+describe('parseArgs', () => {
+  it('reads a full command line, with the defaults for memory', () => {
+    assert.deepEqual(parseArgs(['--arch', 'arm64', '--version', '1.20.0', '--out', 'dist/appimage'], '/work'), {
+      options: { arch: 'arm64', version: '1.20.0', out: path.resolve('/work', 'dist/appimage'), memory: '3g', name: undefined },
+    });
+    assert.deepEqual(parseArgs(['--arch', 'x64', '--version', '1.20.0', '--out', OUT, '--memory', '6g', '--name', 'mine'], '/work'), {
+      options: { arch: 'x64', version: '1.20.0', out: OUT, memory: '6g', name: 'mine' },
+    });
+  });
+
+  it('refuses what is missing or wrong before anything starts', () => {
+    assert.match(parseArgs(['--version', '1.20.0', '--out', OUT], '/work').error, /--arch/);
+    assert.match(parseArgs(['--arch', 'x64', '--out', OUT], '/work').error, /--version/);
+    assert.match(parseArgs(['--arch', 'x64', '--version', '1.20.0'], '/work').error, /--out/);
+    assert.match(parseArgs(['--arch', 'mips', '--version', '1.20.0', '--out', OUT], '/work').error, /arch/);
+    assert.match(parseArgs(['--arch', 'x64', '--version', 'v1', '--out', OUT], '/work').error, /version/);
+    assert.match(parseArgs(['--arch', 'x64', '--version', '1.20.0', '--out', OUT, '--memory', 'lots'], '/work').error, /memory/);
+    assert.match(parseArgs(['--arch', 'x64', '--version', '1.20.0', '--out', OUT, '--colour'], '/work').error, /--colour/);
+    assert.match(parseArgs(['--arch', 'x64', '--version'], '/work').error, /--version/);
+  });
+});
+
+/**
+ * Stand-ins for the runner. `runExit` is the exit code `docker run` ends with; `missing` lists the container paths `docker cp` cannot find; `imageHere` is whether the image is
+ * cached; `archiveCode` is git archive's exit code; `buildCode` is `docker build`'s; `cannotStart` makes `docker run` fail to start. `calls` holds every command in order
+ * (`[command, ...args]`), `stdin` what the container's stdin received, `dirs` the folders made.
+ */
+function fakeDeps({ runExit = 0, missing = [], imageHere = true, archiveCode = 0, buildCode = 0, cannotStart = false } = {}) {
+  const calls = [];
+  const logs = [];
+  const dirs = [];
+  const stdin = [];
+  const deps = {
+    log: (line) => logs.push(line),
+    mkdir: (dir) => {
+      calls.push(['mkdir', dir]);
+      dirs.push(dir);
+      return Promise.resolve();
+    },
+    runSync: (command, args) => {
+      calls.push([command, ...args]);
+      if (args[0] === 'image') return { status: imageHere ? 0 : 1, stdout: '', stderr: '' };
+      if (args[0] === 'cp') {
+        const source = args[1].slice(args[1].indexOf(':') + 1);
+        return missing.includes(source) ? { status: 1, stdout: '', stderr: `Error: No such container:path: ${args[1]}` } : { status: 0, stdout: '', stderr: '' };
+      }
+      return { status: 0, stdout: '', stderr: '' };
+    },
+    start: (command, args) => {
+      calls.push([command, ...args]);
+      const child = new EventEmitter();
+      if (command === 'git') {
+        child.stdout = new PassThrough();
+        setImmediate(() => {
+          child.stdout.end('TAR');
+          child.emit('close', archiveCode);
+        });
+        return child;
+      }
+      child.stdin = new PassThrough();
+      child.stdin.on('data', (chunk) => stdin.push(chunk.toString()));
+      child.kill = () => calls.push(['kill']);
+      const isBuild = args[0] === 'build';
+      child.stdin.on('finish', () =>
+        setImmediate(() => {
+          if (cannotStart && !isBuild) child.emit('error', new Error('spawn docker ENOENT'));
+          else child.emit('close', isBuild ? buildCode : runExit);
+        }),
+      );
+      return child;
+    },
+  };
+  return { calls, logs, dirs, stdin, deps };
+}
+
+describe('buildAppImage', () => {
+  it('checks the image, pipes git archive into docker run, copies the artifacts out and removes the container', async () => {
+    const { calls, deps, stdin } = fakeDeps();
+    const result = await buildAppImage(O, deps);
+    const appImage = 'AIM-1.20.0-linux-x86_64.AppImage';
+    assert.deepEqual(result, { appImage: path.join(OUT, appImage), updateFile: path.join(OUT, 'latest-linux.yml') });
+    assert.deepEqual(calls, [
+      ['docker', 'image', 'inspect', TAG],
+      ['git', 'archive', '--format=tar', 'HEAD'],
+      ['docker', ...runArgs({ tag: TAG, ...O })],
+      ['mkdir', OUT],
+      ['docker', 'cp', `${NAME}:/home/builder/src/dist/desktop/${appImage}`, path.join(OUT, appImage)],
+      ['docker', 'cp', `${NAME}:/home/builder/src/dist/desktop/latest-linux.yml`, path.join(OUT, 'latest-linux.yml')],
+      ['docker', 'rm', '-f', NAME],
+    ]);
+    assert.equal(stdin.join(''), 'TAR', 'the archive is the container’s stdin');
+  });
+
+  it('copies the arm64 names', async () => {
+    const { calls, deps } = fakeDeps();
+    const result = await buildAppImage({ ...O, arch: 'arm64', version: '1.21.3' }, deps);
+    assert.deepEqual(result, { appImage: path.join(OUT, 'AIM-1.21.3-linux-arm64.AppImage'), updateFile: path.join(OUT, 'latest-linux-arm64.yml') });
+    assert.deepEqual(
+      DOCKER_OF(calls, 'cp').map((call) => call[2]),
+      [`${NAME}:/home/builder/src/dist/desktop/AIM-1.21.3-linux-arm64.AppImage`, `${NAME}:/home/builder/src/dist/desktop/latest-linux-arm64.yml`],
+    );
+  });
+
+  it('answers undefined for the update file when the build made none, and still succeeds', async () => {
+    const { deps, calls } = fakeDeps({ missing: [`${CONTAINER_OUT}/latest-linux.yml`] });
+    const result = await buildAppImage(O, deps);
+    assert.deepEqual(result, { appImage: path.join(OUT, 'AIM-1.20.0-linux-x86_64.AppImage'), updateFile: undefined });
+    assert.deepEqual(calls.at(-1), ['docker', 'rm', '-f', NAME]);
+  });
+
+  it('builds the image first when it is not there', async () => {
+    const { calls, deps } = fakeDeps({ imageHere: false });
+    await buildAppImage(O, deps);
+    assert.deepEqual(calls.slice(0, 2), [
+      ['docker', 'image', 'inspect', TAG],
+      ['docker', 'build', '--tag', TAG, '-'],
+    ]);
+    assert.equal(DOCKER_OF(calls, 'run').length, 1);
+  });
+
+  it('fails naming the step that failed, copies nothing and still removes the container', async () => {
+    const names = buildSteps({ arch: 'x64', version: '1.20.0' }).map((step) => step.name);
+    for (const [index, name] of names.entries()) {
+      const { calls, deps } = fakeDeps({ runExit: STEP_EXIT_BASE + index });
+      await assert.rejects(() => buildAppImage(O, deps), (error) => error.message.includes(`the step '${name}' failed`) && error.message.includes(String(STEP_EXIT_BASE + index)), name);
+      assert.equal(DOCKER_OF(calls, 'cp').length, 0, `${name}: nothing is copied`);
+      assert.deepEqual(calls.at(-1), ['docker', 'rm', '-f', NAME], `${name}: the container is removed`);
+    }
+  });
+
+  it('says so when the container ends with a code that is no step (killed for memory, for one)', async () => {
+    const { calls, deps } = fakeDeps({ runExit: 137 });
+    await assert.rejects(() => buildAppImage(O, deps), /exit 137.*memory limit 3g/);
+    assert.deepEqual(calls.at(-1), ['docker', 'rm', '-f', NAME]);
+  });
+
+  it('fails naming the path looked for when the AppImage is not in the container, and removes the container', async () => {
+    const missing = `${CONTAINER_OUT}/AIM-1.20.0-linux-x86_64.AppImage`;
+    const { calls, deps } = fakeDeps({ missing: [missing] });
+    await assert.rejects(() => buildAppImage(O, deps), (error) => error.message.includes(missing) && error.message.includes('AppImage'));
+    assert.deepEqual(DOCKER_OF(calls, 'cp').length, 1, 'the update file is not looked for without an AppImage');
+    assert.deepEqual(calls.at(-1), ['docker', 'rm', '-f', NAME]);
+  });
+
+  it('fails when git archive failed although the container ended well, and removes the container', async () => {
+    const { calls, deps } = fakeDeps({ archiveCode: 128 });
+    await assert.rejects(() => buildAppImage(O, deps), /git archive.*exit 128/);
+    assert.deepEqual(DOCKER_OF(calls, 'cp').length, 0);
+    assert.deepEqual(calls.at(-1), ['docker', 'rm', '-f', NAME]);
+  });
+
+  it('reports the container’s own failure when both ended badly (a container that died makes git archive fail on its pipe)', async () => {
+    const { deps } = fakeDeps({ archiveCode: 141, runExit: STEP_EXIT_BASE + 2 });
+    await assert.rejects(() => buildAppImage(O, deps), /the step 'install the dependencies' failed/);
+  });
+
+  it('fails and removes the container when docker cannot start', async () => {
+    const { calls, deps, logs } = fakeDeps({ cannotStart: true });
+    await assert.rejects(() => buildAppImage(O, deps), /exit 1/);
+    assert.ok(logs.includes('docker could not start: spawn docker ENOENT'));
+    assert.deepEqual(calls.at(-1), ['docker', 'rm', '-f', NAME]);
+  });
+
+  it('starts nothing when an option is wrong', async () => {
+    for (const bad of [{ arch: 'x86' }, { version: '1.20' }, { memory: '3' }, { name: 'a b' }]) {
+      const { calls, deps } = fakeDeps();
+      await assert.rejects(() => buildAppImage({ ...O, ...bad }, deps), new RegExp(Object.keys(bad)[0]));
+      assert.deepEqual(calls, []);
+    }
+  });
+
+  it('stops before the container when the image cannot be built, and has no container to remove', async () => {
+    const { calls, deps } = fakeDeps({ imageHere: false, buildCode: 1 });
+    await assert.rejects(() => buildAppImage(O, deps), /docker build of/);
+    assert.equal(DOCKER_OF(calls, 'run').length, 0);
+    assert.equal(DOCKER_OF(calls, 'rm').length, 0);
+  });
+
+  it('never starts a privileged container', async () => {
+    const { calls, deps } = fakeDeps();
+    await buildAppImage(O, deps);
+    assert.ok(calls.every((call) => !call.includes('--privileged')));
+  });
+});
