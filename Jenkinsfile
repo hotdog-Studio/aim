@@ -395,12 +395,12 @@ def versionStage() {
 // only this build's names can exist there: the filter cannot remove another build's container or volume.
 //
 // 'AppImage desktop: x64' starts the stashed AppImage the way a person does, on the Linux desktop agent (label linux-desktop: a real signed-in desktop with a panel's tray, a notification service and no Docker), and checks
-// what a person sees there (scripts/desktop-check-linux.mjs: eleven steps, each with its own bound, printing one line each). It asks for the agent through onAgentSoon: ten minutes to start there, 50 in all (the wait for the agent counts against the bound, so a full ten-minute
+// what a person sees there (scripts/desktop-check-linux.mjs: sixteen steps, each with its own bound, printing one line each: the last five prove that the AppImage updates itself). It asks for the agent through onAgentSoon: ten minutes to start there, 59 in all (the wait for the agent counts against the bound, so a full ten-minute
 // wait still leaves the three bounds below and the clean-up: the outer timeout never cuts the check before the check's own bound speaks). It deletes the workspace, checks out the commit that was built (and fails when the checkout is another), runs the ONE install on that
 // agent with no scripts (the check needs the installed tree for the app's own helpers; nothing is compiled or fetched), unstashes the AppImage and runs the check. The stage's own bounds are the checkout's 5 minutes, the
-// install's 15 and the check's 15; the clean-up sits outside them. The stage's finally runs the script's --clean-up with its status read: the desktop is shared state, so a process or a mount left after a PASSING check fails the stage,
+// install's 15 and the check's 24 (the minutes the script's own table of bounds needs, CHECK_MINUTES in scripts/desktop-check-linux.mjs, the worst case of its sixteen steps and a minute); the clean-up sits outside them. The stage's finally runs the script's --clean-up with its status read: the desktop is shared state, so a process or a mount left after a PASSING check fails the stage,
 // and one left after a failed check is only said, never hiding the first failure. The check keeps its record of what it started in the SESSION's runtime folder, not in the workspace: when a build's agent dies mid-check, the next build's workspace delete
-// does not hide it. That build's first step fails naming the leftovers (ending none), its clean-up ends them from the record, and the build after that starts clean. The stage runs after the flag below is cleared: the analysis never waits for another machine. The v1.20.4 branch build measured the checkout at 0.24 minutes, the install at 1.2 (the agent's store was warm: a cold one downloads about 760 packages, so both bounds stay) and the check at 33 seconds for its eleven steps, the whole stage at about 2 minutes.
+// does not hide it. That build's first step fails naming the leftovers (ending none), its clean-up ends them from the record, and the build after that starts clean. The stage runs after the flag below is cleared: the analysis never waits for another machine. The v1.20.4 branch build measured the checkout at 0.24 minutes, the install at 1.2 (the agent's store was warm: a cold one downloads about 760 packages, so both bounds stay) and the check at 33 seconds for its first eleven steps, the whole stage at about 2 minutes. The five update steps have bounds that are estimates (the update is downloaded from this computer and installed over the AppImage); the first platform build that runs them measures them.
 //
 // The flag `appImageRunning` is true from before the build starts until the build and the check on this node have ended: after the check and its stash, and in a finally that also runs on a failure or an abort. The controller's SonarQube
 // Analysis stage waits for it to clear, so neither the build container nor the check's containers ever run beside the scanner on this node. The two waits cannot hold each other (they cannot deadlock): the check waits
@@ -446,7 +446,7 @@ def appImageStages() {
         }
         // the stashed AppImage, started on a real signed-in Linux desktop: after the flag is cleared (the analysis never waits for another machine), inside the outer try (its failure is the lane's)
         def commit = scmVars.GIT_COMMIT
-        onAgentSoon('linux-desktop', 10, 50) {
+        onAgentSoon('linux-desktop', 10, 59) {
             stage('AppImage desktop: x64') {
                 def checkStarted = false
                 def checkPassed = false
@@ -465,7 +465,7 @@ def appImageStages() {
                     }
                     unstash 'aim-appimage-x64'
                     checkStarted = true
-                    stageTimeout('AppImage desktop: x64 check', 15) {
+                    stageTimeout('AppImage desktop: x64 check', 24) {
                         sh 'node scripts/desktop-check-linux.mjs --appimage aim-appimage/*.AppImage'
                     }
                     checkPassed = true
@@ -498,7 +498,7 @@ def appImageStages() {
 
 // The Windows app lane, run BESIDE the controller's stages and the arm64 image when this build makes platform work (platformsNow) and by no other. ONE node block
 // on `windows-desktop` (the smoke needs the real desktop; one executor, 2 cores, 8 GB, so nothing else runs beside it there): the workspace and what `tools:fetch` put in it serve every step. It is
-// asked for through onAgentSoon, ten minutes to START there, then 577 for the work (the wait for the node and the gaps between the stages count against it): the steps' own bounds add up to 562, and with the ten minutes to wait for the node and five for the gaps, 562 + 10 + 5 = 577, the lane's total (an install, the tools' downloads, the Windows tests, the app's
+// asked for through onAgentSoon, ten minutes to START there, then 621 for the work (the wait for the node and the gaps between the stages count against it): the steps' own bounds add up to 606, and with the ten minutes to wait for the node and five for the gaps, 606 + 10 + 5 = 621, the lane's total (an install, the tools' downloads, the Windows tests, the app's
 // smoke and the packager's build are each given what 2 cores need and no more), so a hung step is the one that is reported. Every step is its own stage and a step that fails
 // stops the lane: the stages after it never start, so the stage view does not show them at all. The app stages (the stamp, the smoke, the build, the collect of the installer, the zip and their update file) run first, right after tools:fetch, so the smoke is reached in minutes; the stamp is UNDONE (unstamp: the manifests go back to
 // what the checkout holds, byte for byte) before the four test stages, because scripts/workspace-packages.test.mjs requires every manifest to carry the root's 1.N.0: no test runs on a stamped
@@ -513,7 +513,7 @@ def appImageStages() {
 def desktopStages() {
     try {
         def commit = scmVars.GIT_COMMIT
-        onAgentSoon('windows-desktop', 10, 577) {
+        onAgentSoon('windows-desktop', 10, 621) {
             def leftover = null
             // what the agent's pnpm needs to run unattended; VERSION and the rest of imageEnv are given only to the steps that make the artifacts, never to the tests
             def laneEnv = ['COREPACK_ENABLE_DOWNLOAD_PROMPT=0', 'CI=true', 'CYPRESS_INSTALL_BINARY=0']
@@ -589,11 +589,11 @@ def desktopStages() {
                         }
                         stage('Windows app: install check') {
                             // The installer just made is run on this desktop, its pages driven with AutoHotkey, what it did judged and everything removed again (scripts/install-check.mjs; a red check fails the build, so a release never carries an installer the check refused).
-                            // 167: the worst case of the script's own waits, from its one table of bounds (BOUNDS and PHASE_SECONDS in scripts/install-check.mjs): the removal of what an earlier check left 9 minutes, the /allusers refusal 5, a new install 33.4
-                            // (its 15 minute wait for the files, AIM's first start 3, its quit 2.5, two minutes for another AIM installer to end before it starts and two for its own process to end after its window closed), the upgrade 31.8 (a 20 minute wait: the old version's uninstaller runs first; two minutes for any other installer of AIM to end before it starts and two for its own process to end after), the silent update 64.5 (a driven install first, as the upgrade's, then AIM started with the loopback feed: five minutes for it to say its update is ready, two for it to stop, one for the installer it starts to appear, a 20 minute wait for that silent install, and the watch's end), the uninstall 11 (two minutes for another AIM installer to end before it starts and two for its own copy to end after) and a clean-up that has to quit AIM and uninstall 11 (the window dumps of at most a minute each are in them): 165.7 minutes,
+                            // 211: the worst case of the script's own waits, from its one table of bounds (BOUNDS and PHASE_SECONDS in scripts/install-check.mjs): the removal of what an earlier check left 9 minutes, the /allusers refusal 5, a new install 33.4
+                            // (its 15 minute wait for the files, AIM's first start 3, its quit 2.5, two minutes for another AIM installer to end before it starts and two for its own process to end after its window closed), the upgrade 31.8 (a 20 minute wait: the old version's uninstaller runs first; two minutes for any other installer of AIM to end before it starts and two for its own process to end after), the silent update 67 (a driven install first, as the upgrade's, then AIM started with the loopback feed: five minutes for it to say its update is ready, two for it to stop, one for the installer it starts to appear, a 20 minute wait for that silent install, and the end of the window watch, up to three minutes), the restart update 41.8 (the same waits again with AIM restarting to install, and a minute for the installer to bring AIM back, then AIM quit), the uninstall 11 (two minutes for another AIM installer to end before it starts and two for its own copy to end after) and a clean-up that has to quit AIM and uninstall 11 (the window dumps of at most a minute each are in them): 210 minutes,
                             // and a minute over, rounded up. The stage must outlast them, or its expiry would end the clean-up too (and then the first stage of the finally, install check clean, does it). The waits are estimates for two cores with a virus scanner reading
                             // each of 11,000 files; the first platform build that runs this measures them. AIM_INSTALL_CHECK=lane is the opt-in the script requires beside the JENKINS_URL and NODE_NAME Jenkins sets: it uninstalls AIM and removes its data
-                            stageTimeout('Windows app: install check', 167) {
+                            stageTimeout('Windows app: install check', 211) {
                                 withEnv(['AIM_INSTALL_CHECK=lane']) {
                                     bat 'node scripts/install-check.mjs'
                                 }

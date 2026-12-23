@@ -41,6 +41,11 @@ import {
   INSTALL_CHECK_MINUTES,
   MACHINE_UNINSTALL_KEYS,
   WORST_CASE_SECONDS,
+  WATCH_END_SECONDS,
+  mainAimsIn,
+  oneAimProblems,
+  updatedLineProblems,
+  updaterRunProblems,
   processesIn,
   refusalProblems,
   runInstallCheck,
@@ -1395,28 +1400,74 @@ function makeWorld(options = {}) {
   // The silent update, as the real one goes (options.silent says what goes wrong): AIM is started with the feed, says its update is ready, stops itself and installs on that stop; the installer the
   // updater starts runs from the updater's cache folder, shows no window, writes the install again and ends; nothing starts AIM again.
   const silent = options.silent ?? {};
+  world.shellLines = [];
   const shellLog = (line) => {
     if (silent.noShellLog) return;
+    world.shellLines.push(line);
     const old = world.files.get(lower(SHELL_LOG))?.data;
     world.put(SHELL_LOG, Buffer.concat([old === undefined || old === DIR ? Buffer.alloc(0) : old, Buffer.from(`2026-12-23T10:00:00.000Z ${line}\n`)]));
   };
   world.shellLog = shellLog;
-  world.silentInstall = () => {
+  world.silentInstall = (flaws = silent) => {
     const { run, approved } = world;
     const leftOut = unticked();
     const hadLink = world.files.has(lower(DESKTOP_LINK));
     const recordBefore = world.files.get(lower(`${TOOLS}\\left-out-at-install.txt`))?.mtime;
     world.removeTree(PROGRAM);
-    if (silent.dropsShortcut) world.removeTree(DESKTOP_LINK);
-    installFiles(silent.bringsToolBack ? [] : leftOut, false, silent.dropsShortcut ? false : hadLink);
-    if (silent.wrongRecord) world.put(`${TOOLS}\\left-out-at-install.txt`, recordBytes(['hugin']));
-    if (silent.recordNotRewritten) world.files.get(lower(`${TOOLS}\\left-out-at-install.txt`)).mtime = recordBefore;
-    world.run = silent.changesRun ? `"${PROGRAM}\\AIM.exe" --hidden --other` : run;
-    world.approved = silent.resetsApproval ? '020000000000000000000000' : approved;
-    if (silent.wrongVersion) world.uninstall[0].values.find((value) => value.name === 'DisplayVersion').data = '1.19.17';
+    if (flaws.dropsShortcut) world.removeTree(DESKTOP_LINK);
+    installFiles(flaws.bringsToolBack ? [] : leftOut, false, flaws.dropsShortcut ? false : hadLink);
+    if (flaws.wrongRecord) world.put(`${TOOLS}\\left-out-at-install.txt`, recordBytes(['hugin']));
+    if (flaws.recordNotRewritten) world.files.get(lower(`${TOOLS}\\left-out-at-install.txt`)).mtime = recordBefore;
+    world.run = flaws.changesRun ? `"${PROGRAM}\\AIM.exe" --hidden --other` : run;
+    world.approved = flaws.resetsApproval ? '020000000000000000000000' : approved;
+    if (flaws.wrongVersion) world.uninstall[0].values.find((value) => value.name === 'DisplayVersion').data = '1.19.17';
+  };
+  /** The AIM the restart update starts: the shell, the server and a child of the shell (a renderer), as the process list shows them. */
+  const restartFlaws = options.restart ?? {};
+  const AIM_BACK = Object.freeze([
+    Object.freeze({ pid: 800, ppid: 4000, name: 'AIM.exe', path: `${PROGRAM}\\AIM.exe` }),
+    Object.freeze({ pid: 801, ppid: 800, name: 'AIM.exe', path: `${PROGRAM}\\AIM.exe` }),
+    Object.freeze({ pid: 802, ppid: 800, name: 'node.exe', path: `${PROGRAM}\\resources\\aim\\node.exe` }),
+  ]);
+  const UPDATED_LINE = 'aim: update: started by the installer after an update';
+  /** The restart update, as the real one goes: AIM is told to restart on its ready update, says so, stops, the installer runs silent and forced, and the new AIM comes back by itself, once, with the shell log saying who started it. */
+  const startRestart = () => {
+    const flaws = restartFlaws;
+    world.processes.push(...AIM_UPDATING);
+    if (flaws.neverReady) return;
+    world.at(5000, () => shellLog('aim: update: 1.19.19 is ready: it installs when AIM restarts to update or quits'));
+    if (flaws.aimStays) return;
+    world.at(6000, () => {
+      if (!flaws.noRestartingLine) shellLog('aim: update: restarting to install 1.19.19: AIM stops first');
+      if (!flaws.noInstallingLine) shellLog('aim: update: installing 1.19.19 and starting it');
+      const args = ['--updated', ...(flaws.notSilent ? [] : ['/S']), ...(flaws.notForced ? [] : ['--force-run'])];
+      if (!flaws.noExecutingLine) shellLog(`aim: update: updater: Executing: ${UPDATER_INSTALLER.path} with args: ${args}`);
+      for (const aim of AIM_UPDATING) world.end(aim.pid);
+    });
+    world.at(7000, () => {
+      world.processes.push(UPDATER_INSTALLER);
+      world.put(UPDATER_INSTALLER.path, Buffer.alloc(10));
+      if (flaws.windowShown) world.shown.push([UPDATER_INSTALLER.name, '#32770', 'AIM Setup']);
+    });
+    world.at(7000 + (flaws.installMs ?? 30_000), () => {
+      world.end(UPDATER_INSTALLER.pid);
+      if (!flaws.noInstall) world.silentInstall(flaws);
+      flaws.afterInstall?.(world);
+    });
+    if (flaws.aimNeverBack) return;
+    world.at(7000 + (flaws.installMs ?? 30_000) + (flaws.backAfterMs ?? 3000), () => {
+      world.processes.push(...AIM_BACK);
+      if (flaws.twoAims) world.processes.push({ pid: 810, ppid: 4000, name: 'AIM.exe', path: `${PROGRAM}\\AIM.exe` });
+      if (!flaws.noUpdatedLine) shellLog(UPDATED_LINE);
+      if (flaws.updatedLineTwice) shellLog(UPDATED_LINE);
+    });
   };
   const startAim = (file, args, env, cwd) => {
     world.started.push({ file, args, env, cwd });
+    if (env.AIM_UPDATE_TEST_ACT === '1') {
+      startRestart();
+      return;
+    }
     if (silent.startFails) throw new Error('the program could not be started');
     world.processes.push(...AIM_UPDATING);
     if (silent.neverReady) return;
@@ -1521,15 +1572,18 @@ function makeWorld(options = {}) {
     runAhk: async (args) => {
       if (args.includes('mode=watch')) {
         const given = Object.fromEntries(args.map((arg) => [arg.slice(0, arg.indexOf('=')), arg.slice(arg.indexOf('=') + 1)]));
-        if (silent.watchRejects) throw new Error('AutoHotkey could not be started');
+        // the first watch is the silent update's, the second the restart update's
+        const flaws = world.watches.length === 0 ? silent : restartFlaws;
+        if (flaws.watchRejects) throw new Error('AutoHotkey could not be started');
         world.calls.push('watch windows');
-        world.watches.push({ ...given, startedAt: world.clock, startedBeforeAim: world.started.length === 0 });
+        world.watches.push({ ...given, startedAt: world.clock, startedBeforeAim: world.started.length === world.watches.length });
         await new Promise((resolve) => {
           world.watchDone = resolve;
         });
-        const lines = [...(silent.noWatch ? [] : [['watching', given.exe]]), ...world.shown.map((window) => ['shown', ...window]), watchLastLine(silent)];
+        const lines = [...(flaws.noWatch ? [] : [['watching', given.exe]]), ...world.shown.map((window) => ['shown', ...window]), watchLastLine(flaws)];
         world.put(given.result, Buffer.from(`${lines.map((line) => line.join('\t')).join('\n')}\n`));
-        return watchRun(silent);
+        world.shown = [];
+        return watchRun(flaws);
       }
       if (options.timedOutOutput !== undefined && !args.some((arg) => arg.startsWith('mode='))) {
         world.installerRunning = true;
@@ -1672,13 +1726,14 @@ describe('the whole check', () => {
   it('fails at the record when the installer wrote it wrong, says the step, goes on to everything after it, lists every problem, and leaves the PC clean', async () => {
     const { world, deps } = makeWorld({ record: (leftOut) => Buffer.from(recordBytes(leftOut).toString('latin1').replaceAll('\r\n', '\n'), 'latin1') });
     assert.equal(await runInstallCheck(deps), 1);
-    assert.match(lastLine(world), /^install check FAILED at step 'new install: the record': .*not CRLF.*\(and 4 more recorded, all listed above\)$/);
+    assert.match(lastLine(world), /^install check FAILED at step 'new install: the record': .*not CRLF.*\(and 5 more recorded, all listed above\)$/);
     const text = joined(world);
-    assert.match(text, /install check: 5 problems were recorded:/);
-    assert.match(text, /problem 1 of 5, at step 'new install: the record'/);
-    assert.match(text, /problem 3 of 5, at step 'upgrade: the record'/);
-    assert.match(text, /problem 4 of 5, at step 'silentUpdate: the record'/);
-    assert.match(text, /problem 5 of 5, at step 'silentUpdate: the record and the tools' folders'/);
+    assert.match(text, /install check: 6 problems were recorded:/);
+    assert.match(text, /problem 1 of 6, at step 'new install: the record'/);
+    assert.match(text, /problem 3 of 6, at step 'upgrade: the record'/);
+    assert.match(text, /problem 4 of 6, at step 'silentUpdate: the record'/);
+    assert.match(text, /problem 5 of 6, at step 'silentUpdate: the record and the tools' folders'/);
+    assert.match(text, /problem 6 of 6, at step 'restartUpdate: the record and the tools' folders'/);
     assert.ok(text.includes('upgrade: the start entry is gone') && text.includes('uninstall: the program folder'), 'the run went on to the end');
     assert.ok(!world.files.has(lower(PROGRAM)) && !world.files.has(lower(DATA)), 'cleaned up');
     assert.deepEqual([world.uninstall, world.run, world.approved, world.processes], [[], undefined, undefined, []]);
@@ -1883,6 +1938,24 @@ describe('the whole check: the silent update', () => {
       'install check: silentUpdate: no AIM runs',
       'install check: silentUpdate: DisplayVersion is 1.19.18',
       'install check: silentUpdate: the install ran',
+      'install check: restartUpdate: no AIM installer or uninstaller is running',
+      'install check: restartUpdate: the choices are recorded',
+      'install check: restartUpdate: the feed is up',
+      'install check: restartUpdate: aim: update: 1.19.19 is ready',
+      'install check: restartUpdate: AIM said it is restarting to install and ended',
+      'install check: restartUpdate: the installer started from the updater\'s cache folder',
+      'install check: restartUpdate: the installer ended',
+      'install check: restartUpdate: AIM is back',
+      'install check: restartUpdate: the record and the tools\' folders are as they were',
+      'install check: restartUpdate: the desktop shortcut is there',
+      'install check: restartUpdate: the Run value and the approval are as they were',
+      'install check: restartUpdate: no installer window showed',
+      'install check: restartUpdate: the installer ran silent and forced',
+      'install check: restartUpdate: AIM was started by the installer once',
+      'install check: restartUpdate: one AIM runs',
+      'install check: restartUpdate: DisplayVersion is 1.19.18',
+      'install check: restartUpdate: the install ran',
+      'install check: restartUpdate: AIM quit',
       'install check: uninstall: the program folder',
     ];
     let last = -1;
@@ -1897,10 +1970,12 @@ describe('the whole check: the silent update', () => {
   it('feeds AIM the installer the lane built, as the next patch of its own version, and starts AIM hidden with the feed and the test switch added to the environment', async () => {
     const { world, code, text } = await runWith({});
     assert.equal(code, 0, text);
-    assert.deepEqual(world.feeds.map(({ file, version, updateFileName }) => ({ file, version, updateFileName })), [{ file: INSTALLER, version: '1.19.18', updateFileName: 'latest.yml' }]);
-    assert.equal(world.started.length, 1);
+    const feed = { file: INSTALLER, version: '1.19.18', updateFileName: 'latest.yml' };
+    assert.deepEqual(world.feeds.map(({ file, version, updateFileName }) => ({ file, version, updateFileName })), [feed, feed], 'one feed for each update');
+    assert.equal(world.started.length, 2);
     assert.deepEqual(world.started[0], { file: `${PROGRAM}\\AIM.exe`, args: ['--hidden'], env: { AIM_UPDATE_FEED: 'http://127.0.0.1:5151', AIM_UPDATE_TEST_ACT: 'quit' }, cwd: PROGRAM });
-    assert.equal(world.feeds[0].closed, true, 'the feed is closed when the phase ends');
+    assert.deepEqual(world.started[1], { file: `${PROGRAM}\\AIM.exe`, args: ['--hidden'], env: { AIM_UPDATE_FEED: 'http://127.0.0.1:5151', AIM_UPDATE_TEST_ACT: '1' }, cwd: PROGRAM }, 'the second update restarts to install');
+    assert.deepEqual(world.feeds.map((one) => one.closed), [true, true], 'each feed is closed when its phase ends');
   });
 
   it('drives the set-up as the plan says: ffmpeg unticked, the shortcut ticked, no Run AIM, the sign-in box ticked', async () => {
@@ -1923,9 +1998,11 @@ describe('the whole check: the silent update', () => {
   it('watches the windows of the installer from before AIM starts until the installer has ended, then stops the watch', async () => {
     const { world, code, text } = await runWith({});
     assert.equal(code, 0, text);
-    assert.equal(world.watches.length, 1);
-    assert.equal(world.watches[0].startedBeforeAim, true, 'the watch is running before AIM starts, so nothing is missed');
-    assert.equal(world.watches[0].exe, 'AIM-1.19.18-win-x64-setup.exe,old-uninstaller.exe,Au_.exe,Uninstall AIM.exe');
+    assert.equal(world.watches.length, 2, 'one watch for each update');
+    for (const watch of world.watches) {
+      assert.equal(watch.startedBeforeAim, true, 'the watch is running before AIM starts, so nothing is missed');
+      assert.equal(watch.exe, 'AIM-1.19.18-win-x64-setup.exe,old-uninstaller.exe,Au_.exe,Uninstall AIM.exe');
+    }
     assert.equal(world.watchDone, undefined, 'the watch was stopped by the stop file');
     assert.ok(world.files.has(lower(`${WORK}\\install-check-watch-stop.txt`)));
   });
@@ -2095,6 +2172,179 @@ describe('the whole check: the silent update', () => {
     const { world, text } = await runWith({ aimStays: true, installerNeverStarts: true });
     assert.ok(!world.files.has(lower(PROGRAM)) && !world.files.has(lower(DATA)), text);
     assert.deepEqual([world.uninstall, world.run, world.approved, world.processes], [[], undefined, undefined, []]);
+  });
+});
+
+describe('the whole check: the restart update', () => {
+  /** A whole run over a world where `restart` says what the restart update does wrong (and `more` the world's other options). */
+  async function runWith(restart, more = {}) {
+    const { world, deps } = makeWorld({ ...more, restart });
+    const code = await runInstallCheck(deps);
+    return { world, code, text: joined(world) };
+  }
+  const problemAt = (text, step) => text.split('\n').filter((line) => line.startsWith(`install check: PROBLEM at step '${step}': `)).join('\n');
+  /** Every line the fake AIM wrote to its shell log (the uninstall removes the file). */
+  const shellLogOf = (world) => world.shellLines.join('\n');
+
+  it('starts AIM again with the feed and the switch that restarts it, after the silent update and before the uninstall, and the installer is run silent and forced', async () => {
+    const { world, code, text } = await runWith({});
+    assert.equal(code, 0, text);
+    assert.match(shellLogOf(world), /updater: Executing: .* with args: --updated,\/S,--force-run$/m);
+    assert.equal(world.shellLines.filter((line) => line.endsWith('started by the installer after an update')).length, 1);
+  });
+
+  it('judges the second update by its own part of the shell log: the lines of the first update are not this one\'s', async () => {
+    const { code, text } = await runWith({ noRestartingLine: true, noExecutingLine: true, noUpdatedLine: true, noInstallingLine: true });
+    assert.equal(code, 1);
+    assert.match(problemAt(text, 'restartUpdate: the update'), /AIM ended, but its shell log has no 'restarting to install 1\.19\.19' line/);
+    assert.match(problemAt(text, 'restartUpdate: the installer ran silent and forced'), /no 'Executing:' line/);
+    assert.match(problemAt(text, 'restartUpdate: the install ran'), /no 'aim: update: installing 1\.19\.19 and starting it' line/, 'the first update\'s installing line is not this one\'s');
+  });
+
+  it('names an installer that was not run silently, one that was not told to start AIM after, and a log that does not say how it ran', async () => {
+    const loud = await runWith({ notSilent: true });
+    assert.equal(loud.code, 1);
+    assert.match(problemAt(loud.text, 'restartUpdate: the installer ran silent and forced'), /not run silently: its arguments are --updated,--force-run, with no \/S/);
+    const quiet = await runWith({ notForced: true });
+    assert.match(problemAt(quiet.text, 'restartUpdate: the installer ran silent and forced'), /not told to start AIM after the install: its arguments are --updated,\/S, with no --force-run/);
+    const unsaid = await runWith({ noExecutingLine: true });
+    assert.match(problemAt(unsaid.text, 'restartUpdate: the installer ran silent and forced'), /the shell log has no 'Executing:' line of the updater/);
+  });
+
+  it('names a restart that was not started by the installer, and one started twice', async () => {
+    const none = await runWith({ noUpdatedLine: true });
+    assert.equal(none.code, 1);
+    assert.match(problemAt(none.text, 'restartUpdate: AIM was started by the installer once'), /no 'started by the installer after an update' line: no AIM was started with --updated/);
+    const twice = await runWith({ updatedLineTwice: true });
+    assert.match(problemAt(twice.text, 'restartUpdate: AIM was started by the installer once'), /says 'started by the installer after an update' 2 times: more than one AIM was started with --updated/);
+  });
+
+  it('names two AIMs, with both process ids: a renderer of the one is not a second', async () => {
+    const { code, text } = await runWith({ twoAims: true });
+    assert.equal(code, 1);
+    assert.match(problemAt(text, 'restartUpdate: one AIM runs'), /2 AIMs run from the program folder: AIM\.exe pid 800, AIM\.exe pid 810/);
+    assert.equal(problemAt((await runWith({})).text, 'restartUpdate: one AIM runs'), '', 'AIM and its renderer, its server, are one AIM');
+  });
+
+  it('names an AIM that did not come back within a minute of the installer ending, and lets one that came back in 50 seconds pass', async () => {
+    const never = await runWith({ aimNeverBack: true });
+    assert.equal(never.code, 1);
+    assert.match(problemAt(never.text, 'restartUpdate: the update'), /AIM did not come back within 60 s of the installer's end/);
+    const late = await runWith({ backAfterMs: 70_000 });
+    assert.match(problemAt(late.text, 'restartUpdate: the update'), /AIM did not come back within 60 s of the installer's end/);
+    const slow = await runWith({ backAfterMs: 50_000 });
+    assert.equal(slow.code, 0, slow.text);
+  });
+
+  it('names an update that never became ready, an AIM that did not stop for it, and one that stopped without saying it was restarting', async () => {
+    const never = await runWith({ neverReady: true });
+    assert.match(problemAt(never.text, 'restartUpdate: the update'), /AIM never said '1\.19\.19 is ready' in its shell log within 300 s/);
+    const stays = await runWith({ aimStays: true });
+    assert.match(problemAt(stays.text, 'restartUpdate: the update'), /AIM did not end by itself within 120 s of saying its update is ready/);
+    assert.match(stays.text, /restartUpdate: ended AIM\.exe pid 600/);
+    const quiet = await runWith({ noRestartingLine: true });
+    assert.match(problemAt(quiet.text, 'restartUpdate: the update'), /AIM ended, but its shell log has no 'restarting to install 1\.19\.19' line: it did not stop to restart/);
+  });
+
+  it('names what the restart changed of the choices: the tool that came back, the shortcut, the Run value and the approval', async () => {
+    const tool = await runWith({ bringsToolBack: true });
+    assert.match(problemAt(tool.text, "restartUpdate: the record and the tools' folders"), /ffmpeg's folder is still there, it was left out/);
+    const link = await runWith({ dropsShortcut: true });
+    assert.match(problemAt(link.text, 'restartUpdate: the desktop shortcut'), /AIM\.lnk is not there/);
+    const run = await runWith({ changesRun: true });
+    assert.match(problemAt(run.text, 'restartUpdate: the Run value and the approval'), /the Run value .* changed/);
+    const approval = await runWith({ resetsApproval: true });
+    assert.match(problemAt(approval.text, 'restartUpdate: the Run value and the approval'), /the StartupApproved value .* changed: it was 03000000/);
+  });
+
+  it('names an installer window that showed and a watch that did not run, as the silent update does', async () => {
+    const shown = await runWith({ windowShown: true });
+    assert.match(problemAt(shown.text, 'restartUpdate: no installer window'), /an installer window showed: AIM-[\d.]+-[a-z0-9-]+-setup\.exe/);
+    const none = await runWith({ noWatch: true });
+    assert.match(problemAt(none.text, 'restartUpdate: no installer window'), /the window watch did not run/);
+  });
+
+  it('names the installed version and an install that did not run', async () => {
+    const wrong = await runWith({ wrongVersion: true });
+    assert.match(problemAt(wrong.text, 'restartUpdate: the installed version'), /DisplayVersion is 1\.19\.17, not 1\.19\.18/);
+    const noLine = await runWith({ noInstallingLine: true });
+    assert.match(problemAt(noLine.text, 'restartUpdate: the install ran'), /AIM's shell log has no 'aim: update: installing 1\.19\.19 and starting it' line/);
+    const nothing = await runWith({ noInstall: true, noInstallingLine: true });
+    assert.match(problemAt(nothing.text, 'restartUpdate: the install ran'), /the install did not run/);
+  });
+
+  it('keeps each update\'s faults to its own steps: a window the silent update showed is not the restart\'s', async () => {
+    const { world, code, text } = await runWith({}, { silent: { windowShown: true } });
+    assert.equal(code, 1);
+    assert.match(problemAt(text, 'silentUpdate: no installer window'), /an installer window showed/);
+    assert.equal(problemAt(text, 'restartUpdate: no installer window'), '');
+    assert.equal(world.watches.length, 2);
+  });
+
+  it('quits AIM at the end with AIM.exe --quit, and ends the feed and the watch, whatever happened', async () => {
+    const good = await runWith({});
+    assert.match(good.text, /restartUpdate: AIM quit: AIM\.exe --quit exited 0 and no AIM process is left/);
+    assert.deepEqual(good.world.processes, []);
+    for (const flaws of [{ neverReady: true }, { aimNeverBack: true }, { aimStays: true }]) {
+      const { world } = await runWith(flaws);
+      assert.deepEqual(world.feeds.map((feed) => feed.closed), [true, true], JSON.stringify(flaws));
+      assert.equal(world.watchDone, undefined, 'the watch was stopped');
+    }
+  });
+
+  it('ends an AIM that is left running (it did not stop) so that the uninstall is not run over it', async () => {
+    const { world, text } = await runWith({ aimStays: true });
+    assert.deepEqual(world.processes, []);
+    assert.match(text, /install check: uninstall: the program folder/);
+  });
+
+});
+
+describe('the restart update: what the shell log and the process list must show', () => {
+  const EXECUTING = (args) => `2026-12-23T10:00:00.000Z aim: update: updater: Executing: C:\\Users\\u\\AppData\\Local\\aim-updater\\pending\\AIM-1.19.19-win-x64-setup.exe with args: ${args}`;
+
+  it('wants the updater\'s Executing line with /S and --force-run among the arguments, whatever else is there', () => {
+    assert.deepEqual(updaterRunProblems(EXECUTING('--updated,/S,--force-run')), []);
+    assert.deepEqual(updaterRunProblems(EXECUTING('--updated,/S,--force-run,--package-file=C:\\x\\AIM.exe')), []);
+    assert.match(updaterRunProblems(EXECUTING('--updated,--force-run')).join(), /not run silently/);
+    assert.match(updaterRunProblems(EXECUTING('--updated,/S')).join(), /not told to start AIM after the install/);
+    assert.equal(updaterRunProblems(EXECUTING('--updated')).length, 2);
+    assert.match(updaterRunProblems('aim: update: installing 1.19.19').join(), /no 'Executing:' line/);
+    assert.match(updaterRunProblems('').join(), /no 'Executing:' line/);
+  });
+
+  it('judges every Executing line: each must be silent and forced', () => {
+    assert.equal(updaterRunProblems(`${EXECUTING('--updated,/S,--force-run')}\n${EXECUTING('--updated')}`).length, 2);
+  });
+
+  it('wants the line that says the installer started AIM exactly once', () => {
+    const line = '2026-12-23T10:00:00.000Z aim: update: started by the installer after an update';
+    assert.deepEqual(updatedLineProblems(`${line}\n`), []);
+    assert.match(updatedLineProblems('').join(), /no 'started by the installer after an update' line/);
+    assert.match(updatedLineProblems(`${line}\n${line}\n`).join(), /2 times/);
+    assert.deepEqual(updatedLineProblems(`${line}\naim: update: other\n`), []);
+  });
+
+  describe('the main AIM', () => {
+    const PROGRAM_FOLDER = String.raw`C:\Users\u\AppData\Local\Programs\AIM`;
+    const aim = (pid, ppid, exe = 'AIM.exe') => ({ pid, ppid, name: exe, path: `${PROGRAM_FOLDER}\\${exe}` });
+
+    it('is the AIM.exe of the program folder whose parent is not an AIM.exe of it: its renderers and its server are not other AIMs', () => {
+      const list = [aim(10, 4), aim(11, 10), aim(12, 10), aim(13, 11), aim(14, 10, 'node.exe'), { pid: 20, ppid: 4, name: 'AIM.exe', path: String.raw`C:\Other\AIM.exe` }, { pid: 4, ppid: 1, name: 'explorer.exe', path: String.raw`C:\Windows\explorer.exe` }];
+      assert.deepEqual(mainAimsIn(list, PROGRAM_FOLDER).map((p) => p.pid), [10]);
+    });
+
+    it('counts two AIMs of the same parent, compares the path as Windows does and takes a process without a known parent for a main one', () => {
+      const list = [aim(10, 4), { pid: 30, ppid: 4, name: 'aim.EXE', path: `${PROGRAM_FOLDER.toLowerCase()}\\AIM.exe` }, aim(40, undefined)];
+      assert.deepEqual(mainAimsIn(list, PROGRAM_FOLDER).map((p) => p.pid), [10, 30, 40]);
+      assert.deepEqual(mainAimsIn([], PROGRAM_FOLDER), []);
+    });
+
+    it('is one in the verdict, or the problem names none or each of them', () => {
+      assert.deepEqual(oneAimProblems([aim(10, 4)]), []);
+      assert.match(oneAimProblems([]).join(), /no AIM runs from the program folder/);
+      assert.match(oneAimProblems([aim(10, 4), aim(30, 4)]).join(), /2 AIMs run from the program folder: AIM\.exe pid 10, AIM\.exe pid 30/);
+    });
   });
 });
 
@@ -2520,7 +2770,7 @@ describe('the clean-up alone (--clean)', () => {
 describe('the bounds', () => {
   it('give each phase its worst case from the one table the code waits by, and the stage the sum plus a minute, rounded up to a whole minute', () => {
     const phases = PHASE_SECONDS;
-    assert.deepEqual(Object.keys(phases), ['before', 'refusal', 'newInstall', 'upgrade', 'silentUpdate', 'uninstall', 'cleanup']);
+    assert.deepEqual(Object.keys(phases), ['before', 'refusal', 'newInstall', 'upgrade', 'silentUpdate', 'restartUpdate', 'uninstall', 'cleanup']);
     assert.equal(WORST_CASE_SECONDS, Object.values(phases).reduce((sum, seconds) => sum + seconds, 0));
     assert.equal(INSTALL_CHECK_MINUTES, Math.ceil((WORST_CASE_SECONDS + 60) / 60), 'the stage outlasts the worst case by at least a minute and by less than two');
     assert.equal(CLEAN_MINUTES, Math.ceil((CLEAN_WORST_SECONDS + 60) / 60));
@@ -2532,19 +2782,30 @@ describe('the bounds', () => {
     assert.ok(PHASE_SECONDS.newInstall >= driveSeconds(BOUNDS.newInstall) + BOUNDS.tail + BOUNDS.appear + BOUNDS.firstStart + BOUNDS.quit + BOUNDS.quitSettle);
     assert.ok(PHASE_SECONDS.before >= BOUNDS.quit + BOUNDS.cleanupUninstall, 'the removal of what an earlier check left is counted');
     assert.ok(PHASE_SECONDS.cleanup >= BOUNDS.close + BOUNDS.quit + BOUNDS.cleanupUninstall + BOUNDS.dump);
-    assert.ok(WORST_CASE_SECONDS / 60 > 150 && WORST_CASE_SECONDS / 60 < 175, `about 166 minutes: the 101 of the first six phases and the silent update's 64: ${WORST_CASE_SECONDS / 60}`);
+    assert.ok(WORST_CASE_SECONDS / 60 > 195 && WORST_CASE_SECONDS / 60 < 225, `about 210 minutes: the first six phases, the silent update's 67 and the restart update's 42: ${WORST_CASE_SECONDS / 60}`);
   });
 
-  it('count the silent update\'s waits once each: another installer to end, the set-up drive and its installer\'s end, the three reads of its set-up, the update\'s five waits, the watch\'s stop, the judging reads and one dump', () => {
+  it('count the silent update\'s waits once each: another installer to end, the set-up drive and its installer\'s end, the three reads of its set-up, the update\'s five waits, the end of the watch, the judging reads and one dump', () => {
     const update = BOUNDS.updateReady + BOUNDS.updateStop + BOUNDS.updateAppear + BOUNDS.updateInstall + BOUNDS.updateSettle;
     assert.equal(
       PHASE_SECONDS.silentUpdate,
-      BOUNDS.installerEnd + driveSeconds(BOUNDS.upgradeInstall) + BOUNDS.installerEnd + BOUNDS.tail + 3 * BOUNDS.reads + update + BOUNDS.watchStop + BOUNDS.reads + BOUNDS.dump,
+      BOUNDS.installerEnd + driveSeconds(BOUNDS.upgradeInstall) + BOUNDS.installerEnd + BOUNDS.tail + 3 * BOUNDS.reads + update + WATCH_END_SECONDS + BOUNDS.reads + BOUNDS.dump,
     );
-    assert.equal(WATCH_SECONDS, update + BOUNDS.watchMargin, 'the watch\'s own limit is the update\'s waits and a margin: the stop file is written at the end of the waits, so a run that keeps its bounds never reaches it');
+    assert.equal(WATCH_END_SECONDS, BOUNDS.watchMargin + BOUNDS.close, 'the run of the watch is bounded by its own limit and a minute: that is the most the end of the update can wait for it after the waits');
+    assert.equal(BOUNDS.watchStop, undefined, 'the end of the watch is bounded by the watch\'s own run, not by a bound of its own');
+    assert.equal(WATCH_SECONDS, update + BOUNDS.restartAppear + BOUNDS.watchMargin, 'the watch\'s own limit is the update\'s waits and a margin: the stop file is written at the end of the waits, so a run that keeps its bounds never reaches it');
     assert.equal(BOUNDS.watchMargin, 120, 'the margin covers the feed\'s and AIM\'s start before the first wait, each poll that overshoots its wait and a slow process list (two reads\' allowances), and costs the phase nothing: it is in no phase bound');
     assert.ok(BOUNDS.watchMargin >= 2 * BOUNDS.reads);
     assert.equal(BOUNDS.updateInstall, BOUNDS.upgradeInstall, 'a silent install extracts what the driven upgrade extracts');
+  });
+
+  it('count the restart update\'s waits once each: another installer to end, the read of the choices, the update\'s waits and the wait for AIM to come back, the end of the watch, the judging reads, one dump and the quit', () => {
+    const update = BOUNDS.updateReady + BOUNDS.updateStop + BOUNDS.updateAppear + BOUNDS.updateInstall + BOUNDS.restartAppear + BOUNDS.updateSettle;
+    assert.equal(BOUNDS.restartAppear, 60, 'AIM is started by the installer as it ends: a minute after the end is a start that went wrong');
+    assert.equal(
+      PHASE_SECONDS.restartUpdate,
+      BOUNDS.installerEnd + BOUNDS.reads + update + WATCH_END_SECONDS + 3 * BOUNDS.reads + BOUNDS.dump + BOUNDS.quit + BOUNDS.quitSettle,
+    );
   });
 
   it('are the bounds a run really keeps: an uninstaller that does nothing is waited for once, in the step and in the clean-up', async () => {
@@ -3143,8 +3404,8 @@ describe('no AIM installer runs when the upgrade starts', () => {
 
   it('counts the bound once more in the upgrade\'s phase, and once in the uninstall\'s, and the stage has the minutes of the sum', () => {
     assert.equal(PHASE_SECONDS.upgrade, BOUNDS.installerEnd + driveSeconds(BOUNDS.upgradeInstall) + BOUNDS.installerEnd + BOUNDS.tail + BOUNDS.poll + BOUNDS.reads);
-    assert.equal(WORST_CASE_SECONDS, 9940);
-    assert.equal(INSTALL_CHECK_MINUTES, 167);
+    assert.equal(WORST_CASE_SECONDS, 12_600);
+    assert.equal(INSTALL_CHECK_MINUTES, 211);
   });
 });
 
@@ -3256,11 +3517,12 @@ describe("the uninstaller's own copy, after the uninstaller returned", () => {
 
   it('is waited for before the uninstaller starts when it runs then (the guard names it), and is no copy "of the uninstall" the uninstall step waits for', async () => {
     const { world, deps } = makeWorld({
-      // the silent update's set-up is the last install before the uninstall; its update takes about a minute, so the copy outlives it
-      afterInstall: (w, kind) => {
-        if (kind !== 'silentUpdate') return;
-        w.processes.push(COPY);
-        w.at(85_000, () => w.end(COPY.pid));
+      // the restart update's install is the last before the uninstall; the check goes on to the uninstall about a half minute after it, so the copy outlives that
+      restart: {
+        afterInstall: (w) => {
+          w.processes.push(COPY);
+          w.at(85_000, () => w.end(COPY.pid));
+        },
       },
     });
     assert.equal(await runInstallCheck(deps), 0, joined(world));
@@ -3442,8 +3704,10 @@ describe('no AIM installer runs when any installer of the check starts', () => {
 
   it('stops the check at the bound before the uninstall, without ending it, and the clean-up still removes the install', async () => {
     const { world, deps } = makeWorld({
-      afterInstall: (w, kind) => {
-        if (kind === 'silentUpdate') w.stray = OTHER;
+      restart: {
+        afterInstall: (w) => {
+          w.stray = OTHER;
+        },
       },
     });
     assert.equal(await runInstallCheck(deps), 1);

@@ -8,7 +8,7 @@
 // gets its own HOME (Chromium makes ~/.pki there), XDG_DATA_HOME, XDG_CONFIG_HOME, XDG_STATE_HOME and XDG_CACHE_HOME below one check folder of the workspace, and the user's real menu entry and autostart entry are read before
 // and after and must be as they were. The AppImage is copied into `<workspace>/Téléchargements/AIM apps/` (a folder with a space and a letter outside ASCII, as a download folder is) and
 // started from there on FUSE, never with the runtime's extract-and-run switch. The steps run in this order, each under its own bound, each printing one line that says what it saw; the
-// first failure ends the run (`--keep-going` goes on after a failed step 2 to 11, to see the rest, and is for finding what is wrong, never for the lane; a failed step 1 always ends the run), and the clean-up runs last:
+// first failure ends the run (`--keep-going` goes on after a failed step 2 to 16, to see the rest, and is for finding what is wrong, never for the lane; a failed step 1 always ends the run), and the clean-up runs last:
 //
 //   1  Preconditions: the session is there (DISPLAY, the bus), the tray watcher and the notification service own their names, `ldconfig` knows no libfuse.so.2, `fusermount3` is there, no process
 //      of an earlier run is left (named, none ended), the check folder is made fresh (the record can then be written), and every library the app's own programs need is on the system (listed
@@ -25,6 +25,15 @@
 //   10 Second launch: from the second copy, with no flag: it exits 0, is counted as a second instance, starts no second server, leaves no mount of its own, and the FIRST window is now
 //      viewable, owned by the shell, with the class the menu entry names.
 //   11 Quit: `<copy> --quit` exits 0; no process of the run, no window of those processes and no FUSE mount of the run is left.
+//
+// Then the AppImage updates itself, five more steps (the updater is off while the smoke variable is set, so this round starts the first copy without it). The release it updates to is the same file under the next patch version's
+// name, a hard link beside the run's other files, served from a loopback feed (scripts/update-feed.mjs) as the update file of the file's architecture; the app is started with the feed and the test switch that restarts it:
+//   12 Update: ready: the AppImage says in its shell log that the next version is ready (it checked, downloaded and verified it).
+//   13 Update: installed: it says it is installing; the old file is gone, the file under the next version's name is in the same folder and executable, and the log says the AppImage is now that file.
+//   14 Update: restarted: the old AIM and its mount are gone; exactly one AIM shell and one server run from the new file's mount; the page answers within a minute of the old AIM's end; the new AIM says it waited for the old one.
+//   15 Update: entries: the menu entry and the autostart entry now name the new file, exactly; desktop.json still says start at sign-in; the user's own entries are as they were.
+//   16 Update: quit: `<new file> --quit` exits 0 and nothing of the run is left, the new file's own processes, windows and mount included; the app's own log shows an orderly stop from that quit.
+// The bytes are the same build's, so the AIM that comes back still reports the build's own version. Each of the two logs is judged only from where it ended when the round (or the quit) began: the run's earlier lines prove nothing.
 //
 // The run's processes are every process the check started and their descendants, every process whose program lies under one of the run's FUSE mounts, and the FUSE servers whose program
 // is one of the two copies. Each is recorded with its start time (so a pid the system reuses is never taken) in the run's RECORD, `$XDG_RUNTIME_DIR/aim-desktop-check/run-state.json`: the
@@ -43,7 +52,7 @@ import { execFile, spawn } from 'node:child_process';
 import console from 'node:console';
 import { randomBytes } from 'node:crypto';
 import { closeSync, existsSync, openSync } from 'node:fs';
-import { chmod, copyFile, mkdir, readFile, readdir, readlink, rename, rm, rmdir, writeFile } from 'node:fs/promises';
+import { chmod, copyFile, link, mkdir, readFile, readdir, readlink, rename, rm, rmdir, stat as statOfFile, writeFile } from 'node:fs/promises';
 import net from 'node:net';
 import path from 'node:path';
 import process from 'node:process';
@@ -51,9 +60,13 @@ import { setTimeout as sleepMs } from 'node:timers/promises';
 import { pathToFileURL } from 'node:url';
 import { ENTRY_NAME as APP_ID } from '../apps/desktop/src/autostart.ts';
 import { configHome, dataHome, desktopEntryText, readDesktopEntry } from '../apps/desktop/src/desktop-file.ts';
+import { appImageFileName, updateFileName } from './appimage-names.mjs';
 import { ackedLaunchProblems, appImageProblems, loadedAppProblems, logProblems, QUIT_LOG, sandboxRunProblems, splitSmokeOutput, trayProblems } from './app-checks.mjs';
 import { decodeXString, isViewable, parseEnviron, parseWindowIds, parseWindowProperties } from './app-inspect.mjs';
 import { parseProcStat } from './preflight-native.mjs';
+import { nextPatch, serveUpdateFeed } from './update-feed.mjs';
+
+const { AbortSignal, fetch } = globalThis;
 
 const ROOT = path.join(import.meta.dirname, '..');
 
@@ -61,7 +74,7 @@ const ROOT = path.join(import.meta.dirname, '..');
 const LOOPBACK = '127.0.0.1'; // NOSONAR S1313: loopback only, the one address of this check
 
 /** The command line of the check. */
-export const USAGE = 'usage: node scripts/desktop-check-linux.mjs --appimage <file> [--expect-sandbox=off|on] [--keep-going] [--trace]\n       node scripts/desktop-check-linux.mjs --clean-up\n--keep-going goes on after a failed step 2 to 11, but a failed step 1 always ends the run';
+export const USAGE = 'usage: node scripts/desktop-check-linux.mjs --appimage <file> [--expect-sandbox=off|on] [--keep-going] [--trace]\n       node scripts/desktop-check-linux.mjs --clean-up\n--keep-going goes on after a failed step 2 to 16, but a failed step 1 always ends the run';
 
 /** The name the check puts in its lines. */
 const NAME = 'desktop-check';
@@ -83,7 +96,12 @@ export function recordPlaceOf(env) {
   return { folder, file: path.posix.join(folder, 'run-state.json') };
 }
 
-/** The bounds of the steps, in milliseconds: the check's own total stays inside the lane's fifteen minutes. */
+/**
+ * The bounds of the steps, in milliseconds. Their sum is the check's worst case (`CHECK_MINUTES`), which the lane's stage bound is made from. The five steps of the update are provisional: the platform build that first
+ * runs them measures them, and they are then set to the measured time plus a third. `updateReady` covers the start, the updater's check and the download of the whole AppImage (about 400 MB, from this computer, with its SHA-512
+ * checked) as well as the app's own start; `updateInstalled` the old AIM's orderly stop (it finishes what it is doing) and the move of the new file; `updateRestarted` the old AIM's end (the new one waits for it up to `OLD_END_MS`)
+ * and the minute the new one has to serve its page, with room for the reads; `updateEntries` is the entries' wait as the first one's; `updateQuit` the quit's, as the first quit's.
+ */
 export const BOUNDS_MS = {
   preconditions: 90_000,
   copy: 60_000,
@@ -96,7 +114,24 @@ export const BOUNDS_MS = {
   notification: 90_000,
   secondLaunch: 90_000,
   quit: 120_000,
+  updateReady: 240_000,
+  updateInstalled: 120_000,
+  updateRestarted: 100_000,
+  updateEntries: 30_000,
+  updateQuit: 120_000,
 };
+
+/** The whole check's worst case in milliseconds: every step to its bound. */
+export const CHECK_WORST_MS = Object.values(BOUNDS_MS).reduce((sum, ms) => sum + ms, 0);
+
+/** The stage's bound for the check, in minutes: its worst case and a minute, up to a whole minute (the lane's stage in the Jenkinsfile takes it from here; the test pins both). */
+export const CHECK_MINUTES = Math.ceil((CHECK_WORST_MS + 60_000) / 60_000);
+
+/** How long the AIM that an update brings back has to serve its page, from the moment the old one is seen gone. */
+export const RESTART_PAGE_MS = 60_000;
+
+/** How long the old AIM has to be gone once the new file is in place: the new AIM itself waits for it this long (apps/desktop/src/entry.ts), and starts anyway after that. */
+const OLD_END_MS = 30_000;
 
 /** The plan: the steps in the order they run, each with its bound. */
 export const STEPS = [
@@ -111,6 +146,11 @@ export const STEPS = [
   { id: 'notification', title: 'Notification', boundMs: BOUNDS_MS.notification },
   { id: 'second-launch', title: 'Second launch', boundMs: BOUNDS_MS.secondLaunch },
   { id: 'quit', title: 'Quit', boundMs: BOUNDS_MS.quit },
+  { id: 'update-ready', title: 'Update: ready', boundMs: BOUNDS_MS.updateReady },
+  { id: 'update-installed', title: 'Update: installed', boundMs: BOUNDS_MS.updateInstalled },
+  { id: 'update-restarted', title: 'Update: restarted', boundMs: BOUNDS_MS.updateRestarted },
+  { id: 'update-entries', title: 'Update: entries', boundMs: BOUNDS_MS.updateEntries },
+  { id: 'update-quit', title: 'Update: quit', boundMs: BOUNDS_MS.updateQuit },
 ];
 
 /** The names the session must own on its bus. */
@@ -592,6 +632,17 @@ export function createWorld({ env, log = console.log, trace = false }) {
     freePorts,
     exists,
     systemProgram: (name) => systemProgram(name, exists),
+    feed: (request) => serveUpdateFeed(request),
+    // one GET of a page, cut at `timeoutMs`: `{ status }`, or undefined when nothing answered (a refused connection, a cut-off wait)
+    httpGet: async (url, { timeoutMs }) => {
+      try {
+        const answer = await fetch(url, { signal: AbortSignal.timeout(timeoutMs) });
+        await answer.body?.cancel();
+        return { status: answer.status };
+      } catch {
+        return undefined;
+      }
+    },
     fs: {
       rm: (target) => rm(target, { recursive: true, force: true }),
       mkdirp: async (folder, mode) => {
@@ -611,6 +662,15 @@ export function createWorld({ env, log = console.log, trace = false }) {
         await rename(beside, file);
       },
       copy: (from, to) => copyFile(from, to),
+      link: (from, to) => link(from, to),
+      // the permission bits of a file, undefined when there is no such file
+      mode: async (file) => {
+        try {
+          return (await statOfFile(file)).mode & 0o777;
+        } catch {
+          return undefined;
+        }
+      },
       chmod: (file, mode) => chmod(file, mode),
       write: (file, text) => writeFile(file, text),
       read: async (file) => {
@@ -722,6 +782,13 @@ export function versionOfFile(file) {
   return version !== undefined && /^\d+\.\d+\.\d+/.test(version) ? version : undefined;
 }
 
+/** The architecture the file name says (`x64` or `arm64`, as scripts/appimage-names.mjs calls them), or undefined. */
+export function archOfFile(file) {
+  const word = /^AIM-[^-]+-linux-(x86_64|arm64|aarch64)\.AppImage$/.exec(path.posix.basename(file))?.[1];
+  if (word === undefined) return undefined;
+  return word === 'x86_64' ? 'x64' : 'arm64';
+}
+
 /** The places of a run, all from the workspace `root`. */
 export function placesOf(root, fileName) {
   const check = path.posix.join(root, CHECK_FOLDER);
@@ -736,6 +803,7 @@ export function placesOf(root, fileName) {
     cacheHome: path.posix.join(check, 'cache'),
     importRoot: path.posix.join(check, 'import'),
     fakeDir: path.posix.join(check, 'fake'),
+    feedDir: path.posix.join(check, 'feed'),
     smokeDir: path.posix.join(check, 'smoke'),
     outDir: path.posix.join(check, 'out'),
     homeDir: path.posix.join(check, 'home'),
@@ -747,7 +815,7 @@ export function desktopJsonText({ webPort, workerPort }) {
   return `${JSON.stringify({ webPort, workerPort, startAtSignIn: true, showWindowAtSignIn: false, openOnCard: false, menuEntry: true })}\n`;
 }
 
-/** The variables the app is given: the session's own, the four XDG folders of the run, the smoke file, the fake devices and the settings of a run on a desktop. Nothing else of the check's environment. */
+/** The variables the app is given: the session's own, the four XDG folders of the run, the smoke file (none when `smokeFile` is undefined), the fake devices and the settings of a run on a desktop. Nothing else of the check's environment. */
 export function appEnvironment({ env, places, smokeFile, user }) {
   const kept = ['PATH', 'USER', 'LOGNAME', 'LANG', 'LC_ALL', 'SHELL', 'DISPLAY', 'XAUTHORITY', 'DBUS_SESSION_BUS_ADDRESS', 'XDG_RUNTIME_DIR', 'XDG_CURRENT_DESKTOP', 'XDG_SESSION_TYPE', 'XDG_SESSION_DESKTOP', 'DESKTOP_SESSION']
     .filter((name) => env[name] !== undefined)
@@ -763,13 +831,21 @@ export function appEnvironment({ env, places, smokeFile, user }) {
     XDG_STATE_HOME: places.stateHome,
     XDG_CACHE_HOME: places.cacheHome,
     TZ: 'UTC',
-    AIM_DESKTOP_SMOKE: smokeFile,
+    ...(smokeFile === undefined ? {} : { AIM_DESKTOP_SMOKE: smokeFile }),
     AIM_FAKE_DEVICES: places.fakeDir,
     AIM_INBOX_EVENTS: 'card.detected',
     AIM_IMPORT_ROOT: places.importRoot,
     AIM_USERNAME: user.name,
     AIM_PASSWORD: user.password,
   };
+}
+
+/**
+ * The variables of the AIM the update round starts: the run's own, with NO smoke file (the updater is off while one is set) and with the feed to look for a release at and the test switch that restarts the app to install the
+ * update as soon as it is ready.
+ */
+export function updateEnvironment({ env, places, user, feedUrl }) {
+  return { ...appEnvironment({ env, places, smokeFile: undefined, user }), AIM_UPDATE_FEED: feedUrl, AIM_UPDATE_TEST_ACT: '1' };
 }
 
 /** The first line of `text` that is an absolute path (what `--appimage-mount` prints), or undefined. */
@@ -811,9 +887,14 @@ export function createContext({ world, appImage, expectSandbox = 'off' }) {
     monitor: undefined,
     card: undefined,
     realEntries: undefined,
+    extraCopies: [], // files the run makes later (the update's): their server and their mount are the run's too
+    update: undefined,
   };
   return ctx;
 }
+
+/** Every file whose FUSE server is the run's: the two copies and the file an update makes. */
+const copiesOf = (ctx) => [...ctx.places.copies, ...ctx.extraCopies];
 
 /** Starts the bound of a step: every wait of the step ends at this deadline. */
 function beginStep(ctx, boundMs) {
@@ -822,14 +903,14 @@ function beginStep(ctx, boundMs) {
 
 /** Records the run's processes and mounts (and writes the record, once the run may): what a clean-up needs if the check is cut off right after this. */
 async function track(ctx) {
-  const { world, places } = ctx;
+  const { world } = ctx;
   const [list, mountText] = await Promise.all([world.procs.scan(), world.procs.mountinfo()]);
-  for (const point of ownMountPoints({ mounts: parseMountinfo(mountText), before: ctx.baselineMounts, list, roots: ctx.roots, printed: [], copies: places.copies })) ctx.mounts.add(point);
-  const mine = runProcessesOf({ list, roots: ctx.roots, mounts: [...ctx.mounts], copies: places.copies });
+  for (const point of ownMountPoints({ mounts: parseMountinfo(mountText), before: ctx.baselineMounts, list, roots: ctx.roots, printed: [], copies: copiesOf(ctx) })) ctx.mounts.add(point);
+  const mine = runProcessesOf({ list, roots: ctx.roots, mounts: [...ctx.mounts], copies: copiesOf(ctx) });
   for (const p of mine) ctx.known.set(processKey(p), { pid: p.pid, started: p.started, name: p.name, exe: p.exe });
   if (ctx.recording) {
     await world.fs.mkdirp(ctx.record.folder, 0o700);
-    await world.fs.replace(ctx.record.file, stateText({ workspace: world.root, known: ctx.known, mounts: ctx.mounts, copies: places.copies }));
+    await world.fs.replace(ctx.record.file, stateText({ workspace: world.root, known: ctx.known, mounts: ctx.mounts, copies: copiesOf(ctx) }));
   }
   return list;
 }
@@ -1152,9 +1233,12 @@ async function stepTray(ctx) {
   return `${WATCHER_NAME} lists ${items.length} item(s), and ${json(mine[0][0])} is the shell (pid ${ctx.shell.pid})`;
 }
 
-async function stepEntries(ctx) {
+/**
+ * What is wrong with the entries after the app named `appImage` wrote them: the menu entry and the autostart entry are exactly the text for it (waited for until the step's deadline: the stale autostart entry is there from
+ * the start, and the wait is for the app's rewrite), desktop.json still says start at sign-in, and the user's own entries are as they were. `stale` are the paths an entry must no longer name: one that still does is said so.
+ */
+async function entriesProblems(ctx, appImage, stale) {
   const { world, places } = ctx;
-  const appImage = places.copies[0];
   const menuFile = menuFileOf(places);
   const autostartFile = autostartFileOf(places);
   const settingsFile = path.posix.join(places.dataHome, 'AIM', 'desktop.json');
@@ -1171,11 +1255,24 @@ async function stepEntries(ctx) {
   const { menu, autostart } = arrived ?? (await read());
   ctx.menuEntryText = menu;
   const problems = [
-    ...entryTextProblems({ what: 'the menu entry', file: menuFile, expected: wanted.menu, observed: menu }),
-    ...entryTextProblems({ what: 'the autostart entry', file: autostartFile, expected: wanted.autostart, observed: autostart }),
+    ...entryProblems({ what: 'the menu entry', file: menuFile, expected: wanted.menu, observed: menu, appImage, stale }),
+    ...entryProblems({ what: 'the autostart entry', file: autostartFile, expected: wanted.autostart, observed: autostart, appImage, stale }),
   ];
   need(problems, (await startAtSignInOf(world, settingsFile)) === true, `startAtSignIn in ${settingsFile}`, 'still true', json(await startAtSignInOf(world, settingsFile)));
   problems.push(...realEntryProblems(ctx.realEntries, await readRealEntries(ctx)));
+  return problems;
+}
+
+/** The problems of one entry: when it still names a path of `stale` it says which, otherwise it is judged as the exact text for `appImage`. */
+export function entryProblems({ what, file, expected, observed, appImage, stale }) {
+  const still = observed === undefined ? undefined : stale.find((old) => observed.includes(old));
+  if (still !== undefined) return [`${what} ${file}: expected it to name ${appImage}, observed it still names ${still}`];
+  return entryTextProblems({ what, file, expected, observed });
+}
+
+async function stepEntries(ctx) {
+  const appImage = ctx.places.copies[0];
+  const problems = await entriesProblems(ctx, appImage, []);
   if (problems.length > 0) throw new StepFailure(problems);
   return `the menu entry and the autostart entry (with --hidden, over the stale one) are the exact text naming ${json(appImage)}, desktop.json still says startAtSignIn true, and the user's own entries are as they were`;
 }
@@ -1225,7 +1322,7 @@ const serverNodes = (list, mount) => list.filter((p) => p.state !== 'Z' && p.exe
 async function runMounts(ctx) {
   const [list, mountText] = await Promise.all([ctx.world.procs.scan(), ctx.world.procs.mountinfo()]);
   const mounts = parseMountinfo(mountText);
-  const own = new Set(ownMountPoints({ mounts, before: ctx.baselineMounts, list, roots: ctx.roots, printed: [], copies: ctx.places.copies }));
+  const own = new Set(ownMountPoints({ mounts, before: ctx.baselineMounts, list, roots: ctx.roots, printed: [], copies: copiesOf(ctx) }));
   return appImageMounts(mounts, ctx.baselineMounts)
     .map((m) => m.mountPoint)
     .filter((point) => ctx.mounts.has(point) || own.has(point));
@@ -1259,11 +1356,28 @@ async function stepSecondLaunch(ctx) {
   return `the second launch exited 0 once the running AIM acknowledged it, the first instance counted it, no second server started, its own FUSE mount is gone, and the first window is viewable (pid ${ctx.shell.pid}, class "${APP_ID}", the menu entry's StartupWMClass)`;
 }
 
-async function stepQuit(ctx) {
-  const { world, places } = ctx;
-  if (ctx.monitor !== undefined) await endProcesses(world, [{ pid: ctx.monitor.pid, started: ctx.roots.find((r) => r.pid === ctx.monitor.pid)?.started }]);
-  const quit = await startOwn(ctx, places.copies[0], ['--quit'], { name: 'quit', env: envFor(ctx, 'quit') });
-  const result = await pollUntil(world, world.now() + BOUNDS_MS.quit - GONE_MS, async () => {
+/** The bytes a log of the app holds now (0 when there is none): the update round judges a log only from where it ended when the round, or its quit, began. */
+async function logSize(ctx, file) {
+  return Buffer.byteLength((await ctx.world.fs.read(file)) ?? '');
+}
+
+/** The text a log gained since `offset` bytes; the whole text when the log is shorter than that (it was cut and begun again). */
+async function logSince(ctx, file, offset) {
+  const text = (await ctx.world.fs.read(file)) ?? '';
+  const bytes = Buffer.from(text);
+  return bytes.length < offset ? text : bytes.subarray(offset).toString('utf8');
+}
+
+const logFilesOf = (places) => ({ aim: path.posix.join(places.stateHome, 'AIM', 'logs', 'aim.log'), shell: path.posix.join(places.stateHome, 'AIM', 'logs', 'shell.log') });
+
+/**
+ * `file --quit` and what must be true after it: it exits 0 within the bound, the run's processes are all gone `GONE_MS` later, no window of theirs and no FUSE mount of the run is left, the app's own log has the lines of an
+ * orderly stop from `aimOffset` on, and the user's own entries are as they were. Answers `{ problems, known }` (`known`: the run's processes recorded, for the line that says what was seen).
+ */
+async function quitProblems(ctx, { file, name, boundMs, aimOffset }) {
+  const { world } = ctx;
+  const quit = await startOwn(ctx, file, ['--quit'], { name, env: envFor(ctx, name) });
+  const result = await pollUntil(world, world.now() + boundMs - GONE_MS, async () => {
     await track(ctx);
     return quit.result();
   });
@@ -1280,11 +1394,218 @@ async function stepQuit(ctx) {
   const windows = (await world.windows()).filter((w) => w.pid !== undefined && pids.has(w.pid));
   need(problems, windows.length === 0, "the windows of the run's processes", 'none left', json(windows.map((w) => w.title)));
   need(problems, (await runMounts(ctx)).length === 0, 'the FUSE mounts of the run', 'none left', json(await runMounts(ctx)));
-  need(problems, ctx.first.result()?.code === 0, 'the first start (the app itself)', 'ended with exit 0', json(ctx.first.result() ?? 'still running'));
-  const log = (await world.fs.read(path.posix.join(places.stateHome, 'AIM', 'logs', 'aim.log'))) ?? '';
+  const log = await logSince(ctx, logFilesOf(ctx.places).aim, aimOffset);
   problems.push(...logProblems(log, QUIT_LOG, "the supervisor's log"), ...realEntryProblems(ctx.realEntries, await readRealEntries(ctx)));
+  return { problems, known };
+}
+
+async function stepQuit(ctx) {
+  const { world, places } = ctx;
+  if (ctx.monitor !== undefined) await endProcesses(world, [{ pid: ctx.monitor.pid, started: ctx.roots.find((r) => r.pid === ctx.monitor.pid)?.started }]);
+  const { problems, known } = await quitProblems(ctx, { file: places.copies[0], name: 'quit', boundMs: BOUNDS_MS.quit, aimOffset: 0 });
+  need(problems, ctx.first.result()?.code === 0, 'the first start (the app itself)', 'ended with exit 0', json(ctx.first.result() ?? 'still running'));
   if (problems.length > 0) throw new StepFailure(problems);
   return `--quit exited 0 and the app exited 0; none of the ${known.length} processes recorded for the run, none of their windows and none of their FUSE mounts is left; the log shows the orderly stop; the user's own entries are as they were`;
+}
+
+// ── The update round ──────────────────────────────────────────────────────────────────────────────────────────────────────────
+
+/** The process name of the app's shell (the Electron program). */
+const SHELL_PROCESS = 'aim';
+
+/** The lines of a text that say `line`: what the shell log shows once the app has said it. */
+const says = (log, line) => log.includes(line);
+
+/** The sentence for a line the app's shell log should show since the round began and does not: the line, how long it had, and the end of what the log gained. */
+function missingLine(line, log, within) {
+  const time = within === undefined ? '' : ` within ${seconds(within)}`;
+  return `the line "${line}" in shell.log: expected it${time}, observed none; ${logWords(log)}`;
+}
+
+/** What shell.log gained since the round began, for a sentence: its end, or that it gained nothing. */
+const logWords = (log) => `shell.log since the round began: ${log.trim() === '' ? 'nothing' : json(log.trim().slice(-300))}`;
+
+/**
+ * What is wrong after the app said it installs: its log (since the round began) has the installing line and the one that names the new file, the old file is gone (the updater deletes it before it moves the new one in),
+ * and the new file is in the old one's folder and executable. `newMode` is the new file's permission bits, undefined when it is not there.
+ */
+export function updateInstalledProblems({ log, next, oldFile, oldExists, newFile, newMode }) {
+  const problems = [];
+  const installing = `aim: update: installing ${next} and starting it`;
+  if (!says(log, installing)) problems.push(missingLine(installing, log));
+  if (oldExists) problems.push(`the old AppImage ${oldFile}: expected it gone (the updater deletes it before it moves the new one in), observed it still there`);
+  if (newMode === undefined) problems.push(`the new AppImage ${newFile}: expected it in the folder of the old one, observed none`);
+  else if ((newMode & 0o111) === 0) problems.push(`the new AppImage ${newFile}: expected it executable, observed mode ${newMode.toString(8)}`);
+  const named = `the AppImage is now ${newFile}`;
+  if (!says(log, named)) problems.push(missingLine(named, log));
+  return problems;
+}
+
+/**
+ * What is wrong after the restart: the old AIM's processes (`oldAlive`: `[{ pid, name }]`) and mounts (`oldMountsLeft`) are gone, the run has one new mount (`newMount`) with exactly one AIM shell (`shells`) and
+ * exactly one server (`servers`: the Node programs under it that no other Node program of it started) under it, the page answered 200 within a minute of the old AIM's end (`page`: `{ port, status }`), and the new
+ * AIM's own lines in the shell log (since the round began) say it dealt with the old one (it waited for it, or found it gone).
+ */
+export function updateRestartedProblems({ oldAlive, oldMountsLeft, newMount, shells, servers, page, log }) {
+  const problems = [];
+  if (oldAlive.length > 0) problems.push(`the old AIM's processes: expected all gone within ${seconds(OLD_END_MS)}, observed ${json(oldAlive.map((p) => describeProcess(p)))}`);
+  if (oldMountsLeft.length > 0) problems.push(`the old AIM's FUSE mount: expected it gone, observed ${json(oldMountsLeft)}`);
+  if (newMount === undefined) problems.push("the new AIM's FUSE mount: expected one new mount of the run, observed none");
+  else {
+    if (shells.length !== 1) problems.push(exactlyOne(`the AIM shell under ${newMount}`, shells));
+    if (servers.length !== 1) problems.push(exactlyOne(`the server node under ${newMount}`, servers));
+  }
+  if (page.status !== 200) problems.push(`the page http://${LOOPBACK}:${page.port}/: expected 200 within ${seconds(RESTART_PAGE_MS)} of the old AIM's end, observed ${page.status ?? 'no answer'}`);
+  if (!/aim: update: the old AIM is gone after \d+ ms; starting/.test(log) && !says(log, 'aim: update: waiting for the old AIM')) {
+    problems.push(`the new AIM's line about the old one: expected "the old AIM is gone after <ms> ms; starting" or "waiting for the old AIM" in shell.log, observed none; ${logWords(log)}`);
+  }
+  return problems;
+}
+
+/** The sentence for `what` that should be exactly one process and is not: how many there are and each named. */
+function exactlyOne(what, list) {
+  const named = list.length === 0 ? '' : `: ${list.map((p) => describeProcess(p)).join(', ')}`;
+  return `${what}: expected exactly one, observed ${list.length}${named}`;
+}
+
+/** The AIM shells among `list` that run from `mount`: the shell's program, the file's own, whose parent is not another such process (Electron's helpers are the same program, children of the shell). */
+export function shellsUnder(list, mount) {
+  const live = list.filter((p) => p.state !== 'Z' && p.name === SHELL_PROCESS && p.exe !== undefined && p.exe.startsWith(`${mount}/`));
+  return live.filter((p) => !live.some((other) => other.pid === p.ppid));
+}
+
+/** The server programs among `list` that run from `mount` and were not started by another of them: the supervisor of the app, which starts the others. */
+export function serversRootsUnder(list, mount) {
+  const all = serverNodes(list, mount);
+  return all.filter((p) => !all.some((other) => other.pid === p.ppid));
+}
+
+/** The release the round updates to: the next patch version, the file name that version has, and where the feed's link and the new file are. */
+function updatePlanOf(ctx) {
+  const next = nextPatch(ctx.version);
+  const arch = archOfFile(ctx.appImage);
+  const fileName = appImageFileName(next, arch);
+  return { next, arch, release: path.posix.join(ctx.places.feedDir, fileName), newFile: path.posix.join(path.posix.dirname(ctx.places.copies[0]), fileName) };
+}
+
+/** A hard link of `from` at `to`, or a copy when the link cannot be made (another file system); says which. */
+async function linkOrCopy(world, from, to) {
+  try {
+    await world.fs.link(from, to);
+    return 'a hard link';
+  } catch {
+    await world.fs.copy(from, to);
+    return 'a copy (the file could not be linked)';
+  }
+}
+
+/** The text the shell log gained since the round began. */
+const shellSince = (ctx) => logSince(ctx, logFilesOf(ctx.places).shell, ctx.update.offsets.shell);
+
+/** Ends the feed of the round, once; a feed that cannot be closed is not the round's verdict. */
+async function closeFeed(ctx) {
+  const feed = ctx.update?.feed;
+  if (feed === undefined) return;
+  ctx.update.feed = undefined;
+  await feed.close();
+}
+
+async function stepUpdateReady(ctx) {
+  const { world, places } = ctx;
+  const { next, arch, release, newFile } = updatePlanOf(ctx);
+  await world.fs.mkdirp(path.posix.dirname(release));
+  const made = await linkOrCopy(world, ctx.appImage, release);
+  ctx.extraCopies.push(newFile); // the file the update makes is the run's: its server, its mount and what runs from it are recorded, ended by the clean-up, and judged by the quit
+  const logs = logFilesOf(places);
+  ctx.update = { next, newFile, oldFile: places.copies[0], feed: undefined, handle: undefined, offsets: { shell: await logSize(ctx, logs.shell), aim: await logSize(ctx, logs.aim) }, oldKnown: [], oldMounts: new Set() };
+  await track(ctx);
+  try {
+    ctx.update.feed = await world.feed({ file: release, version: ctx.version, updateFileName: updateFileName(arch) });
+  } catch (error) {
+    throw new StepFailure([`the update feed: expected it to start, observed ${error instanceof Error ? error.message : String(error)}`]);
+  }
+  ctx.update.handle = await startOwn(ctx, places.copies[0], ['--hidden'], { name: 'update', env: updateEnvironment({ env: world.env, places, user: ctx.user, feedUrl: ctx.update.feed.url }) });
+  const ready = `aim: update: ${next} is ready`;
+  const arrived = await pollUntil(world, ctx.deadline, async () => {
+    await track(ctx);
+    if (says(await shellSince(ctx), ready)) return true;
+    const ended = ctx.update.handle.result();
+    if (ended !== undefined) throw new StepFailure([`the AIM of the round: expected it to run until its update is ready, observed it ended ${json(ended)}; its output ${json(((await world.fs.read(ctx.update.handle.outFile)) ?? '').slice(-600))}`]);
+    return undefined;
+  });
+  if (arrived !== true) throw new StepFailure([missingLine(ready, await shellSince(ctx), BOUNDS_MS.updateReady)]);
+  const list = await track(ctx);
+  ctx.update.oldKnown = [...ctx.known.values()].filter((rec) => isAlive(list, rec));
+  ctx.update.oldMounts = new Set(ctx.mounts);
+  return `the feed (${ctx.update.feed.url}) offers ${path.posix.basename(release)} (${made}) as ${updateFileName(arch)}, the AIM started with it, and its shell log says ${next} is ready`;
+}
+
+async function stepUpdateInstalled(ctx) {
+  const { world } = ctx;
+  const u = ctx.update;
+  const look = async () => ({ log: await shellSince(ctx), oldExists: world.exists(u.oldFile), newMode: await world.fs.mode(u.newFile) });
+  const judged = (seen) => updateInstalledProblems({ ...seen, next: u.next, oldFile: u.oldFile, newFile: u.newFile });
+  const arrived = await pollUntil(world, ctx.deadline, async () => {
+    await track(ctx);
+    const seen = await look();
+    return judged(seen).length === 0 ? seen : undefined;
+  });
+  const problems = judged(arrived ?? (await look()));
+  if (problems.length > 0) throw new StepFailure(problems);
+  return `the log says it is installing ${u.next} and starting it and that the AppImage is now ${u.newFile}; the old file is gone, and the new one is there and executable (mode ${((await world.fs.mode(u.newFile)) ?? 0).toString(8)})`;
+}
+
+/** The old AIM's processes that still run and its mounts that are still mounted. */
+async function oldAimLeft(ctx) {
+  const u = ctx.update;
+  const list = await track(ctx);
+  const alive = list.filter((p) => p.state !== 'Z' && (u.oldKnown.some((rec) => rec.pid === p.pid && rec.started === p.started) || [...u.oldMounts].some((mount) => p.exe?.startsWith(`${mount}/`) === true)));
+  return { alive, mounts: (await runMounts(ctx)).filter((mount) => u.oldMounts.has(mount)) };
+}
+
+async function stepUpdateRestarted(ctx) {
+  const { world } = ctx;
+  const u = ctx.update;
+  const gone = await pollUntil(world, Math.min(ctx.deadline, world.now() + OLD_END_MS), async () => {
+    const left = await oldAimLeft(ctx);
+    return left.alive.length === 0 && left.mounts.length === 0 ? left : undefined;
+  });
+  const old = gone ?? (await oldAimLeft(ctx));
+  const url = `http://${LOOPBACK}:${ctx.ports[0]}/`;
+  let status;
+  const answered = await pollUntil(world, Math.min(ctx.deadline, world.now() + RESTART_PAGE_MS), async () => {
+    await track(ctx);
+    status = (await world.httpGet(url, { timeoutMs: 5000 }))?.status ?? status;
+    return status === 200 ? true : undefined;
+  });
+  const list = await track(ctx);
+  const newMount = (await runMounts(ctx)).find((mount) => !u.oldMounts.has(mount));
+  const shells = newMount === undefined ? [] : shellsUnder(list, newMount);
+  const servers = newMount === undefined ? [] : serversRootsUnder(list, newMount);
+  const problems = updateRestartedProblems({ oldAlive: old.alive, oldMountsLeft: old.mounts, newMount, shells, servers, page: { port: ctx.ports[0], status: answered === true ? 200 : status }, log: await shellSince(ctx) });
+  if (problems.length > 0) throw new StepFailure(problems);
+  u.shellPid = shells[0].pid;
+  return `the old AIM and its mount are gone, one AIM shell (pid ${shells[0].pid}) and one server (pid ${servers[0].pid}) run from ${newMount}, ${url} answered 200, and the new AIM's log says it dealt with the old one`;
+}
+
+async function stepUpdateEntries(ctx) {
+  const u = ctx.update;
+  const problems = await entriesProblems(ctx, u.newFile, [u.oldFile]);
+  if (problems.length > 0) throw new StepFailure(problems);
+  return `the menu entry and the autostart entry are the exact text naming ${json(u.newFile)}, desktop.json still says startAtSignIn true, and the user's own entries are as they were`;
+}
+
+async function stepUpdateQuit(ctx) {
+  const u = ctx.update;
+  try {
+    // the new AIM's own stop is what is read: the old AIM's, a moment before, wrote the same lines
+    const aimOffset = await logSize(ctx, logFilesOf(ctx.places).aim);
+    const { problems, known } = await quitProblems(ctx, { file: u.newFile, name: 'update-quit', boundMs: BOUNDS_MS.updateQuit, aimOffset });
+    if (problems.length > 0) throw new StepFailure(problems);
+    return `${path.posix.basename(u.newFile)} --quit exited 0; none of the ${known.length} processes recorded for the run, none of their windows and none of their FUSE mounts is left, the new file's own included; the log shows the orderly stop; the user's own entries are as they were`;
+  } finally {
+    await closeFeed(ctx).catch(() => undefined);
+  }
 }
 
 const RUNNERS = {
@@ -1299,6 +1620,11 @@ const RUNNERS = {
   notification: stepNotification,
   'second-launch': stepSecondLaunch,
   quit: stepQuit,
+  'update-ready': stepUpdateReady,
+  'update-installed': stepUpdateInstalled,
+  'update-restarted': stepUpdateRestarted,
+  'update-entries': stepUpdateEntries,
+  'update-quit': stepUpdateQuit,
 };
 
 /** The steps of the plan with their runners, each beginning its own bound before it runs. */
@@ -1313,7 +1639,7 @@ export function stepsWithRunners() {
 }
 
 /** What a run recorded, as the state file holds it. */
-const recordOf = (ctx) => recordObject({ workspace: ctx.world.root, known: ctx.known, mounts: ctx.mounts, copies: ctx.places.copies });
+const recordOf = (ctx) => recordObject({ workspace: ctx.world.root, known: ctx.known, mounts: ctx.mounts, copies: copiesOf(ctx) });
 
 /** `text` with each of the `secrets` that is in it replaced by three stars. */
 const hidden = (text, secrets) => secrets.filter((secret) => secret !== '').reduce((now, secret) => now.replaceAll(secret, '***'), text);
@@ -1323,7 +1649,7 @@ const TAIL_LINES = 60;
 async function printTails(ctx, log) {
   const { world, places } = ctx;
   const outputs = (await world.fs.list(places.outDir)).filter((name) => name.endsWith('.out')).sort((a, b) => a.localeCompare(b));
-  const named = [...outputs.map((name) => `out/${name}`), 'state/AIM/logs/aim.log'];
+  const named = [...outputs.map((name) => `out/${name}`), 'state/AIM/logs/aim.log', 'state/AIM/logs/shell.log'];
   const texts = await Promise.all(named.map((relative) => world.fs.read(path.posix.join(places.check, relative))));
   for (const [index, text] of texts.entries()) {
     if (text === undefined) continue;
@@ -1344,6 +1670,7 @@ export async function runCheck({ world, appImage, expectSandbox = 'off', keepGoi
     outcome = await runSteps({ steps: stepsWithRunners(), ctx, log, keepGoing });
     if (outcome.results.some((r) => !r.ok)) await printTails(ctx, log);
   } finally {
+    await closeFeed(ctx).catch(() => undefined);
     if (ctx.recording) {
       // one last record, so a process that started after the last step's is in it
       await track(ctx).catch(() => undefined);

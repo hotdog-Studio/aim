@@ -15,6 +15,8 @@
 //               AIM is started with a loopback feed (scripts/update-feed.mjs) that offers the installer the lane built as the next patch, and the test switch that quits it once the update is ready; AIM quits and installs, silently;
 //               a window watch (scripts/install-check.ahk, mode=watch) runs from before AIM starts until the installer ends; then the record still leaves the tool out and its folder is absent, the shortcut is there, the Run value
 //               and the approval are byte for byte as they were, no installer window ever showed, AIM was not started again, the uninstall entry says the build's version, and the install ran (the installer was seen and ended, AIM's log says it installed, the record was written again)
+//   restartUpdate  the update again, with the test switch that restarts AIM to install it: AIM stops, the updater runs the installer silently and with --force-run (its Executing line in AIM's shell log says so), and the installer starts AIM again,
+//               once, with --updated (the log says so once); exactly one main AIM.exe runs within a minute of the installer's end and stays; everything the silent update judges holds again (the choices, no installer window, the version, the install ran); then AIM.exe --quit
 //   uninstall   `Uninstall AIM.exe /S`: the program folder, the uninstall entry, the desktop shortcut and the start entry are gone, and the copy of the uninstaller NSIS runs from the temp folder has ended
 //   always      (a finally) windows closed, what the check started ended, what is left of the install, the start entry and the data folder it made removed
 //
@@ -840,7 +842,7 @@ export function installRanProblems({ installerSeen, installerEnded, installingSa
  * may run before the upgrade starts, or the uninstaller's own copy may run: each is waited for at most this long, and a process of the check's still there at the bound is a problem and is ended.
  * The silent update's waits, each from the one before: `updateReady` is how long AIM, started with the feed, may take to check, download the installer (the feed is on this computer) and say its update is ready; `updateStop` how
  * long it may take to stop by itself after that; `updateAppear` how long the installer it starts may take to appear; `updateInstall` how long that silent install may take (the same work as the driven upgrade, which has
- * the same bound); `updateSettle` how long nothing may start AIM again; `watchStop` how long the window watch may take to end once told; `watchMargin` how much longer than the update's waits the watch may run before its own limit (`WATCH_SECONDS`) ends it.
+ * the same bound); `updateSettle` how long nothing may start AIM again (the restart update: nothing but the one AIM); `restartAppear` how long the AIM that the restart update's installer starts may take to appear once the installer has ended; `watchMargin` how much longer than the update's waits the watch may run before its own limit (`WATCH_SECONDS`) ends it.
  */
 export const BOUNDS = Object.freeze({
   refusal: 120,
@@ -868,7 +870,7 @@ export const BOUNDS = Object.freeze({
   updateAppear: 60,
   updateInstall: 1200,
   updateSettle: 20,
-  watchStop: 30,
+  restartAppear: 60,
   watchMargin: 120,
 });
 
@@ -877,7 +879,13 @@ export const BOUNDS = Object.freeze({
  * happens between the watch's start and the end of the waits and is in none of them: the feed's and AIM's start before the first wait, each poll that overshoots the wait it ends, and a slow process list. A watch that does reach
  * the limit says so (`unwatched limit`) and the check fails on it. The margin is in no phase's bound, because the watch is told to stop at the end of the waits, so it costs the check no time.
  */
-export const WATCH_SECONDS = BOUNDS.updateReady + BOUNDS.updateStop + BOUNDS.updateAppear + BOUNDS.updateInstall + BOUNDS.updateSettle + BOUNDS.watchMargin;
+export const WATCH_SECONDS = BOUNDS.updateReady + BOUNDS.updateStop + BOUNDS.updateAppear + BOUNDS.updateInstall + BOUNDS.restartAppear + BOUNDS.updateSettle + BOUNDS.watchMargin;
+
+/**
+ * The most the end of an update can wait for its window watch after the waits: the watch's own run is bounded by its limit and a minute (`close`), and the waits take at most its limit less the margin, so what is left is the margin and the minute. The watch is told to stop
+ * when the waits are over and ends within seconds; this is the bound a watch that does not (it hangs, or the stop file is never seen) can take.
+ */
+export const WATCH_END_SECONDS = BOUNDS.watchMargin + BOUNDS.close;
 
 /** The most one drive of the installer takes: the script waits for the components page (by its controls), then for the tree's lines to come, then for the install and the Finish page, then for the window to close; plus slack. */
 export const driveSeconds = (installWait) => BOUNDS.pageWait + installWait + BOUNDS.controlWait + BOUNDS.closeWait + BOUNDS.driveSlack;
@@ -896,7 +904,10 @@ export const PHASE_SECONDS = Object.freeze({
   upgrade: BOUNDS.installerEnd + driveSeconds(BOUNDS.upgradeInstall) + BOUNDS.installerEnd + BOUNDS.tail + BOUNDS.poll + BOUNDS.reads,
   // another installer to end first, the set-up drive and the end of its installer, the three reads of the set-up (the files, the start entry, the choices recorded), the update's five waits, the watch's stop, the reads that judge it and one dump
   silentUpdate:
-    BOUNDS.installerEnd + driveSeconds(BOUNDS.upgradeInstall) + BOUNDS.installerEnd + BOUNDS.tail + 3 * BOUNDS.reads + BOUNDS.updateReady + BOUNDS.updateStop + BOUNDS.updateAppear + BOUNDS.updateInstall + BOUNDS.updateSettle + BOUNDS.watchStop + BOUNDS.reads + BOUNDS.dump,
+    BOUNDS.installerEnd + driveSeconds(BOUNDS.upgradeInstall) + BOUNDS.installerEnd + BOUNDS.tail + 3 * BOUNDS.reads + BOUNDS.updateReady + BOUNDS.updateStop + BOUNDS.updateAppear + BOUNDS.updateInstall + BOUNDS.updateSettle + WATCH_END_SECONDS + BOUNDS.reads + BOUNDS.dump,
+  // another installer to end, the read of the choices, the update's waits (the five, and AIM's return), the end of the watch, the reads that judge it (the choices, the version, the install's proof), one dump and the quit
+  restartUpdate:
+    BOUNDS.installerEnd + BOUNDS.reads + BOUNDS.updateReady + BOUNDS.updateStop + BOUNDS.updateAppear + BOUNDS.updateInstall + BOUNDS.restartAppear + BOUNDS.updateSettle + WATCH_END_SECONDS + 3 * BOUNDS.reads + BOUNDS.dump + BOUNDS.quit + BOUNDS.quitSettle,
   uninstall: BOUNDS.installerEnd + BOUNDS.uninstall + BOUNDS.installerEnd + BOUNDS.reads,
   cleanup: BOUNDS.close + REMOVE_SECONDS + BOUNDS.dump + BOUNDS.reads,
 });
@@ -1545,8 +1556,8 @@ async function firstStart(ctx) {
   ctx.say(`AIM started: desktop.json says "startAtSignIn": true ${Math.round((deps.now() - started) / 1000)} s after the installer finished${before}`);
 }
 
-/** AIM.exe --quit exits 0 and no AIM process is left. */
-async function quitStep(ctx) {
+/** AIM.exe --quit exits 0 and no AIM process is left (`label`: the phase it is said under, if any). */
+async function quitStep(ctx, label) {
   const { deps, paths } = ctx;
   const quit = await deps.run(paths.exe, ['--quit'], { timeoutMs: BOUNDS.quit * 1000 });
   if (quit.timedOut || quit.exitCode !== 0) throw new CheckFailure(`AIM.exe --quit ${quitWords(quit)}, not 0`);
@@ -1557,7 +1568,8 @@ async function quitStep(ctx) {
     const named = left.map((process) => `${process.name} pid ${process.pid}`).join(', ');
     throw new CheckFailure(`AIM was still running ${BOUNDS.quitSettle} s after --quit: ${named}`);
   }
-  ctx.say('AIM quit: AIM.exe --quit exited 0 and no AIM process is left');
+  const where = label === undefined ? 'AIM quit' : `${label}: AIM quit`;
+  ctx.say(`${where}: AIM.exe --quit exited 0 and no AIM process is left`);
 }
 
 /** What is wrong with the desktop shortcut: `exists` is whether the file `link` is there, `want` whether it should be. */
@@ -1673,66 +1685,109 @@ async function choicesNow(ctx, known) {
   return { record: await deps.fs.read(paths.record), present: await presentTools(ctx), shortcut: link !== undefined && (await deps.fs.exists(link)), run: entry.run, approved: entry.approved };
 }
 
+/**
+ * A fresh update's record. `label` is its phase's name in the log, `act` what the test switch tells AIM to do once its update is ready (`quit`: quit, and install silently on the quit; `1`: restart to install), `next` the version the feed offers and `installing` the words
+ * AIM's log says when it starts the install (a restart says it starts the new AIM too).
+ */
+function newUpdate(deps, label, act) {
+  const next = nextPatch(deps.version);
+  const restart = act === '1';
+  return { label, act, restart, next, installing: restart ? `${next} and starting it` : next, installerSeen: false, installerEnded: false, watching: undefined, unwatched: undefined, unwatchedAfter: undefined, watchEnded: undefined, watchError: undefined, shown: [], aimAfter: [], started: undefined, logOffset: 0 };
+}
+
 /** Starts the feed over the installer the lane built; a failure is the update's, said in its words. */
 async function startFeed(ctx, update) {
   const { deps } = ctx;
   try {
     const updateFile = updateFileOf(ctx);
     const feed = await deps.feed({ file: deps.installer, version: deps.version, updateFileName: updateFile });
-    ctx.say(`silentUpdate: the feed is up at ${feed.url}: it offers ${win32.basename(deps.installer)} as ${update.next} (the build is ${deps.version}) as ${updateFile}`);
+    ctx.say(`${update.label}: the feed is up at ${feed.url}: it offers ${win32.basename(deps.installer)} as ${update.next} (the build is ${deps.version}) as ${updateFile}`);
     return feed;
   } catch (error) {
     throw new CheckFailure(`the update feed could not be started (${error.message})`);
   }
 }
 
-/** Starts AIM, hidden, with the feed and the test switch that quits it as soon as the update is ready, and does not wait for it; a failure is the update's, said in its words. */
-async function startAim(ctx, feed) {
+/** Starts AIM, hidden, with the feed and the test switch (`update.act`), and does not wait for it; a failure is the update's, said in its words. */
+async function startAim(ctx, feed, update) {
   const { deps, paths } = ctx;
   try {
-    await deps.start(paths.exe, ['--hidden'], { env: { AIM_UPDATE_FEED: feed.url, AIM_UPDATE_TEST_ACT: 'quit' }, cwd: paths.program });
+    await deps.start(paths.exe, ['--hidden'], { env: { AIM_UPDATE_FEED: feed.url, AIM_UPDATE_TEST_ACT: update.act }, cwd: paths.program });
   } catch (error) {
     throw new CheckFailure(`AIM could not be started with the feed (${error.message})`);
   }
 }
 
-/**
- * The waits of the update, one after the other, each within its bound (`BOUNDS`), each said when it is over: AIM says its update is ready (a line of the shell log newer than this start), AIM ends by itself (it quits as the
- * person would, and installs on that quit), the installer it starts appears (it may have been seen while AIM was ending) and ends, and nothing starts AIM again over a settle time. The first wait that fails ends the update
- * with a failure that says which; what could be seen is kept in `update`.
- */
-async function waitForUpdate(ctx, update) {
+/** The wait for AIM to say its update is ready: a line of the shell log newer than this start. */
+async function waitForReady(ctx, update) {
   const { deps } = ctx;
-  const sinceStart = () => secondsSince(deps, update.started);
   const readyLine = `aim: update: ${update.next} is ready`;
   const ready = await waitUntil(ctx, BOUNDS.updateReady, 2, async () => (await shellLogSince(ctx, update)).includes(readyLine));
   if (!ready) throw new CheckFailure(`AIM never said '${update.next} is ready' in its shell log within ${BOUNDS.updateReady} s of starting with the feed`);
-  ctx.say(`silentUpdate: ${readyLine} (in the shell log, ${sinceStart()} s after AIM started)`);
+  ctx.say(`${update.label}: ${readyLine} (in the shell log, ${secondsSince(deps, update.started)} s after AIM started)`);
+}
+
+/**
+ * The wait for AIM to end by itself: the quit as the person would (the silent update), or the restart (it says it is restarting to install, and a stop for another reason is not that). The installer it starts may be seen while AIM is ending. An AIM that stays is ended by
+ * its pid at once, with its update armed, and not left to run until the uninstall.
+ */
+async function waitForStop(ctx, update) {
+  const { deps } = ctx;
   const stopped = await waitUntil(ctx, BOUNDS.updateStop, 1, async () => {
     const list = await deps.processes.list();
     noteUpdaterInstaller(ctx, update, list);
     return processesIn(list, ctx.paths.program).length === 0;
   });
   if (!stopped) {
-    // the check's own AIM, with its update armed: ended now by its pid, not left to run until the uninstall step
     const staying = await aimProcesses(ctx);
-    await endProcesses(ctx, 'silentUpdate', staying, 'the AIM that did not end by itself');
+    await endProcesses(ctx, update.label, staying, 'the AIM that did not end by itself');
     throw new CheckFailure(`AIM did not end by itself within ${BOUNDS.updateStop} s of saying its update is ready: ${processWords(staying)} still ran`);
   }
-  ctx.say(`silentUpdate: AIM ended by itself, ${sinceStart()} s after it started`);
+  if (!update.restart) {
+    ctx.say(`${update.label}: AIM ended by itself, ${secondsSince(deps, update.started)} s after it started`);
+    return;
+  }
+  const restartingLine = `aim: update: restarting to install ${update.next}`;
+  if (!(await shellLogSince(ctx, update)).includes(restartingLine)) throw new CheckFailure(`AIM ended, but its shell log has no '${restartingLine.slice('aim: update: '.length)}' line: it did not stop to restart`);
+  ctx.say(`${update.label}: AIM said it is restarting to install and ended, ${secondsSince(deps, update.started)} s after it started`);
+}
+
+/** The wait for the installer the updater starts: it appears (it may have been seen while AIM was ending) and ends. A hung one is ended. */
+async function waitForInstaller(ctx, update) {
+  const { deps } = ctx;
   if (!update.installerSeen) {
     const appeared = await waitUntil(ctx, BOUNDS.updateAppear, 1, async () => noteUpdaterInstaller(ctx, update, await deps.processes.list()).length > 0);
     if (!appeared) throw new CheckFailure(`the installer was not started from the updater's cache folder within ${BOUNDS.updateAppear} s of AIM's end`);
   }
-  ctx.say("silentUpdate: the installer started from the updater's cache folder");
+  ctx.say(`${update.label}: the installer started from the updater's cache folder`);
   const installing = deps.now();
   update.installerEnded = await waitUntil(ctx, BOUNDS.updateInstall, BOUNDS.poll, async () => noteUpdaterInstaller(ctx, update, await deps.processes.list()).length === 0);
   if (!update.installerEnded) {
-    await endProcesses(ctx, 'silentUpdate', noteUpdaterInstaller(ctx, update, await deps.processes.list()), 'the installer the updater started, still running at the bound');
+    await endProcesses(ctx, update.label, noteUpdaterInstaller(ctx, update, await deps.processes.list()), 'the installer the updater started, still running at the bound');
     throw new CheckFailure(`the installer was still running ${BOUNDS.updateInstall} s after it started`);
   }
-  ctx.say(`silentUpdate: the installer ended, ${secondsSince(deps, installing)} s after it was first looked for`);
-  await deps.sleep(BOUNDS.updateSettle * 1000);
+  ctx.say(`${update.label}: the installer ended, ${secondsSince(deps, installing)} s after it was first looked for`);
+}
+
+/** The wait, after a restart's installer ended, for the AIM it starts: a main AIM.exe of the program folder within `restartAppear`. */
+async function waitForReturn(ctx, update) {
+  const { deps } = ctx;
+  const from = deps.now();
+  const back = await waitUntil(ctx, BOUNDS.restartAppear, 1, async () => mainAimsIn(await deps.processes.list(), ctx.paths.program).length > 0);
+  if (!back) throw new CheckFailure(`AIM did not come back within ${BOUNDS.restartAppear} s of the installer's end`);
+  ctx.say(`${update.label}: AIM is back: an AIM.exe runs from the program folder, ${secondsSince(deps, from)} s after the installer ended`);
+}
+
+/**
+ * The waits of the update, one after the other, each within its bound (`BOUNDS`), each said when it is over: AIM says its update is ready, AIM ends by itself, the installer it starts appears and ends, for a restart AIM comes back, and nothing starts
+ * AIM again (or a second AIM) over a settle time. The first wait that fails ends the update with a failure that says which; what could be seen is kept in `update`.
+ */
+async function waitForUpdate(ctx, update) {
+  await waitForReady(ctx, update);
+  await waitForStop(ctx, update);
+  await waitForInstaller(ctx, update);
+  if (update.restart) await waitForReturn(ctx, update);
+  await ctx.deps.sleep(BOUNDS.updateSettle * 1000);
   update.aimAfter = await aimProcesses(ctx);
 }
 
@@ -1744,8 +1799,8 @@ async function endUpdate(ctx, update, { feed, watch, stopFile, resultFile }) {
       await deps.fs.write(stopFile, 'stop\n');
       const ran = await watch;
       update.watchEnded = { exitCode: ran.exitCode, timedOut: ran.timedOut, couldNotRun: ran.couldNotRun === true, output: ran.output };
-      if (ran.couldNotRun === true) ctx.say(`silentUpdate: the window watch could not be run or waited for (${ran.output})`);
-      else if (ran.timedOut || ran.exitCode !== 0) ctx.say(`silentUpdate: the window watch ${quitWords(ran)}; ${ahkWords(ran)}`);
+      if (ran.couldNotRun === true) ctx.say(`${update.label}: the window watch could not be run or waited for (${ran.output})`);
+      else if (ran.timedOut || ran.exitCode !== 0) ctx.say(`${update.label}: the window watch ${quitWords(ran)}; ${ahkWords(ran)}`);
       const result = parseDriveResult((await deps.fs.read(resultFile))?.toString('utf8'));
       update.watching = result.watching;
       update.unwatched = result.unwatched;
@@ -1753,13 +1808,13 @@ async function endUpdate(ctx, update, { feed, watch, stopFile, resultFile }) {
       update.watchError = result.error;
       update.shown = result.shown;
     } catch (error) {
-      ctx.say(`silentUpdate: the window watch could not be ended or read (${error.message})`);
+      ctx.say(`${update.label}: the window watch could not be ended or read (${error.message})`);
     }
   }
   try {
     await feed?.close();
   } catch (error) {
-    ctx.say(`silentUpdate: the feed could not be closed (${error.message})`);
+    ctx.say(`${update.label}: the feed could not be closed (${error.message})`);
   }
 }
 
@@ -1778,7 +1833,7 @@ async function runUpdate(ctx, update) {
     // the watch runs before AIM starts, and is not waited for until the update is over
     watch = deps.runAhk(watchArgs({ installer: deps.installer, resultFile, stopFile }), { timeoutMs: (WATCH_SECONDS + BOUNDS.close) * 1000 }).catch((error) => ({ exitCode: null, timedOut: false, couldNotRun: true, output: String(error?.message ?? error) }));
     update.started = deps.now();
-    await startAim(ctx, feed);
+    await startAim(ctx, feed, update);
     await waitForUpdate(ctx, update);
   } finally {
     await endUpdate(ctx, update, { feed, watch, stopFile, resultFile });
@@ -1788,14 +1843,46 @@ async function runUpdate(ctx, update) {
 /** The facts the install-ran judgement needs that are read now: AIM's log, and the time the record was written. */
 async function installEvidence(ctx, update) {
   const text = await shellLogSince(ctx, update);
-  return { installingSaid: text.includes(`aim: update: installing ${update.next}`), recordWrittenAt: await ctx.deps.fs.modified(ctx.paths.record) };
+  return { installingSaid: text.includes(`aim: update: installing ${update.installing}`), recordWrittenAt: await ctx.deps.fs.modified(ctx.paths.record) };
+}
+
+/** What the update must have kept (the steps of both updates): the record and the tools' folders, the desktop shortcut, the Run value and the approval, each a step of its own; `before` is what they were. */
+async function judgeKept(ctx, update, drive, before) {
+  const { label } = update;
+  const link = await desktopLinkOf(ctx);
+  const around = { leftOut: drive.leftOut, ids: ctx.optionalIds, link };
+  const after = await inStep(ctx, `${label}: the choices after the update`, () => choicesNow(ctx));
+  if (after === undefined) return;
+  await inStep(ctx, `${label}: the record and the tools' folders`, () => judged(ctx, keptRecordProblems(after, around), `${label}: the record and the tools' folders are as they were (${drive.leftOut.join(', ')} left out)`));
+  await inStep(ctx, `${label}: the desktop shortcut`, () => judged(ctx, shortcutProblems(link, after.shortcut, true), `${label}: the desktop shortcut is there (${link})`));
+  await inStep(ctx, `${label}: the Run value and the approval`, () => judged(ctx, keptStartEntryProblems(before, after), `${label}: the Run value and the approval are as they were: Run ${valueWords(before.run)}, StartupApproved ${before.approved}`));
+}
+
+/** That no installer window showed (the step of both updates). */
+async function judgeWindows(ctx, update) {
+  const { label } = update;
+  await inStep(ctx, `${label}: no installer window`, () => judged(ctx, installerWindowProblems({ ...update, ended: update.watchEnded, error: update.watchError }), `${label}: no installer window showed (the watch ran to its end: ${update.watching})`));
+}
+
+/** The installed version is the build's, and the install ran: the installer was seen and ended, AIM's log says it installed, the record was written again. */
+async function judgeVersionAndInstall(ctx, update) {
+  const { deps } = ctx;
+  const { label } = update;
+  await inStep(ctx, `${label}: the installed version`, async () => {
+    const shown = (await installFacts(ctx)).userEntries[0]?.values.DisplayVersion;
+    judged(ctx, shown === deps.version ? [] : [`the uninstall entry's DisplayVersion is ${shown ?? 'not there'}, not ${deps.version}`], `${label}: DisplayVersion is ${deps.version}`);
+  });
+  await inStep(ctx, `${label}: the install ran`, async () => {
+    const evidence = await installEvidence(ctx, update);
+    judged(ctx, installRanProblems({ ...update, ...evidence, since: update.started, next: update.installing }), `${label}: the install ran: the installer was seen and ended, the shell log says installing ${update.installing}, ${RECORD_NAME} was written again`);
+  });
 }
 
 /** Step 5: the silent update. See the header: the set-up, the update, then what must be as it was and proof that it ran. */
 async function silentUpdate(ctx) {
   const { deps } = ctx;
   const drive = silentUpdateDrive(deps.expected.optional);
-  const update = { next: nextPatch(deps.version), installerSeen: false, installerEnded: false, watching: undefined, unwatched: undefined, unwatchedAfter: undefined, watchEnded: undefined, watchError: undefined, shown: [], aimAfter: [], started: undefined, logOffset: 0 };
+  const update = newUpdate(deps, 'silentUpdate', 'quit');
   await inStep(ctx, 'silentUpdate: no other installer runs', () => noInstallerRuns(ctx, 'silentUpdate'));
   await inStep(ctx, 'silentUpdate: the drive', () => driveInstaller(ctx, drive));
   await inStep(ctx, 'silentUpdate: the files', () => filesStep(ctx, drive));
@@ -1805,24 +1892,85 @@ async function silentUpdate(ctx) {
   const before = await inStep(ctx, 'silentUpdate: the start entry switched off', () => switchOffStartEntry(ctx));
   if (before === undefined) throw new Fatal('the silent update was not started: the choices it must keep could not be recorded');
   await inStep(ctx, 'silentUpdate: the update', () => runUpdate(ctx, update));
-  const link = await desktopLinkOf(ctx);
-  const around = { leftOut: drive.leftOut, ids: ctx.optionalIds, link };
-  const after = await inStep(ctx, 'silentUpdate: the choices after the update', () => choicesNow(ctx));
-  if (after !== undefined) {
-    await inStep(ctx, "silentUpdate: the record and the tools' folders", () => judged(ctx, keptRecordProblems(after, around), `silentUpdate: the record and the tools' folders are as they were (${drive.leftOut.join(', ')} left out)`));
-    await inStep(ctx, 'silentUpdate: the desktop shortcut', () => judged(ctx, shortcutProblems(link, after.shortcut, true), `silentUpdate: the desktop shortcut is there (${link})`));
-    await inStep(ctx, 'silentUpdate: the Run value and the approval', () => judged(ctx, keptStartEntryProblems(before, after), `silentUpdate: the Run value and the approval are as they were: Run ${valueWords(before.run)}, StartupApproved ${before.approved}`));
-  }
-  await inStep(ctx, 'silentUpdate: no installer window', () => judged(ctx, installerWindowProblems({ ...update, ended: update.watchEnded, error: update.watchError }), `silentUpdate: no installer window showed (the watch ran to its end: ${update.watching})`));
+  await judgeKept(ctx, update, drive, before);
+  await judgeWindows(ctx, update);
   await inStep(ctx, 'silentUpdate: no AIM runs', () => judged(ctx, update.aimAfter.map((process) => `${process.name} pid ${process.pid} is running from the program folder after the update, nothing should have started it`), `silentUpdate: no AIM runs ${BOUNDS.updateSettle} s after the installer ended`));
-  await inStep(ctx, 'silentUpdate: the installed version', async () => {
-    const shown = (await installFacts(ctx)).userEntries[0]?.values.DisplayVersion;
-    judged(ctx, shown === deps.version ? [] : [`the uninstall entry's DisplayVersion is ${shown ?? 'not there'}, not ${deps.version}`], `silentUpdate: DisplayVersion is ${deps.version}`);
+  await judgeVersionAndInstall(ctx, update);
+}
+
+/**
+ * What is wrong with how the updater ran the installer, from the lines of AIM's shell log (`log`): its `Executing:` line names the program and its arguments, which must hold `/S` (silent) and `--force-run` (the installer starts AIM when it is done). Every such line is
+ * judged; none is a problem too, for then it is not known how the installer was run.
+ */
+export function updaterRunProblems(log) {
+  const lines = log.split('\n').filter((line) => line.includes('aim: update: updater: Executing: '));
+  if (lines.length === 0) return ["the shell log has no 'Executing:' line of the updater, so it is not known how the installer was run"];
+  const problems = [];
+  for (const line of lines) {
+    const args = line.slice(line.indexOf(' with args: ') + ' with args: '.length).trim();
+    const given = new Set(args.split(','));
+    if (!given.has('/S')) problems.push(`the installer was not run silently: its arguments are ${args}, with no /S`);
+    if (!given.has('--force-run')) problems.push(`the installer was not told to start AIM after the install: its arguments are ${args}, with no --force-run`);
+  }
+  return problems;
+}
+
+/** The line AIM's shell log gets when the installer started it after an update (`--updated`). */
+const UPDATED_LINE = 'aim: update: started by the installer after an update';
+
+/** What is wrong with the lines of AIM's shell log about the start after the update: the line must be there once (the installer starts one AIM, with `--updated`). */
+export function updatedLineProblems(log) {
+  const count = log.split('\n').filter((line) => line.endsWith(UPDATED_LINE)).length;
+  if (count === 0) return [`AIM's shell log has no '${UPDATED_LINE.slice('aim: update: '.length)}' line: no AIM was started with --updated`];
+  if (count > 1) return [`AIM's shell log says '${UPDATED_LINE.slice('aim: update: '.length)}' ${count} times: more than one AIM was started with --updated`];
+  return [];
+}
+
+/**
+ * The main AIMs in `list` (`{ pid, ppid, name, path }`): the AIM.exe of the program folder `program` whose parent is not itself an AIM.exe of it (the renderers and the other helpers of an AIM are AIM.exe too, its children). A process whose parent is not known is a main one. The
+ * path is compared as Windows does.
+ */
+export function mainAimsIn(list, program) {
+  const exe = comparable(win32.join(program, 'AIM.exe'));
+  const aims = list.filter((process) => comparable(process.path ?? '') === exe);
+  const pids = new Set(aims.map((process) => process.pid));
+  return aims.filter((process) => !pids.has(process.ppid));
+}
+
+/** What is wrong with the main AIMs (`mainAimsIn`) after a restart: there must be exactly one, and a second is named with the first. */
+export function oneAimProblems(mains) {
+  if (mains.length === 0) return ['no AIM runs from the program folder: the installer did not start it, or it did not stay'];
+  if (mains.length > 1) return [`${mains.length} AIMs run from the program folder: ${processWords(mains)}`];
+  return [];
+}
+
+/**
+ * Step 6: the restart update. The same installer is offered again and AIM, told to restart on its ready update, stops, the updater runs the installer silently and with `--force-run`, and the installer starts AIM again, once, with `--updated`. Everything the silent update
+ * judges holds again, and the installer's own start of AIM is judged: how it was run, the log's line that says who started it, one main AIM. AIM is then quit.
+ */
+async function restartUpdate(ctx) {
+  const { deps } = ctx;
+  const drive = silentUpdateDrive(deps.expected.optional);
+  const update = newUpdate(deps, 'restartUpdate', '1');
+  await inStep(ctx, 'restartUpdate: no other installer runs', () => noInstallerRuns(ctx, 'restartUpdate'));
+  const before = await inStep(ctx, 'restartUpdate: the choices are recorded', async () => {
+    const known = await choicesNow(ctx);
+    ctx.say(`restartUpdate: the choices are recorded: Run ${valueWords(known.run)}, StartupApproved ${known.approved ?? 'not there'}, the shortcut ${known.shortcut ? 'is' : 'is not'} there`);
+    return known;
   });
-  await inStep(ctx, 'silentUpdate: the install ran', async () => {
-    const evidence = await installEvidence(ctx, update);
-    judged(ctx, installRanProblems({ ...update, ...evidence, since: update.started }), `silentUpdate: the install ran: the installer was seen and ended, the shell log says installing ${update.next}, ${RECORD_NAME} was written again`);
+  if (before === undefined) throw new Fatal('the restart update was not started: the choices it must keep could not be recorded');
+  await inStep(ctx, 'restartUpdate: the update', () => runUpdate(ctx, update));
+  await judgeKept(ctx, update, drive, before);
+  await judgeWindows(ctx, update);
+  const text = await shellLogSince(ctx, update);
+  await inStep(ctx, 'restartUpdate: the installer ran silent and forced', () => judged(ctx, updaterRunProblems(text), 'restartUpdate: the installer ran silent and forced: the updater ran it with /S and --force-run'));
+  await inStep(ctx, 'restartUpdate: AIM was started by the installer once', () => judged(ctx, updatedLineProblems(text), 'restartUpdate: AIM was started by the installer once: the shell log says so once'));
+  await inStep(ctx, 'restartUpdate: one AIM runs', () => {
+    const mains = mainAimsIn(update.aimAfter, ctx.paths.program);
+    judged(ctx, oneAimProblems(mains), `restartUpdate: one AIM runs ${BOUNDS.updateSettle} s after the installer ended: ${processWords(mains)}`);
   });
+  await judgeVersionAndInstall(ctx, update);
+  await inStep(ctx, 'restartUpdate: AIM quits', () => quitStep(ctx, 'restartUpdate'));
 }
 
 /** Step 6: the uninstaller, silently: the program folder, the uninstall entry and the start entry are gone. */
@@ -2006,6 +2154,7 @@ export async function runInstallCheck(deps) {
     await newInstall(ctx);
     await upgrade(ctx);
     await silentUpdate(ctx);
+    await restartUpdate(ctx);
     await inStep(ctx, 'uninstall: no other installer runs', () => noInstallerRuns(ctx, 'uninstall'));
     await inStep(ctx, 'uninstall', () => uninstall(ctx));
   } catch (error) {

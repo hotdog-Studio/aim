@@ -13,6 +13,7 @@ import path from 'node:path';
 import { describe, it } from 'node:test';
 
 import { DESKTOP_FOLDER, RECORD_FILE, runCommand as runDesktopCommand } from './ci-desktop.mjs';
+import { CHECK_MINUTES } from './desktop-check-linux.mjs';
 import { PLATFORMS, imageTags } from './ci-images.mjs';
 import { CLEAN_MINUTES as CHECK_CLEAN_MINUTES, INSTALL_CHECK_MINUTES } from './install-check.mjs';
 import { groovyProblems, segments, withoutComments } from './groovy-check.mjs';
@@ -348,7 +349,7 @@ describe('the platform image (on main or on request, beside the tests, pushed af
     const plain = [...code.matchAll(/onAgent\('([\w-]+)', (\d+)\)/g)].map((m) => [m[1], Number(m[2])]);
     assert.deepEqual(plain, [['linux-arm64', 30]], 'only the push uses the plain onAgent (the clean helper passes a variable label)');
     const soon = [...code.matchAll(/onAgentSoon\('([\w-]+)', (\d+), (\d+)\)/g)].map((m) => [m[1], Number(m[2]), Number(m[3])]);
-    assert.deepEqual(soon, [['linux-desktop', 10, DESKTOP_CHECK_LANE_MINUTES], ['windows-desktop', 10, 577], ['linux-arm64', 10, ARM_LANE_MINUTES], ['linux-arm64', 10, 30]], 'the x64 AppImage\'s desktop stage, the Windows app lane, the arm64 build, then the ready look: every agent stage has ten minutes to start');
+    assert.deepEqual(soon, [['linux-desktop', 10, DESKTOP_CHECK_LANE_MINUTES], ['windows-desktop', 10, 621], ['linux-arm64', 10, ARM_LANE_MINUTES], ['linux-arm64', 10, 30]], 'the x64 AppImage\'s desktop stage, the Windows app lane, the arm64 build, then the ready look: every agent stage has ten minutes to start');
     assert.match(code, /echo "agent '\$\{label\}'/, 'the failure line names the agent');
     assert.ok(!/agentBuilds|parallel/.test(platformText), 'one agent: nothing to run beside it');
     assert.ok(!/onAgent\(/.test(platformText), 'no plain onAgent in the build: its wait for the node counts against the long bound');
@@ -645,13 +646,13 @@ describe('the Windows app lane (on main or on request, beside the tests, in one 
     assert.match(stageText('Windows app: version back'), /bat 'node scripts\/ci-desktop\.mjs unstamp'/);
   });
 
-  it('asks for the windows-desktop agent through onAgentSoon: ten minutes to START, 577 for the work (the wait for the node and the gaps between stages count against it), and the sum of the steps\' own bounds leaves room in it', () => {
-    assert.equal(desktopText.split("onAgentSoon('windows-desktop', 10, 577)").length - 1, 1);
+  it('asks for the windows-desktop agent through onAgentSoon: ten minutes to START, 621 for the work (the wait for the node and the gaps between stages count against it), and the sum of the steps\' own bounds leaves room in it', () => {
+    assert.equal(desktopText.split("onAgentSoon('windows-desktop', 10, 621)").length - 1, 1);
     assert.equal(desktopText.split('onAgentSoon(').length - 1, 1);
     const bounds = [...desktopText.matchAll(/stageTimeout\('[^']+', (\d+)\)/g)].map((m) => Number(m[1]));
     assert.equal(sumOf(bounds), sumOf(LANE.map(([, , minutes]) => minutes)) + CLEAN_MINUTES + CHECK_CLEAN_MINUTES, 'the lane\'s steps and the two clean-ups');
-    assert.equal(sumOf(bounds), 562, 'the steps\' own bounds and the clean-ups: the install check\'s 167 (the sum of its own waits, the silent update\'s included, and a clean-up that has to uninstall, 165.7, and a minute over: from its own table of bounds) and the 11 of its --clean, the test step\'s 75 minutes (no coverage, two workers), the two minutes of the version\'s undo, the five of the collect and the hand-over\'s 45 (a stash measured at 0.73 MB/s needs about 15.5 minutes for 680 MB) are part of it');
-    assert.ok(sumOf(bounds) + 10 + 5 <= 577, 'the steps (562), the ten minutes the node may take to come and some time between stages (577) fit in the lane\'s 577, so a hung step is reported as that step');
+    assert.equal(sumOf(bounds), 606, 'the steps\' own bounds and the clean-ups: the install check\'s 211 (the sum of its own waits, the silent update\'s and the restart update\'s included, and a clean-up that has to uninstall, 210, and a minute over: from its own table of bounds) and the 11 of its --clean, the test step\'s 75 minutes (no coverage, two workers), the two minutes of the version\'s undo, the five of the collect and the hand-over\'s 45 (a stash measured at 0.73 MB/s needs about 15.5 minutes for 680 MB) are part of it');
+    assert.ok(sumOf(bounds) + 10 + 5 <= 621, 'the steps (606), the ten minutes the node may take to come and some time between stages (621) fit in the lane\'s 621, so a hung step is reported as that step');
     for (const [name, , minutes] of LANE) assert.ok(stageText(name).includes(`stageTimeout('${name}', ${minutes}) {`), `${name} has its own bound, under its own name`);
   });
 
@@ -814,9 +815,9 @@ const appImageText = code.slice(at('def appImageStages() {'), at('def desktopSta
 /** What the build stage is given: 45 minutes, and the anywhere stage 15 (the wait for the controller's install counts against it); the analysis waits for both. */
 const APPIMAGE_BUILD_MINUTES = 45;
 const APPIMAGE_ANYWHERE_MINUTES = 15;
-/** The stage on the Linux desktop agent: 50 minutes for the lane (the wait for the agent, up to ten, counts against it), and inside it the checkout's 5, the install's 15 and the check's 15. */
-const DESKTOP_CHECK_LANE_MINUTES = 50;
-const DESKTOP_CHECK_BOUNDS = [['AppImage desktop: x64 checkout', 5], ['AppImage desktop: x64 install', 15], ['AppImage desktop: x64 check', 15]];
+/** The stage on the Linux desktop agent: the wait for the agent (up to ten), the checkout's 5, the install's 15, the check's own minutes (scripts/desktop-check-linux.mjs says them from its table of bounds) and five for the gaps between the stages. */
+const DESKTOP_CHECK_LANE_MINUTES = 10 + 5 + 15 + CHECK_MINUTES + 5;
+const DESKTOP_CHECK_BOUNDS = [['AppImage desktop: x64 checkout', 5], ['AppImage desktop: x64 install', 15], ['AppImage desktop: x64 check', CHECK_MINUTES]];
 /** The lane's function up to the stage on the desktop agent: what runs on the node the build holds. */
 const nodeLaneText = appImageText.slice(0, appImageText.indexOf('def commit = scmVars.GIT_COMMIT'));
 /** The stage on the desktop agent: from the commit it checks out to the lane's catch. */
@@ -969,8 +970,9 @@ describe('the x64 AppImage lane (on main or on request, beside the tests, never 
   });
 
   it('starts the stashed AppImage on the Linux desktop agent after the flag is cleared and inside the lane\'s outer try, so its failure is the lane\'s and the join throws it', () => {
-    assert.match(linuxDesktopText, /^def commit = scmVars\.GIT_COMMIT\s+onAgentSoon\('linux-desktop', 10, 50\) \{\s+stage\('AppImage desktop: x64'\) \{/);
-    assert.equal(DESKTOP_CHECK_LANE_MINUTES, 50, 'ten minutes of waiting for the agent and the three bounds');
+    assert.match(linuxDesktopText, /^def commit = scmVars\.GIT_COMMIT\s+onAgentSoon\('linux-desktop', 10, 59\) \{\s+stage\('AppImage desktop: x64'\) \{/);
+    assert.equal(CHECK_MINUTES, 24, 'the check\'s stage has the minutes of the script\'s own table of bounds: its sixteen steps and a minute');
+    assert.equal(DESKTOP_CHECK_LANE_MINUTES, 59, 'ten minutes of waiting for the agent, the three bounds (the check\'s from its own table of bounds) and five for the gaps');
     assert.ok(appImageText.indexOf('appImageRunning = false') < appImageText.indexOf("onAgentSoon('linux-desktop'"), 'after the flag is cleared');
     assert.ok(appImageText.indexOf("onAgentSoon('linux-desktop'") < appImageText.lastIndexOf('} catch (e) {'), 'before the lane\'s catch');
     assert.equal(appImageText.split("onAgentSoon('linux-desktop'").length - 1, 1, 'the one agent stage of the lane');
@@ -985,7 +987,7 @@ describe('the x64 AppImage lane (on main or on request, beside the tests, never 
     assert.match(stage, /stageTimeout\('AppImage desktop: x64 checkout', 5\) \{\s+deleteDir\(\)\s+def got = checkout scm\s+if \(got\.GIT_COMMIT != commit\) \{\s+error "linux-desktop checked out \$\{got\.GIT_COMMIT\}, not the built commit \$\{commit\}"\s+\}\s+\}/);
     assert.match(stage, /stageTimeout\('AppImage desktop: x64 install', 15\) \{\s+withEnv\(\['COREPACK_ENABLE_DOWNLOAD_PROMPT=0', 'CI=true', 'CYPRESS_INSTALL_BINARY=0'\]\) \{\s+sh 'corepack pnpm install --frozen-lockfile --ignore-scripts'\s+\}\s+\}/);
     assert.equal(stage.split('corepack pnpm install').length - 1, 1, 'the one install on this agent');
-    assert.match(stage, /unstash 'aim-appimage-x64'\s+checkStarted = true\s+stageTimeout\('AppImage desktop: x64 check', 15\) \{\s+sh 'node scripts\/desktop-check-linux\.mjs --appimage aim-appimage\/\*\.AppImage'\s+\}\s+checkPassed = true/);
+    assert.match(stage, /unstash 'aim-appimage-x64'\s+checkStarted = true\s+stageTimeout\('AppImage desktop: x64 check', 24\) \{\s+sh 'node scripts\/desktop-check-linux\.mjs --appimage aim-appimage\/\*\.AppImage'\s+\}\s+checkPassed = true/);
     assert.equal(code.split("unstash 'aim-appimage-x64'").length - 1, 2, 'the stash of the anywhere stage is unstashed twice: here, to be started, and by the controller\'s AppImages ready stage, to be checked against its record');
     assert.equal(appImageText.split("unstash 'aim-appimage-x64'").length - 1, 1, 'the lane\'s own text holds the one on the desktop agent');
     assert.equal(code.split('desktop-check-linux.mjs').length - 1, 2, 'the check and its clean-up, nothing else');
