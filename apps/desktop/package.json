@@ -1,6 +1,6 @@
 {
   "name": "@aim/desktop",
-  "version": "1.19.0",
+  "version": "1.20.0",
   "private": true,
   "productName": "AIM",
   "description": "AIM, the Automatic Import Machine, as a desktop app",
