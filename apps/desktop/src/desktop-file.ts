@@ -102,7 +102,7 @@ export function execArgument(value: string): string {
 
 /**
  * The text of an entry file for `appImage`, with LF line ends and one at the end. The start-at-sign-in entry (`autostart`) gives the program `--hidden` and
- * ends with `X-GNOME-Autostart-enabled=true`; the applications-menu entry has neither. `TryExec` lets a desktop skip the entry once the AppImage is gone.
+ * ends with `X-GNOME-Autostart-enabled=true`; the applications-menu entry has neither. `TryExec` lets a desktop skip the entry once the AppImage is gone. `StartupWMClass` is the entry name: the window's class is the name Electron reports (`desktopName`), and the desktop ties a window to its entry by that class.
  */
 export function desktopEntryText(options: { appImage: string; autostart: boolean }): string {
   const { appImage, autostart } = options;
@@ -117,7 +117,7 @@ export function desktopEntryText(options: { appImage: string; autostart: boolean
     `Icon=${ENTRY_NAME}`,
     'Terminal=false',
     'Categories=Graphics;Photography;',
-    'StartupWMClass=AIM',
+    `StartupWMClass=${ENTRY_NAME}`,
     ...(autostart ? ['X-GNOME-Autostart-enabled=true'] : []),
     '',
   ].join('\n');

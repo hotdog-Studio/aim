@@ -359,12 +359,12 @@ describe('the Linux configuration: an AppImage on the static runtime', () => {
     assert.ok(source.includes('"1.0.3": {\n        "appimage-tools-runtime-20251108.tar.gz": "84021a78ee214ae6fd33a2d62a92ba25542dd10bc86bf117a9b2d0bba44e7665",'));
   });
 
-  it('gives the window, the menu entry and the AppImage\'s own entry one name: the shell\'s entry name and .desktop, and StartupWMClass=AIM in the AppImage\'s entry', () => {
+  it('gives the window, the menu entry and the AppImage\'s own entry one name: the shell\'s entry name and .desktop, and that name as StartupWMClass in the AppImage\'s entry', () => {
     const autostart = read('apps', 'desktop', 'src', 'autostart.ts');
     const entryName = /export const ENTRY_NAME = '([^']+)'/.exec(autostart)?.[1];
     assert.equal(entryName, 'io.github.hotdog-studio.aim');
     assert.deepEqual(linux.extraMetadata, { name: 'AIM', version: '1.20.3', desktopName: `${entryName}.desktop` });
-    assert.deepEqual(linux.linux.desktop, { entry: { StartupWMClass: 'AIM' } });
+    assert.deepEqual(linux.linux.desktop, { entry: { StartupWMClass: entryName } });
   });
 
   it('carries the icon set: the packager\'s own icon is the linux folder of the build resources, and the same folder goes into resources/icons/linux for the shell to copy', () => {

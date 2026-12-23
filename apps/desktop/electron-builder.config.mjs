@@ -134,7 +134,7 @@ export const BUILT_ARCHES = { win32: ['x64'], linux: ['x64', 'arm64'] };
 /**
  * The Linux blocks of the configuration, read by the packager for `--linux`: the AppImage of `arch` on the static runtime (toolset `appimage` 1.0.3: the file needs no libfuse2 on the user's
  * machine; its archive is named in scripts/build-desktop.mjs with the hash the packager holds for it). The names agree: the executable is `aim`, the application name Electron reports (`desktopName`)
- * is the shell's menu entry name and `.desktop` (apps/desktop/src/autostart.ts `ENTRY_NAME`), and the AppImage's own desktop entry carries `StartupWMClass=AIM`. The icons are the set
+ * is the shell's menu entry name and `.desktop` (apps/desktop/src/autostart.ts `ENTRY_NAME`), and the AppImage's own desktop entry carries it as `StartupWMClass` (the class of the window). The icons are the set
  * scripts/app-icons.mjs writes (`<n>x<n>.png`): the packager takes its own from that folder, and the same folder goes beside the archive for the shell, which copies the sizes into the user's icon folders.
  */
 function linuxBlocks(arch) {
@@ -145,7 +145,7 @@ function linuxBlocks(arch) {
       executableName: 'aim',
       icon: 'icons/linux',
       category: 'Graphics;Photography',
-      desktop: { entry: { StartupWMClass: PRODUCT_NAME } },
+      desktop: { entry: { StartupWMClass: APP_ID } },
       artifactName: 'AIM-${version}-linux-${arch}.${ext}',
       extraResources: [{ from: path.join(APP, 'build', 'icons', 'linux'), to: 'icons/linux' }],
     },

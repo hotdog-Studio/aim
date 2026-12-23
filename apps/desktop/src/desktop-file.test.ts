@@ -55,7 +55,7 @@ describe('the entry text', () => {
         'Icon=io.github.hotdog-studio.aim',
         'Terminal=false',
         'Categories=Graphics;Photography;',
-        'StartupWMClass=AIM',
+        'StartupWMClass=io.github.hotdog-studio.aim',
         'X-GNOME-Autostart-enabled=true',
         '',
       ].join('\n'),
@@ -74,7 +74,7 @@ describe('the entry text', () => {
         'Icon=io.github.hotdog-studio.aim',
         'Terminal=false',
         'Categories=Graphics;Photography;',
-        'StartupWMClass=AIM',
+        'StartupWMClass=io.github.hotdog-studio.aim',
         '',
       ].join('\n'),
     );

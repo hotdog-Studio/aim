@@ -101,10 +101,10 @@ function namesAppImage(text: string, appImage: string): boolean {
 /** How long `update-desktop-database` may take. */
 export const UPDATE_DATABASE_BOUND_MS = 10_000;
 
-/** Whether the text of AIM's entry is exactly what AIM writes for `appImage`, as far as the program it starts and the file a desktop checks for (`Exec` and `TryExec`) go. */
+/** Whether the text of AIM's entry is exactly what AIM writes for `appImage`, as far as the program it starts, the file a desktop checks for (`Exec` and `TryExec`) and the window class it names (`StartupWMClass`) go. */
 function isCurrent(text: string, appImage: string): boolean {
   const keys = readDesktopEntry(text);
-  return keys?.get('Exec') === execArgument(appImage) && keys.get('TryExec') === stringValue(appImage);
+  return keys?.get('Exec') === execArgument(appImage) && keys.get('TryExec') === stringValue(appImage) && keys.get('StartupWMClass') === ENTRY_NAME;
 }
 
 export function createMenuEntry(deps: MenuEntryDeps): MenuEntryControl {

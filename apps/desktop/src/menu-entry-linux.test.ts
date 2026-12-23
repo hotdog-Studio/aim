@@ -29,7 +29,7 @@ const entryFor = (appImage: string): string =>
     'Icon=io.github.hotdog-studio.aim',
     'Terminal=false',
     'Categories=Graphics;Photography;',
-    'StartupWMClass=AIM',
+    'StartupWMClass=io.github.hotdog-studio.aim',
     '',
   ].join('\n');
 
@@ -298,6 +298,14 @@ describe('the start: reconcile', () => {
     const text = entryFor(APP_IMAGE).replace(`TryExec=${APP_IMAGE}`, `TryExec=${OLD_APP_IMAGE}`);
     const { control, held } = menuOf({ files: { [ENTRY]: text } });
     await control.reconcile(WRITTEN);
+    expect(held.get(ENTRY)).toBe(entryFor(APP_IMAGE));
+  });
+
+  it('written and present for this AppImage with the window class an earlier version wrote: replaces it by the current text', async () => {
+    const text = entryFor(APP_IMAGE).replace('StartupWMClass=io.github.hotdog-studio.aim', 'StartupWMClass=AIM');
+    const { control, calls, held } = menuOf({ files: { [ENTRY]: text } });
+    await expect(control.reconcile(WRITTEN)).resolves.toEqual({ kind: 'own', settings: WRITTEN });
+    expect(changes(calls)).toEqual([`write ${ENTRY}`]);
     expect(held.get(ENTRY)).toBe(entryFor(APP_IMAGE));
   });
 
