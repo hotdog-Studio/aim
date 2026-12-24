@@ -6,8 +6,9 @@ import { spawn } from 'node:child_process';
 import path from 'node:path';
 import process from 'node:process';
 import { describe, it } from 'node:test';
+import { setTimeout as sleep } from 'node:timers/promises';
 import {
-  SECRET_MASK, SECRET_VARIABLE, decodeXString, inspectLinux, inspectLinuxProcess, inspectProcesses, inspectScript, isViewable, linuxIo, linuxProcessesUnder, linuxWindows, parseEnviron, parseInspection, parseProcStatus, parseUnder, parseWindowIds, parseWindowProperties, processesUnder, underScript, xProgram,
+  SECRET_MASK, SECRET_VARIABLE, decodeXString, inspectLinux, inspectLinuxProcess, inspectProcesses, inspectScript, isViewable, linuxIo, linuxProcessesUnder, linuxTreeLines, linuxTreeOf, linuxWindows, parseEnviron, parseInspection, parseProcStatus, parseUnder, parseWindowIds, parseWindowProperties, processesUnder, underScript, xProgram,
 } from './app-inspect.mjs';
 
 describe('inspectScript', () => {
@@ -389,7 +390,81 @@ describe('linuxProcessesUnder', () => {
   });
 });
 
+describe('linuxTreeOf and linuxTreeLines: where a launch that never answered was stuck', () => {
+  /** The text of /proc/<pid>/stat: the creation time is the 22nd field, in clock ticks since boot. */
+  const stat = (pid, name, state, ppid, started) => `${pid} (${name}) ${state} ${ppid} ${pid} ${pid} 0 -1 4194560 100 0 0 0 1 1 0 0 20 0 1 0 ${started} 1000 100 18446744073709551615`;
+  // The launch is the runtime (600), which started at tick 5000; its child 'sh' (601) waits for a child of its own, the unshare (602), which started at 5100; 777 is not of the tree.
+  const io = fakeIo({
+    dirs: { '/proc': ['1', '600', '601', '602', '777', 'self', 'uptime'] },
+    files: {
+      '/proc/uptime': '60.50 400.00\n',
+      '/proc/1/stat': stat(1, 'init', 'S', 0, 1),
+      '/proc/600/stat': stat(600, 'AIM-1.20.0-linux-x86_64.AppImage', 'S', 40, 5000),
+      '/proc/601/stat': stat(601, 'sh', 'S', 600, 5050),
+      '/proc/602/stat': stat(602, 'unshare (x)', 'D', 601, 5100),
+      '/proc/777/stat': stat(777, 'other', 'R', 1, 5200),
+      '/proc/600/wchan': 'do_wait', '/proc/601/wchan': 'do_wait', '/proc/602/wchan': '0',
+      '/proc/600/cmdline': '/w/dist/desktop-smoke/José Müller app/AIM.AppImage\0--appimage-extract-and-run\0', '/proc/601/cmdline': 'sh\0-c\0exec unshare\0', '/proc/602/cmdline': '',
+    },
+  });
+
+  it('lists the launch and every process below it, not the others, parents first, with state, wait channel, age and command line', async () => {
+    const rows = await linuxTreeOf({ pid: 600, io });
+    assert.deepEqual(
+      rows.map((r) => [r.pid, r.ppid, r.state, r.wchan, r.aliveSeconds, r.commandLine]),
+      [
+        [600, 40, 'S', 'do_wait', 10.5, '/w/dist/desktop-smoke/José Müller app/AIM.AppImage --appimage-extract-and-run'],
+        [601, 600, 'S', 'do_wait', 10, 'sh -c exec unshare'],
+        [602, 601, 'D', '0', 9.5, ''],
+      ],
+    );
+  });
+
+  it('says each process on one line: pid, parent, state in words, where it waits, how long it has lived, and its command line', async () => {
+    assert.deepEqual(await linuxTreeLines({ pid: 600, io }), [
+      'pid 600, parent 40, sleeping (S), waiting in do_wait, alive 10.5 s: /w/dist/desktop-smoke/José Müller app/AIM.AppImage --appimage-extract-and-run',
+      'pid 601, parent 600, sleeping (S), waiting in do_wait, alive 10.0 s: sh -c exec unshare',
+      'pid 602, parent 601, in an uninterruptible wait (D), no wait channel named, alive 9.5 s: (no command line)',
+    ]);
+  });
+
+  it('says so when the launch is no longer in /proc (it ended between the bound and the look)', async () => {
+    assert.deepEqual(await linuxTreeLines({ pid: 999, io }), ['pid 999: no longer in /proc, nothing to list']);
+  });
+
+  it('keeps a process whose wait channel or command line cannot be read, and says what it could not read', async () => {
+    const partial = fakeIo({ dirs: { '/proc': ['600'] }, files: { '/proc/uptime': '60.00 1.00\n', '/proc/600/stat': stat(600, 'aim', 'R', 40, 5000) } });
+    assert.deepEqual(await linuxTreeLines({ pid: 600, io: partial }), ['pid 600, parent 40, running (R), wait channel unreadable, alive 10.0 s: (no command line)']);
+  });
+
+  it('cuts a long command line, so one process never fills the failure', async () => {
+    const long = fakeIo({ dirs: { '/proc': ['600'] }, files: { '/proc/uptime': '60.00 1.00\n', '/proc/600/stat': stat(600, 'aim', 'S', 40, 5000), '/proc/600/cmdline': `${'x'.repeat(2000)}\0` } });
+    const [line] = await linuxTreeLines({ pid: 600, io: long });
+    assert.ok(line.length < 600, `${line.length}`);
+    assert.ok(line.endsWith('...'), line);
+  });
+
+  it('never throws: a /proc that cannot be listed is one line that says so', async () => {
+    assert.deepEqual(await linuxTreeLines({ pid: 600, io: fakeIo() }), ['the process tree of pid 600 could not be read: ENOENT /proc']);
+  });
+});
+
 describe('the real /proc', () => {
+  it('lists a child of this test and its own child, and the wait channel and age through the real /proc (Linux only)', { skip: process.platform !== 'linux' && 'Linux only: it reads the /proc of this machine' }, async () => {
+    const child = spawn(process.execPath, ['-e', "require('node:child_process').spawn(process.execPath, ['-e', 'setTimeout(() => {}, 20000)']); setTimeout(() => {}, 20000)"], { stdio: 'ignore' });
+    try {
+      await sleep(500);
+      const rows = await linuxTreeOf({ pid: child.pid, io: linuxIo });
+      assert.equal(rows[0].pid, child.pid);
+      assert.equal(rows[0].ppid, process.pid);
+      assert.ok(rows.length >= 2, JSON.stringify(rows));
+      assert.ok(rows.every((r) => typeof r.aliveSeconds === 'number' && r.aliveSeconds >= 0 && r.aliveSeconds < 60), JSON.stringify(rows));
+      assert.ok(rows[0].commandLine.includes('setTimeout'), rows[0].commandLine);
+    } finally {
+      child.kill();
+    }
+  });
+
   it('reads the environment, the program and the user namespace of a child of this test, keeps the secret out of the answer, and finds the child under its program\'s folder (Linux only)', { skip: process.platform !== 'linux' && 'Linux only: it reads the /proc of this machine' }, async () => {
     const secret = `unit-test-secret-${process.pid}`;
     const child = spawn(process.execPath, ['-e', 'setTimeout(() => {}, 20000)', secret], { env: { ...process.env, [SECRET_VARIABLE]: secret }, stdio: 'ignore' });

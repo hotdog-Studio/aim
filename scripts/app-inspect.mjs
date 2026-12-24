@@ -393,3 +393,73 @@ export async function linuxProcessesUnder({ folders, io = linuxIo }) {
   );
   return found.flat();
 }
+
+/** The clock ticks per second that /proc counts creation times in (USER_HZ, 100 on every Linux the smoke runs on). */
+const CLOCK_TICKS_PER_SECOND = 100;
+
+/** How many characters of one command line a failure carries. */
+const COMMAND_LINE_LIMIT = 300;
+
+/** What the state letter of /proc/<pid>/stat says, in words. */
+const STATE_WORDS = {
+  R: 'running',
+  S: 'sleeping',
+  D: 'in an uninterruptible wait',
+  Z: 'a zombie',
+  T: 'stopped',
+  t: 'stopped by a tracer',
+  X: 'dead',
+  I: 'idle',
+};
+
+/**
+ * The process `pid` and every process below it, parents first: `[{ pid, ppid, state, wchan, aliveSeconds, commandLine }]`. `wchan` is the kernel function the process waits in
+ * (undefined when /proc will not say), `aliveSeconds` how long ago it was created, and `commandLine` its arguments with a space for each NUL, cut at `COMMAND_LINE_LIMIT`. Empty when `pid` is not in /proc.
+ */
+export async function linuxTreeOf({ pid, io = linuxIo }) {
+  const names = (await io.readdir('/proc')).filter((name) => /^\d+$/.test(name));
+  const [stats, uptimeText] = await Promise.all([
+    Promise.all(names.map((name) => io.readFile(`/proc/${name}/stat`).then(parseProcStat, () => undefined))),
+    io.readFile('/proc/uptime').catch(() => ''),
+  ]);
+  const byPid = new Map(stats.flatMap((stat) => (stat === undefined ? [] : [[stat.pid, stat]])));
+  const root = byPid.get(pid);
+  if (root === undefined) return [];
+  const members = [root];
+  for (const member of members) members.push(...[...byPid.values()].filter((stat) => stat.ppid === member.pid && !members.includes(stat)).sort((a, b) => a.pid - b.pid));
+  const uptime = Number.parseFloat(uptimeText);
+  return Promise.all(
+    members.map(async (stat) => {
+      const [wchan, cmdline] = await Promise.all([io.readFile(`/proc/${stat.pid}/wchan`).then((text) => text.trim(), () => undefined), io.readFile(`/proc/${stat.pid}/cmdline`).then((text) => text.replaceAll('\0', ' ').trim(), () => '')]);
+      const aliveSeconds = Number.isFinite(uptime) && /^\d+$/.test(stat.started) ? Math.max(0, Math.round((uptime - Number(stat.started) / CLOCK_TICKS_PER_SECOND) * 10) / 10) : undefined;
+      return { pid: stat.pid, ppid: stat.ppid, state: stat.state, wchan, aliveSeconds, commandLine: cmdline.length > COMMAND_LINE_LIMIT ? `${cmdline.slice(0, COMMAND_LINE_LIMIT)}...` : cmdline };
+    }),
+  );
+}
+
+/** Where a process waits, from its `wchan`: unreadable, no kernel function named (`0` or nothing: it is running, or the kernel does not say), or the function. */
+function waitWords(wchan) {
+  if (wchan === undefined) return 'wait channel unreadable';
+  return wchan === '0' || wchan === '' ? 'no wait channel named' : `waiting in ${wchan}`;
+}
+
+/** One line for a row of `linuxTreeOf`: the process, its parent, what it is doing, where it waits, how long it has lived, and what it was started with. */
+function treeLine(row) {
+  const word = STATE_WORDS[row.state];
+  const state = word === undefined ? row.state : `${word} (${row.state})`;
+  const waits = waitWords(row.wchan);
+  const age = row.aliveSeconds === undefined ? 'age unknown' : `alive ${row.aliveSeconds.toFixed(1)} s`;
+  return `pid ${row.pid}, parent ${row.ppid}, ${state}, ${waits}, ${age}: ${row.commandLine === '' ? '(no command line)' : row.commandLine}`;
+}
+
+/**
+ * The lines that say where a launch was stuck when its bound ended: its own process tree from /proc, one line each (`treeLine`). Never throws: a launch that is gone, or a /proc that cannot be read, is one line that says so.
+ */
+export async function linuxTreeLines({ pid, io = linuxIo }) {
+  try {
+    const rows = await linuxTreeOf({ pid, io });
+    return rows.length === 0 ? [`pid ${pid}: no longer in /proc, nothing to list`] : rows.map((row) => treeLine(row));
+  } catch (error) {
+    return [`the process tree of pid ${pid} could not be read: ${error instanceof Error ? error.message : String(error)}`];
+  }
+}

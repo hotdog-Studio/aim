@@ -60,7 +60,7 @@ import {
   BROWSER_PAGES, QUIT_LOG, SYSTEM_PROGRAMS, accountDeny, ackedLaunchProblems, appProblems, budgetProblems, contextMenuProblems, impostorProblems, interruptedJobProblems, isHtmlPage, killedShellProblems, leftoverProblems, loadedAppProblems, logProblems, manifestProblems, navigationProblems, pathProblems,
   readFailure, lastLinesWords, launchWaitSteps, lockTakenMsOf, movedPortOf, previousRunDecision, previousRunProblems, printedLines, processProblems, relaunchProblems, reportProblems, sessionCookieOf, settingsPushLine, splitSmokeOutput, startLeftoverProblems, stopLaunchHow, stopLaunchProblems, stopTookOf, visitProblems, waitedMsOf, windowProblems, workerLateNote,
 } from './app-checks.mjs';
-import { inspectLinux, inspectProcesses, linuxIo, linuxProcessesUnder, processesUnder } from './app-inspect.mjs';
+import { inspectLinux, inspectProcesses, linuxIo, linuxProcessesUnder, linuxTreeLines, processesUnder } from './app-inspect.mjs';
 import { LINUX_DROPPED, fakesProblems, lockSocketProblem, readMarkers, writeFakes } from './app-linux.mjs';
 import { stepsOf } from './app-steps.mjs';
 import { defenderLine, readDefender, reasonOf, sampleProcesses, sampleWords, startSampler } from './kill-sample.mjs';
@@ -320,10 +320,12 @@ const startFailureText = (failure) => {
   return `could not be started (${failure.code}: ${failure.message}${named})`;
 };
 
-/** How a launch of the app ended, for a message: `exit 0`, `no exit` when it was cut after its bound, or what the system said when it could not be started. */
+/** How a launch of the app ended, for a message: `exit 0`, `no exit` (and its process tree, when it has one) when it was cut after its bound, or what the system said when it could not be started. */
 export function endOf(launch) {
   if (launch.startFailure !== undefined) return startFailureText(launch.startFailure);
-  return launch.timedOut ? 'no exit' : `exit ${launch.code}`;
+  if (!launch.timedOut) return `exit ${launch.code}`;
+  // A launch cut at its bound may carry what its process tree was doing then (Linux: `launchApp`'s `afterBound`), so a launch that never answered says where it was stuck.
+  return launch.tree === undefined || launch.tree.length === 0 ? 'no exit' : `no exit; its process tree when the bound ended: ${launch.tree.join(' / ')}`;
 }
 
 /** Whether a launch ended with exit 0 within its bound: a program that could not be started is never that, whatever code the record carries. */
@@ -1632,10 +1634,10 @@ export function standinProcess(node, port, env) {
 }
 
 /**
- * One launch of the app that is waited for: `{ code, timedOut, ms, output, smokeLines, engineLines }`. A program that is cut after `limitMs` is `timedOut` (no code), one that exits has its `code`, and one that could
+ * One launch of the app that is waited for: `{ code, timedOut, ms, output, smokeLines, engineLines, tree }`. A program that is cut after `limitMs` is `timedOut` (no code; `afterBound(pid)`, when given, is awaited first, while the program still runs, and its lines are the record's `tree`: a read that fails is one line that says so), one that exits has its `code`, and one that could
  * NOT BE STARTED has `startFailure` (`startFailureOf`: what the system said and how long after the start call it came) and no code: it is none of the other two.
  */
-export async function launchApp({ exe, args, cwd, env, limitMs, platform }) {
+export async function launchApp({ exe, args, cwd, env, limitMs, platform, afterBound }) {
   const started = Date.now();
   const chunks = [];
   let child;
@@ -1658,8 +1660,9 @@ export async function launchApp({ exe, args, cwd, env, limitMs, platform }) {
       resolve({ timedOut: false, code: null, startFailure: startFailureOf(error, Date.now() - started, exe) });
     });
   });
+  const tree = outcome.timedOut && afterBound !== undefined ? await afterBound(child.pid).catch((error) => [`its process tree could not be read: ${error instanceof Error ? error.message : String(error)}`]) : undefined;
   if (outcome.timedOut) await endTree(child.pid, { platform, grace: false }).catch(() => undefined);
-  return { ...outcome, ms: Date.now() - started, ...splitSmokeOutput(Buffer.concat(chunks).toString('utf8')) };
+  return { ...outcome, ...(tree === undefined ? {} : { tree }), ms: Date.now() - started, ...splitSmokeOutput(Buffer.concat(chunks).toString('utf8')) };
 }
 
 /**
@@ -1823,7 +1826,11 @@ export async function createWorld({ argv, options = {}, env = process.env, platf
     startQuit: (run) => startApp({ exe: run.exe, args: ['--quit'], cwd: SMOKE_DIR, env: environments.launch(run).env, outFile: run.quitOutFile, fds: outFds }),
     async launch(run, args, limitMs, extraEnv = {}) {
       const own = environments.launch(run);
-      return { ...(await launchApp({ exe: run.exe, args, cwd: SMOKE_DIR, env: { ...own.env, ...extraEnv }, limitMs, platform })), reportFile: own.reportFile };
+      // A launch of the Linux smoke that is cut at its bound says where its process tree was stuck, and whether it ever wrote its shell file (every launch writes it the moment its code loads).
+      const afterBound = linux
+        ? async (pid) => [`its shell file ${path.basename(own.reportFile)} is ${existsSync(own.reportFile) ? 'there' : 'not there'}`, ...(await linuxTreeLines({ pid }))]
+        : undefined;
+      return { ...(await launchApp({ exe: run.exe, args, cwd: SMOKE_DIR, env: { ...own.env, ...extraEnv }, limitMs, platform, afterBound })), reportFile: own.reportFile };
     },
     runSmoke: (run) =>
       exitCode(process.execPath, [path.join(ROOT, 'scripts', 'smoke.mjs')], {

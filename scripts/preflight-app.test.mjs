@@ -1887,6 +1887,41 @@ describe('a program that could not be started', () => {
     assert.equal(endOf({ timedOut: false, code: 3 }), 'exit 3');
   });
 
+  it('says a launch that was cut at its bound with its process tree, one process after another, and plain no exit when there is none', () => {
+    assert.equal(endOf({ timedOut: true, code: null, tree: [] }), 'no exit');
+    assert.equal(endOf({ timedOut: true, code: null, tree: ['pid 5, parent 1: a', 'pid 6, parent 5: b'] }), 'no exit; its process tree when the bound ended: pid 5, parent 1: a / pid 6, parent 5: b');
+    assert.equal(endOf({ timedOut: false, code: 3, tree: ['pid 5, parent 1: a'] }), 'exit 3', 'a launch that ended has no tree to say');
+  });
+
+  it('launchApp reads the tree of a launch cut at its bound before it ends it, once, and not for a launch that ended by itself', async () => {
+    const seen = [];
+    const afterBound = async (pid) => {
+      seen.push(pid);
+      // The program is still alive when the hook looks.
+      process.kill(pid, 0);
+      return ['a line of the tree'];
+    };
+    const cut = await launchApp({ exe: process.execPath, args: ['-e', 'setTimeout(() => {}, 60000)'], cwd: tmpdir(), env: { SystemRoot: SYSTEM_ROOT }, limitMs: 400, platform: 'linux', afterBound });
+    assert.equal(cut.timedOut, true);
+    assert.deepEqual(cut.tree, ['a line of the tree']);
+    assert.equal(seen.length, 1);
+    const done = await launchApp({ exe: process.execPath, args: ['-e', 'process.exit(0)'], cwd: tmpdir(), env: { SystemRoot: SYSTEM_ROOT }, limitMs: 60_000, platform: 'linux', afterBound });
+    assert.equal(done.tree, undefined);
+    assert.equal(seen.length, 1);
+  });
+
+  it('launchApp keeps the cut launch and says what failed when the read of the tree throws', async () => {
+    const cut = await launchApp({ exe: process.execPath, args: ['-e', 'setTimeout(() => {}, 60000)'], cwd: tmpdir(), env: { SystemRoot: SYSTEM_ROOT }, limitMs: 400, platform: 'linux', afterBound: () => Promise.reject(new Error('EACCES: proc')) });
+    assert.equal(cut.timedOut, true);
+    assert.deepEqual(cut.tree, ['its process tree could not be read: EACCES: proc']);
+  });
+
+  it('launchApp has no tree when it is given no hook (Windows)', async () => {
+    const cut = await launchApp({ exe: process.execPath, args: ['-e', 'setTimeout(() => {}, 60000)'], cwd: tmpdir(), env: { SystemRoot: SYSTEM_ROOT }, limitMs: 400, platform: 'win32' });
+    assert.equal(cut.timedOut, true);
+    assert.equal(cut.tree, undefined);
+  });
+
   it('is what a real start of a program that does not exist comes to: the system\'s own code, not exit 1 and not no exit', async () => {
     const folder = mkdtempSync(path.join(tmpdir(), 'aim-nostart-'));
     try {

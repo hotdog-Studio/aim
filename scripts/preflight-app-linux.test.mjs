@@ -391,6 +391,8 @@ function fakeLinuxWorld(mode = { expectSandbox: 'on', firstStartOnly: false }, f
         launchCount += 1;
         const reportFile = path.posix.join(run.workDir, `shell-launch-${launchCount}.json`);
         const says = [`aim smoke: AIM_DESKTOP_SMOKE is set: this run writes ${fail.launchToldAppFile ? run.shellFile : reportFile} and opens no link of the page in the system's browser`, ...lockLines];
+        // The relaunch made while AIM stops, cut at its bound with nothing printed (`fail.relaunchHangs` is what the world read of its tree then).
+        if (what === 'second' && stopping !== undefined && fail.relaunchHangs !== undefined) return { code: null, ms: LIMITS.secondLaunchMs, output: '', smokeLines: [], engineLines: [], timedOut: true, reportFile, ...fail.relaunchHangs };
         return { code: 0, ms: 12, output: '', smokeLines: says, engineLines: [], timedOut: false, reportFile };
       });
     },
@@ -485,6 +487,21 @@ describe('runApp on Linux: the whole smoke with the sandbox on', () => {
     const { world, logLines } = fakeLinuxWorld(undefined, { extractedAt: '/w/dist/desktop-smoke/José Müller app' });
     assert.equal(await runApp(world), 1);
     assert.match(failed(logLines), /^preflight:app: FAILED at first start: the app's folder:\n {2}- the folder the app runs from: expected a folder named appimage_extracted_<hex> directly inside the run's own temp folder \/tmp\/José Müller\/tmp, observed .*José Müller app/);
+  });
+
+  it('is red when the launch made while AIM stops never ends, and says in the failure where its process tree was stuck when the bound ended', async () => {
+    const tree = ['its shell file shell-launch-6.json is not there', 'pid 700, parent 30, sleeping (S), waiting in do_wait, alive 20.0 s: AIM.AppImage --appimage-extract-and-run', 'pid 701, parent 700, in an uninterruptible wait (D), waiting in rwsem_down_write_slowpath, alive 19.9 s: unsquashfs -d /tmp/x'];
+    const { world, logLines } = fakeLinuxWorld(undefined, { relaunchHangs: { tree } });
+    assert.equal(await runApp(world), 1);
+    const text = failed(logLines);
+    assert.match(text, /^preflight:app: FAILED at relaunch during a quit: expected the launch made while AIM stops to exit 0 within 20 s, observed no exit; its process tree when the bound ended: /);
+    for (const line of tree) assert.ok(text.includes(line), line);
+  });
+
+  it('says plain no exit, as before, when the world read no tree (a launch that was cut and has nothing more to say)', async () => {
+    const { world, logLines } = fakeLinuxWorld(undefined, { relaunchHangs: {} });
+    assert.equal(await runApp(world), 1);
+    assert.match(failed(logLines), /observed no exit(?!; its process tree)/);
   });
 
   it('is red when the --quit with no AIM running says it writes the run\'s shell file, which only the run\'s app may write, naming the launch\'s own', async () => {
