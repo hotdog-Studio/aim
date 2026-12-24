@@ -60,8 +60,9 @@ const escaped = (name) => name.replaceAll('.', String.raw`\.`);
 const sha512 = (bytes) => createHash('sha512').update(bytes).digest('base64');
 
 /** An update file as the packager writes it for a program (`name` holding `bytes`); each field can be told wrong, and `extra` adds lines of other keys. */
-function updateYaml({ name, bytes, version = VERSION, path: named = name, url = name, hash = sha512(bytes), size = Buffer.byteLength(bytes), extra = '' }) {
-  const lines = [`version: ${version}`, 'files:', `  - url: ${url}`, `    sha512: ${hash}`, `    size: ${size}`, `path: ${named}`, `sha512: ${hash}`, "releaseDate: '2026-12-23T10:00:00.000Z'"];
+function updateYaml({ name, bytes, version = VERSION, path: named = name, url = name, hash = sha512(bytes), size = Buffer.byteLength(bytes), noSize = false, blockMapSize, extra = '' }) {
+  const entry = [`  - url: ${url}`, `    sha512: ${hash}`, ...(noSize ? [] : [`    size: ${size}`]), ...(blockMapSize === undefined ? [] : [`    blockMapSize: ${blockMapSize}`])];
+  const lines = [`version: ${version}`, 'files:', ...entry, `path: ${named}`, `sha512: ${hash}`, "releaseDate: '2026-12-23T10:00:00.000Z'"];
   return `${lines.join('\n')}\n${extra}`;
 }
 
@@ -94,6 +95,40 @@ describe('an update file is checked against the program it names', () => {
   it('fails a files entry whose url is not the program, and a size that is not its bytes', async () => {
     assert.deepEqual(await check(updateYaml({ name: program.name, bytes, url: 'nothing.exe' })), [`${NAMES.updateWindows}: files[0] url is nothing.exe, not ${program.name}`]);
     assert.deepEqual(await check(updateYaml({ name: program.name, bytes, size: 99 })), [`${NAMES.updateWindows}: files[0] size is 99, ${program.name} has ${program.bytes} bytes`]);
+  });
+
+  it('accepts the installer\'s update file as the packager writes it: no size, because the installer is built without a blockmap', async () => {
+    const packagerForm = updateYaml({ name: program.name, bytes, noSize: true });
+    assert.ok(!/size/.test(packagerForm) && packagerForm.includes('releaseDate'), 'the fixture is the packager\'s form');
+    assert.deepEqual(await check(packagerForm), []);
+  });
+
+  it('accepts an AppImage\'s update file as the packager writes it: a size that matches, and the blockmap\'s size beside it', async () => {
+    const appImage = { name: NAMES.appImageX64, bytes: Buffer.byteLength('x64 appimage bytes'), sha512: sha512('x64 appimage bytes') };
+    const text = updateYaml({ name: appImage.name, bytes: 'x64 appimage bytes', blockMapSize: 4321 });
+    assert.deepEqual(await updateFileProblems({ version: VERSION, updateName: NAMES.updateX64, text, program: appImage }), []);
+  });
+
+  it('still names a size that is there and is not the program\'s bytes: wrong, not a number, null, a string, an object', async () => {
+    const wrong = (size) => [`${NAMES.updateWindows}: files[0] size is ${size}, ${program.name} has ${program.bytes} bytes`];
+    assert.deepEqual(await check(updateYaml({ name: program.name, bytes, size: 99 })), wrong(99));
+    assert.deepEqual(await check(updateYaml({ name: program.name, bytes, size: 'many' })), wrong('many'));
+    assert.deepEqual(await check(updateYaml({ name: program.name, bytes, size: 'null' })), wrong('null'), 'null is a size that is there and is no number');
+    assert.deepEqual(await check(updateYaml({ name: program.name, bytes, size: `"${program.bytes}"` })), wrong(program.bytes), 'a string of the right digits is not the number');
+    assert.deepEqual(await check(updateYaml({ name: program.name, bytes, size: '\n      bytes: 1' })), wrong('{"bytes":1}'));
+  });
+
+  it('holds the same for each of the three update files: the packager\'s settings decide the form, not the file\'s name', async () => {
+    for (const updateName of NAMES.updates) {
+      assert.deepEqual(await check(updateYaml({ name: program.name, bytes, noSize: true }), updateName), [], `${updateName} without a size`);
+      assert.deepEqual(await check(updateYaml({ name: program.name, bytes, size: 99 }), updateName), [`${updateName}: files[0] size is 99, ${program.name} has ${program.bytes} bytes`], `${updateName} with a wrong size`);
+    }
+  });
+
+  it('still needs the url and the sha512 of the one entry, with no size beside them', async () => {
+    assert.deepEqual(await check(updateYaml({ name: program.name, bytes, noSize: true, url: 'nothing.exe' })), [`${NAMES.updateWindows}: files[0] url is nothing.exe, not ${program.name}`]);
+    const wrong = sha512('other bytes');
+    assert.deepEqual(await check(updateYaml({ name: program.name, bytes, noSize: true }).replace(/^ {4}sha512: .*$/m, `    sha512: ${wrong}`)), [`${NAMES.updateWindows}: files[0] sha512 is ${wrong}, ${program.name} has ${program.sha512}`]);
   });
 
   it('prints a field that holds an object or a list as JSON, not as [object Object]', async () => {
@@ -702,6 +737,36 @@ async function fakeBuild({ installer = 'installer bytes', zip = 'zip bytes', ver
   await writeFile(path.join(dir, `${names.installer}.blockmap`), 'x');
   await writeFile(path.join(dir, 'win-unpacked', 'AIM.exe'), 'x');
 }
+
+describe('collect and verify take the installer\'s update file as the packager writes it (no size)', () => {
+  const packagerForm = updateYaml({ name: NAMES.installer, bytes: 'installer bytes', noSize: true });
+
+  it('collect passes it and records it, and verify passes what collect recorded', async () => {
+    await fakeBuild({ update: packagerForm });
+    const collected = await run(['collect']);
+    assert.equal(collected.code, 0, collected.text);
+    assert.equal(await readFile(path.join(root, DESKTOP_FOLDER, NAMES.updateWindows), 'utf8'), packagerForm);
+    const verified = await run(['verify']);
+    assert.equal(verified.code, 0, verified.text);
+  });
+
+  it('collect still fails a size it finds that is wrong', async () => {
+    await fakeBuild({ update: updateYaml({ name: NAMES.installer, bytes: 'installer bytes', size: 99 }) });
+    const { code, text } = await run(['collect']);
+    assert.equal(code, 1);
+    assert.match(text, new RegExp(`${escaped(NAMES.updateWindows)}: files\\[0\\] size is 99, ${escaped(NAMES.installer)} has 15 bytes`));
+  });
+});
+
+describe('collect-appimages takes the AppImages\' update files with their size and blockmap size', () => {
+  it('passes files that carry both, and copies the four', async () => {
+    await fakeAppImages({ update: (arch) => updateYaml({ name: appImageFileName(VERSION, arch), bytes: `${arch} appimage bytes`, blockMapSize: 4321 }) });
+    for (const arch of ['x64', 'arm64']) assert.equal((await recordAppImage(arch)).code, 0);
+    const { code, text } = await run(['collect-appimages']);
+    assert.equal(code, 0, text);
+    assert.equal((await readdir(path.join(root, DESKTOP_FOLDER))).length, 4);
+  });
+});
 
 describe('collect: the three files go to the lane\'s folder with a record', () => {
   const WINDOWS_UPDATE = updateYaml({ name: NAMES.installer, bytes: 'installer bytes' });

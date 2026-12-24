@@ -21,7 +21,7 @@
 // The names are the ones `corepack pnpm build:desktop` makes (`AIM-<version>-win-x64-setup.exe`, `AIM-<version>-win-x64.zip` and `latest.yml` in dist/desktop) and the two AppImages' and their update files' (scripts/appimage-names.mjs). The Windows lane's folder is
 // a copy of exactly those three, because the packager leaves other output beside them (the unpacked app, block maps, its debug file) that is not a release artifact. The release folder has all seven (four files people download and three update files, which
 // the desktop apps read to update themselves): a lane sees only its own files, so the folder is put together on the controller, from the Windows stash (its three files and its record) and the two AppImage stashes (each AppImage, its update file and its own record,
-// which `collect-appimages` checks and then leaves behind). An update file is checked against the program it names (its version, path, SHA-512 and size) where it is made and again where it is gathered: the check reads it with the yaml package, which
+// which `collect-appimages` checks and then leaves behind). An update file is checked against the program it names (its version, path, SHA-512 and, where it has one, size: the installer's update file has none, because the installer is built without a blockmap, while each AppImage's has one, which is checked) where it is made and again where it is gathered: the check reads it with the yaml package, which
 // is loaded only by the commands that check content (the lanes with an install: `collect`, `verify` and `collect-appimages`), so this file's own imports stay Node's: `baseline` and `clean` run before an install or after a failed one, and `record-appimage` on an agent with none.
 // Every check names exactly the files of its own set.
 // `clean` is the build agent's hygiene (the agent's README, rule 3: the Windows desktop is shared with the next build) and the only place a leftover AIM may be ended by
@@ -270,12 +270,15 @@ function said(value) {
 /** The messages of the checks that failed: each check is `[failed, message]`. */
 const failed = (checks) => checks.filter(([bad]) => bad).map(([, message]) => message);
 
-/** What is wrong with the one entry of an update file's `files` list against its program (the url, the SHA-512 and the size). */
+/**
+ * What is wrong with the one entry of an update file's `files` list against its program: its url and SHA-512, which it must have, and its size, which is checked when the entry has one and never required (the packager writes
+ * no size for the installer, which is built without a blockmap, and one for each AppImage, which embeds its blockmap). A size that is there, of any kind, must be the program's bytes.
+ */
 function entryProblems(entry, program) {
   return failed([
     [entry?.url !== program.name, `files[0] url is ${said(entry?.url)}, not ${program.name}`],
     [entry?.sha512 !== program.sha512, `files[0] sha512 is ${said(entry?.sha512)}, ${program.name} has ${program.sha512}`],
-    [entry?.size !== program.bytes, `files[0] size is ${said(entry?.size)}, ${program.name} has ${program.bytes} bytes`],
+    [entry?.size !== undefined && entry.size !== program.bytes, `files[0] size is ${said(entry?.size)}, ${program.name} has ${program.bytes} bytes`],
   ]);
 }
 
@@ -288,7 +291,7 @@ function filesProblems(files, program) {
 
 /**
  * What is wrong with an update file's text (`updateName`, for `version`) against the program it updates to (`program`: `{ name, bytes, sha512 }`, the SHA-512 in base64): its `version` is the release's, its `path` is the program's
- * name, its `sha512` is the program's, and its `files` list has the one entry for the program, with the same url, sha512 and size. Other keys are allowed. Every line names the update file; empty list: it is right.
+ * name, its `sha512` is the program's, and its `files` list has the one entry for the program, with the same url and sha512 and, when it has a size (an AppImage's file does, the installer's does not), the same size. Other keys are allowed. Every line names the update file; empty list: it is right.
  * The text is read with the yaml package, loaded here and nowhere else (see the header).
  */
 export async function updateFileProblems({ version, updateName, text, program }) {
@@ -423,7 +426,7 @@ async function appImageProblems({ root, version, arch }) {
 
 /**
  * `collect-appimages` (controller, before the tag, both AppImage stashes unstashed into aim-appimage/): each lane's two files are checked against its own record (the record is there, the version, the sizes and
- * the SHA-256 agree) and the update file against its AppImage (its version, path, SHA-512 and size), and only then are the four files, and nothing else of the folder (the records stay), copied into aim-desktop/ beside the Windows
+ * the SHA-256 agree) and the update file against its AppImage (its version, path, SHA-512 and, where it has one, size), and only then are the four files, and nothing else of the folder (the records stay), copied into aim-desktop/ beside the Windows
  * lane's files and read back. One lane's failure fails the command with every lane's problems named, and copies nothing.
  */
 async function collectAppImages({ root, version, log }) {
