@@ -20,6 +20,17 @@ const json = (...parts) => JSON.parse(read(...parts));
 /** `text` without the forms of the organisation's GitHub name that name no holder: the application id, and (when `own`: the text is the configuration's own) the release's `owner` as the configuration writes it. */
 const withoutAllowed = (text, own, owner) => ['io.github.hotdog-studio.aim', ...(own ? [`"owner":"${owner}"`, `owner: '${owner}'`] : [])].reduce((rest, name) => rest.replaceAll(name, ''), text);
 
+/** What opens a block in an NSIS script, and what closes one: the macro, the function, the section and its group, the page, and every conditional the compiler knows (`!if`, `!ifdef`, `!ifndef`, `!ifmacrodef`, `!ifmacrondef`). */
+const BLOCK_OPENERS = ['!macro', 'Function', 'Section', 'SectionGroup', 'PageEx', '!if', '!ifdef', '!ifndef', '!ifmacrodef', '!ifmacrondef'];
+const BLOCK_CLOSERS = ['!macroend', 'FunctionEnd', 'SectionEnd', 'SectionGroupEnd', 'PageExEnd', '!endif'];
+
+/** Is the line at `index` of `lines` outside every block: as many blocks closed as opened above it. */
+function atTopLevel(lines, index) {
+  const above = lines.slice(0, index).map((line) => line.trim());
+  const count = (words) => above.filter((line) => words.some((word) => line === word || line.startsWith(`${word} `))).length;
+  return count(BLOCK_OPENERS) === count(BLOCK_CLOSERS);
+}
+
 const config = await import(pathToFileURL(path.join(APP, 'electron-builder.config.mjs')).href);
 const manifest = loadManifest();
 const sample = config.createConfig({ version: '1.19.3', serverDir: path.join(ROOT, 'dist', 'x-aim'), outputDir: path.join(ROOT, 'dist', 'x-out') });
@@ -498,13 +509,21 @@ describe('the installer script', () => {
     .filter((line) => !line.trimStart().startsWith('#'))
     .join('\n');
 
+  it('tells a top-level line from one inside a macro, a function, a section, a page or any of the compiler\'s conditions (so the CRCCheck test below can fail)', () => {
+    const at = (...lines) => atTopLevel(lines, lines.findIndex((line) => line.trim() === 'CRCCheck off'));
+    assert.equal(at('!macro a', '!macroend', 'CRCCheck off'), true);
+    assert.equal(at('!ifndef A', '!define A 1', '!endif', 'CRCCheck off', '!macro b', '  x', '!macroend'), true);
+    for (const opener of ['!macro a', 'Function f', 'Section s', 'SectionGroup g', 'PageEx license', '!if 1 == 1', '!ifdef A', '!ifndef A', '!ifmacrodef a', '!ifmacrondef a']) {
+      assert.equal(at(opener, 'CRCCheck off'), false, `inside ${opener}`);
+    }
+    assert.equal(at('!ifmacrondef a', '  CRCCheck off', '!endif'), false, 'a line inside an !ifmacrondef block');
+  });
+
   it('turns the installer\'s own check of its file off, once, at the top level, so no "verifying installer" window shows in a silent update or in a person\'s own install; and nothing the packager does turns it back on', () => {
     const lines = code.split('\n');
     const isCrc = (line) => line.trim().startsWith('CRCCheck');
     assert.deepEqual(lines.filter(isCrc), ['CRCCheck off'], 'one CRCCheck line in the script, at the first column, saying off');
-    const before = lines.slice(0, lines.findIndex(isCrc)).map((line) => line.trim());
-    const count = (words) => before.filter((line) => words.some((word) => line === word || line.startsWith(`${word} `))).length;
-    assert.equal(count(['!macro', 'Function', 'Section', 'SectionGroup', '!if', '!ifdef', '!ifndef', '!ifmacrodef']), count(['!macroend', 'FunctionEnd', 'SectionEnd', 'SectionGroupEnd', '!endif']), 'outside every macro, function, section and condition');
+    assert.ok(atTopLevel(lines, lines.findIndex(isCrc)), 'outside every macro, function, section, page and condition');
     // The packager includes this file above its template (a test below), and none of its templates but the portable one's sets the check; its own code names no /NCRC and no CRC setting.
     const templates = path.join(libDir, 'templates', 'nsis');
     const setting = readdirSync(templates, { recursive: true })

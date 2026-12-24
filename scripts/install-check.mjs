@@ -1430,7 +1430,7 @@ export const CAPTURE_NOTE = "a window of the installer's process that no page he
  * What the drive script wrote of the windows of no known page (its `dump` lines and its capture notes). When the drive recorded a problem or stopped they are printed in full at once (and are the windows' dump
  * of this drive). On a drive that went right ONE line says how many windows and each one's class and title, and the full lines are kept to be printed
  * if the drive or a later step recorded a problem (`sayHeldDumps`). The installer turns its own check of its file off (`CRCCheck off` in build/installer.nsh), so no "verifying installer" window is expected any more: one among
- * these lines means that setting did not reach the compiled installer, and the silent update's window watch fails on it too; the lines are still said and not failed here, because the installer's own pages may also show a window no page here knows.
+ * these lines most likely means that setting did not reach the compiled installer, and the silent update's window watch fails on it too; the lines are still said and not failed here, because the installer's own pages may also show a window no page here knows.
  */
 function sayCaptured(ctx, kind, result) {
   const captureNotes = result.notes.filter((note) => note.startsWith(CAPTURE_NOTE));
