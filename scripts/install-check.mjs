@@ -16,7 +16,7 @@
 //               a window watch (scripts/install-check.ahk, mode=watch) runs from before AIM starts until the installer ends; then the record still leaves the tool out and its folder is absent, the shortcut is there, the Run value
 //               and the approval are byte for byte as they were, no installer window ever showed, AIM was not started again, the uninstall entry says the build's version, and the install ran (the installer was seen and ended, AIM's log says it installed, the record was written again)
 //   restartUpdate  the update again, with the test switch that restarts AIM to install it: AIM stops, the updater runs the installer silently and with --force-run (its Executing line in AIM's shell log says so), and the installer starts AIM again,
-//               once, with --updated (the log says so once); exactly one main AIM.exe runs within a minute of the installer's end and stays; everything the silent update judges holds again (the choices, no installer window, the version, the install ran); then AIM.exe --quit
+//               once, with --updated (the log says so once); exactly one main AIM.exe runs within 15 seconds of the installer's end and stays; everything the silent update judges holds again (the choices, no installer window, the version, the install ran); then AIM.exe --quit
 //   uninstall   `Uninstall AIM.exe /S`: the program folder, the uninstall entry, the desktop shortcut and the start entry are gone, and the copy of the uninstaller NSIS runs from the temp folder has ended
 //   always      (a finally) windows closed, what the check started ended, what is left of the install, the start entry and the data folder it made removed
 //

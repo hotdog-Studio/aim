@@ -597,8 +597,8 @@ describe('the drive script\'s result', () => {
   });
 
   it('keeps the error and the dump of a drive that stopped (the open window\'s title, and every control\'s text and state)', () => {
-    const result = parseDriveResult(resultText(['started', 7], ['error', 'no installer window with \'Completed\' in its title within 900 seconds (Error)'], ['dump', 'window', 99, '#32770', 'AIM Setup: Installing'], ['dump', 'control', 'Button', 'Cancel', 'checked=', 'enabled=1']));
-    assert.match(result.error, /within 900 seconds/);
+    const result = parseDriveResult(resultText(['started', 7], ['error', 'no installer window with \'Completed\' in its title within 670 seconds (Error)'], ['dump', 'window', 99, '#32770', 'AIM Setup: Installing'], ['dump', 'control', 'Button', 'Cancel', 'checked=', 'enabled=1']));
+    assert.match(result.error, /within 670 seconds/);
     assert.deepEqual(result.dump, ['window\t99\t#32770\tAIM Setup: Installing', 'control\tButton\tCancel\tchecked=\tenabled=1']);
   });
 
@@ -1885,7 +1885,7 @@ describe('the whole check', () => {
   it('fails with the drive\'s error, the open windows and the drive\'s dump when the script stopped', async () => {
     const { world, deps } = makeWorld({
       driveFails: () => true,
-      driveText: () => [['started', 1], ['error', 'no installer window with \'Completed\' in its title within 900 seconds (Error)'], ['dump', 'window', 5, '#32770', 'AIM Setup: Installing'], ['dump', 'control', 'Button', 'Cancel', 'checked=', 'enabled=1']],
+      driveText: () => [['started', 1], ['error', 'no installer window with \'Completed\' in its title within 670 seconds (Error)'], ['dump', 'window', 5, '#32770', 'AIM Setup: Installing'], ['dump', 'control', 'Button', 'Cancel', 'checked=', 'enabled=1']],
       windows: [{ hwnd: 5, pid: 9000, name: 'AIM-1.19.18-win-x64-setup.exe', className: '#32770', title: 'AIM Setup: Installing' }, { hwnd: 6, pid: 1, name: 'explorer.exe', className: 'Shell_TrayWnd', title: '' }],
     });
     assert.equal(await runInstallCheck(deps), 1);
@@ -3222,8 +3222,8 @@ describe('what the drive script recorded and went on from', () => {
   it('is listed first among what a drive is judged by, whole or stopped', () => {
     const result = parseDriveResult(resultText(...goodNewLines(), ['problem', 'the box \'Run AIM\' (could not be set)']));
     assert.equal(driveProblems(result, DRIVES.new, EXPECTED)[0], 'the drive script recorded: the box \'Run AIM\' (could not be set)');
-    const stopped = parseDriveResult(resultText(['problem', 'the Finish page was not reached (x)'], ['error', 'the installer\'s finish page did not appear within 900 seconds']));
-    assert.deepEqual(driveProblems(stopped, DRIVES.new, EXPECTED), ['the drive script recorded: the Finish page was not reached (x)', 'the drive script stopped: the installer\'s finish page did not appear within 900 seconds']);
+    const stopped = parseDriveResult(resultText(['problem', 'the Finish page was not reached (x)'], ['error', 'the installer\'s finish page did not appear within 670 seconds']));
+    assert.deepEqual(driveProblems(stopped, DRIVES.new, EXPECTED), ['the drive script recorded: the Finish page was not reached (x)', 'the drive script stopped: the installer\'s finish page did not appear within 670 seconds']);
   });
 });
 
@@ -3252,7 +3252,7 @@ describe('the check goes on past a problem it recorded and lists every one at th
   it('stops where it cannot go on (the Finish page never comes), keeps what the script recorded before it, and cleans up', async () => {
     const { world, deps } = makeWorld({
       driveFails: () => true,
-      driveText: () => [['started', 1], ['problem', 'the Finish page was not reached (the installer\'s finish page did not appear within 900 seconds (the window showed: the progress page))'], ['error', 'the installer\'s finish page did not appear within 900 seconds'], ['dump', 'window', 5, '#32770', 'AIM Setup ']],
+      driveText: () => [['started', 1], ['problem', 'the Finish page was not reached (the installer\'s finish page did not appear within 670 seconds (the window showed: the progress page))'], ['error', 'the installer\'s finish page did not appear within 670 seconds'], ['dump', 'window', 5, '#32770', 'AIM Setup ']],
     });
     assert.equal(await runInstallCheck(deps), 1);
     const text = joined(world);
@@ -3328,7 +3328,7 @@ describe('the windows are dumped once per drive', () => {
     const { world, deps } = makeWorld({
       record: (leftOut) => Buffer.from(recordBytes(leftOut).toString('latin1').replaceAll('\r\n', '\n'), 'latin1'),
       driveFails: (kind) => kind === 'upgrade',
-      driveText: (kind, lines) => (kind === 'upgrade' ? [['started', 1], ['error', 'the installer\'s finish page did not appear within 1200 seconds']] : lines),
+      driveText: (kind, lines) => (kind === 'upgrade' ? [['started', 1], ['error', 'the installer\'s finish page did not appear within 770 seconds']] : lines),
     });
     assert.equal(await runInstallCheck(deps), 1);
     assert.equal(world.calls.filter((call) => call === 'dump windows').length, 2, 'one for the first drive\'s later problem, one for the second drive\'s stop');
