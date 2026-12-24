@@ -244,6 +244,14 @@ describe('roomProblem (the free-space floor of --min-free)', () => {
     assert.ok(!low.includes('trim'), 'no word of a cache trim: where it matters the trim has already run');
   });
 
+  it('says which floor applied and why when it is told (the build image is here, or has to be made)', async () => {
+    const line = await roomProblem({ out: OUT, minFree: '9g', because: 'the build image is here', statfs: fakeStatfs({ free: 9 * GIB - 4096, folders: [OUT] }).statfs });
+    assert.equal(line, `not enough room: ${OUT} has 9.0 GiB (${9 * GIB - 4096} bytes) free and the floor is 9g (9.0 GiB, ${9 * GIB} bytes: the build image is here); make room on that disk`);
+    const made = await roomProblem({ out: OUT, minFree: '10g', because: 'the build image has to be made', statfs: fakeStatfs({ free: 9.6 * GIB, folders: [OUT] }).statfs });
+    assert.ok(made.includes('and the floor is 10g (10.0 GiB, 10737418240 bytes: the build image has to be made); make room on that disk'));
+    assert.equal(await roomProblem({ out: OUT, minFree: '9g', because: 'the build image is here', statfs: fakeStatfs({ free: 9 * GIB, folders: [OUT] }).statfs }), undefined);
+  });
+
   it('measures the nearest folder that exists when the output folder does not yet (and says that folder)', async () => {
     const parent = path.dirname(OUT);
     const at = fakeStatfs({ free: 1 * GIB, folders: [parent] });
@@ -313,22 +321,27 @@ describe('optionProblem', () => {
     assert.match(optionProblem({ ...O, minFree: '10' }), /min-free/);
     assert.equal(optionProblem({ ...O, minFree: '10g' }), undefined);
     assert.equal(optionProblem({ ...O, minFree: undefined }), undefined);
+    assert.equal(optionProblem({ ...O, minFree: '10g', minFreeCached: '9g' }), undefined);
+    assert.equal(optionProblem({ ...O, minFree: '10g', minFreeCached: '10g' }), undefined);
+    assert.match(optionProblem({ ...O, minFree: '10g', minFreeCached: '9' }), /min-free-cached/);
+    assert.match(optionProblem({ ...O, minFreeCached: '9g' }), /--min-free-cached needs --min-free/);
+    assert.match(optionProblem({ ...O, minFree: '9g', minFreeCached: '10g' }), /--min-free-cached .* not .* above --min-free/);
   });
 });
 
 describe('parseArgs', () => {
   it('reads a full command line, with the defaults for memory', () => {
     assert.deepEqual(parseArgs(['--arch', 'arm64', '--version', '1.20.0', '--out', 'dist/appimage'], '/work'), {
-      options: { arch: 'arm64', version: '1.20.0', out: path.resolve('/work', 'dist/appimage'), memory: '3g', name: undefined, headlessStart: false, minFree: undefined },
+      options: { arch: 'arm64', version: '1.20.0', out: path.resolve('/work', 'dist/appimage'), memory: '3g', name: undefined, headlessStart: false, minFree: undefined, minFreeCached: undefined, removeOlderImages: false },
     });
     assert.deepEqual(parseArgs(['--arch', 'x64', '--version', '1.20.0', '--out', OUT, '--memory', '6g', '--name', 'mine'], '/work'), {
-      options: { arch: 'x64', version: '1.20.0', out: OUT, memory: '6g', name: 'mine', headlessStart: false, minFree: undefined },
+      options: { arch: 'x64', version: '1.20.0', out: OUT, memory: '6g', name: 'mine', headlessStart: false, minFree: undefined, minFreeCached: undefined, removeOlderImages: false },
     });
   });
 
   it('takes --headless-start, a flag with no value, anywhere among the options, and it is false when the flag is absent', () => {
     const pairs = ['--arch', 'arm64', '--version', '1.20.0', '--out', OUT, '--memory', '2500m', '--name', 'mine'];
-    const wanted = { arch: 'arm64', version: '1.20.0', out: OUT, memory: '2500m', name: 'mine', headlessStart: true, minFree: undefined };
+    const wanted = { arch: 'arm64', version: '1.20.0', out: OUT, memory: '2500m', name: 'mine', headlessStart: true, minFree: undefined, minFreeCached: undefined, removeOlderImages: false };
     assert.deepEqual(parseArgs([...pairs, '--headless-start'], '/work'), { options: wanted });
     assert.deepEqual(parseArgs(['--headless-start', ...pairs], '/work'), { options: wanted });
     assert.deepEqual(parseArgs([...pairs.slice(0, 4), '--headless-start', ...pairs.slice(4)], '/work'), { options: wanted });
@@ -342,6 +355,19 @@ describe('parseArgs', () => {
     assert.equal(parseArgs(['--min-free', '512M', ...base, '--headless-start'], '/work').options.minFree, '512M');
     for (const bad of ['10', '0g', 'lots', '10gb', '-1g', '']) assert.match(parseArgs([...base, '--min-free', bad], '/work').error, /--min-free/, bad);
     assert.match(parseArgs([...base, '--min-free'], '/work').error, /--min-free needs a value/);
+  });
+
+  it('takes --min-free-cached as a size, and --remove-older-images as a flag with no value, anywhere among the options', () => {
+    const base = ['--arch', 'arm64', '--version', '1.20.0', '--out', OUT];
+    const parsed = parseArgs(['--remove-older-images', ...base, '--min-free', '10g', '--min-free-cached', '9g', '--headless-start'], '/work');
+    assert.equal(parsed.options.minFreeCached, '9g');
+    assert.equal(parsed.options.minFree, '10g');
+    assert.equal(parsed.options.removeOlderImages, true);
+    assert.equal(parseArgs(base, '/work').options.removeOlderImages, false);
+    assert.equal(parseArgs(base, '/work').options.minFreeCached, undefined);
+    assert.match(parseArgs([...base, '--min-free-cached', '9g'], '/work').error, /--min-free-cached needs --min-free/);
+    assert.match(parseArgs([...base, '--remove-older-images', 'yes'], '/work').error, /yes/);
+    assert.match(parseArgs([...base, '--min-free', '10g', '--min-free-cached', 'lots'], '/work').error, /--min-free-cached/);
   });
 
   it('still refuses an unknown option, a value given to the flag, and what is missing, with the flag given', () => {
@@ -380,6 +406,8 @@ function dockerAnswer(args, options) {
   if (verb === 'image' && second === 'inspect') return answer(options.imageHere ? 0 : 1);
   if (verb === 'create') return answer(options.createCode, NO_SPACE);
   if (verb === 'commit') return answer(options.commitCode, NO_SPACE);
+  if (verb === 'image' && second === 'ls') return { status: 0, stdout: `${options.listedImages.join('\n')}\n`, stderr: '' };
+  if (verb === 'image' && second === 'rm' && options.failImageRm.includes(third)) return answer(1, `Error response from daemon: conflict: unable to delete ${third} (must be forced) - image is being used by stopped container 0a1b2c`);
   if (verb === 'rm' && options.failRm.includes(third)) return answer(1, 'Error: removal of container is already in progress');
   if (verb === 'cp') return copyAnswer(args, options);
   return answer(0);
@@ -387,11 +415,11 @@ function dockerAnswer(args, options) {
 
 /**
  * Stand-ins for the runner. `runExit` is the exit code `docker run` ends with; `missing` lists the container paths `docker cp` cannot find; `imageHere` is whether the image is
- * cached; `archiveCode` is git archive's exit code; `buildCode` is `docker build`'s; `cannotStart` makes `docker run` fail to start; `commitCode` is `docker commit`'s; `createCode` is `docker create`'s (the copy-out container); `failRm` lists the containers `docker rm` cannot remove; `smokeExit` maps the run (`on`, `off`)
+ * cached; `archiveCode` is git archive's exit code; `buildCode` is `docker build`'s; `cannotStart` makes `docker run` fail to start; `commitCode` is `docker commit`'s; `createCode` is `docker create`'s (the copy-out container); `failRm` lists the containers `docker rm` cannot remove; `listedImages` is what `docker image ls` prints (one `repository:tag` per line); `failImageRm` lists the tags `docker image rm` cannot remove; `smokeExit` maps the run (`on`, `off`)
  * to the exit code its container ends with; `noLogs` makes `docker cp` of a red run's logs fail. `calls` holds every command in order
  * (`[command, ...args]`), `stdin` what the container's stdin received, `dirs` the folders made.
  */
-function fakeDeps({ runExit = 0, missing = [], imageHere = true, archiveCode = 0, buildCode = 0, cannotStart = false, commitCode = 0, smokeExit = {}, noLogs = false, createCode = 0, failRm = [] } = {}) {
+function fakeDeps({ runExit = 0, missing = [], imageHere = true, archiveCode = 0, buildCode = 0, cannotStart = false, commitCode = 0, smokeExit = {}, noLogs = false, createCode = 0, failRm = [], listedImages = [], failImageRm = [] } = {}) {
   const calls = [];
   const logs = [];
   const dirs = [];
@@ -409,7 +437,7 @@ function fakeDeps({ runExit = 0, missing = [], imageHere = true, archiveCode = 0
     },
     runSync: (command, args) => {
       calls.push([command, ...args]);
-      return dockerAnswer(args, { imageHere, commitCode, createCode, failRm, noLogs, missing });
+      return dockerAnswer(args, { imageHere, commitCode, createCode, failRm, noLogs, missing, listedImages, failImageRm });
     },
     start: (command, args) => {
       calls.push([command, ...args]);
@@ -801,6 +829,118 @@ describe('buildAppImage', () => {
       const { calls, deps } = fakeDeps({ missing: [`${CONTAINER_OUT}/${APPIMAGE}`] });
       await assert.rejects(() => buildAppImage(O, deps), /no AppImage at/);
       assert.ok(calls.some((call) => call[1] === 'rm' && call[3] === COPY));
+    });
+  });
+
+  describe('with a floor that follows what is cached (--min-free and --min-free-cached)', () => {
+    const ARM = { ...O, arch: 'arm64', headlessStart: true, minFree: '10g', minFreeCached: '9g' };
+    const ARM_TAG = appImageImageTag('arm64');
+    const refusal = (free, because, floor) => `AppImage build failed: not enough room: ${OUT} has ${(free / GIB).toFixed(1)} GiB (${free} bytes) free and the floor is ${floor}g (${floor}.0 GiB, ${floor * GIB} bytes: ${because}); make room on that disk`;
+
+    it('the image there: the lower floor decides (9.5 GiB passes), and the build goes on', async () => {
+      const at = fakeStatfs({ free: 9.5 * GIB, folders: [OUT] });
+      const { calls, deps } = fakeDeps({ imageHere: true });
+      await buildAppImage(ARM, { ...deps, statfs: at.statfs });
+      assert.deepEqual(at.asked, [OUT]);
+      assert.deepEqual(calls[0], ['docker', 'image', 'inspect', ARM_TAG]);
+      assert.equal(DOCKER_OF(calls, 'run').length, 2, 'the build container and the one smoke container were started');
+    });
+
+    it('the image there, less than the lower floor: one line says the lower floor applied because the image is here, and nothing is started', async () => {
+      const at = fakeStatfs({ free: 8.5 * GIB, folders: [OUT] });
+      const { calls, deps } = fakeDeps({ imageHere: true });
+      await assert.rejects(() => buildAppImage(ARM, { ...deps, statfs: at.statfs }), (error) => error.message === refusal(8.5 * GIB, 'the build image is here', 9));
+      assert.deepEqual(calls, [['docker', 'image', 'inspect', ARM_TAG]], 'only the read-only look at the image: no container, no output folder, no image build');
+    });
+
+    it('the image absent: the higher floor decides, so 9.5 GiB is refused with the line that says the image has to be made', async () => {
+      const at = fakeStatfs({ free: 9.5 * GIB, folders: [OUT] });
+      const { calls, dirs, deps } = fakeDeps({ imageHere: false });
+      await assert.rejects(() => buildAppImage(ARM, { ...deps, statfs: at.statfs }), (error) => error.message === refusal(9.5 * GIB, 'the build image has to be made', 10));
+      assert.deepEqual(calls, [['docker', 'image', 'inspect', ARM_TAG]], 'the image is not built when there is no room');
+      assert.deepEqual(dirs, [], 'no output folder is made');
+    });
+
+    it('the image absent, room for the higher floor: it is built, then the build goes on', async () => {
+      const at = fakeStatfs({ free: 10 * GIB, folders: [OUT] });
+      const { calls, deps } = fakeDeps({ imageHere: false });
+      await buildAppImage(ARM, { ...deps, statfs: at.statfs });
+      assert.ok(calls.some((call) => call[1] === 'build' && call.includes(ARM_TAG)));
+    });
+
+    it('looks at the image only when it has two floors to choose from: one --min-free alone is the one floor, with no reason said, and no extra look', async () => {
+      const at = fakeStatfs({ free: 4.5 * GIB, folders: [OUT] });
+      const { calls, deps } = fakeDeps();
+      await assert.rejects(() => buildAppImage({ ...O, minFree: '10g' }, { ...deps, statfs: at.statfs }), (error) => !error.message.includes('build image') && error.message.endsWith('make room on that disk'));
+      assert.deepEqual(calls, []);
+    });
+  });
+
+  describe('with the removal of older build images (--remove-older-images)', () => {
+    const ARM = { ...O, arch: 'arm64', removeOlderImages: true, minFree: '10g', minFreeCached: '9g' };
+    const ARM_TAG = appImageImageTag('arm64');
+    const OLD_A = 'aim-appimage-build:arm64-aaaaaaaaaaaa';
+    const OLD_B = 'aim-appimage-build:arm64-0123456789ab';
+    const LISTED = [ARM_TAG, OLD_A, OLD_B, 'aim-appimage-build:x64-cccccccccccc', 'aim-appimage:arm64-aaaaaaaaaaaa', 'aim-appimage-build:arm64-notahash', 'aim-appimage-build:arm64-aaaaaaaaaaaa-extra', 'aim-appimage-smoke:aim-appimage-arm64-7', 'aim-appimage-build:<none>', '<none>:<none>', ''];
+    const LISTING = ['docker', 'image', 'ls', '--format', '{{.Repository}}:{{.Tag}}', '--filter', 'reference=aim-appimage-build:arm64-*'];
+    const removals = (calls) => calls.filter((call) => call[1] === 'image' && call[2] === 'rm' && call.at(-1).startsWith('aim-appimage-build:'));
+
+    it('lists the build images of its architecture and removes only the older ones, by tag: never the current tag, never another image, never with -f and never a prune', async () => {
+      const at = fakeStatfs({ free: 20 * GIB, folders: [OUT] });
+      const { calls, deps } = fakeDeps({ listedImages: LISTED });
+      await buildAppImage(ARM, { ...deps, statfs: at.statfs });
+      assert.deepEqual(calls.slice(0, 3), [LISTING, ['docker', 'image', 'rm', OLD_A], ['docker', 'image', 'rm', OLD_B]]);
+      assert.deepEqual(removals(calls).map((call) => call.at(-1)), [OLD_A, OLD_B]);
+      assert.ok(!calls.some((call) => call.includes('prune') || (call[2] === 'rm' && call.includes('-f') && call[1] === 'image' && call.at(-1).startsWith('aim-appimage-build:'))));
+      assert.ok(!calls.some((call) => call[1] === 'image' && call[2] === 'rm' && call.at(-1) === ARM_TAG), 'the tag it uses is kept');
+    });
+
+    it('prints one line for each: the tag, and that it is an older build image', async () => {
+      const { deps, logs } = fakeDeps({ listedImages: LISTED });
+      await buildAppImage(ARM, { ...deps, statfs: fakeStatfs({ free: 20 * GIB, folders: [OUT] }).statfs });
+      assert.deepEqual(logs.filter((line) => line.includes('older build image')), [`removing an older build image: ${OLD_A}`, `removing an older build image: ${OLD_B}`]);
+    });
+
+    it('does it before the room check, so that the space it frees counts', async () => {
+      const { calls, deps } = fakeDeps({ listedImages: LISTED });
+      const statfs = (folder) => {
+        calls.push(['statfs', folder]);
+        return Promise.resolve({ bavail: (20 * GIB) / 4096, bsize: 4096 });
+      };
+      await buildAppImage(ARM, { ...deps, statfs });
+      const at = (match) => calls.findIndex(match);
+      assert.ok(at((call) => call[0] === 'docker' && call[2] === 'rm' && call.at(-1) === OLD_B) >= 0, 'the removals are made');
+      assert.ok(at((call) => call[0] === 'docker' && call[2] === 'rm' && call.at(-1) === OLD_B) < at((call) => call[0] === 'statfs'), 'the removals first');
+      assert.ok(at((call) => call[0] === 'statfs') < at((call) => call[0] === 'git'), 'the check before anything starts');
+    });
+
+    it('prints a line for a removal that fails and goes on to the room check, which decides', async () => {
+      const at = fakeStatfs({ free: 20 * GIB, folders: [OUT] });
+      const { calls, deps, logs } = fakeDeps({ listedImages: LISTED, failImageRm: [OLD_A] });
+      await buildAppImage(ARM, { ...deps, statfs: at.statfs });
+      assert.ok(logs.some((line) => line.startsWith(`could not remove the older build image ${OLD_A}: `) && line.includes('being used by stopped container')));
+      assert.deepEqual(removals(calls).map((call) => call.at(-1)), [OLD_A, OLD_B], 'the next one is still tried');
+      assert.deepEqual(at.asked, [OUT], 'the room check ran');
+      const low = fakeStatfs({ free: 5 * GIB, folders: [OUT] });
+      await assert.rejects(() => buildAppImage(ARM, { ...fakeDeps({ listedImages: LISTED, failImageRm: [OLD_A] }).deps, statfs: low.statfs }), /not enough room/);
+    });
+
+    it('goes on when the listing itself fails', async () => {
+      const { deps, logs } = fakeDeps({ listedImages: LISTED });
+      const failing = { ...deps, runSync: (command, args) => (args[1] === 'ls' ? { status: 1, stdout: '', stderr: 'Cannot connect' } : deps.runSync(command, args)) };
+      await buildAppImage(ARM, { ...failing, statfs: fakeStatfs({ free: 20 * GIB, folders: [OUT] }).statfs });
+      assert.ok(logs.some((line) => line.startsWith('could not list the older build images: Cannot connect')));
+    });
+
+    it('removes a build image of the architecture it builds for, and only with the option', async () => {
+      const { calls, deps } = fakeDeps({ listedImages: LISTED });
+      await buildAppImage({ ...O, arch: 'arm64' }, deps);
+      assert.equal(calls.filter((call) => call[1] === 'image' && call[2] === 'ls').length, 0, 'no listing without the option');
+      assert.equal(removals(calls).length, 0);
+      const x64 = fakeDeps({ listedImages: [TAG, 'aim-appimage-build:x64-bbbbbbbbbbbb', OLD_A] });
+      await buildAppImage({ ...O, removeOlderImages: true }, x64.deps);
+      assert.deepEqual(removals(x64.calls).map((call) => call.at(-1)), ['aim-appimage-build:x64-bbbbbbbbbbbb']);
+      assert.ok(x64.calls[0].includes('reference=aim-appimage-build:x64-*'));
     });
   });
 

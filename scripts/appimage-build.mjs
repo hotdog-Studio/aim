@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // Builds the Linux AppImage in a container of the build image (scripts/appimage-image.mjs: Ubuntu 22.04, so the result runs on Ubuntu 22.04 and newer).
 //
-//   node scripts/appimage-build.mjs --arch x64|arm64 --version <MAJOR.MINOR.PATCH> --out <folder> [--memory 3g] [--name <container name>] [--headless-start] [--min-free <size>]
+//   node scripts/appimage-build.mjs --arch x64|arm64 --version <MAJOR.MINOR.PATCH> --out <folder> [--memory 3g] [--name <container name>] [--headless-start] [--min-free <size> [--min-free-cached <size>]] [--remove-older-images]
 //
 // `git archive HEAD` goes into `docker run -i` on stdin; inside, a script unpacks it and runs the steps below in order, each named in the log. A step that fails ends the run with
 // its own exit code (STEP_EXIT_BASE + its place), which says here which step it was. The container is not started with --rm, so that it can be committed once it ended, and
@@ -27,6 +27,13 @@
 // line that says where, how much is free and what the floor is. A small board whose disk holds the system, Docker's data and the agent's workspace together would otherwise fill the disk in the middle of the
 // build; the check makes that a clear failure of its own. Without the option there is no floor and nothing is measured.
 //
+// With --min-free-cached <size> (and --min-free, the higher or equal one) the floor follows what is cached: the build looks first whether its build image is already here (the same `docker image inspect` the
+// image check makes). The image there, it needs less room (it does not make the image) and --min-free-cached applies; the image to be made, --min-free applies. The line that refuses says which floor applied and why.
+//
+// With --remove-older-images the build first removes the build images of its architecture that are older than the one it uses (`docker image rm <tag>`, by tag, one log line each, never the current one, never
+// with -f, never a prune): a change to the build image's inputs makes another tag and nothing else removes the old one, and the disk of a small board would keep them all. It runs before the room check, so that
+// the space it frees counts; a removal that fails is logged and the check decides.
+//
 // Everything that touches the system is injected (`deps`: `start` and `runSync` of scripts/run.mjs, `mkdir`, `removeFile`, `statfs`, `log`), so scripts/appimage-build.test.mjs drives it with a fake
 // Docker. `main` wires the real ones. Exit codes: 0 built; 1 the build failed; 2 a bad command line.
 import console from 'node:console';
@@ -35,7 +42,7 @@ import { mkdir, rm, statfs as fsStatfs } from 'node:fs/promises';
 import path from 'node:path';
 import process from 'node:process';
 import { pathToFileURL } from 'node:url';
-import { APPIMAGE_ARCHES, CACHE_DIRS, ensureAppImageImage, exitCodeOf } from './appimage-image.mjs';
+import { APPIMAGE_ARCHES, appImageImageTag, CACHE_DIRS, ensureAppImageImage, exitCodeOf } from './appimage-image.mjs';
 import { appImageFileName, updateFileName } from './appimage-names.mjs';
 import { removeOnSignal } from './lane-run.mjs';
 import { runner } from './run.mjs';
@@ -180,29 +187,41 @@ export function sizeBytes(size) {
 }
 
 /** The first thing wrong with the options of a build, as a sentence naming the option, or undefined. */
-export function optionProblem({ arch, version, out, memory, name, minFree }) {
+export function optionProblem({ arch, version, out, memory, name, minFree, minFreeCached }) {
   if (!APPIMAGE_ARCHES.includes(arch)) return `--arch must be ${APPIMAGE_ARCHES.join(' or ')} (got '${arch}')`;
   if (!/^\d+\.\d+\.\d+$/.test(version ?? '')) return `--version must be MAJOR.MINOR.PATCH (got '${version}')`;
   if (typeof out !== 'string' || out === '') return '--out must be a folder';
   if (!SIZE.test(memory ?? '')) return `--memory must be a size such as 3g (got '${memory}')`;
   if (!/^[A-Za-z0-9][A-Za-z0-9_.-]*$/.test(name ?? '')) return `--name must be a container name of letters, digits, '_', '.' and '-' (got '${name}')`;
+  return floorProblem({ minFree, minFreeCached });
+}
+
+/** The first thing wrong with the floors of free space (`--min-free`, and `--min-free-cached` for a build image that is already here), or undefined. */
+function floorProblem({ minFree, minFreeCached }) {
   if (minFree !== undefined && !SIZE.test(minFree)) return `--min-free must be a size such as 10g (got '${minFree}')`;
+  if (minFreeCached === undefined) return undefined;
+  if (!SIZE.test(minFreeCached)) return `--min-free-cached must be a size such as 9g (got '${minFreeCached}')`;
+  if (minFree === undefined) return '--min-free-cached needs --min-free (the floor when the build image has to be made)';
+  if (sizeBytes(minFreeCached) > sizeBytes(minFree)) return `--min-free-cached (${minFreeCached}) must not be above --min-free (${minFree})`;
   return undefined;
 }
 
 /** The names of the options the command line takes, each with a value. */
-const OPTION_NAMES = new Set(['--arch', '--version', '--out', '--memory', '--name', '--min-free']);
+const OPTION_NAMES = new Set(['--arch', '--version', '--out', '--memory', '--name', '--min-free', '--min-free-cached']);
 
-/** The one option that takes no value: the build makes the sandbox-off smoke run alone (`smokeModes`). */
+/** The options that take no value: the build makes the sandbox-off smoke run alone (`smokeModes`); the build removes the older build images of its architecture first (`removeOlderBuildImages`). */
 const HEADLESS_START = '--headless-start';
+const REMOVE_OLDER_IMAGES = '--remove-older-images';
+const FLAGS = new Set([HEADLESS_START, REMOVE_OLDER_IMAGES]);
 
 /**
- * The options of a command line: `{ options }` (`out` resolved against `cwd`, `memory` defaulted, `name` left undefined when not given: `main` makes one, `minFree` undefined when not given, `headlessStart` false unless the flag is given
+ * The options of a command line: `{ options }` (`out` resolved against `cwd`, `memory` defaulted, `name` left undefined when not given: `main` makes one, `minFree` and `minFreeCached` undefined when not given, `headlessStart` and `removeOlderImages` false unless the flag is given
  * anywhere among them) or `{ error }`. The name is checked only when given, the rest always, so that nothing starts on a wrong value.
  */
 export function parseArgs(argv, cwd = process.cwd()) {
   const headlessStart = argv.includes(HEADLESS_START);
-  const pairs = argv.filter((arg) => arg !== HEADLESS_START);
+  const removeOlderImages = argv.includes(REMOVE_OLDER_IMAGES);
+  const pairs = argv.filter((arg) => !FLAGS.has(arg));
   const given = {};
   for (let at = 0; at < pairs.length; at += 2) {
     const option = pairs[at];
@@ -211,7 +230,7 @@ export function parseArgs(argv, cwd = process.cwd()) {
     given[option.slice(2)] = pairs[at + 1];
   }
   for (const required of ['arch', 'version', 'out']) if (given[required] === undefined) return { error: `--${required} is required` };
-  const options = { arch: given.arch, version: given.version, out: path.resolve(cwd, given.out), memory: given.memory ?? DEFAULT_MEMORY, name: given.name, headlessStart, minFree: given['min-free'] };
+  const options = { arch: given.arch, version: given.version, out: path.resolve(cwd, given.out), memory: given.memory ?? DEFAULT_MEMORY, name: given.name, headlessStart, minFree: given['min-free'], minFreeCached: given['min-free-cached'], removeOlderImages };
   const problem = optionProblem({ ...options, name: options.name ?? 'placeholder' });
   return problem === undefined ? { options } : { error: problem };
 }
@@ -236,13 +255,47 @@ async function freeSpace(folder, statfs) {
 
 /**
  * The one line that says a build has no room, or undefined when the filesystem holding `out` has `minFree` (a size) or more free. The workspace and Docker's data share one disk on the small board this
- * is for, so the workspace's filesystem is the one measured.
+ * is for, so the workspace's filesystem is the one measured. `because` (when there are two floors) says why this one applied.
  */
-export async function roomProblem({ out, minFree, statfs }) {
+export async function roomProblem({ out, minFree, because, statfs }) {
   const { folder, free } = await freeSpace(out, statfs);
   const floor = sizeBytes(minFree);
   if (free >= floor) return undefined;
-  return `not enough room: ${folder} has ${gib(free)} (${free} bytes) free and the floor is ${minFree} (${gib(floor)}, ${floor} bytes); make room on that disk`;
+  const why = because === undefined ? '' : `: ${because}`;
+  return `not enough room: ${folder} has ${gib(free)} (${free} bytes) free and the floor is ${minFree} (${gib(floor)}, ${floor} bytes${why}); make room on that disk`;
+}
+
+/**
+ * The floor that applies: `o.minFree` alone, or with `o.minFreeCached` the lower one when the build image `tag` is already here (a build then needs less room: it does not make the image) and the higher one when it
+ * has to be made. `because` says which, for the line that refuses.
+ */
+function floorOf(o, tag, deps) {
+  if (o.minFreeCached === undefined) return { size: o.minFree, because: undefined };
+  const here = deps.runSync('docker', ['image', 'inspect', tag], { stdio: 'ignore' }).status === 0;
+  return here ? { size: o.minFreeCached, because: 'the build image is here' } : { size: o.minFree, because: 'the build image has to be made' };
+}
+
+/**
+ * Removes the build images of `arch` older than `keep`, by tag, each with one line in the log: only `<repository>:<arch>-<12 hex>` names of the build image's own repository, never `keep`, never with `-f` (an image a
+ * container still uses stays, and says so), never a prune. A removal or a listing that fails is logged and the build goes on: the check of the room decides. A change to the build image's inputs makes another tag and
+ * nothing else removes the old one, so a small board's disk would keep every one.
+ */
+function removeOlderBuildImages({ arch, keep, deps }) {
+  const prefix = `${keep.slice(0, keep.indexOf(':'))}:${arch}-`;
+  const listed = deps.runSync('docker', ['image', 'ls', '--format', '{{.Repository}}:{{.Tag}}', '--filter', `reference=${prefix}*`]);
+  if (listed.status !== 0) {
+    deps.log(`could not list the older build images: ${String(listed.stderr ?? '').trim()}`);
+    return;
+  }
+  const older = String(listed.stdout ?? '')
+    .split('\n')
+    .map((line) => line.trim())
+    .filter((tag) => tag !== keep && tag.startsWith(prefix) && /^[0-9a-f]{12}$/.test(tag.slice(prefix.length)));
+  for (const tag of older) {
+    deps.log(`removing an older build image: ${tag}`);
+    const removed = deps.runSync('docker', ['image', 'rm', tag]);
+    if (removed.status !== 0) deps.log(`could not remove the older build image ${tag}: ${String(removed.stderr ?? '').trim()}`);
+  }
 }
 
 /** The sentence for a container that ended with `code`: the step it names, or its own exit code. */
@@ -317,8 +370,11 @@ export async function buildAppImage(o, deps) {
   const problem = optionProblem(o);
   if (problem !== undefined) throw new Error(problem);
   const out = path.resolve(o.out);
+  const current = appImageImageTag(o.arch);
+  if (o.removeOlderImages) removeOlderBuildImages({ arch: o.arch, keep: current, deps });
   if (o.minFree !== undefined) {
-    const noRoom = await roomProblem({ out, minFree: o.minFree, statfs: deps.statfs });
+    const { size, because } = floorOf(o, current, deps);
+    const noRoom = await roomProblem({ out, minFree: size, because, statfs: deps.statfs });
     if (noRoom !== undefined) throw new Error(`AppImage build failed: ${noRoom}`);
   }
   const tag = await ensureAppImageImage(o.arch, deps);
@@ -350,7 +406,7 @@ async function main() {
   const parsed = parseArgs(process.argv.slice(2));
   if (parsed.error !== undefined) {
     console.error(`appimage-build: ${parsed.error}`);
-    console.error('usage: appimage-build.mjs --arch x64|arm64 --version <MAJOR.MINOR.PATCH> --out <folder> [--memory 3g] [--name <container name>] [--headless-start] [--min-free <size>]');
+    console.error('usage: appimage-build.mjs --arch x64|arm64 --version <MAJOR.MINOR.PATCH> --out <folder> [--memory 3g] [--name <container name>] [--headless-start] [--min-free <size> [--min-free-cached <size>]] [--remove-older-images]');
     return 2;
   }
   const options = { ...parsed.options, name: parsed.options.name ?? `aim-appimage-build-${parsed.options.arch}-${randomBytes(4).toString('hex')}` };

@@ -1030,7 +1030,7 @@ describe('the x64 AppImage lane (on main or on request, beside the tests, never 
   });
 });
 
-const ARM_BUILD = "sh \"node scripts/appimage-build.mjs --arch arm64 --version ${version} --out aim-appimage --memory 2500m --name ${name} --headless-start --min-free 10g\"";
+const ARM_BUILD = "sh \"node scripts/appimage-build.mjs --arch arm64 --version ${version} --out aim-appimage --memory 2500m --name ${name} --headless-start --min-free 10g --min-free-cached 9g --remove-older-images\"";
 
 describe('the arm64 AppImage (built on the arm64 agent after its image, the first start only, checked on three images, stashed)', () => {
   it('the lane\'s one bound is its image\'s, the build\'s and the check\'s together, and nothing else of the lane has a bound of its own', () => {
@@ -1052,6 +1052,27 @@ describe('the arm64 AppImage (built on the arm64 agent after its image, the firs
     assert.ok(build.includes('def name = "aim-appimage-arm64-${env.BUILD_NUMBER}"'));
     assert.deepEqual([...build.matchAll(/\bsh\b[^\n]*node scripts\/appimage-build\.mjs[^\n]*/g)].map((m) => m[0]), [ARM_BUILD]);
     assert.ok(build.includes(`stageTimeout('AppImage: arm64', ${ARM_APPIMAGE_BUILD_MINUTES}) {`));
+  });
+
+  it('gives the build both floors (10g when the build image has to be made, 9g when it is here) and the removal of older build images, and only the arm64 line does', () => {
+    const line = ARM_BUILD;
+    assert.ok(line.includes('--min-free 10g --min-free-cached 9g') && line.includes('--remove-older-images'));
+    assert.ok(!/min-free|remove-older/.test(stageText('AppImage: x64')), 'the x64 lane has no floor and keeps its images');
+    assert.equal(code.split('--remove-older-images').length - 1, 1);
+    assert.equal(code.split('--min-free-cached').length - 1, 1);
+  });
+
+  it('removes no image from the Jenkinsfile: the older build images go through the script\'s option, so the lane never names the build image and the trim is the only prune', () => {
+    assert.ok(!/aim-appimage-build|docker image rm [^\n]*arm64-\d/.test(armText));
+    assert.deepEqual(armText.split('\n').filter((line) => line.includes('prune')).map((line) => line.trim()), ["sh 'docker builder prune -f --max-used-space 3GB'"]);
+  });
+
+  it('says in its comment the two floors and why, the removal of older build images, and that the trim is still the only prune', () => {
+    const start = raw.indexOf("// The same agent then makes the arm64 AppImage");
+    const comment = raw.slice(start, raw.indexOf('// It CATCHES its own failure', start));
+    assert.ok(start >= 0 && comment.length > 0);
+    for (const words of ['--min-free-cached', '10 GB when the build image has to be made', '9 GB when it is here', 'older build images', 'the trim is the only prune']) assert.ok(comment.includes(words), words);
+    assert.ok(!/v1\.\d+\.\d+ branch build/.test(raw), 'no cited version of a build that was never released');
   });
 
   it('first sweeps what an earlier build left behind when it died with the agent: the build\'s containers and smoke images, then the check\'s containers and volume, by name filter, each ending in || true', () => {
