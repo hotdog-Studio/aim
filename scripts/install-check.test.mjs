@@ -2105,7 +2105,7 @@ describe('the whole check: the silent update', () => {
 
   it('names an install that did not run, whichever proof is missing: no installer process, no log line, a record nobody wrote', async () => {
     const unseen = await runWith({ installerUnseen: true });
-    assert.match(problemAt(unseen.text, 'silentUpdate: the update'), /the installer was not started from the updater's cache folder within 60 s/);
+    assert.match(problemAt(unseen.text, 'silentUpdate: the update'), /the installer was not started from the updater's cache folder within 15 s/);
     assert.match(problemAt(unseen.text, 'silentUpdate: the install ran'), /the install did not run: the installer was never seen running from the updater's cache folder/);
     const noLine = await runWith({ noInstallingLine: true });
     assert.equal(noLine.code, 1);
@@ -2122,10 +2122,10 @@ describe('the whole check: the silent update', () => {
     assert.match(problemAt(text, 'silentUpdate: the install ran'), /shell log has no .*installing.*; left-out-at-install\.txt was not written after the update began/);
   });
 
-  it('names an update that never became ready, within 300 s, and goes on to say the install did not run; the feed is closed and the watch stopped', async () => {
+  it('names an update that never became ready, within 60 s, and goes on to say the install did not run; the feed is closed and the watch stopped', async () => {
     const { world, code, text } = await runWith({ neverReady: true });
     assert.equal(code, 1);
-    assert.match(problemAt(text, 'silentUpdate: the update'), /AIM never said '1\.19\.19 is ready' in its shell log within 300 s/);
+    assert.match(problemAt(text, 'silentUpdate: the update'), /AIM never said '1\.19\.19 is ready' in its shell log within 60 s/);
     assert.match(problemAt(text, 'silentUpdate: the install ran'), /the install did not run/);
     assert.equal(world.feeds[0].closed, true);
     assert.equal(world.watchDone, undefined, 'the watch was stopped, whatever happened');
@@ -2133,14 +2133,14 @@ describe('the whole check: the silent update', () => {
 
   it('names an AIM that did not end by itself within the bound, and an installer that never started or never ended', async () => {
     const stays = await runWith({ aimStays: true });
-    assert.match(problemAt(stays.text, 'silentUpdate: the update'), /AIM did not end by itself within 120 s of saying its update is ready/);
+    assert.match(problemAt(stays.text, 'silentUpdate: the update'), /AIM did not end by itself within 40 s of saying its update is ready/);
     const endedAt = stays.text.indexOf('silentUpdate: ended AIM.exe pid 600');
     assert.ok(endedAt > 0 && endedAt < stays.text.indexOf('install check: uninstall:'), 'the AIM that stayed is ended by its pid at once, with its update armed, not left to the uninstall step');
     assert.match(stays.text, /silentUpdate: ended node\.exe pid 601 \(the AIM that did not end by itself\)/);
     const never = await runWith({ installerNeverStarts: true });
-    assert.match(problemAt(never.text, 'silentUpdate: the update'), /the installer was not started from the updater's cache folder within 60 s/);
+    assert.match(problemAt(never.text, 'silentUpdate: the update'), /the installer was not started from the updater's cache folder within 15 s/);
     const hangs = await runWith({ installerNeverEnds: true });
-    assert.match(problemAt(hangs.text, 'silentUpdate: the update'), /the installer was still running 1200 s after it started/);
+    assert.match(problemAt(hangs.text, 'silentUpdate: the update'), /the installer was still running 770 s after it started/);
     assert.deepEqual(hangs.world.processes.filter((process) => process.pid === UPDATER_INSTALLER.pid), [], 'the installer the check waited for in vain is ended');
   });
 
@@ -2245,21 +2245,21 @@ describe('the whole check: the restart update', () => {
     assert.equal(problemAt((await runWith({})).text, 'restartUpdate: one AIM runs'), '', 'AIM and its renderer, its server, are one AIM');
   });
 
-  it('names an AIM that did not come back within a minute of the installer ending, and lets one that came back in 50 seconds pass', async () => {
+  it('names an AIM that did not come back within 15 seconds of the installer ending, and lets one that came back in 10 seconds pass', async () => {
     const never = await runWith({ aimNeverBack: true });
     assert.equal(never.code, 1);
-    assert.match(problemAt(never.text, 'restartUpdate: the update'), /AIM did not come back within 60 s of the installer's end/);
-    const late = await runWith({ backAfterMs: 70_000 });
-    assert.match(problemAt(late.text, 'restartUpdate: the update'), /AIM did not come back within 60 s of the installer's end/);
-    const slow = await runWith({ backAfterMs: 50_000 });
+    assert.match(problemAt(never.text, 'restartUpdate: the update'), /AIM did not come back within 15 s of the installer's end/);
+    const late = await runWith({ backAfterMs: 40_000 });
+    assert.match(problemAt(late.text, 'restartUpdate: the update'), /AIM did not come back within 15 s of the installer's end/);
+    const slow = await runWith({ backAfterMs: 10_000 });
     assert.equal(slow.code, 0, slow.text);
   });
 
   it('names an update that never became ready, an AIM that did not stop for it, and one that stopped without saying it was restarting', async () => {
     const never = await runWith({ neverReady: true });
-    assert.match(problemAt(never.text, 'restartUpdate: the update'), /AIM never said '1\.19\.19 is ready' in its shell log within 300 s/);
+    assert.match(problemAt(never.text, 'restartUpdate: the update'), /AIM never said '1\.19\.19 is ready' in its shell log within 60 s/);
     const stays = await runWith({ aimStays: true });
-    assert.match(problemAt(stays.text, 'restartUpdate: the update'), /AIM did not end by itself within 120 s of saying its update is ready/);
+    assert.match(problemAt(stays.text, 'restartUpdate: the update'), /AIM did not end by itself within 40 s of saying its update is ready/);
     assert.match(stays.text, /restartUpdate: ended AIM\.exe pid 600/);
     const quiet = await runWith({ noRestartingLine: true });
     assert.match(problemAt(quiet.text, 'restartUpdate: the update'), /AIM ended, but its shell log has no 'restarting to install 1\.19\.19' line: it did not stop to restart/);
@@ -2808,7 +2808,7 @@ describe('the bounds', () => {
     assert.ok(PHASE_SECONDS.newInstall >= driveSeconds(BOUNDS.newInstall) + BOUNDS.tail + BOUNDS.appear + BOUNDS.firstStart + BOUNDS.quit + BOUNDS.quitSettle);
     assert.ok(PHASE_SECONDS.before >= BOUNDS.quit + BOUNDS.cleanupUninstall, 'the removal of what an earlier check left is counted');
     assert.ok(PHASE_SECONDS.cleanup >= BOUNDS.close + BOUNDS.quit + BOUNDS.cleanupUninstall + BOUNDS.dump);
-    assert.ok(WORST_CASE_SECONDS / 60 > 195 && WORST_CASE_SECONDS / 60 < 225, `about 210 minutes: the first six phases, the silent update's 67 and the restart update's 42: ${WORST_CASE_SECONDS / 60}`);
+    assert.ok(WORST_CASE_SECONDS / 60 > 150 && WORST_CASE_SECONDS / 60 < 180, `about 165 minutes: the first six phases, the silent update's 47 and the restart update's 28: ${WORST_CASE_SECONDS / 60}`);
   });
 
   it('count the silent update\'s waits once each: another installer to end, the set-up drive and its installer\'s end, the three reads of its set-up, the update\'s five waits, the end of the watch, the judging reads and one dump', () => {
@@ -2826,9 +2826,21 @@ describe('the bounds', () => {
     assert.equal(BOUNDS.updateInstall, BOUNDS.upgradeInstall, 'a silent install extracts what the driven upgrade extracts');
   });
 
+  it('have the waits the platform build measured: the largest measured time and a third, up to the next ten seconds, and the bound an appearance already has where the build saw it at the same look', () => {
+    const pinned = (measured) => Math.ceil((measured * 4) / 3 / 10) * 10;
+    assert.equal(BOUNDS.updateReady, pinned(40.8), 'AIM said its update was ready 40.8 s after it started');
+    assert.equal(BOUNDS.updateStop, pinned(23.2), 'it stopped 23.2 s after that (13.9 s in the restart update)');
+    assert.equal(BOUNDS.updateInstall, pinned(572.5), 'the silent installs took 555.8 and 572.5 s');
+    assert.equal(BOUNDS.upgradeInstall, pinned(572.5), 'the same work as the silent install, which has the same bound; the driven upgrades took 510 s and 532 s whole');
+    assert.equal(BOUNDS.newInstall, pinned(496), 'a whole new-install drive took 496 s at most');
+    assert.equal(BOUNDS.updateAppear, BOUNDS.appear, 'the installer was seen at the same look that saw AIM end');
+    assert.equal(BOUNDS.restartAppear, BOUNDS.appear, 'AIM was back 1.5 s after the installer ended');
+    assert.deepEqual([BOUNDS.updateReady, BOUNDS.updateStop, BOUNDS.updateInstall, BOUNDS.upgradeInstall, BOUNDS.newInstall, BOUNDS.updateAppear, BOUNDS.restartAppear], [60, 40, 770, 770, 670, 15, 15]);
+  });
+
   it('count the restart update\'s waits once each: another installer to end, the read of the choices, the update\'s waits and the wait for AIM to come back, the end of the watch, the judging reads, one dump and the quit', () => {
     const update = BOUNDS.updateReady + BOUNDS.updateStop + BOUNDS.updateAppear + BOUNDS.updateInstall + BOUNDS.restartAppear + BOUNDS.updateSettle;
-    assert.equal(BOUNDS.restartAppear, 60, 'AIM is started by the installer as it ends: a minute after the end is a start that went wrong');
+    assert.equal(BOUNDS.restartAppear, 15, 'AIM is started by the installer as it ends: 15 seconds after the end is a start that went wrong');
     assert.equal(RESTART_WATCH_SECONDS, update + BOUNDS.watchMargin, 'the restart update\'s watch has the restart\'s waits (AIM\'s return too) and the margin');
     assert.equal(RESTART_WATCH_SECONDS + BOUNDS.close, update + WATCH_END_SECONDS, 'and the phase counts exactly what a watch that ignores the stop file can take');
     assert.ok(RESTART_WATCH_SECONDS > WATCH_SECONDS);
@@ -3434,8 +3446,8 @@ describe('no AIM installer runs when the upgrade starts', () => {
 
   it('counts the bound once more in the upgrade\'s phase, and once in the uninstall\'s, and the stage has the minutes of the sum', () => {
     assert.equal(PHASE_SECONDS.upgrade, BOUNDS.installerEnd + driveSeconds(BOUNDS.upgradeInstall) + BOUNDS.installerEnd + BOUNDS.tail + BOUNDS.poll + BOUNDS.reads);
-    assert.equal(WORST_CASE_SECONDS, 12_600);
-    assert.equal(INSTALL_CHECK_MINUTES, 211);
+    assert.equal(WORST_CASE_SECONDS, 9875);
+    assert.equal(INSTALL_CHECK_MINUTES, 166);
   });
 });
 

@@ -30,7 +30,7 @@
 // name, a hard link beside the run's other files, served from a loopback feed (scripts/update-feed.mjs) as the update file of the file's architecture; the app is started with the feed and the test switch that restarts it:
 //   12 Update: ready: the AppImage says in its shell log that the next version is ready (it checked, downloaded and verified it).
 //   13 Update: installed: it says it is installing; the old file is gone, the file under the next version's name is in the same folder and executable, and the log says the AppImage is now that file.
-//   14 Update: restarted: the old AIM and its mount are gone; exactly one AIM shell and one server run from the new file's mount; the page answers within a minute of the old AIM's end; the new AIM says it waited for the old one.
+//   14 Update: restarted: the old AIM and its mount are gone; exactly one AIM shell and one server run from the new file's mount; the page answers within a minute of the old AIM's end; the new AIM's log says the old one is gone (`the old AIM is gone after <ms> ms; starting`, whether it waited or not) and never that it started anyway.
 //   15 Update: entries: the menu entry and the autostart entry now name the new file, exactly; desktop.json still says start at sign-in; the user's own entries are as they were.
 //   16 Update: quit: `<new file> --quit` exits 0 and nothing of the run is left, the new file's own processes, windows and mount included; the app's own log shows an orderly stop from that quit.
 // The bytes are the same build's, so the AIM that comes back still reports the build's own version. Each of the two logs is judged only from where it ended when the round (or the quit) began: the run's earlier lines prove nothing.
@@ -1616,7 +1616,8 @@ async function stepUpdateRestarted(ctx) {
   let seen;
   await pollUntil(world, Math.min(ctx.deadline, world.now() + RESTART_PAGE_MS), async () => {
     await track(ctx);
-    seen = (await world.httpGet(url, { timeoutMs: 5000 })) ?? seen;
+    // the LAST answer is the one judged: a look that gets none after an earlier 503 leaves it unanswered, not still on that 503
+    seen = await world.httpGet(url, { timeoutMs: 5000 });
     return seen?.status === 200 ? true : undefined;
   });
   const list = await track(ctx);

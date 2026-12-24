@@ -846,13 +846,14 @@ export function installRanProblems({ installerSeen, installerEnded, installingSa
 
 /**
  * The bounds, in seconds: every wait the check makes, in one table. An install extracts about 1.1 GB in 11,000 files on two cores with a virus scanner reading each; the upgrade first runs the old
- * version's uninstaller (the same files, going). The new install has 15 minutes and the upgrade 20 (estimates: the build that first runs this check measures them); AIM's first start has 3 minutes (the
- * brief's own bound). `reads` is the allowance for the registry, file and process-list calls of one phase (each of them is bounded by its own timeout, a minute or two, and takes milliseconds when it works);
+ * version's uninstaller (the same files, going). The waits that the first platform build to run this check measured are pinned to the largest measured time and a third, up to the next ten seconds: a whole new-install drive took 496 s at most, so
+ * the new install has 670 s; the silent installs took 556 s and 573 s, so an install of the update has 770 s, and the upgrade (the same work, the old version's uninstaller first; its drives took 510 s and 532 s) the same; AIM's first start has 3 minutes (a
+ * bound that was not measured). `reads` is the allowance for the registry, file and process-list calls of one phase (each of them is bounded by its own timeout, a minute or two, and takes milliseconds when it works);
  * `tail` the last list of the processes and the elevation read after a watched run (each bounded by a minute). `installerEnd` is how long an installer's own process may outlive its window, or another installer
  * may run before the upgrade starts, or the uninstaller's own copy may run: each is waited for at most this long, and a process of the check's still there at the bound is a problem and is ended.
- * The silent update's waits, each from the one before: `updateReady` is how long AIM, started with the feed, may take to check, download the installer (the feed is on this computer) and say its update is ready; `updateStop` how
- * long it may take to stop by itself after that; `updateAppear` how long the installer it starts may take to appear; `updateInstall` how long that silent install may take (the same work as the driven upgrade, which has
- * the same bound); `updateSettle` how long nothing may start AIM again (the restart update: nothing but the one AIM); `restartAppear` how long the AIM that the restart update's installer starts may take to appear once the installer has ended; `watchMargin` how much longer than the update's waits the watch may run before its own limit (`WATCH_SECONDS`) ends it.
+ * The silent update's waits, each from the one before: `updateReady` is how long AIM, started with the feed, may take to check, download the installer (the feed is on this computer) and say its update is ready (it took 40.8 s: 60 s); `updateStop` how
+ * long it may take to stop by itself after that (23.2 s, and 13.9 s in the restart update: 40 s); `updateAppear` how long the installer it starts may take to appear (it was seen at the same look that saw AIM end: the 15 s an appearance has after an install); `updateInstall` how long that silent install may take (the same work as the driven upgrade, which has
+ * the same bound); `updateSettle` how long nothing may start AIM again (the restart update: nothing but the one AIM); `restartAppear` how long the AIM that the restart update's installer starts may take to appear once the installer has ended (it was there 1.5 s after: 15 s); `watchMargin` how much longer than the update's waits the watch may run before its own limit (`WATCH_SECONDS`) ends it.
  */
 export const BOUNDS = Object.freeze({
   refusal: 120,
@@ -861,8 +862,8 @@ export const BOUNDS = Object.freeze({
   closeWait: 90,
   driveSlack: 60,
   installerEnd: 120,
-  newInstall: 900,
-  upgradeInstall: 1200,
+  newInstall: 670,
+  upgradeInstall: 770,
   appear: 15,
   firstStart: 180,
   quit: 120,
@@ -875,12 +876,12 @@ export const BOUNDS = Object.freeze({
   reads: 60,
   watchEvery: 15,
   poll: 5,
-  updateReady: 300,
-  updateStop: 120,
-  updateAppear: 60,
-  updateInstall: 1200,
+  updateReady: 60,
+  updateStop: 40,
+  updateAppear: 15,
+  updateInstall: 770,
   updateSettle: 20,
-  restartAppear: 60,
+  restartAppear: 15,
   watchMargin: 120,
 });
 

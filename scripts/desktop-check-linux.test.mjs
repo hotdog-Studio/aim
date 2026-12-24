@@ -714,6 +714,7 @@ function fakeDesktop({ flaws = [], extra = {} } = {}) {
   const linked = []; // the hard links made: [from, to]
   const feeds = []; // the feeds started: { request, url, closed }
   const gets = []; // the pages asked for
+  let silentAfter = 1; // 'health-starting-then-silent': the first answer it gives is a 503, every later ask has no answer
   const later = []; // what happens at a later time of the clock: { at, run }
   let pageUp = false;
   const has = (flaw) => flaws.includes(flaw);
@@ -942,6 +943,7 @@ function fakeDesktop({ flaws = [], extra = {} } = {}) {
       if (!pageUp) return Promise.resolve(undefined);
       if (has('health-redirect')) return Promise.resolve({ status: 307, body: '' });
       if (has('health-starting')) return Promise.resolve({ status: 503, body: JSON.stringify({ status: 'starting' }) });
+      if (has('health-starting-then-silent')) return Promise.resolve((silentAfter -= 1) >= 0 ? { status: 503, body: JSON.stringify({ status: 'starting' }) } : undefined);
       const version = has('wrong-version') ? '1.20.3' : '1.20.4';
       return Promise.resolve({ status: 200, body: has('health-not-json') ? '<html>' : JSON.stringify({ status: 'ok', version, schema: 7 }) });
     },
@@ -1671,6 +1673,13 @@ describe('the update round', () => {
     assert.ok(desktop.gets.length > 10 && desktop.gets.every((url) => url === 'http://127.0.0.1:18000/api/health'));
   });
 
+  it('fails step 14 naming the page\'s LAST answer: no answer after an earlier 503 is "no answer", not that 503', async () => {
+    const { failed, desktop } = await failing(['health-starting-then-silent']);
+    assert.deepEqual(failed.map((r) => r.id), ['update-restarted']);
+    assert.match(failed[0].line, /the health route .*: expected 200 within 60 s of the old AIM's end, observed no answer/);
+    assert.ok(desktop.gets.length > 10);
+  });
+
   it('fails step 14 on a health route that redirects or is still starting, and on a version that is not the build\'s, or an answer that is not the route\'s', async () => {
     assert.match((await failing(['health-redirect'])).failed[0].line, /the health route .*: expected 200 within 60 s of the old AIM's end, observed 307/);
     assert.match((await failing(['health-starting'])).failed[0].line, /the health route .*: expected 200 within 60 s of the old AIM's end, observed 503/);
@@ -1894,6 +1903,7 @@ async function waitUntilGone(pid, boundMs = 10_000) {
       process.kill(pid, 0);
     } catch (error) {
       if (error.code === 'ESRCH') return;
+      // any other error (EPERM: the pid exists and is not ours to signal) says the process is NOT known to be gone, so it is not read as gone: it ends the wait at once instead of being waited out
       throw error;
     }
     if (Date.now() >= until) throw new Error(`the child (pid ${pid}) was still there ${boundMs} ms after it was killed`);
@@ -1912,10 +1922,15 @@ describe('the programs the check starts', () => {
       'console.log(child.pid);',
     ].join('\n');
     let pid;
+    let failure; // what the case itself threw: kept, and not replaced by anything the clean-up throws
     try {
       pid = Number(execFileSync(process.execPath, ['--input-type=module', '-e', program], { encoding: 'utf8', timeout: 15_000 }).trim());
       assert.ok(Number.isInteger(pid) && pid > 0, 'the child was started and the process ended');
-    } finally {
+    } catch (error) {
+      failure = error;
+    }
+    let cleanup;
+    try {
       if (Number.isInteger(pid)) {
         try {
           process.kill(pid);
@@ -1925,6 +1940,9 @@ describe('the programs the check starts', () => {
         await waitUntilGone(pid);
       }
       rmSync(dir, { recursive: true, force: true });
+    } catch (error) {
+      cleanup = error;
     }
+    if (failure !== undefined || cleanup !== undefined) throw failure ?? cleanup;
   });
 });
