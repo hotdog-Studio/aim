@@ -360,7 +360,11 @@ export async function linuxWindows({ pids, io, env, exists = existsSync }) {
   return mine.filter((w, i) => mapped[i]).map((w) => ({ pid: w.pid, className: w.className ?? '', title: w.title ?? '' }));
 }
 
-/** Asks /proc and the X server about `pids`; `supervisor` is the process whose environment names the secret. The answer is `inspectProcesses`' (and each process has the Linux fields too). */
+/**
+ * Asks /proc and the X server about `pids`; `supervisor` is the process whose environment names the secret. The answer is `inspectProcesses`' (and each process has the Linux fields too). These are the live
+ * tree's reads: `environ` and `cmdline` (the reads known to stay blocked on a process stuck in the kernel) are read in the caller, through `io`, because it asks only about the processes of a launch that came up
+ * and answered. A stuck launch's tree is read by `linuxTreeApart` instead.
+ */
 export async function inspectLinux({ env = process.env, pids, supervisor, io = linuxIo, exists }) {
   for (const pid of [...pids, supervisor]) {
     if (!Number.isInteger(pid) || pid <= 0) throw new Error(`not a process id: ${pid}`);
@@ -419,7 +423,7 @@ const STATE_WORDS = {
  *
  * The rows are known first (every row has its name, parent, state and age) and `progress(rows)` is called with them at once, then again as each row's wait channel and command line come in: a caller that gives up
  * on a blocked read still has what was known. `/proc/<pid>/cmdline` is read through the target's memory (the kernel's `access_remote_vm`, under the target's `mmap_lock`), so it can wait for ever on a process
- * stuck in the kernel; `stat` and `wchan` never touch that lock. The command lines are read by `readCommandLines(pids, found)`, which calls `found(pid, text)` for each one it read (here: through `io`; a
+ * stuck in the kernel; `stat` and `wchan` do not take that lock themselves (they take the exec lock: see `linuxTreeApart`). The command lines are read by `readCommandLines(pids, found)`, which calls `found(pid, text)` for each one it read (here: through `io`; a
  * failure is no command line); the wait channels are read through `io`, and a row's line does not wait for its command line.
  */
 export async function linuxTreeOf({ pid, io = linuxIo, progress, proc = '/proc', readCommandLines = undefined }) {
@@ -536,8 +540,8 @@ export function commandLinesApart({ pids, found, signal, proc = '/proc', node = 
 }
 
 /**
- * `linuxTreeOf` for a caller that must hold no read of the kind known to stay blocked (cmdline, environ): the tree, the ages and the wait channels are read here (no read of them takes the target's memory
- * lock; `stat` and `wchan` take its exec lock, which only an exec holds, while it switches the memory: a read here waits for ever only when that memory's lock is itself held for ever), and the command lines
+ * `linuxTreeOf` for the listing of a stuck launch (`stuckLaunchHook`), whose caller must hold no read of the kind known to stay blocked (cmdline, environ): the tree, the ages and the wait channels are read
+ * in the caller (no read of them takes the target's memory lock; `stat` and `wchan` take its exec lock, which only an exec holds, while it switches the memory: a read here waits for ever only when that memory's lock is itself held for ever), and the command lines
  * by `commandLinesApart`, which `signal` ends. So a reader that is slow to start, or a command line that never comes, still leaves every row with its name, parent, state, age and wait channel.
  * `readCommandLines` is the test seam.
  */
@@ -564,7 +568,7 @@ function treeLine(row) {
 
 /**
  * The lines that say where a launch was stuck when its bound ended: its own process tree from /proc, one line each (`treeLine`). `onLines(lines)` is called with all the lines known so far whenever one of them changes (a row whose wait channel and command line are not read yet says so), for a caller that stops waiting. Never throws: a launch that is gone, or a /proc that cannot be read, is one line that says so.
- * `list(progress)` reads the rows (`linuxTreeOf` over `io` here; `linuxTreeApart` for a caller that must never hold a read itself).
+ * `list(progress)` reads the rows (`linuxTreeOf` over `io` here; `linuxTreeApart` for a stuck launch, whose caller must hold no command line read itself).
  */
 export async function linuxTreeLines({ pid, io = linuxIo, onLines, list = (progress) => linuxTreeOf({ pid, io, progress }) }) {
   try {

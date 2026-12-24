@@ -1642,8 +1642,8 @@ const BOUND_ENDED = Symbol('the bound ended');
 /**
  * The lines `afterBound(pid, partial, signal)` makes of a launch's tree, within `boundMs`: what it returns when it ends in time (what it had put in `partial`, when what it returns is not a list); when it rejects or
  * throws, what it had put in `partial` and one line that says it could not read the tree; when the bound ends first, what it had put in `partial` and one line that says the listing did not finish. `signal` aborts
- * once this returns, and the listing stops on it: `stuckLaunchHook` reads the command lines (the reads of /proc that can wait for ever) in a program of its own, which the abort kills and lets go, so a read that stays blocked holds nothing of the smoke (the timer is
- * not kept either).
+ * once this returns, and the listing stops on it: `stuckLaunchHook` reads the command lines (the listing's reads known to wait for ever on a stuck process) in a program of its own, which the abort kills and lets go, so a command line read that stays
+ * blocked holds nothing of the smoke (the timer is not kept either).
  */
 async function boundedTree(afterBound, pid, boundMs) {
   const partial = [];
@@ -1672,7 +1672,8 @@ async function boundedTree(afterBound, pid, boundMs) {
 /**
  * The hook of a Linux launch that is cut at its bound: its lines say whether the launch's own shell file is there (every launch writes it the moment its code loads), then its process tree from /proc. The lines are handed to
  * `partial` as they become known, for `launchApp` to keep when it stops waiting. The tree is read by `list({ pid, progress, signal })`, by default `linuxTreeApart`: its command lines in a program of its own, which `signal` ends,
- * because a read of /proc that never returns would keep the smoke from ending. `exists` and `list` are the test seams.
+ * because a command line read that never returns would keep the smoke from ending; its reads of stat and wchan stay in the smoke (see `linuxTreeApart`).
+ * `exists` and `list` are the test seams.
  */
 export function stuckLaunchHook({ reportFile, exists = existsSync, list = linuxTreeApart }) {
   return async (pid, partial = [], signal = undefined) => {
@@ -2135,8 +2136,9 @@ export async function main(argv = process.argv.slice(2), platform = process.plat
 }
 
 // The smoke ends by itself once nothing is left to do, with its code set: `process.exit` would cut what is still being written to a pipe (its output in the gate's log), and could not end a program whose file
-// read is still in flight either (Node waits for its file threads before it exits). So the smoke makes no read of the kind known to stay blocked (cmdline, environ): the command lines of a stuck launch's
-// processes are read in a program of its own (`stuckLaunchHook`). Its reads of stat and wchan wait only while an exec of the process switches its memory, which is short unless that memory's lock is held for ever.
+// read is still in flight either (Node waits for its file threads before it exits). So the stuck launch's listing makes no read of the kind known to stay blocked (cmdline, environ) in the smoke: its
+// command lines are read in a program of its own (`stuckLaunchHook`), and its reads of stat and wchan wait only while an exec of the process switches its memory, which is short unless that memory's lock is
+// held for ever. The live tree's reads (`inspectLinux`: the cmdline and environ of the processes of a launch that came up) are made in the smoke: those processes answered.
 if (import.meta.url === pathToFileURL(process.argv[1] ?? '').href) {
   process.exitCode = await main();
 }
