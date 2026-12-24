@@ -498,6 +498,24 @@ describe('the installer script', () => {
     .filter((line) => !line.trimStart().startsWith('#'))
     .join('\n');
 
+  it('turns the installer\'s own check of its file off, once, at the top level, so no "verifying installer" window shows in a silent update or in a person\'s own install; and nothing the packager does turns it back on', () => {
+    const lines = code.split('\n');
+    const isCrc = (line) => line.trim().startsWith('CRCCheck');
+    assert.deepEqual(lines.filter(isCrc), ['CRCCheck off'], 'one CRCCheck line in the script, at the first column, saying off');
+    const before = lines.slice(0, lines.findIndex(isCrc)).map((line) => line.trim());
+    const count = (words) => before.filter((line) => words.some((word) => line === word || line.startsWith(`${word} `))).length;
+    assert.equal(count(['!macro', 'Function', 'Section', 'SectionGroup', '!if', '!ifdef', '!ifndef', '!ifmacrodef']), count(['!macroend', 'FunctionEnd', 'SectionEnd', 'SectionGroupEnd', '!endif']), 'outside every macro, function, section and condition');
+    // The packager includes this file above its template (a test below), and none of its templates but the portable one's sets the check; its own code names no /NCRC and no CRC setting.
+    const templates = path.join(libDir, 'templates', 'nsis');
+    const setting = readdirSync(templates, { recursive: true })
+      .filter((name) => name.endsWith('.nsi') || name.endsWith('.nsh'))
+      .filter((name) => readFileSync(path.join(templates, name), 'utf8').split('\n').some(isCrc));
+    assert.deepEqual(setting, ['portable.nsi'], 'only the portable target sets CRCCheck, and this configuration builds no portable target');
+    assert.ok(!sample.win.target.some((target) => (target.target ?? target) === 'portable'));
+    const nsisTarget = readFileSync(path.join(libDir, 'out', 'targets', 'nsis', 'NsisTarget.js'), 'utf8');
+    assert.ok(!nsisTarget.includes('CRCCheck') && !nsisTarget.includes('NCRC'));
+  });
+
   it('defines the packager\'s "is the app running" step once, for the installer and the uninstaller both', () => {
     assert.equal(script.match(/^!macro customCheckAppRunning$/gm)?.length, 1);
     assert.match(code, /!macroend/);

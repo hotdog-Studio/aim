@@ -31,6 +31,16 @@
 # and the packager then unpacks the app), "Installing <tool>…" for each ticked optional tool (the generated aimInstallTools, run from customInstall after the app's files) and "Creating shortcuts…"
 # (aimApplyDesktopShortcut). Every line is printed the way the first two are (`textonly`, then `lastused`), and each is its own pair.
 
+# The installer does not check its own file before it starts.
+#
+# NSIS checks its installer file against a CRC32 before it runs, and when that takes longer than a second it shows a small "verifying installer" window with a percentage, in a silent run (/S) too:
+# the silent switch hides the pages, not this window. AIM's installer is large, so the window showed whenever the file was read from a slow disk: in the update that runs by itself, and in a person's
+# own install. `CRCCheck off` turns the check off, and the window with it. It is safe enough: the check is a CRC32 against damage, not a security check; the updater checks each update's SHA-512
+# before it runs the installer; manual downloads come over HTTPS; and the archive inside the installer checks its own CRCs when it is unpacked. The cost is that a damaged manual download fails
+# while it unpacks, instead of with NSIS's own "installer is damaged" message. The packager includes this file above its template, and none of its templates but the portable one's (AIM builds none)
+# sets the check, so nothing turns it back on (a test reads the packager).
+CRCCheck off
+
 !macro customCheckAppRunning
   ${if} ${FileExists} "$INSTDIR\${APP_EXECUTABLE_FILENAME}"
     Push $R0
