@@ -10,12 +10,15 @@ import { afterEach, describe, expect, it } from 'vitest';
 // environment, detached), once as it is and once through `startWithoutInherited`, and the grandchild writes what its own /proc/self/fd holds.
 const MODULE = pathToFileURL(path.join(import.meta.dirname, 'update-spawn.ts')).href;
 
-/** The child: its own links of 3 and 9 on stdout, then the grandchild's start; `clean` says whether the start goes through `startWithoutInherited`. */
+/**
+ * The child: its own links of 3 and 9 on stdout, then the grandchild's start; `clean` says whether the start goes through `startWithoutInherited`.
+ * A program run with `-e` has its first argument at `process.argv[1]`.
+ */
 const CHILD = `
 import { spawn } from 'node:child_process';
 import { readlinkSync } from 'node:fs';
 import { nodeCleanStart, startWithoutInherited } from ${JSON.stringify(MODULE)};
-const [mode, out] = process.argv.slice(2);
+const [mode, out] = process.argv.slice(1);
 const updater = {
   spawnLog(cmd, args = [], env = undefined, stdio = 'ignore') {
     return new Promise((resolve, reject) => {
@@ -31,6 +34,10 @@ const GRANDCHILD = "const fs = require('node:fs'); const links = {}; for (const 
 process.stdout.write(JSON.stringify({ 3: readlinkSync('/proc/self/fd/3'), 9: readlinkSync('/proc/self/fd/9') }));
 await updater.spawnLog(process.execPath, ['-e', GRANDCHILD, out], { ...process.env, APPIMAGE_SILENT_INSTALL: 'true' });
 `;
+
+/** How long the test waits for the grandchild's file; each case's own bound is longer. */
+const WAIT_MS = 10_000;
+const CASE_MS = 20_000;
 
 const folders: string[] = [];
 afterEach(() => {
@@ -54,7 +61,7 @@ async function run(mode: 'plain' | 'clean'): Promise<{ own: Record<string, strin
   });
   const code = await new Promise<number | null>((resolve) => child.on('close', resolve));
   expect(code, said).toBe(0);
-  const until = Date.now() + 10_000;
+  const until = Date.now() + WAIT_MS;
   while (!existsSync(out) && Date.now() < until) await new Promise((resolve) => setTimeout(resolve, 50));
   expect(existsSync(out), 'the grandchild wrote its links').toBe(true);
   return { own: JSON.parse(own) as Record<string, string>, said, theirs: JSON.parse(readFileSync(out, 'utf8')) as Record<string, string> };
@@ -66,7 +73,7 @@ describe.skipIf(process.platform !== 'linux')('the new AppImage\'s start, for re
     expect(own['3']).toMatch(/^socket:\[\d+\]$/);
     expect(theirs['3']).toBe(own['3']);
     expect(theirs['9']).toBe(own['9']);
-  });
+  }, CASE_MS);
 
   it('through startWithoutInherited, the grandchild holds /dev/null at 3 and 9 and none of the child\'s sockets; 0-2 are /dev/null as before', async () => {
     const { own, said, theirs } = await run('clean');
@@ -78,5 +85,5 @@ describe.skipIf(process.platform !== 'linux')('the new AppImage\'s start, for re
     // (the child may hold more that it inherited from this test's own process; 3 and 9 are among them)
     const listed = /aim: update: the new AppImage gets \/dev\/null in place of this AIM's descriptors ([\d, ]+), so it does not keep this AppImage mounted/.exec(said)?.[1].split(', ').map(Number);
     expect(listed, said).toEqual(expect.arrayContaining([3, 9]));
-  });
+  }, CASE_MS);
 });
