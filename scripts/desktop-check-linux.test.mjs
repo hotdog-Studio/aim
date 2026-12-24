@@ -1911,6 +1911,74 @@ async function waitUntilGone(pid, boundMs = 10_000) {
   }
 }
 
+const REMOVAL_LOCK_CODES = new Set(['EPERM', 'EBUSY', 'ENOTEMPTY']);
+
+/**
+ * Removes `folder` with everything in it, and waits for real when the system still holds it: on Windows a folder can stay held for a moment after the process that had it as its working folder is gone (its
+ * handles are released a little after its exit is reported, and a virus scanner may hold a file just made), and Node's own retry options of `rmSync` do not wait there (they fail with `EPERM` after 0 ms). So an
+ * `EPERM`, `EBUSY` or `ENOTEMPTY` is tried again after `delayMs`, for at most `boundMs`, and then fails naming the folder, the last code and how long it waited; any other error fails at once. A folder that is not
+ * there is not an error. `remove` is the removal itself (a parameter so that the test can hold the folder). Local to this file: where a shared one lives is decided with the other tests' removals.
+ */
+async function removeFolderWaiting(folder, boundMs = 10_000, delayMs = 100, remove = (target) => rmSync(target, { recursive: true, force: true })) {
+  const started = Date.now();
+  for (;;) {
+    try {
+      remove(folder);
+      return;
+    } catch (error) {
+      if (!REMOVAL_LOCK_CODES.has(error.code)) throw error;
+      const waited = Date.now() - started;
+      if (waited >= boundMs) throw new Error(`could not remove ${folder}: still ${error.code} after waiting ${waited} ms (the bound is ${boundMs} ms)`, { cause: error });
+      await sleep(delayMs); // NOSONAR S9382: one try after another, a pause between
+    }
+  }
+}
+
+describe('removeFolderWaiting: the folder removal of the never-keep-open case', () => {
+  const lock = (code) => Object.assign(new Error(`${code}, locked`), { code });
+
+  it('tries again after a lock that clears (EPERM, EBUSY, ENOTEMPTY) and waits between the tries', async () => {
+    const codes = ['EPERM', 'EBUSY', 'ENOTEMPTY'];
+    let calls = 0;
+    const started = Date.now();
+    await removeFolderWaiting('/some/folder', 5000, 50, () => {
+      calls += 1;
+      if (calls <= codes.length) throw lock(codes[calls - 1]);
+    });
+    assert.equal(calls, 4);
+    assert.ok(Date.now() - started >= 140, `it slept between the tries: ${Date.now() - started} ms`);
+  });
+
+  it('fails after its bound for a lock that never clears, naming the folder, the last code and the time it waited', async () => {
+    let calls = 0;
+    await assert.rejects(
+      removeFolderWaiting('/some/folder', 250, 50, () => {
+        calls += 1;
+        throw lock('EBUSY');
+      }),
+      /could not remove \/some\/folder: still EBUSY after waiting \d+ ms \(the bound is 250 ms\)/,
+    );
+    assert.ok(calls >= 3, `it kept trying until the bound: ${calls} tries`);
+  });
+
+  it('fails at once on any other error, with that error', async () => {
+    let calls = 0;
+    await assert.rejects(removeFolderWaiting('/some/folder', 5000, 50, () => {
+      calls += 1;
+      throw lock('EACCES');
+    }), { code: 'EACCES' });
+    assert.equal(calls, 1);
+  });
+
+  it('removes a real folder with its files, and one that is not there', async () => {
+    const dir = mkdtempSync(path.join(tmpdir(), 'desktop-check-test-'));
+    writeFileSync(path.join(dir, 'child.out'), 'x');
+    await removeFolderWaiting(dir);
+    assert.equal(existsSync(dir), false);
+    await removeFolderWaiting(dir);
+  });
+});
+
 describe('the programs the check starts', () => {
   it('never keep the check open: a child that will not end does not stop the process from ending once the run is done', async () => {
     const dir = mkdtempSync(path.join(tmpdir(), 'desktop-check-test-'));
@@ -1939,10 +2007,12 @@ describe('the programs the check starts', () => {
         }
         await waitUntilGone(pid);
       }
-      rmSync(dir, { recursive: true, force: true });
+      // the process is gone, but Windows may hold its folder a moment longer, and Node's own retries do not wait there: the removal waits for real
+      await removeFolderWaiting(dir);
     } catch (error) {
       cleanup = error;
     }
+    if (failure instanceof Error && cleanup !== undefined) failure.message += `\n(and the clean-up failed too: ${cleanup.message})`; // the case's own error stays the one reported
     if (failure !== undefined || cleanup !== undefined) throw failure ?? cleanup;
   });
 });
