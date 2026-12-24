@@ -37,7 +37,11 @@ export interface UpdaterLike {
   checkForUpdates(): Promise<unknown>;
   downloadUpdate(): Promise<unknown>;
   quitAndInstall(isSilent: boolean, isForceRunAfter: boolean): void;
-  setFeedURL(options: { provider: 'generic'; url: string }): void;
+  /**
+   * Points the updater at a test feed. `useMultipleRangeRequest: false` makes electron-updater's generic provider ask for one range per request (its factory turns it into
+   * the provider's `isUseMultipleRangeRequest`), as its GitHub provider always does: a test feed then sees the partial download a real release gets.
+   */
+  setFeedURL(options: { provider: 'generic'; url: string; useMultipleRangeRequest: false }): void;
   on(event: string, listener: Listener): unknown;
   /** Takes a listener away again; the real updater has it. */
   removeListener?(event: string, listener: Listener): unknown;
@@ -379,7 +383,7 @@ export function createUpdates(deps: UpdatesDeps): Updates {
       return;
     }
     say(`AIM_UPDATE_FEED: the release is looked for at ${new URL(feed.url).origin}`);
-    live.setFeedURL({ provider: 'generic', url: feed.url });
+    live.setFeedURL({ provider: 'generic', url: feed.url, useMultipleRangeRequest: false });
   }
 
   function start(): void {

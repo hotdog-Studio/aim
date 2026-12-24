@@ -28,7 +28,7 @@ function fakeUpdater() {
       return Promise.resolve();
     }),
     quitAndInstall: vi.fn<(silent: boolean, restart: boolean) => void>(),
-    setFeedURL: vi.fn<(options: { provider: 'generic'; url: string }) => void>(),
+    setFeedURL: vi.fn<(options: { provider: 'generic'; url: string; useMultipleRangeRequest: false }) => void>(),
     on: vi.fn((event: string, listener: Listener) => {
       listeners.set(event, [...(listeners.get(event) ?? []), listener]);
     }),
@@ -73,6 +73,48 @@ describe('the updater as it is made', () => {
     const none = makers(updater);
     expect(makeUpdater('unpacked', none, () => undefined)).toBeUndefined();
     expect([none.appImage.mock.calls.length, none.installer.mock.calls.length]).toEqual([0, 0]);
+  });
+
+  describe('the start of the new AppImage', () => {
+    /** The updater with electron-updater's `spawnLog` (stdio "ignore" when none is given), recording each start. */
+    const withSpawnLog = () => {
+      const starts: { cmd: string; stdio: unknown }[] = [];
+      const made = Object.assign(fakeUpdater().updater, {
+        spawnLog: (cmd: string, ...rest: unknown[]) => {
+          starts.push({ cmd, stdio: rest[2] ?? 'ignore' });
+          return Promise.resolve(true);
+        },
+      });
+      return { made, starts };
+    };
+    const cleanStart = (lines: string[]) => ({
+      table: { list: () => ['0', '1', '2', '4'], flags: () => 0 },
+      openDevNull: () => 77,
+      close: () => undefined,
+      note: (line: string) => lines.push(line),
+    });
+
+    it('the AppImage updater starts the new file with /dev/null in place of what this AIM would hand it', async () => {
+      const { made, starts } = withSpawnLog();
+      const lines: string[] = [];
+      expect(makeUpdater('appimage', { appImage: () => made, installer: () => fakeUpdater().updater }, (line) => lines.push(line), cleanStart(lines))).toBe(made);
+      await made.spawnLog('/home/a/AIM-1.20.5-linux-x86_64.AppImage', [], {});
+      expect(starts).toEqual([{ cmd: '/home/a/AIM-1.20.5-linux-x86_64.AppImage', stdio: ['ignore', 'ignore', 'ignore', 'ignore', 77] }]);
+      expect(lines).toEqual(["aim: update: the new AppImage gets /dev/null in place of this AIM's descriptors 4, so it does not keep this AppImage mounted"]);
+    });
+
+    it.each(['installer', 'zip'] as const)('%s: the Windows updater starts its installer as electron-updater does', async (kind) => {
+      const { made, starts } = withSpawnLog();
+      makeUpdater(kind, { appImage: () => fakeUpdater().updater, installer: () => made }, () => undefined, cleanStart([]));
+      await made.spawnLog('C:\\x\\AIM-Setup.exe', ['--updated', '/S']);
+      expect(starts).toEqual([{ cmd: 'C:\\x\\AIM-Setup.exe', stdio: 'ignore' }]);
+    });
+
+    it('says so when the AppImage updater has no start of its own to change', () => {
+      const lines: string[] = [];
+      makeUpdater('appimage', { appImage: () => fakeUpdater().updater, installer: () => fakeUpdater().updater }, (line) => lines.push(line), cleanStart(lines));
+      expect(lines).toEqual(['aim: update: the updater has no spawnLog: the new AppImage would inherit what this AIM holds, and may keep this AppImage mounted']);
+    });
   });
 
   it("gives the updater a logger that writes its lines in AIM's log, one line each", () => {

@@ -3,24 +3,30 @@
 // Electron. Nothing here loads Electron or electron-updater.
 import type { InstallKind } from './install-kind.ts';
 import type { Shell, ShellDeps, ShellUpdates } from './shell-types.ts';
+import { nodeCleanStart, startWithoutInherited } from './update-spawn.ts';
+import type { CleanStartDeps, StartsPrograms } from './update-spawn.ts';
 import { createUpdates, updaterLogger } from './updates.ts';
 import type { UpdateState, UpdateStop, Updates, UpdaterLike } from './updates.ts';
 
-/** How `main.ts` makes electron-updater's own updaters: the AppImage replaces itself, the installer's (and the zip's) reads the Windows release. */
+/**
+ * How `main.ts` makes electron-updater's own updaters: the AppImage replaces itself, the installer's (and the zip's) reads the Windows release. The AppImage's has its
+ * `spawnLog`, the call that starts the new file.
+ */
 export interface UpdaterMakers {
-  appImage: () => UpdaterLike;
+  appImage: () => UpdaterLike & Partial<StartsPrograms>;
   installer: () => UpdaterLike;
 }
 
 /**
  * The updater for this kind of install, set up so that only AIM installs: nothing downloads on its own (the person's switch decides), nothing installs when the app quits
  * (the shell asks for that once its server has stopped), and nothing goes back a version. Its own log lines go to AIM's log. An unpacked run has none, and a construction that
- * fails is said and the app goes on without updates.
+ * fails is said and the app goes on without updates. The AppImage's starts the new file with nothing of this AIM's but its standard input, output and error
+ * (`update-spawn.ts`), so the updated AIM does not keep the old AppImage mounted; `cleanStart` is the test seam.
  */
-export function makeUpdater(kind: InstallKind, makers: UpdaterMakers, note: (line: string) => void): UpdaterLike | undefined {
+export function makeUpdater(kind: InstallKind, makers: UpdaterMakers, note: (line: string) => void, cleanStart: CleanStartDeps = nodeCleanStart(note)): UpdaterLike | undefined {
   if (kind === 'unpacked') return undefined;
   try {
-    const updater = kind === 'appimage' ? makers.appImage() : makers.installer();
+    const updater = kind === 'appimage' ? appImageUpdater(makers.appImage(), cleanStart, note) : makers.installer();
     updater.autoDownload = false;
     updater.autoInstallOnAppQuit = false;
     updater.allowDowngrade = false;
@@ -30,6 +36,13 @@ export function makeUpdater(kind: InstallKind, makers: UpdaterMakers, note: (lin
     note(`aim: update: the updater could not be made: ${error instanceof Error ? error.message : String(error)}`);
     return undefined;
   }
+}
+
+/** The AppImage's updater, with its start of the new file changed by `startWithoutInherited` (said when it has no such call to change). */
+function appImageUpdater(updater: UpdaterLike & Partial<StartsPrograms>, cleanStart: CleanStartDeps, note: (line: string) => void): UpdaterLike {
+  if (typeof updater.spawnLog === 'function') return startWithoutInherited(updater as UpdaterLike & StartsPrograms, cleanStart);
+  note('aim: update: the updater has no spawnLog: the new AppImage would inherit what this AIM holds, and may keep this AppImage mounted');
+  return updater;
 }
 
 /** What the updater needs of the shell: the person's two asks, each through the question Quit asks while an import runs. */

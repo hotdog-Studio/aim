@@ -95,6 +95,12 @@
       "cases": 3
     },
     {
+      "file": "apps/desktop/src/update-spawn.real.test.ts",
+      "title": "the new AppImage's start, for real (Linux only: /proc/self/fd and descriptors inherited without close-on-exec)",
+      "group": "posix-processes",
+      "cases": 2
+    },
+    {
       "file": "apps/desktop/src/port-holder-linux.real.test.ts",
       "title": "the Linux port holder over the real /proc (Linux only: /proc and its sockets)",
       "group": "posix-processes",

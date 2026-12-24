@@ -46,6 +46,8 @@ import { createShell } from './shell.ts';
 import { STILL_CLOSING_CANCEL, STILL_CLOSING_DETAIL, STILL_CLOSING_MESSAGE, STILL_CLOSING_TITLE, sandboxLines } from './texts.ts';
 import { NO_TRAY_HOST_LINE, TRAY_HOST_ANSWERED_LINE, trayHostPresent, waitForTrayHost } from './tray-host-linux.ts';
 import { createTray } from './tray.ts';
+import type { StartsPrograms } from './update-spawn.ts';
+import type { UpdaterLike } from './updates.ts';
 import { makeUpdater, wireUpdates } from './update-wiring.ts';
 import { createShellWindow, declineClientCertificate, windowOptions } from './window.ts';
 
@@ -260,7 +262,8 @@ function startShell(plan: Extract<BootPlan, { ok: true }>, parts: StartParts): v
   // The updater (updates.ts): it checks the GitHub release once the app runs and installs only after the shell's own stop (`installUpdate` below).
   const wiring = wireUpdates({
     kind,
-    updater: makeUpdater(kind, { appImage: () => new AppImageUpdater(), installer: () => new NsisUpdater() }, note),
+    // The AppImage updater's `spawnLog` (protected in its types) is the call that starts the new file: `makeUpdater` changes it so the new AIM inherits nothing of this one but 0-2.
+    updater: makeUpdater(kind, { appImage: () => new AppImageUpdater() as unknown as UpdaterLike & StartsPrograms, installer: () => new NsisUpdater() }, note),
     settings: () => ({ autoUpdate: latestSettings.autoUpdate }),
     writable: isWritable,
     // The menu entry and the start entry follow an AppImage that the update renamed.

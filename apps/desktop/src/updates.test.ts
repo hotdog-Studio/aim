@@ -54,7 +54,7 @@ function fakeUpdater(script: Script) {
       emit('update-downloaded', { version });
     }),
     quitAndInstall: vi.fn<(silent: boolean, restart: boolean) => void>(),
-    setFeedURL: vi.fn<(options: { provider: 'generic'; url: string }) => void>(),
+    setFeedURL: vi.fn<(options: { provider: 'generic'; url: string; useMultipleRangeRequest: false }) => void>(),
     on: vi.fn((event: string, listener: Listener) => {
       listeners.set(event, [...(listeners.get(event) ?? []), listener]);
     }),
@@ -611,7 +611,8 @@ describe('the feed override of a test', () => {
       return Promise.resolve(null);
     });
     await h.begin();
-    expect(h.updater.setFeedURL).toHaveBeenCalledExactlyOnceWith({ provider: 'generic', url });
+    // Single ranges, as the GitHub provider of a real release asks for them: the test feed proves the same partial download.
+    expect(h.updater.setFeedURL).toHaveBeenCalledExactlyOnceWith({ provider: 'generic', url, useMultipleRangeRequest: false });
     expect(h.lines.join('\n')).toContain(`AIM_UPDATE_FEED: the release is looked for at ${new URL(url).origin}`);
     expect.hasAssertions();
   });
