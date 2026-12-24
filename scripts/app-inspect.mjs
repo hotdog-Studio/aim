@@ -413,13 +413,16 @@ const STATE_WORDS = {
 };
 
 /**
- * The process `pid` and every process below it, parents first: `[{ pid, ppid, state, name, wchan, aliveSeconds, commandLine, read }]`. `name` is the program's name as /proc/<pid>/stat gives it (the same text as `comm`, which
- * takes no lock), `wchan` the kernel function the process waits in (undefined when /proc will not say), `aliveSeconds` how long ago it was created, `commandLine` its arguments with a space for each NUL, cut at
- * `COMMAND_LINE_LIMIT`, and `read` whether those last two have been read. A read of `cmdline` takes the target's memory lock and can wait for ever on a process stuck in the kernel, so the rows are known first (every row has its
- * name, parent, state and age) and `progress(rows)` is called with them at once, and again as each row's reads end: a caller that gives up on a blocked read still has what was known. Empty when `pid` is not in /proc.
- * `proc` is the folder read as /proc (a test gives a folder of its own).
+ * The process `pid` and every process below it, parents first: `[{ pid, ppid, state, name, wchan, wchanRead, aliveSeconds, commandLine, commandLineRead }]`. `name` is the program's name as /proc/<pid>/stat gives
+ * it (the same text as `comm`), `wchan` the kernel function the process waits in (undefined when /proc will not say), `aliveSeconds` how long ago it was created, `commandLine` its arguments with a space for each
+ * NUL, cut at `COMMAND_LINE_LIMIT`; `wchanRead` and `commandLineRead` say whether those two have been read. Empty when `pid` is not in /proc. `proc` is the folder read as /proc (a test gives a folder of its own).
+ *
+ * The rows are known first (every row has its name, parent, state and age) and `progress(rows)` is called with them at once, then again as each row's wait channel and command line come in: a caller that gives up
+ * on a blocked read still has what was known. `/proc/<pid>/cmdline` is read through the target's memory (the kernel's `access_remote_vm`, under the target's `mmap_lock`), so it can wait for ever on a process
+ * stuck in the kernel; `stat` and `wchan` never touch that lock. The command lines are read by `readCommandLines(pids, found)`, which calls `found(pid, text)` for each one it read (here: through `io`; a
+ * failure is no command line); the wait channels are read through `io`, and a row's line does not wait for its command line.
  */
-export async function linuxTreeOf({ pid, io = linuxIo, progress, proc = '/proc' }) {
+export async function linuxTreeOf({ pid, io = linuxIo, progress, proc = '/proc', readCommandLines = undefined }) {
   const names = (await io.readdir(proc)).filter((name) => /^\d+$/.test(name));
   const [stats, uptimeText] = await Promise.all([
     Promise.all(names.map((name) => io.readFile(`${proc}/${name}/stat`).then(parseProcStat, () => undefined))),
@@ -437,69 +440,76 @@ export async function linuxTreeOf({ pid, io = linuxIo, progress, proc = '/proc' 
     state: stat.state,
     name: stat.name,
     wchan: undefined,
+    wchanRead: false,
     aliveSeconds: Number.isFinite(uptime) && /^\d+$/.test(stat.started) ? Math.max(0, Math.round((uptime - Number(stat.started) / CLOCK_TICKS_PER_SECOND) * 10) / 10) : undefined,
     commandLine: '',
-    read: false,
+    commandLineRead: false,
   }));
   progress?.(rows);
-  await Promise.all(
-    rows.map(async (row) => {
-      const [wchan, cmdline] = await Promise.all([io.readFile(`${proc}/${row.pid}/wchan`).then((text) => text.trim(), () => undefined), io.readFile(`${proc}/${row.pid}/cmdline`).then((text) => text.replaceAll('\0', ' ').trim(), () => '')]);
-      row.wchan = wchan;
-      row.commandLine = cmdline.length > COMMAND_LINE_LIMIT ? `${cmdline.slice(0, COMMAND_LINE_LIMIT)}...` : cmdline;
-      row.read = true;
+  const byRow = new Map(rows.map((row) => [row.pid, row]));
+  const found = (rowPid, text) => {
+    const row = byRow.get(rowPid);
+    if (row === undefined || row.commandLineRead) return;
+    const cmdline = String(text ?? '').replaceAll('\0', ' ').trim();
+    row.commandLine = cmdline.length > COMMAND_LINE_LIMIT ? `${cmdline.slice(0, COMMAND_LINE_LIMIT)}...` : cmdline;
+    row.commandLineRead = true;
+    progress?.(rows);
+  };
+  const inHere = (pids) => Promise.all(pids.map((rowPid) => io.readFile(`${proc}/${rowPid}/cmdline`).then((text) => found(rowPid, text), () => found(rowPid, ''))));
+  await Promise.all([
+    ...rows.map(async (row) => {
+      row.wchan = await io.readFile(`${proc}/${row.pid}/wchan`).then((text) => text.trim(), () => undefined);
+      row.wchanRead = true;
       progress?.(rows);
     }),
-  );
+    // A reader that fails leaves the rows it did not read as not read yet.
+    (readCommandLines ?? inHere)(rows.map((row) => row.pid), found).catch(() => undefined),
+  ]);
   return rows;
 }
 
-/** The program `linuxTreeApart` runs: `linuxTreeOf` of its two arguments (the pid and the folder read as /proc), each list of rows it knows one JSON line on stdout, the last line the answer; a failure is its message on stderr and exit 1. */
-const TREE_PROGRAM = [
-  `const { linuxTreeOf } = await import(${JSON.stringify(import.meta.url)});`,
-  String.raw`const say = (rows) => process.stdout.write(JSON.stringify(rows) + '\n');`,
-  'try {',
-  '  say(await linuxTreeOf({ pid: Number(process.argv[1]), proc: process.argv[2], progress: say }));',
-  '} catch (error) {',
-  '  process.stderr.write(String(error instanceof Error ? error.message : error));',
-  '  process.exitCode = 1;',
+/**
+ * The program `commandLinesApart` runs: it loads nothing but `node:fs` (no module of this repository, whose load from a stalled disk could eat the bound), reads `<proc>/<pid>/cmdline` for each pid it is given,
+ * and says each one as one JSON line on stdout, `{ pid, text }`, or `{ pid }` when it could not be read.
+ */
+export const COMMAND_LINES_PROGRAM = [
+  "const { readFile } = require('node:fs');",
+  'const [proc, ...pids] = process.argv.slice(1);',
+  'for (const pid of pids) {',
+  String.raw`  readFile(proc + '/' + pid + '/cmdline', 'utf8', (error, text) => process.stdout.write(JSON.stringify(error ? { pid: Number(pid) } : { pid: Number(pid), text }) + '\n'));`,
   '}',
 ].join('\n');
 
-/** The rows of one line of `TREE_PROGRAM`, or undefined for a line that is not a list. */
-function rowsOf(line) {
+/** The answer of one line of `COMMAND_LINES_PROGRAM`, or undefined for a line that is not one. */
+function commandLineOf(line) {
   try {
     const parsed = JSON.parse(line);
-    return Array.isArray(parsed) ? parsed : undefined;
+    return Number.isInteger(parsed?.pid) ? parsed : undefined;
   } catch {
     return undefined;
   }
 }
 
 /**
- * `linuxTreeOf` read in a Node program of its own, so that a read of /proc that waits for ever waits there and not in the caller. A file read still in flight keeps a Node program from ending, and `process.exit`
- * too waits for it (Node joins its file threads before it exits), so the smoke itself never makes such a read for a stuck launch. `progress(rows)` is called with each list the program says; the promise resolves
- * with its answer, and rejects with what it said when it failed. When `signal` aborts, the program is killed and let go at once (its pipes closed, its handle not kept: a program that cannot die yet holds nothing
- * here), and the promise rejects.
+ * The command lines of `pids` (`<proc>/<pid>/cmdline`), read in a Node program of its own (`COMMAND_LINES_PROGRAM`), so that a read that waits for ever on a stuck process waits there and not in the caller: a file
+ * read still in flight keeps a Node program from ending, and `process.exit` too waits for it (Node joins its file threads before it exits). `found(pid, text)` is called as each one comes in (`text` undefined
+ * when it could not be read); the promise resolves when the program ended, and rejects when it could not start or failed. When `signal` aborts, the program is killed and let go at once (its pipes closed, its
+ * handle not kept: a program that cannot die yet holds nothing here), and the promise rejects.
  */
-export function linuxTreeApart({ pid, progress, signal, proc = '/proc', node = process.execPath }) {
+export function commandLinesApart({ pids, found, signal, proc = '/proc', node = process.execPath }) {
   return new Promise((resolve, reject) => {
     if (signal?.aborted) {
-      reject(new Error('the listing was stopped before it started'));
+      reject(new Error('the reader was stopped before it started'));
       return;
     }
-    const child = spawn(node, ['--input-type=module', '-e', TREE_PROGRAM, String(pid), proc], { stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true });
-    let last;
+    const child = spawn(node, ['-e', COMMAND_LINES_PROGRAM, proc, ...pids.map(String)], { stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true });
     let pending = '';
     let said = '';
     child.stdout.setEncoding('utf8');
     child.stdout.on('data', (chunk) => {
       const lines = (pending + chunk).split('\n');
       pending = lines.pop();
-      for (const rows of lines.map((line) => rowsOf(line)).filter((parsed) => parsed !== undefined)) {
-        last = rows;
-        progress?.(rows);
-      }
+      for (const answer of lines.map((line) => commandLineOf(line)).filter((parsed) => parsed !== undefined)) found(answer.pid, answer.text);
     });
     child.stderr.setEncoding('utf8');
     child.stderr.on('data', (chunk) => {
@@ -510,7 +520,7 @@ export function linuxTreeApart({ pid, progress, signal, proc = '/proc', node = p
       child.unref();
       child.stdout.destroy();
       child.stderr.destroy();
-      reject(new Error('the listing was stopped'));
+      reject(new Error('the reader was stopped'));
     };
     signal?.addEventListener('abort', stop, { once: true });
     child.on('error', (error) => {
@@ -519,26 +529,36 @@ export function linuxTreeApart({ pid, progress, signal, proc = '/proc', node = p
     });
     child.on('close', (code) => {
       signal?.removeEventListener('abort', stop);
-      if (code === 0 && Array.isArray(last)) resolve(last);
-      else reject(new Error(said.trim() === '' ? `the listing program ended with ${code}` : said.trim()));
+      if (code === 0) resolve();
+      else reject(new Error(said.trim() === '' ? `the reader ended with ${code}` : said.trim()));
     });
   });
 }
 
-/** Where a process waits, from its `wchan`: unreadable, no kernel function named (`0` or nothing: it is running, or the kernel does not say), or the function. */
-function waitWords(wchan) {
-  if (wchan === undefined) return 'wait channel unreadable';
-  return wchan === '0' || wchan === '' ? 'no wait channel named' : `waiting in ${wchan}`;
+/**
+ * `linuxTreeOf` for a caller that must never hold a read that can wait for ever: the tree, the ages and the wait channels are read here (no read of them takes the target's memory lock), and the command lines
+ * by `commandLinesApart`, which `signal` ends. So a reader that is slow to start, or a command line that never comes, still leaves every row with its name, parent, state, age and wait channel.
+ * `readCommandLines` is the test seam.
+ */
+export function linuxTreeApart({ pid, progress, signal, proc = '/proc', io = linuxIo, readCommandLines = (pids, found) => commandLinesApart({ pids, found, signal, proc }) }) {
+  return linuxTreeOf({ pid, io, progress, proc, readCommandLines });
 }
 
-/** One line for a row of `linuxTreeOf`: the process, its parent, what it is doing, where it waits, how long it has lived, and what it was started with. */
+/** Where a process waits, from its `wchan`: not read yet, unreadable, no kernel function named (`0` or nothing: it is running, or the kernel does not say), or the function. */
+function waitWords(row) {
+  if (!row.wchanRead) return 'wait channel not read yet';
+  if (row.wchan === undefined) return 'wait channel unreadable';
+  return row.wchan === '0' || row.wchan === '' ? 'no wait channel named' : `waiting in ${row.wchan}`;
+}
+
+/** One line for a row of `linuxTreeOf`: the process, its parent, what it is doing, where it waits, how long it has lived, and what it was started with (its program's name while that is not read yet). */
 function treeLine(row) {
   const word = STATE_WORDS[row.state];
   const state = word === undefined ? row.state : `${word} (${row.state})`;
   const age = row.aliveSeconds === undefined ? 'age unknown' : `alive ${row.aliveSeconds.toFixed(1)} s`;
-  if (!row.read) return `pid ${row.pid}, parent ${row.ppid}, ${state}, ${age}, program ${row.name}: wait channel and command line not read yet`;
-  const waits = waitWords(row.wchan);
-  return `pid ${row.pid}, parent ${row.ppid}, ${state}, ${waits}, ${age}: ${row.commandLine === '' ? '(no command line)' : row.commandLine}`;
+  const head = `pid ${row.pid}, parent ${row.ppid}, ${state}`;
+  if (!row.commandLineRead) return row.wchanRead ? `${head}, ${waitWords(row)}, ${age}, program ${row.name}: command line not read yet` : `${head}, ${age}, program ${row.name}: wait channel and command line not read yet`;
+  return `${head}, ${waitWords(row)}, ${age}: ${row.commandLine === '' ? '(no command line)' : row.commandLine}`;
 }
 
 /**

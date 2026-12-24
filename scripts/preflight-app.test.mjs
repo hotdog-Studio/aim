@@ -2118,7 +2118,7 @@ describe('a program that could not be started', () => {
       const hook = stuckLaunchHook({ reportFile: '/w/work/shell-launch-6.json', exists: () => false, list: inProcess(blocked) });
       void hook(600, partial);
       await sleepMs(100);
-      assert.deepEqual(partial, ['its shell file shell-launch-6.json is not there', 'pid 600, parent 40, sleeping (S), alive 10.0 s, program AIM: wait channel and command line not read yet']);
+      assert.deepEqual(partial, ['its shell file shell-launch-6.json is not there', 'pid 600, parent 40, sleeping (S), wait channel unreadable, alive 10.0 s, program AIM: command line not read yet']);
     });
 
     it('stuckLaunchHook asks its listing for the launch\'s pid with the signal it is given, and reads apart from the smoke by default', async () => {
@@ -2170,7 +2170,7 @@ describe('a program that could not be started', () => {
         const said = ended.stdout.split('\n');
         assert.equal(said.length, 4, ended.stdout.slice(0, 2000));
         assert.equal(said[0], 'its shell file shell-launch-6.json is not there');
-        assert.equal(said[1], 'pid 600, parent 40, sleeping (S), alive 10.0 s, program AIM: wait channel and command line not read yet');
+        assert.equal(said[1], 'pid 600, parent 40, sleeping (S), waiting in do_wait, alive 10.0 s, program AIM: command line not read yet', 'the wait channel is read by the smoke, only the command line by the reader');
         assert.match(said[2], /^its process tree listing did not finish within 3 s/);
         assert.equal(said[3], 'x'.repeat(1024 * 1024), 'the whole output is out');
       } finally {
