@@ -2135,7 +2135,8 @@ export async function main(argv = process.argv.slice(2), platform = process.plat
 }
 
 // The smoke ends by itself once nothing is left to do, with its code set: `process.exit` would cut what is still being written to a pipe (its output in the gate's log), and could not end a program whose file
-// read is still in flight either (Node waits for its file threads before it exits). So the smoke makes no read that can stay blocked: the command lines of a stuck launch's processes are read in a program of its own (`stuckLaunchHook`).
+// read is still in flight either (Node waits for its file threads before it exits). So the smoke makes no read of the kind known to stay blocked (cmdline, environ): the command lines of a stuck launch's
+// processes are read in a program of its own (`stuckLaunchHook`). Its reads of stat and wchan wait only while an exec of the process switches its memory, which is short unless that memory's lock is held for ever.
 if (import.meta.url === pathToFileURL(process.argv[1] ?? '').href) {
   process.exitCode = await main();
 }

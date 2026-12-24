@@ -536,7 +536,8 @@ export function commandLinesApart({ pids, found, signal, proc = '/proc', node = 
 }
 
 /**
- * `linuxTreeOf` for a caller that must never hold a read that can wait for ever: the tree, the ages and the wait channels are read here (no read of them takes the target's memory lock), and the command lines
+ * `linuxTreeOf` for a caller that must hold no read of the kind known to stay blocked (cmdline, environ): the tree, the ages and the wait channels are read here (no read of them takes the target's memory
+ * lock; `stat` and `wchan` take its exec lock, which only an exec holds, while it switches the memory: a read here waits for ever only when that memory's lock is itself held for ever), and the command lines
  * by `commandLinesApart`, which `signal` ends. So a reader that is slow to start, or a command line that never comes, still leaves every row with its name, parent, state, age and wait channel.
  * `readCommandLines` is the test seam.
  */
