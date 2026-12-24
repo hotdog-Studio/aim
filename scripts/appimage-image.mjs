@@ -101,7 +101,7 @@ export function exitCodeOf(child, log) {
 /**
  * Makes sure the image of `arch` exists, building it when it does not; resolves with its tag. `deps`: `runSync` and `start` are scripts/run.mjs's, `log` writes a line,
  * `manifest` is the tools manifest (read from its file when absent). Throws when the build fails. An image the text does not change is never rebuilt, so the Node download
- * and the package installs happen once per text; an older tag is left alone (a container may be using it).
+ * and the package installs happen once per text; an older tag is left alone here (a container may be using it): the build removes them on the small board with its --remove-older-images option (scripts/appimage-build.mjs).
  */
 export async function ensureAppImageImage(arch, { runSync, start, log = console.log, manifest = loadManifest() }) {
   const text = appImageDockerfile(arch, manifest);

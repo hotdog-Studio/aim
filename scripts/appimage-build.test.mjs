@@ -881,7 +881,7 @@ describe('buildAppImage', () => {
     const ARM_TAG = appImageImageTag('arm64');
     const OLD_A = 'aim-appimage-build:arm64-aaaaaaaaaaaa';
     const OLD_B = 'aim-appimage-build:arm64-0123456789ab';
-    const LISTED = [ARM_TAG, OLD_A, OLD_B, 'aim-appimage-build:x64-cccccccccccc', 'aim-appimage:arm64-aaaaaaaaaaaa', 'aim-appimage-build:arm64-notahash', 'aim-appimage-build:arm64-aaaaaaaaaaaa-extra', 'aim-appimage-smoke:aim-appimage-arm64-7', 'aim-appimage-build:<none>', '<none>:<none>', ''];
+    const LISTED = [ARM_TAG, OLD_A, OLD_B, 'aim-appimage-build:x64-cccccccccccc', 'aim-appimage:arm64-aaaaaaaaaaaa', 'foreign-image-name:arm64-aaaaaaaaaaaa', 'aim-appimage-build:arm64-notahash', 'aim-appimage-build:arm64-aaaaaaaaaaaa-extra', 'aim-appimage-smoke:aim-appimage-arm64-7', 'aim-appimage-build:<none>', '<none>:<none>', ''];
     const LISTING = ['docker', 'image', 'ls', '--format', '{{.Repository}}:{{.Tag}}', '--filter', 'reference=aim-appimage-build:arm64-*'];
     const removals = (calls) => calls.filter((call) => call[1] === 'image' && call[2] === 'rm' && call.at(-1).startsWith('aim-appimage-build:'));
 
@@ -891,6 +891,7 @@ describe('buildAppImage', () => {
       await buildAppImage(ARM, { ...deps, statfs: at.statfs });
       assert.deepEqual(calls.slice(0, 3), [LISTING, ['docker', 'image', 'rm', OLD_A], ['docker', 'image', 'rm', OLD_B]]);
       assert.deepEqual(removals(calls).map((call) => call.at(-1)), [OLD_A, OLD_B]);
+      assert.deepEqual(calls.filter((call) => call[1] === 'image' && call[2] === 'rm' && !call.includes('-f')).map((call) => call.at(-1)), [OLD_A, OLD_B], 'no image of any other name is removed, whatever its tag looks like');
       assert.ok(!calls.some((call) => call.includes('prune') || (call[2] === 'rm' && call.includes('-f') && call[1] === 'image' && call.at(-1).startsWith('aim-appimage-build:'))));
       assert.ok(!calls.some((call) => call[1] === 'image' && call[2] === 'rm' && call.at(-1) === ARM_TAG), 'the tag it uses is kept');
     });
