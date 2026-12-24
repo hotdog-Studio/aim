@@ -8,7 +8,7 @@
     "posix-processes": {
       "skippedOn": "windows",
       "titleNote": true,
-      "reason": "The case starts sh, reads /proc or signals a process group, or needs a grandchild that holds its parent's pipes (Node on Windows hands none down); its Windows twin kills a real tree with taskkill (\"on Windows\")."
+      "reason": "The case starts sh, reads /proc, opens a FIFO or signals a process group, or needs a grandchild that holds its parent's pipes (Node on Windows hands none down); its Windows twin kills a real tree with taskkill (\"on Windows\")."
     },
     "posix-shell": {
       "skippedOn": "windows",
@@ -691,6 +691,18 @@
     {
       "file": "scripts/preflight-app-linux.test.mjs",
       "title": "lists this test's own process with its parent, and reads its command line and its program through the real /proc (Linux only)",
+      "group": "posix-processes",
+      "cases": 1
+    },
+    {
+      "file": "scripts/app-inspect.test.mjs",
+      "title": "lists a child of this test and its own child, and the wait channel and age through the real /proc (Linux only)",
+      "group": "posix-processes",
+      "cases": 1
+    },
+    {
+      "file": "scripts/preflight-app.test.mjs",
+      "title": "lets the whole program end, with its own code and its whole output, while a read of /proc stays blocked for ever in the listing (Linux only)",
       "group": "posix-processes",
       "cases": 1
     },

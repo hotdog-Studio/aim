@@ -60,7 +60,7 @@ import {
   BROWSER_PAGES, QUIT_LOG, SYSTEM_PROGRAMS, accountDeny, ackedLaunchProblems, appProblems, budgetProblems, contextMenuProblems, impostorProblems, interruptedJobProblems, isHtmlPage, killedShellProblems, leftoverProblems, loadedAppProblems, logProblems, manifestProblems, navigationProblems, pathProblems,
   readFailure, lastLinesWords, launchWaitSteps, lockTakenMsOf, movedPortOf, previousRunDecision, previousRunProblems, printedLines, processProblems, relaunchProblems, reportProblems, sessionCookieOf, settingsPushLine, splitSmokeOutput, startLeftoverProblems, stopLaunchHow, stopLaunchProblems, stopTookOf, visitProblems, waitedMsOf, windowProblems, workerLateNote,
 } from './app-checks.mjs';
-import { inspectLinux, inspectProcesses, linuxIo, linuxProcessesUnder, linuxTreeLines, processesUnder } from './app-inspect.mjs';
+import { inspectLinux, inspectProcesses, linuxIo, linuxProcessesUnder, linuxTreeApart, linuxTreeLines, processesUnder } from './app-inspect.mjs';
 import { LINUX_DROPPED, fakesProblems, lockSocketProblem, readMarkers, writeFakes } from './app-linux.mjs';
 import { stepsOf } from './app-steps.mjs';
 import { defenderLine, readDefender, reasonOf, sampleProcesses, sampleWords, startSampler } from './kill-sample.mjs';
@@ -70,7 +70,7 @@ import { runner } from './run.mjs';
 import { NATIVE_TOOLS } from './smoke-options.mjs';
 import { descendants, endTree, lockPidOf, systemTool } from './start.mjs';
 
-const { fetch, AbortSignal } = globalThis;
+const { fetch, AbortController, AbortSignal } = globalThis;
 
 const ROOT = path.join(import.meta.dirname, '..');
 /** The photo whose first bytes head the big file: the basic fixture card's, which the run makes before any card is plugged, so the worker reads the big file as a photo. */
@@ -1636,22 +1636,28 @@ export function standinProcess(node, port, env) {
 /** How long the read of a stuck launch's process tree may take at most: a read of `/proc/<pid>/cmdline` can wait for ever on a process stuck in the kernel, and the failure must come anyway. */
 export const TREE_BOUND_MS = 5000;
 
+/** What the bound of a tree listing resolves with when it ends first: no value a listing could give. */
+const BOUND_ENDED = Symbol('the bound ended');
+
 /**
- * The lines `afterBound(pid, partial)` makes of a launch's tree, within `boundMs`: what it returns when it ends in time; when it rejects or throws, what it had put in `partial` and one line that says it could not read the tree;
- * when the bound ends first, what it had put in `partial` and one line that says the listing did not finish (the listing itself is left pending: a blocked read is no handle, and the timer is not one either).
+ * The lines `afterBound(pid, partial, signal)` makes of a launch's tree, within `boundMs`: what it returns when it ends in time (what it had put in `partial`, when what it returns is not a list); when it rejects or
+ * throws, what it had put in `partial` and one line that says it could not read the tree; when the bound ends first, what it had put in `partial` and one line that says the listing did not finish. `signal` aborts
+ * once this returns, and the listing stops on it: `stuckLaunchHook` reads /proc in a program of its own, which the abort kills and lets go, so a read that stays blocked holds nothing of the smoke (the timer is
+ * not kept either).
  */
 async function boundedTree(afterBound, pid, boundMs) {
   const partial = [];
+  const stop = new AbortController();
   let timer;
   const bound = new Promise((resolve) => {
-    timer = setTimeout(() => resolve(undefined), boundMs);
+    timer = setTimeout(() => resolve(BOUND_ENDED), boundMs);
     timer.unref();
   });
   // (a hook that throws at once is a rejection too)
-  const listing = Promise.resolve().then(() => afterBound(pid, partial));
+  const listing = Promise.resolve().then(() => afterBound(pid, partial, stop.signal));
   try {
     const lines = await Promise.race([listing, bound]);
-    if (lines !== undefined) return lines;
+    if (lines !== BOUND_ENDED) return Array.isArray(lines) ? lines : [...partial];
     // A listing that ends after the bound has nobody to tell: its rejection is not left unhandled.
     listing.catch(() => undefined);
     return [...partial, `its process tree listing did not finish within ${boundMs / 1000} s (a read of /proc can wait for ever on a process stuck in the kernel)`];
@@ -1659,28 +1665,30 @@ async function boundedTree(afterBound, pid, boundMs) {
     return [...partial, `its process tree could not be read: ${error instanceof Error ? error.message : String(error)}`];
   } finally {
     clearTimeout(timer);
+    stop.abort();
   }
 }
 
 /**
  * The hook of a Linux launch that is cut at its bound: its lines say whether the launch's own shell file is there (every launch writes it the moment its code loads), then its process tree from /proc. The lines are handed to
- * `partial` as they become known, for `launchApp` to keep when it stops waiting; `exists` and `io` are the test seams.
+ * `partial` as they become known, for `launchApp` to keep when it stops waiting. The tree is read by `list({ pid, progress, signal })`, by default `linuxTreeApart`: in a program of its own, which `signal` ends,
+ * because a read of /proc that never returns would keep the smoke from ending. `exists` and `list` are the test seams.
  */
-export function stuckLaunchHook({ reportFile, exists = existsSync, io = linuxIo }) {
-  return async (pid, partial = []) => {
+export function stuckLaunchHook({ reportFile, exists = existsSync, list = linuxTreeApart }) {
+  return async (pid, partial = [], signal = undefined) => {
     const head = `its shell file ${path.basename(reportFile)} is ${exists(reportFile) ? 'there' : 'not there'}`;
     partial.splice(0, partial.length, head);
-    const tree = await linuxTreeLines({ pid, io, onLines: (known) => partial.splice(0, partial.length, head, ...known) });
+    const tree = await linuxTreeLines({ pid, onLines: (known) => partial.splice(0, partial.length, head, ...known), list: (progress) => list({ pid, progress, signal }) });
     return [head, ...tree];
   };
 }
 
 /**
  * One launch of the run's app that is waited for (`run.exe`, the run's environment and `extraEnv`, and the shell file the launch is told, `own`): `launchApp`'s record and that file. A launch of the Linux smoke that is cut at its bound
- * is given `stuckLaunchHook`; Windows has none. `launch`, `exists` and `io` are the test seams.
+ * is given `stuckLaunchHook`; Windows has none. `launch`, `exists` and `list` are the test seams.
  */
-export async function launchOne({ run, own, args, limitMs, extraEnv = {}, cwd, platform, launch = launchApp, exists = existsSync, io = linuxIo }) {
-  const afterBound = platform === 'linux' ? stuckLaunchHook({ reportFile: own.reportFile, exists, io }) : undefined;
+export async function launchOne({ run, own, args, limitMs, extraEnv = {}, cwd, platform, launch = launchApp, exists = existsSync, list = linuxTreeApart }) {
+  const afterBound = platform === 'linux' ? stuckLaunchHook({ reportFile: own.reportFile, exists, list }) : undefined;
   return { ...(await launch({ exe: run.exe, args, cwd, env: { ...own.env, ...extraEnv }, limitMs, platform, afterBound })), reportFile: own.reportFile };
 }
 
@@ -2126,6 +2134,8 @@ export async function main(argv = process.argv.slice(2), platform = process.plat
   return runApp(world);
 }
 
+// The smoke ends by itself once nothing is left to do, with its code set: `process.exit` would cut what is still being written to a pipe (its output in the gate's log), and could not end a program whose file
+// read is still in flight either (Node waits for its file threads before it exits). So the smoke makes no read that can stay blocked: a stuck launch's /proc is read in a program of its own (`stuckLaunchHook`).
 if (import.meta.url === pathToFileURL(process.argv[1] ?? '').href) {
   process.exitCode = await main();
 }

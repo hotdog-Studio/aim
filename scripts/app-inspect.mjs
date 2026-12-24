@@ -8,7 +8,7 @@
 // EnvironmentSize at 0x3F0 of the x64 structures). Reading it needs the right to read that process's memory, which a program running as the same user has for
 // the processes of its own session, sandboxed ones included (the app smoke's own first real run shows it, the report says what each process answered).
 import { Buffer } from 'node:buffer';
-import { execFile } from 'node:child_process';
+import { execFile, spawn } from 'node:child_process';
 import { existsSync } from 'node:fs';
 import { readFile, readdir, readlink } from 'node:fs/promises';
 import path from 'node:path';
@@ -417,12 +417,13 @@ const STATE_WORDS = {
  * takes no lock), `wchan` the kernel function the process waits in (undefined when /proc will not say), `aliveSeconds` how long ago it was created, `commandLine` its arguments with a space for each NUL, cut at
  * `COMMAND_LINE_LIMIT`, and `read` whether those last two have been read. A read of `cmdline` takes the target's memory lock and can wait for ever on a process stuck in the kernel, so the rows are known first (every row has its
  * name, parent, state and age) and `progress(rows)` is called with them at once, and again as each row's reads end: a caller that gives up on a blocked read still has what was known. Empty when `pid` is not in /proc.
+ * `proc` is the folder read as /proc (a test gives a folder of its own).
  */
-export async function linuxTreeOf({ pid, io = linuxIo, progress }) {
-  const names = (await io.readdir('/proc')).filter((name) => /^\d+$/.test(name));
+export async function linuxTreeOf({ pid, io = linuxIo, progress, proc = '/proc' }) {
+  const names = (await io.readdir(proc)).filter((name) => /^\d+$/.test(name));
   const [stats, uptimeText] = await Promise.all([
-    Promise.all(names.map((name) => io.readFile(`/proc/${name}/stat`).then(parseProcStat, () => undefined))),
-    io.readFile('/proc/uptime').catch(() => ''),
+    Promise.all(names.map((name) => io.readFile(`${proc}/${name}/stat`).then(parseProcStat, () => undefined))),
+    io.readFile(`${proc}/uptime`).catch(() => ''),
   ]);
   const byPid = new Map(stats.flatMap((stat) => (stat === undefined ? [] : [[stat.pid, stat]])));
   const root = byPid.get(pid);
@@ -443,7 +444,7 @@ export async function linuxTreeOf({ pid, io = linuxIo, progress }) {
   progress?.(rows);
   await Promise.all(
     rows.map(async (row) => {
-      const [wchan, cmdline] = await Promise.all([io.readFile(`/proc/${row.pid}/wchan`).then((text) => text.trim(), () => undefined), io.readFile(`/proc/${row.pid}/cmdline`).then((text) => text.replaceAll('\0', ' ').trim(), () => '')]);
+      const [wchan, cmdline] = await Promise.all([io.readFile(`${proc}/${row.pid}/wchan`).then((text) => text.trim(), () => undefined), io.readFile(`${proc}/${row.pid}/cmdline`).then((text) => text.replaceAll('\0', ' ').trim(), () => '')]);
       row.wchan = wchan;
       row.commandLine = cmdline.length > COMMAND_LINE_LIMIT ? `${cmdline.slice(0, COMMAND_LINE_LIMIT)}...` : cmdline;
       row.read = true;
@@ -451,6 +452,77 @@ export async function linuxTreeOf({ pid, io = linuxIo, progress }) {
     }),
   );
   return rows;
+}
+
+/** The program `linuxTreeApart` runs: `linuxTreeOf` of its two arguments (the pid and the folder read as /proc), each list of rows it knows one JSON line on stdout, the last line the answer; a failure is its message on stderr and exit 1. */
+const TREE_PROGRAM = [
+  `const { linuxTreeOf } = await import(${JSON.stringify(import.meta.url)});`,
+  String.raw`const say = (rows) => process.stdout.write(JSON.stringify(rows) + '\n');`,
+  'try {',
+  '  say(await linuxTreeOf({ pid: Number(process.argv[1]), proc: process.argv[2], progress: say }));',
+  '} catch (error) {',
+  '  process.stderr.write(String(error instanceof Error ? error.message : error));',
+  '  process.exitCode = 1;',
+  '}',
+].join('\n');
+
+/** The rows of one line of `TREE_PROGRAM`, or undefined for a line that is not a list. */
+function rowsOf(line) {
+  try {
+    const parsed = JSON.parse(line);
+    return Array.isArray(parsed) ? parsed : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * `linuxTreeOf` read in a Node program of its own, so that a read of /proc that waits for ever waits there and not in the caller. A file read still in flight keeps a Node program from ending, and `process.exit`
+ * too waits for it (Node joins its file threads before it exits), so the smoke itself never makes such a read for a stuck launch. `progress(rows)` is called with each list the program says; the promise resolves
+ * with its answer, and rejects with what it said when it failed. When `signal` aborts, the program is killed and let go at once (its pipes closed, its handle not kept: a program that cannot die yet holds nothing
+ * here), and the promise rejects.
+ */
+export function linuxTreeApart({ pid, progress, signal, proc = '/proc', node = process.execPath }) {
+  return new Promise((resolve, reject) => {
+    if (signal?.aborted) {
+      reject(new Error('the listing was stopped before it started'));
+      return;
+    }
+    const child = spawn(node, ['--input-type=module', '-e', TREE_PROGRAM, String(pid), proc], { stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true });
+    let last;
+    let pending = '';
+    let said = '';
+    child.stdout.setEncoding('utf8');
+    child.stdout.on('data', (chunk) => {
+      const lines = (pending + chunk).split('\n');
+      pending = lines.pop();
+      for (const rows of lines.map((line) => rowsOf(line)).filter((parsed) => parsed !== undefined)) {
+        last = rows;
+        progress?.(rows);
+      }
+    });
+    child.stderr.setEncoding('utf8');
+    child.stderr.on('data', (chunk) => {
+      said = (said + chunk).slice(-2000);
+    });
+    const stop = () => {
+      child.kill('SIGKILL');
+      child.unref();
+      child.stdout.destroy();
+      child.stderr.destroy();
+      reject(new Error('the listing was stopped'));
+    };
+    signal?.addEventListener('abort', stop, { once: true });
+    child.on('error', (error) => {
+      signal?.removeEventListener('abort', stop);
+      reject(error);
+    });
+    child.on('close', (code) => {
+      signal?.removeEventListener('abort', stop);
+      if (code === 0 && Array.isArray(last)) resolve(last);
+      else reject(new Error(said.trim() === '' ? `the listing program ended with ${code}` : said.trim()));
+    });
+  });
 }
 
 /** Where a process waits, from its `wchan`: unreadable, no kernel function named (`0` or nothing: it is running, or the kernel does not say), or the function. */
@@ -471,10 +543,11 @@ function treeLine(row) {
 
 /**
  * The lines that say where a launch was stuck when its bound ended: its own process tree from /proc, one line each (`treeLine`). `onLines(lines)` is called with all the lines known so far whenever one of them changes (a row whose wait channel and command line are not read yet says so), for a caller that stops waiting. Never throws: a launch that is gone, or a /proc that cannot be read, is one line that says so.
+ * `list(progress)` reads the rows (`linuxTreeOf` over `io` here; `linuxTreeApart` for a caller that must never hold a read itself).
  */
-export async function linuxTreeLines({ pid, io = linuxIo, onLines }) {
+export async function linuxTreeLines({ pid, io = linuxIo, onLines, list = (progress) => linuxTreeOf({ pid, io, progress }) }) {
   try {
-    const rows = await linuxTreeOf({ pid, io, progress: (known) => onLines?.(known.map((row) => treeLine(row))) });
+    const rows = await list((known) => onLines?.(known.map((row) => treeLine(row))));
     return rows.length === 0 ? [`pid ${pid}: no longer in /proc, nothing to list`] : rows.map((row) => treeLine(row));
   } catch (error) {
     return [`the process tree of pid ${pid} could not be read: ${error instanceof Error ? error.message : String(error)}`];

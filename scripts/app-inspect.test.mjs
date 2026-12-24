@@ -3,13 +3,17 @@
 import assert from 'node:assert/strict';
 import { Buffer } from 'node:buffer';
 import { spawn } from 'node:child_process';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import path from 'node:path';
 import process from 'node:process';
 import { describe, it } from 'node:test';
 import { setTimeout as sleep } from 'node:timers/promises';
 import {
-  SECRET_MASK, SECRET_VARIABLE, decodeXString, inspectLinux, inspectLinuxProcess, inspectProcesses, inspectScript, isViewable, linuxIo, linuxProcessesUnder, linuxTreeLines, linuxTreeOf, linuxWindows, parseEnviron, parseInspection, parseProcStatus, parseUnder, parseWindowIds, parseWindowProperties, processesUnder, underScript, xProgram,
+  SECRET_MASK, SECRET_VARIABLE, decodeXString, inspectLinux, inspectLinuxProcess, inspectProcesses, inspectScript, isViewable, linuxIo, linuxProcessesUnder, linuxTreeApart, linuxTreeLines, linuxTreeOf, linuxWindows, parseEnviron, parseInspection, parseProcStatus, parseUnder, parseWindowIds, parseWindowProperties, processesUnder, underScript, xProgram,
 } from './app-inspect.mjs';
+
+const { AbortController, AbortSignal } = globalThis;
 
 describe('inspectScript', () => {
   it('asks about each pid, takes the secret from the supervisor, and prints names and booleans, never the value', () => {
@@ -394,19 +398,17 @@ describe('linuxTreeOf and linuxTreeLines: where a launch that never answered was
   /** The text of /proc/<pid>/stat: the creation time is the 22nd field, in clock ticks since boot. */
   const stat = (pid, name, state, ppid, started) => `${pid} (${name}) ${state} ${ppid} ${pid} ${pid} 0 -1 4194560 100 0 0 0 1 1 0 0 20 0 1 0 ${started} 1000 100 18446744073709551615`;
   // The launch is the runtime (600), which started at tick 5000; its child 'sh' (601) waits for a child of its own, the unshare (602), which started at 5100; 777 is not of the tree.
-  const io = fakeIo({
-    dirs: { '/proc': ['1', '600', '601', '602', '777', 'self', 'uptime'] },
-    files: {
-      '/proc/uptime': '60.50 400.00\n',
-      '/proc/1/stat': stat(1, 'init', 'S', 0, 1),
-      '/proc/600/stat': stat(600, 'AIM-1.20.0-linux-x86_64.AppImage', 'S', 40, 5000),
-      '/proc/601/stat': stat(601, 'sh', 'S', 600, 5050),
-      '/proc/602/stat': stat(602, 'unshare (x)', 'D', 601, 5100),
-      '/proc/777/stat': stat(777, 'other', 'R', 1, 5200),
-      '/proc/600/wchan': 'do_wait', '/proc/601/wchan': 'do_wait', '/proc/602/wchan': '0',
-      '/proc/600/cmdline': '/w/dist/desktop-smoke/José Müller app/AIM.AppImage\0--appimage-extract-and-run\0', '/proc/601/cmdline': 'sh\0-c\0exec unshare\0', '/proc/602/cmdline': '',
-    },
-  });
+  const procFiles = {
+    '/proc/uptime': '60.50 400.00\n',
+    '/proc/1/stat': stat(1, 'init', 'S', 0, 1),
+    '/proc/600/stat': stat(600, 'AIM-1.20.0-linux-x86_64.AppImage', 'S', 40, 5000),
+    '/proc/601/stat': stat(601, 'sh', 'S', 600, 5050),
+    '/proc/602/stat': stat(602, 'unshare (x)', 'D', 601, 5100),
+    '/proc/777/stat': stat(777, 'other', 'R', 1, 5200),
+    '/proc/600/wchan': 'do_wait', '/proc/601/wchan': 'do_wait', '/proc/602/wchan': '0',
+    '/proc/600/cmdline': '/w/dist/desktop-smoke/José Müller app/AIM.AppImage\0--appimage-extract-and-run\0', '/proc/601/cmdline': 'sh\0-c\0exec unshare\0', '/proc/602/cmdline': '',
+  };
+  const io = fakeIo({ dirs: { '/proc': ['1', '600', '601', '602', '777', 'self', 'uptime'] }, files: procFiles });
 
   it('lists the launch and every process below it, not the others, parents first, with state, wait channel, age and command line', async () => {
     const rows = await linuxTreeOf({ pid: 600, io });
@@ -476,6 +478,76 @@ describe('linuxTreeOf and linuxTreeLines: where a launch that never answered was
   it('never throws: a /proc that cannot be listed is one line that says so', async () => {
     assert.deepEqual(await linuxTreeLines({ pid: 600, io: fakeIo() }), ['the process tree of pid 600 could not be read: ENOENT /proc']);
   });
+
+  it('reads the rows through the listing it is given, handing it the progress', async () => {
+    const asked = [];
+    const lines = await linuxTreeLines({
+      pid: 600,
+      list: (progress) => {
+        asked.push(progress);
+        return linuxTreeOf({ pid: 600, io, progress });
+      },
+    });
+    assert.equal(asked.length, 1);
+    assert.equal(typeof asked[0], 'function');
+    assert.equal(lines.length, 3);
+  });
+
+  describe('linuxTreeApart: the same rows, read in a Node program of its own', () => {
+    /** A real folder that holds the made-up /proc above as plain files. */
+    const folderOf = () => {
+      const root = mkdtempSync(path.join(tmpdir(), 'aim-tree-proc-'));
+      for (const [file, text] of Object.entries(procFiles)) {
+        const at = path.join(root, ...file.split('/').slice(2));
+        mkdirSync(path.dirname(at), { recursive: true });
+        writeFileSync(at, text);
+      }
+      return root;
+    };
+
+    it('gives the rows linuxTreeOf gives over the same files, and hands over the rows not read yet first and the answer last', async () => {
+      const root = folderOf();
+      try {
+        const seen = [];
+        const rows = await linuxTreeApart({ pid: 600, proc: root, progress: (known) => seen.push(known) });
+        const here = await linuxTreeOf({ pid: 600, proc: root, io: linuxIo });
+        // (JSON has no undefined: a field the program did not know is missing, which reads the same)
+        assert.deepEqual(rows, JSON.parse(JSON.stringify(here)));
+        assert.deepEqual(rows.map((r) => r.pid), [600, 601, 602]);
+        assert.ok(seen.length >= 2, JSON.stringify(seen));
+        assert.ok(seen[0].every((r) => r.read === false), JSON.stringify(seen[0]));
+        assert.deepEqual(seen.at(-1), rows);
+      } finally {
+        rmSync(root, { recursive: true, force: true });
+      }
+    });
+
+    it('gives no rows for a pid that is not there', async () => {
+      const root = folderOf();
+      try {
+        assert.deepEqual(await linuxTreeApart({ pid: 999, proc: root }), []);
+      } finally {
+        rmSync(root, { recursive: true, force: true });
+      }
+    });
+
+    it('rejects with what the program said when the folder cannot be listed', async () => {
+      await assert.rejects(linuxTreeApart({ pid: 600, proc: path.join(tmpdir(), `aim-no-proc-${process.pid}`) }), /ENOENT/);
+    });
+
+    it('starts nothing when the signal has already aborted, and stops the program, which it lets go, when it aborts while it reads', async () => {
+      await assert.rejects(linuxTreeApart({ pid: 600, proc: '/nowhere', signal: AbortSignal.abort() }), /stopped before it started/);
+      const root = folderOf();
+      try {
+        const stop = new AbortController();
+        const reading = linuxTreeApart({ pid: 600, proc: root, signal: stop.signal });
+        stop.abort();
+        await assert.rejects(reading, /^Error: the listing was stopped$/);
+      } finally {
+        rmSync(root, { recursive: true, force: true });
+      }
+    });
+  });
 });
 
 describe('the real /proc', () => {
@@ -489,6 +561,8 @@ describe('the real /proc', () => {
       assert.ok(rows.length >= 2, JSON.stringify(rows));
       assert.ok(rows.every((r) => typeof r.aliveSeconds === 'number' && r.aliveSeconds >= 0 && r.aliveSeconds < 60), JSON.stringify(rows));
       assert.ok(rows[0].commandLine.includes('setTimeout'), rows[0].commandLine);
+      const apart = await linuxTreeApart({ pid: child.pid });
+      assert.deepEqual(apart.map((r) => [r.pid, r.ppid]), rows.map((r) => [r.pid, r.ppid]));
     } finally {
       child.kill();
     }
