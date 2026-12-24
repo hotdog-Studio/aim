@@ -105,7 +105,7 @@ async function waitForOldAim(pid: number, deps: EntryDeps): Promise<void> {
   try {
     if (!isGone(pid, deps)) deps.note(`aim: update: waiting for the old AIM (process ${pid}) to end before starting`);
     const gone = await waitUntilGone(pid, deps);
-    deps.note(gone ? `aim: update: the old AIM is gone after ${deps.now() - started} ms; starting` : `aim: update: the old AIM (process ${pid}) was still running after ${RESTART_WAIT_MS / 1000} s; starting anyway`);
+    deps.note(gone ? `aim: update: the old AIM is gone after ${Math.round(deps.now() - started)} ms; starting` : `aim: update: the old AIM (process ${pid}) was still running after ${RESTART_WAIT_MS / 1000} s; starting anyway`);
   } catch {
     // A pause that fails is not a reason to hold the launch back.
   }

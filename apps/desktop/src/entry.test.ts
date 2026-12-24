@@ -517,6 +517,31 @@ describe('the launch an update makes after the old AIM stopped', () => {
     expect(t.notes).toEqual([expect.stringMatching(/^aim: update: waiting for the old AIM \(process 4242\)/), expect.stringMatching(/^aim: update: the old AIM is gone after 1000 ms/)]);
   });
 
+  it('says the wait in whole milliseconds, rounded, on a clock with fractions (performance.now)', async () => {
+    // Gone at once, on a clock that moves a fraction of a millisecond with each look: the line the platform build saw was "after 0.2786180000000513 ms".
+    const once = setup({ env: { AIM_UPDATE_RESTART_PID: '4242' } });
+    let looks = 0;
+    once.deps.now = () => 12_345.678 + 0.2786180000000513 * looks++;
+    enter(once.deps);
+    await once.settle();
+    expect(once.notes).toEqual(['aim: update: the old AIM is gone after 1 ms; starting']);
+    // A wait of one second on a clock with fractions: a whole number, rounded.
+    const later = setup({ env: { AIM_UPDATE_RESTART_PID: '4242' }, aliveUntil: 1000 });
+    // The wait begins at 0.1 and ends at 1000.6: 1000.5 ms.
+    let first = true;
+    later.deps.now = () => {
+      if (first) {
+        first = false;
+        return 0.1;
+      }
+      return later.clock.at + 0.6;
+    };
+    enter(later.deps);
+    await later.settle();
+    expect(later.notes.at(-1)).toBe('aim: update: the old AIM is gone after 1001 ms; starting');
+    for (const line of [...once.notes, ...later.notes].filter((note) => note.includes('is gone after'))) expect(line).toMatch(/^aim: update: the old AIM is gone after \d+ ms; starting$/);
+  });
+
   it('starts at thirty seconds when the program is never gone, and says so', async () => {
     const t = setup({ env: { AIM_UPDATE_RESTART_PID: '4242' }, aliveUntil: Number.MAX_SAFE_INTEGER });
     enter(t.deps);
