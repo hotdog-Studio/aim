@@ -444,6 +444,35 @@ describe('linuxTreeOf and linuxTreeLines: where a launch that never answered was
     assert.ok(line.endsWith('...'), line);
   });
 
+  it('hands over every process by its name as soon as the tree is known, and each full line as its reads end, so a read that blocks costs one line and not the others', async () => {
+    const blocked = { ...io, readFile: (file) => (file === '/proc/601/cmdline' ? new Promise(() => undefined) : io.readFile(file)) };
+    const seen = [];
+    const pending = linuxTreeLines({ pid: 600, io: blocked, onLines: (lines) => seen.push([...lines]) });
+    let settled = false;
+    void pending.then(() => {
+      settled = true;
+    });
+    await sleep(100);
+    // never settles: the reads of 601's command line stay open
+    assert.equal(settled, false);
+    assert.deepEqual(seen[0], [
+      'pid 600, parent 40, sleeping (S), alive 10.5 s, program AIM-1.20.0-linux-x86_64.AppImage: wait channel and command line not read yet',
+      'pid 601, parent 600, sleeping (S), alive 10.0 s, program sh: wait channel and command line not read yet',
+      'pid 602, parent 601, in an uninterruptible wait (D), alive 9.5 s, program unshare (x): wait channel and command line not read yet',
+    ]);
+    assert.deepEqual(seen.at(-1), [
+      'pid 600, parent 40, sleeping (S), waiting in do_wait, alive 10.5 s: /w/dist/desktop-smoke/José Müller app/AIM.AppImage --appimage-extract-and-run',
+      'pid 601, parent 600, sleeping (S), alive 10.0 s, program sh: wait channel and command line not read yet',
+      'pid 602, parent 601, in an uninterruptible wait (D), no wait channel named, alive 9.5 s: (no command line)',
+    ]);
+  });
+
+  it('hands over nothing when the tree is not known (the launch is gone)', async () => {
+    const seen = [];
+    assert.deepEqual(await linuxTreeLines({ pid: 999, io, onLines: (lines) => seen.push(lines) }), ['pid 999: no longer in /proc, nothing to list']);
+    assert.deepEqual(seen, []);
+  });
+
   it('never throws: a /proc that cannot be listed is one line that says so', async () => {
     assert.deepEqual(await linuxTreeLines({ pid: 600, io: fakeIo() }), ['the process tree of pid 600 could not be read: ENOENT /proc']);
   });

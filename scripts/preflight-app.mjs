@@ -1633,11 +1633,62 @@ export function standinProcess(node, port, env) {
   };
 }
 
+/** How long the read of a stuck launch's process tree may take at most: a read of `/proc/<pid>/cmdline` can wait for ever on a process stuck in the kernel, and the failure must come anyway. */
+export const TREE_BOUND_MS = 5000;
+
+/**
+ * The lines `afterBound(pid, partial)` makes of a launch's tree, within `boundMs`: what it returns when it ends in time; when it rejects or throws, what it had put in `partial` and one line that says it could not read the tree;
+ * when the bound ends first, what it had put in `partial` and one line that says the listing did not finish (the listing itself is left pending: a blocked read is no handle, and the timer is not one either).
+ */
+async function boundedTree(afterBound, pid, boundMs) {
+  const partial = [];
+  let timer;
+  const bound = new Promise((resolve) => {
+    timer = setTimeout(() => resolve(undefined), boundMs);
+    timer.unref();
+  });
+  // (a hook that throws at once is a rejection too)
+  const listing = Promise.resolve().then(() => afterBound(pid, partial));
+  try {
+    const lines = await Promise.race([listing, bound]);
+    if (lines !== undefined) return lines;
+    // A listing that ends after the bound has nobody to tell: its rejection is not left unhandled.
+    listing.catch(() => undefined);
+    return [...partial, `its process tree listing did not finish within ${boundMs / 1000} s (a read of /proc can wait for ever on a process stuck in the kernel)`];
+  } catch (error) {
+    return [...partial, `its process tree could not be read: ${error instanceof Error ? error.message : String(error)}`];
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+/**
+ * The hook of a Linux launch that is cut at its bound: its lines say whether the launch's own shell file is there (every launch writes it the moment its code loads), then its process tree from /proc. The lines are handed to
+ * `partial` as they become known, for `launchApp` to keep when it stops waiting; `exists` and `io` are the test seams.
+ */
+export function stuckLaunchHook({ reportFile, exists = existsSync, io = linuxIo }) {
+  return async (pid, partial = []) => {
+    const head = `its shell file ${path.basename(reportFile)} is ${exists(reportFile) ? 'there' : 'not there'}`;
+    partial.splice(0, partial.length, head);
+    const tree = await linuxTreeLines({ pid, io, onLines: (known) => partial.splice(0, partial.length, head, ...known) });
+    return [head, ...tree];
+  };
+}
+
+/**
+ * One launch of the run's app that is waited for (`run.exe`, the run's environment and `extraEnv`, and the shell file the launch is told, `own`): `launchApp`'s record and that file. A launch of the Linux smoke that is cut at its bound
+ * is given `stuckLaunchHook`; Windows has none. `launch`, `exists` and `io` are the test seams.
+ */
+export async function launchOne({ run, own, args, limitMs, extraEnv = {}, cwd, platform, launch = launchApp, exists = existsSync, io = linuxIo }) {
+  const afterBound = platform === 'linux' ? stuckLaunchHook({ reportFile: own.reportFile, exists, io }) : undefined;
+  return { ...(await launch({ exe: run.exe, args, cwd, env: { ...own.env, ...extraEnv }, limitMs, platform, afterBound })), reportFile: own.reportFile };
+}
+
 /**
  * One launch of the app that is waited for: `{ code, timedOut, ms, output, smokeLines, engineLines, tree }`. A program that is cut after `limitMs` is `timedOut` (no code; `afterBound(pid)`, when given, is awaited first, while the program still runs, and its lines are the record's `tree`: a read that fails is one line that says so), one that exits has its `code`, and one that could
  * NOT BE STARTED has `startFailure` (`startFailureOf`: what the system said and how long after the start call it came) and no code: it is none of the other two.
  */
-export async function launchApp({ exe, args, cwd, env, limitMs, platform, afterBound }) {
+export async function launchApp({ exe, args, cwd, env, limitMs, platform, afterBound, treeBoundMs = TREE_BOUND_MS }) {
   const started = Date.now();
   const chunks = [];
   let child;
@@ -1660,7 +1711,7 @@ export async function launchApp({ exe, args, cwd, env, limitMs, platform, afterB
       resolve({ timedOut: false, code: null, startFailure: startFailureOf(error, Date.now() - started, exe) });
     });
   });
-  const tree = outcome.timedOut && afterBound !== undefined ? await afterBound(child.pid).catch((error) => [`its process tree could not be read: ${error instanceof Error ? error.message : String(error)}`]) : undefined;
+  const tree = outcome.timedOut && afterBound !== undefined ? await boundedTree(afterBound, child.pid, treeBoundMs) : undefined;
   if (outcome.timedOut) await endTree(child.pid, { platform, grace: false }).catch(() => undefined);
   return { ...outcome, ...(tree === undefined ? {} : { tree }), ms: Date.now() - started, ...splitSmokeOutput(Buffer.concat(chunks).toString('utf8')) };
 }
@@ -1824,13 +1875,9 @@ export async function createWorld({ argv, options = {}, env = process.env, platf
     kill: (pid) => execText(systemTool(env, 'taskkill.exe'), ['/PID', String(pid), '/F']),
     endProcess: (pid) => endTree(pid, { platform, grace: false }),
     startQuit: (run) => startApp({ exe: run.exe, args: ['--quit'], cwd: SMOKE_DIR, env: environments.launch(run).env, outFile: run.quitOutFile, fds: outFds }),
-    async launch(run, args, limitMs, extraEnv = {}) {
+    launch(run, args, limitMs, extraEnv = {}) {
       const own = environments.launch(run);
-      // A launch of the Linux smoke that is cut at its bound says where its process tree was stuck, and whether it ever wrote its shell file (every launch writes it the moment its code loads).
-      const afterBound = linux
-        ? async (pid) => [`its shell file ${path.basename(own.reportFile)} is ${existsSync(own.reportFile) ? 'there' : 'not there'}`, ...(await linuxTreeLines({ pid }))]
-        : undefined;
-      return { ...(await launchApp({ exe: run.exe, args, cwd: SMOKE_DIR, env: { ...own.env, ...extraEnv }, limitMs, platform, afterBound })), reportFile: own.reportFile };
+      return launchOne({ run, own, args, limitMs, extraEnv, cwd: SMOKE_DIR, platform });
     },
     runSmoke: (run) =>
       exitCode(process.execPath, [path.join(ROOT, 'scripts', 'smoke.mjs')], {

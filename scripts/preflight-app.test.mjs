@@ -4,10 +4,13 @@
 import assert from 'node:assert/strict';
 import console from 'node:console';
 import process from 'node:process';
+import { spawnSync } from 'node:child_process';
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
+import { pathToFileURL } from 'node:url';
 import { afterEach, describe, it } from 'node:test';
+import { clearTimeout, setTimeout } from 'node:timers';
 import { setImmediate as nextTurn, setTimeout as sleepMs } from 'node:timers/promises';
 import { LOCK_REFUSED_LINE, SMOKE_VARIABLE, SMOKE_FORMAT, STATE_WAIT_MS } from '../apps/desktop/src/smoke.ts';
 import { RELAUNCH_WAIT_MS, launchWaitLine } from '../apps/desktop/src/relaunch.ts';
@@ -17,8 +20,8 @@ import { portTakenText } from '../apps/desktop/src/texts.ts';
 import { BRIDGE_KEYS } from './app-checks.mjs';
 import { ENCODE_LIMIT_MS } from './preflight-native.mjs';
 import {
-  APP_FOLDER, LIMITS, foldersLine, NOT_BUILT_LINE, RUN_AS_NODE_LINE, SMOKE_DIR, USER_FOLDER, appEnv, appPath, appSupported, buildArgs, earlyQuitLimitMs, endOf, hasRunAsNode, impostorServer, launchApp, main, manifestOf, printedOf,
-  resultOf, runApp, runEnvironments, runPaths, singletonWordsOf, stageOf, standinProcess, startApp, startFailureOf, stepFailure,
+  APP_FOLDER, LIMITS, foldersLine, NOT_BUILT_LINE, RUN_AS_NODE_LINE, SMOKE_DIR, USER_FOLDER, appEnv, appPath, appSupported, buildArgs, earlyQuitLimitMs, endOf, hasRunAsNode, impostorServer, launchApp, launchOne, main, manifestOf, printedOf,
+  resultOf, runApp, runEnvironments, runPaths, singletonWordsOf, stageOf, standinProcess, startApp, startFailureOf, stepFailure, stuckLaunchHook, TREE_BOUND_MS,
 } from './preflight-app.mjs';
 
 const { fetch } = globalThis;
@@ -1920,6 +1923,168 @@ describe('a program that could not be started', () => {
     const cut = await launchApp({ exe: process.execPath, args: ['-e', 'setTimeout(() => {}, 60000)'], cwd: tmpdir(), env: { SystemRoot: SYSTEM_ROOT }, limitMs: 400, platform: 'win32' });
     assert.equal(cut.timedOut, true);
     assert.equal(cut.tree, undefined);
+  });
+
+  describe('the read of a stuck launch\'s tree is bounded', () => {
+    const CUT = { exe: process.execPath, args: ['-e', 'setTimeout(() => {}, 60000)'], cwd: tmpdir(), env: { SystemRoot: SYSTEM_ROOT }, limitMs: 300, platform: 'linux' };
+    /** The launch, or the failure of the test's own guard, which is far longer than the bound under test (a launch that never returns must fail by its own bound, not by the runner's). */
+    const guarded = async (options) => {
+      let guard;
+      const gave = new Promise((resolve) => {
+        guard = setTimeout(() => resolve('launchApp did not return within 5 s of its bounds'), 5000);
+      });
+      try {
+        return await Promise.race([launchApp(options), gave]);
+      } finally {
+        clearTimeout(guard);
+      }
+    };
+
+    it('is a few seconds at most', () => {
+      assert.ok(TREE_BOUND_MS > 0 && TREE_BOUND_MS <= 10_000, String(TREE_BOUND_MS));
+    });
+
+    it('ends a listing that never settles at its bound: the launch is still returned, cut, with the line that says the listing did not finish', async () => {
+      const cut = await guarded({ ...CUT, treeBoundMs: 300, afterBound: () => new Promise(() => undefined) });
+      assert.equal(typeof cut, 'object', cut);
+      assert.equal(cut.timedOut, true);
+      assert.deepEqual(cut.tree, ['its process tree listing did not finish within 0.3 s (a read of /proc can wait for ever on a process stuck in the kernel)']);
+      assert.equal(endOf(cut), 'no exit; its process tree when the bound ended: its process tree listing did not finish within 0.3 s (a read of /proc can wait for ever on a process stuck in the kernel)');
+    });
+
+    it('keeps the lines the listing had when its bound ended, before the line that says it did not finish', async () => {
+      const cut = await guarded({
+        ...CUT,
+        treeBoundMs: 300,
+        afterBound: (pid, lines) => {
+          lines.push('its shell file shell-launch-6.json is not there', `pid ${pid}, parent 1, sleeping (S): not read yet`);
+          return new Promise(() => undefined);
+        },
+      });
+      assert.equal(typeof cut, 'object', cut);
+      assert.equal(cut.tree.length, 3);
+      assert.equal(cut.tree[0], 'its shell file shell-launch-6.json is not there');
+      assert.match(cut.tree[1], /^pid \d+, parent 1, sleeping \(S\): not read yet$/);
+      assert.match(cut.tree[2], /^its process tree listing did not finish within 0\.3 s/);
+    });
+
+    it('takes the lines the listing returns in time, as before', async () => {
+      const cut = await guarded({ ...CUT, treeBoundMs: 2000, afterBound: () => Promise.resolve(['a line']) });
+      assert.deepEqual(cut.tree, ['a line']);
+    });
+
+    it('keeps the lines it had, and says what failed, when the listing rejects', async () => {
+      const cut = await guarded({
+        ...CUT,
+        treeBoundMs: 2000,
+        afterBound: (pid, lines) => {
+          lines.push('a line it had');
+          return Promise.reject(new Error('EACCES: proc'));
+        },
+      });
+      assert.deepEqual(cut.tree, ['a line it had', 'its process tree could not be read: EACCES: proc']);
+    });
+
+    it('catches a listing that throws before it returns anything, as it catches a rejection', async () => {
+      const cut = await guarded({
+        ...CUT,
+        treeBoundMs: 2000,
+        afterBound: () => {
+          throw new Error('not a function: proc');
+        },
+      });
+      assert.equal(typeof cut, 'object', cut);
+      assert.equal(cut.timedOut, true);
+      assert.deepEqual(cut.tree, ['its process tree could not be read: not a function: proc']);
+    });
+
+    it('lets the whole program end, with its own exit code, when the listing never settles: the timer does not keep it alive and a pending read is no handle', () => {
+      const script = [
+        `import { launchApp } from ${JSON.stringify(pathToFileURL(path.join(import.meta.dirname, 'preflight-app.mjs')).href)};`,
+        "const cut = await launchApp({ exe: process.execPath, args: ['-e', 'setTimeout(() => {}, 60000)'], cwd: process.cwd(), env: {}, limitMs: 300, platform: 'linux', treeBoundMs: 300, afterBound: () => new Promise(() => {}) });",
+        "process.exitCode = cut.timedOut && cut.tree.at(-1).includes('did not finish') ? 7 : 1;",
+      ].join('\n');
+      const started = Date.now();
+      const ended = spawnSync(process.execPath, ['--input-type=module', '-e', script], { encoding: 'utf8', timeout: 30_000 });
+      assert.equal(ended.signal, null, `it was cut at the test's bound: ${ended.stderr}`);
+      assert.equal(ended.status, 7, ended.stderr);
+      assert.ok(Date.now() - started < 20_000, `${Date.now() - started} ms`);
+    });
+  });
+
+  describe('the launch of the Linux smoke: the world\'s glue', () => {
+    /** A fake launchApp that is cut at its bound and calls the hook it was given, as the real one does. */
+    const cutLaunch = (seen) => async (options) => {
+      seen.push(options);
+      const tree = options.afterBound === undefined ? undefined : await options.afterBound(600, []);
+      return { timedOut: true, code: null, ms: 20_000, output: '', smokeLines: [], engineLines: [], ...(tree === undefined ? {} : { tree }) };
+    };
+    const files = (name) => ({
+      '/proc/uptime': '60.00 1.00\n',
+      '/proc/600/stat': `600 (${name}) S 40 600 600 0 -1 4194560 100 0 0 0 1 1 0 0 20 0 1 0 5000 1000 100 18446744073709551615`,
+      '/proc/600/cmdline': 'AIM.AppImage\0--appimage-extract-and-run\0',
+    });
+    /** The /proc of a machine with one process, 600. */
+    const proc = (name) => ({
+      readdir: () => Promise.resolve(['600']),
+      readFile: (file) => (files(name)[file] === undefined ? Promise.reject(new Error('no such file')) : Promise.resolve(files(name)[file])),
+    });
+    const own = { env: { A: '1' }, reportFile: '/w/work/shell-launch-6.json' };
+    const run = { exe: '/w/work/AIM.AppImage' };
+
+    it('says first that the launch\'s own shell file is not there, then its tree, and returns the launch with its shell file', async () => {
+      const seen = [];
+      const launched = await launchOne({ run, own, args: ['--x'], limitMs: 20_000, extraEnv: { B: '2' }, cwd: '/w', platform: 'linux', launch: cutLaunch(seen), exists: () => false, io: proc('AIM') });
+      assert.equal(seen.length, 1);
+      assert.deepEqual({ ...seen[0], afterBound: typeof seen[0].afterBound }, { exe: '/w/work/AIM.AppImage', args: ['--x'], cwd: '/w', env: { A: '1', B: '2' }, limitMs: 20_000, platform: 'linux', afterBound: 'function' });
+      assert.equal(launched.reportFile, '/w/work/shell-launch-6.json');
+      assert.deepEqual(launched.tree, ['its shell file shell-launch-6.json is not there', 'pid 600, parent 40, sleeping (S), wait channel unreadable, alive 10.0 s: AIM.AppImage --appimage-extract-and-run']);
+    });
+
+    it('says that the shell file is there when it is, asking for the launch\'s own file and no other', async () => {
+      const asked = [];
+      const launched = await launchOne({
+        run,
+        own,
+        args: [],
+        limitMs: 20_000,
+        cwd: '/w',
+        platform: 'linux',
+        launch: cutLaunch([]),
+        exists: (file) => {
+          asked.push(file);
+          return true;
+        },
+        io: proc('AIM'),
+      });
+      assert.deepEqual(asked, ['/w/work/shell-launch-6.json']);
+      assert.equal(launched.tree[0], 'its shell file shell-launch-6.json is there');
+    });
+
+    it('gives Windows no hook and no tree', async () => {
+      const seen = [];
+      const launched = await launchOne({ run, own, args: [], limitMs: 20_000, cwd: '/w', platform: 'win32', launch: cutLaunch(seen) });
+      assert.equal(seen[0].afterBound, undefined);
+      assert.equal(launched.tree, undefined);
+      assert.equal(launched.reportFile, '/w/work/shell-launch-6.json');
+    });
+
+    it('stuckLaunchHook hands its lines to the partial list as they are known: the shell-file line first, then each process of the tree', async () => {
+      const partial = [];
+      const hook = stuckLaunchHook({ reportFile: '/w/work/shell-launch-6.json', exists: () => true, io: proc('AIM') });
+      const lines = await hook(600, partial);
+      assert.deepEqual(partial, lines);
+      assert.equal(lines.length, 2);
+    });
+
+    it('stuckLaunchHook keeps the shell-file line and the processes it knows when a read of one process blocks', async () => {
+      const partial = [];
+      const blocked = { ...proc('AIM'), readFile: (file) => (file === '/proc/600/cmdline' ? new Promise(() => undefined) : proc('AIM').readFile(file)) };
+      const hook = stuckLaunchHook({ reportFile: '/w/work/shell-launch-6.json', exists: () => false, io: blocked });
+      void hook(600, partial);
+      await sleepMs(100);
+      assert.deepEqual(partial, ['its shell file shell-launch-6.json is not there', 'pid 600, parent 40, sleeping (S), alive 10.0 s, program AIM: wait channel and command line not read yet']);
+    });
   });
 
   it('is what a real start of a program that does not exist comes to: the system\'s own code, not exit 1 and not no exit', async () => {

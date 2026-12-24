@@ -413,10 +413,12 @@ const STATE_WORDS = {
 };
 
 /**
- * The process `pid` and every process below it, parents first: `[{ pid, ppid, state, wchan, aliveSeconds, commandLine }]`. `wchan` is the kernel function the process waits in
- * (undefined when /proc will not say), `aliveSeconds` how long ago it was created, and `commandLine` its arguments with a space for each NUL, cut at `COMMAND_LINE_LIMIT`. Empty when `pid` is not in /proc.
+ * The process `pid` and every process below it, parents first: `[{ pid, ppid, state, name, wchan, aliveSeconds, commandLine, read }]`. `name` is the program's name as /proc/<pid>/stat gives it (the same text as `comm`, which
+ * takes no lock), `wchan` the kernel function the process waits in (undefined when /proc will not say), `aliveSeconds` how long ago it was created, `commandLine` its arguments with a space for each NUL, cut at
+ * `COMMAND_LINE_LIMIT`, and `read` whether those last two have been read. A read of `cmdline` takes the target's memory lock and can wait for ever on a process stuck in the kernel, so the rows are known first (every row has its
+ * name, parent, state and age) and `progress(rows)` is called with them at once, and again as each row's reads end: a caller that gives up on a blocked read still has what was known. Empty when `pid` is not in /proc.
  */
-export async function linuxTreeOf({ pid, io = linuxIo }) {
+export async function linuxTreeOf({ pid, io = linuxIo, progress }) {
   const names = (await io.readdir('/proc')).filter((name) => /^\d+$/.test(name));
   const [stats, uptimeText] = await Promise.all([
     Promise.all(names.map((name) => io.readFile(`/proc/${name}/stat`).then(parseProcStat, () => undefined))),
@@ -428,13 +430,27 @@ export async function linuxTreeOf({ pid, io = linuxIo }) {
   const members = [root];
   for (const member of members) members.push(...[...byPid.values()].filter((stat) => stat.ppid === member.pid && !members.includes(stat)).sort((a, b) => a.pid - b.pid));
   const uptime = Number.parseFloat(uptimeText);
-  return Promise.all(
-    members.map(async (stat) => {
-      const [wchan, cmdline] = await Promise.all([io.readFile(`/proc/${stat.pid}/wchan`).then((text) => text.trim(), () => undefined), io.readFile(`/proc/${stat.pid}/cmdline`).then((text) => text.replaceAll('\0', ' ').trim(), () => '')]);
-      const aliveSeconds = Number.isFinite(uptime) && /^\d+$/.test(stat.started) ? Math.max(0, Math.round((uptime - Number(stat.started) / CLOCK_TICKS_PER_SECOND) * 10) / 10) : undefined;
-      return { pid: stat.pid, ppid: stat.ppid, state: stat.state, wchan, aliveSeconds, commandLine: cmdline.length > COMMAND_LINE_LIMIT ? `${cmdline.slice(0, COMMAND_LINE_LIMIT)}...` : cmdline };
+  const rows = members.map((stat) => ({
+    pid: stat.pid,
+    ppid: stat.ppid,
+    state: stat.state,
+    name: stat.name,
+    wchan: undefined,
+    aliveSeconds: Number.isFinite(uptime) && /^\d+$/.test(stat.started) ? Math.max(0, Math.round((uptime - Number(stat.started) / CLOCK_TICKS_PER_SECOND) * 10) / 10) : undefined,
+    commandLine: '',
+    read: false,
+  }));
+  progress?.(rows);
+  await Promise.all(
+    rows.map(async (row) => {
+      const [wchan, cmdline] = await Promise.all([io.readFile(`/proc/${row.pid}/wchan`).then((text) => text.trim(), () => undefined), io.readFile(`/proc/${row.pid}/cmdline`).then((text) => text.replaceAll('\0', ' ').trim(), () => '')]);
+      row.wchan = wchan;
+      row.commandLine = cmdline.length > COMMAND_LINE_LIMIT ? `${cmdline.slice(0, COMMAND_LINE_LIMIT)}...` : cmdline;
+      row.read = true;
+      progress?.(rows);
     }),
   );
+  return rows;
 }
 
 /** Where a process waits, from its `wchan`: unreadable, no kernel function named (`0` or nothing: it is running, or the kernel does not say), or the function. */
@@ -447,17 +463,18 @@ function waitWords(wchan) {
 function treeLine(row) {
   const word = STATE_WORDS[row.state];
   const state = word === undefined ? row.state : `${word} (${row.state})`;
-  const waits = waitWords(row.wchan);
   const age = row.aliveSeconds === undefined ? 'age unknown' : `alive ${row.aliveSeconds.toFixed(1)} s`;
+  if (!row.read) return `pid ${row.pid}, parent ${row.ppid}, ${state}, ${age}, program ${row.name}: wait channel and command line not read yet`;
+  const waits = waitWords(row.wchan);
   return `pid ${row.pid}, parent ${row.ppid}, ${state}, ${waits}, ${age}: ${row.commandLine === '' ? '(no command line)' : row.commandLine}`;
 }
 
 /**
- * The lines that say where a launch was stuck when its bound ended: its own process tree from /proc, one line each (`treeLine`). Never throws: a launch that is gone, or a /proc that cannot be read, is one line that says so.
+ * The lines that say where a launch was stuck when its bound ended: its own process tree from /proc, one line each (`treeLine`). `onLines(lines)` is called with all the lines known so far whenever one of them changes (a row whose wait channel and command line are not read yet says so), for a caller that stops waiting. Never throws: a launch that is gone, or a /proc that cannot be read, is one line that says so.
  */
-export async function linuxTreeLines({ pid, io = linuxIo }) {
+export async function linuxTreeLines({ pid, io = linuxIo, onLines }) {
   try {
-    const rows = await linuxTreeOf({ pid, io });
+    const rows = await linuxTreeOf({ pid, io, progress: (known) => onLines?.(known.map((row) => treeLine(row))) });
     return rows.length === 0 ? [`pid ${pid}: no longer in /proc, nothing to list`] : rows.map((row) => treeLine(row));
   } catch (error) {
     return [`the process tree of pid ${pid} could not be read: ${error instanceof Error ? error.message : String(error)}`];
