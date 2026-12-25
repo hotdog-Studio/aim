@@ -1988,8 +1988,8 @@ describe('the whole check: the silent update', () => {
   it('feeds AIM the installer the lane built, as the next patch of its own version, and starts AIM hidden with the feed and the test switch added to the environment', async () => {
     const { world, code, text } = await runWith({});
     assert.equal(code, 0, text);
-    const feed = { file: INSTALLER, version: '1.19.18', updateFileName: 'latest.yml' };
-    assert.deepEqual(world.feeds.map(({ file, version, updateFileName }) => ({ file, version, updateFileName })), [feed, feed], 'one feed for each update');
+    const feed = { file: INSTALLER, version: '1.19.18', updateFileName: 'latest.yml', updateFile: String.raw`C:\ws\aim\dist\desktop\latest.yml` };
+    assert.deepEqual(world.feeds.map(({ file, version, updateFileName, updateFile }) => ({ file, version, updateFileName, updateFile })), [feed, feed], 'one feed for each update, with the update file the packager wrote beside the installer');
     assert.equal(world.started.length, 2);
     assert.deepEqual(world.started[0], { file: `${PROGRAM}\\AIM.exe`, args: ['--hidden'], env: { AIM_UPDATE_FEED: 'http://127.0.0.1:5151', AIM_UPDATE_TEST_ACT: 'quit' }, cwd: PROGRAM });
     assert.deepEqual(world.started[1], { file: `${PROGRAM}\\AIM.exe`, args: ['--hidden'], env: { AIM_UPDATE_FEED: 'http://127.0.0.1:5151', AIM_UPDATE_TEST_ACT: '1' }, cwd: PROGRAM }, 'the second update restarts to install');

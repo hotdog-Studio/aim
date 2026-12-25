@@ -1715,7 +1715,7 @@ async function startFeed(ctx, update) {
   const { deps } = ctx;
   try {
     const updateFile = updateFileOf(ctx);
-    const feed = await deps.feed({ file: deps.installer, version: deps.version, updateFileName: updateFile });
+    const feed = await deps.feed({ file: deps.installer, version: deps.version, updateFileName: updateFile, updateFile: win32.join(win32.dirname(deps.installer), updateFile) });
     ctx.say(`${update.label}: the feed is up at ${feed.url}: it offers ${win32.basename(deps.installer)} as ${update.next} (the build is ${deps.version}) as ${updateFile}`);
     return feed;
   } catch (error) {

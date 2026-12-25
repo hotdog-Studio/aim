@@ -1561,7 +1561,7 @@ async function stepUpdateReady(ctx) {
   ctx.update = { next, newFile, oldFile: places.copies[0], feed: undefined, handle: undefined, offsets: { shell: await logSize(ctx, logs.shell) }, oldKnown: [], oldMounts: new Set() };
   await track(ctx);
   try {
-    ctx.update.feed = await world.feed({ file: release, version: ctx.version, updateFileName: updateFileName(arch) });
+    ctx.update.feed = await world.feed({ file: release, version: ctx.version, updateFileName: updateFileName(arch), updateFile: path.posix.join(path.posix.dirname(ctx.appImage), updateFileName(arch)) });
   } catch (error) {
     throw new StepFailure([`the update feed: expected it to start, observed ${error instanceof Error ? error.message : String(error)}`]);
   }

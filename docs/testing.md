@@ -528,7 +528,7 @@ against its server, quits it, kills it during an encode and starts it again. On 
 built AppImage (`node scripts/preflight-app.mjs --appimage=<file> --expect-sandbox=on|off`).
 
 **Windows.** `scripts/install-check.mjs` runs the installer itself on a Windows test machine with a real desktop: a
-new install, an upgrade over a running app, and an uninstall, and two update rounds. In each of them the app is started with a release feed served on the machine's own loopback that offers the installer as the next patch,
+new install, an upgrade over a running app, and an uninstall, and two update rounds. In each of them the app is started with a release feed served on the machine's own loopback that offers the installer as the next patch (the feed serves the update file the packager wrote beside the installer, with only its version and the installer's name changed, and refuses to start if that file does not state the installer's hash),
 and it updates itself: once with the app quitting once the update is ready and installing it silently (`silentUpdate`) and once with the test switch that makes the app stop and restart to install it
 (`restartUpdate`).
 
@@ -536,7 +536,7 @@ and it updates itself: once with the app quitting once the update is ready and i
 `scripts/seccomp-userns.json` (it lets Chromium make the user namespace it needs; `--expect-sandbox=on`), and once with it off, under Docker's own profile, where the launcher turns the sandbox off
 (`--expect-sandbox=off`, the first start only). On the arm64 board, which has no desktop, the build starts the app once with `--headless-start` instead of the whole smoke. Before either, `scripts/elf-needs.mjs` fails the build when a program or
 library inside the app needs a newer glibc or C++ library than Ubuntu 22.04 has, and `scripts/appimage-anywhere.mjs` starts the programs inside the AppImage in clean containers of six systems
-(Ubuntu 22.04 and 24.04, Debian 12 and 13, Fedora and Arch on x64; three on arm64). `scripts/desktop-check-linux.mjs` starts the x64 AppImage on a real signed-in Linux desktop, the way a person does, in sixteen steps: first start, FUSE, the sandbox line, the tray, the menu entry and the start entry, a notification, a second launch, Quit, and the update round, where the AppImage updates itself from a release feed on the machine's own loopback and
+(Ubuntu 22.04 and 24.04, Debian 12 and 13, Fedora and Arch on x64; three on arm64). `scripts/desktop-check-linux.mjs` starts the x64 AppImage on a real signed-in Linux desktop, the way a person does, in sixteen steps: first start, FUSE, the sandbox line, the tray, the menu entry and the start entry, a notification, a second launch, Quit, and the update round, where the AppImage updates itself from a release feed on the machine's own loopback (it serves the update file the packager wrote beside the AppImage, with only its version and the file's name changed, and answers a range request as GitHub does, so the update downloads the changed parts of the file first) and
 the entries follow the new file name. That desktop is an Ubuntu 24.04, which refuses the sandbox to an AppImage, so the sandbox-off path of every platform build is checked there.
 
 What only a person can check (the tray, notifications, the start entry, a firewall question, card readers and cameras) is tried by hand before a release. On Windows that list is short:

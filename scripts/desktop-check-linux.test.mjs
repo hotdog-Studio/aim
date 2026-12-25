@@ -1564,7 +1564,7 @@ describe('the update round', () => {
     const { desktop } = await failing([]);
     assert.deepEqual(desktop.linked, [[GIVEN, FEED_LINK]]);
     assert.equal(desktop.feeds.length, 1);
-    assert.deepEqual(desktop.feeds[0].request, { file: FEED_LINK, version: '1.20.4', updateFileName: 'latest-linux.yml' });
+    assert.deepEqual(desktop.feeds[0].request, { file: FEED_LINK, version: '1.20.4', updateFileName: 'latest-linux.yml', updateFile: `${WORKSPACE}/aim-appimage/latest-linux.yml` });
     assert.match(desktop.lines[11], /hard link/);
   });
 
