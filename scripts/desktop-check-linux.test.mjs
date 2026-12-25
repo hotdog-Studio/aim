@@ -18,7 +18,7 @@ import { NO_TRAY_HOST_LINE, TRAY_HOST_ANSWERED_LINE } from '../apps/desktop/src/
 import { REFUSED } from '../apps/desktop/src/ipc.ts';
 import { BRIDGE_KEYS, QUIT_LOG } from './app-checks.mjs';
 import {
-  BOUNDS_MS, CHECK_FOLDER, CHECK_MINUTES, DOWNLOADS, FIRST_FOLDER, NOTIFICATIONS_NAME, RECORD_FOLDER, RESTART_PAGE_MS, SECOND_FOLDER, STEPS, StepFailure, USAGE, WATCHER_NAME,
+  BOUNDS_MS, CHECK_FOLDER, CHECK_MINUTES, DOWNLOADS, FIRST_FOLDER, NOTIFICATIONS_NAME, OLD_END_MS, RECORD_FOLDER, RESTART_PAGE_MS, SECOND_FOLDER, STEPS, StepFailure, USAGE, WATCHER_NAME,
   appEnvironment, appVariablesOf, archOfFile, keepaliveWords, partialDownloadProblems, updateEnvironment, updateInstalledProblems, updateRestartedProblems, appImageMounts, ownMountPoints, recordObject, cleanUp, cleanUpPlan, cleanUpRecorded, cleanUpReport, desktopJsonText, earlierRunProcesses, endProcesses, entryTextProblems, failedLine, hiddenWindowProblems, isAlive,
   itemBusName, librariesProblems, mainWindowsOf, mountOf, mountPointPrinted, notificationProblems, parseArguments, parseBooleanReply, parseLddMissing, parseLdconfig, parseMonitor, parseMountinfo,
   parseState, parseStringArrayReply, parseUint32Reply, parseWmClass, parseXprop, parseXwininfo, passedLine, placesOf, processKey, realEntryPaths, recordPlaceOf, realEntryProblems, revealedWindowProblems,
@@ -107,6 +107,25 @@ describe('the plan of steps', () => {
     assert.equal(BOUNDS_MS.updateQuit, BOUNDS_MS.quit);
     assert.equal(RESTART_PAGE_MS, 60_000);
     assert.ok(BOUNDS_MS.updateRestarted > RESTART_PAGE_MS, 'the old AIM\'s end comes before the minute');
+  });
+
+  it('sets each bound of the update to the largest time a platform build measured plus a third, rounded up to ten seconds, and never below the floor, the waits inside the step, or the minute a start has to serve', () => {
+    // seconds from the previous step's line to the step's own, in the two builds that ran the round (the larger of each)
+    const measuredMs = { updateReady: 12_340, updateInstalled: 6640, updateRestarted: 3350, updateEntries: 1, updateQuit: 3370 };
+    const plusAThird = (ms) => Math.ceil((ms * 4) / 3 / 10_000) * 10_000;
+    const FLOOR_MS = 30_000;
+    const READS_MS = 10_000;
+    const QUIT_WAIT_MS = 90_000; // apps/desktop/src/quit-request.ts: how long `--quit` waits for the AIM to stop
+    const GONE_MS = 20_000; // the wait after it for the run's processes to be gone
+    const least = {
+      updateReady: Math.max(FLOOR_MS, plusAThird(measuredMs.updateReady), RESTART_PAGE_MS + READS_MS), // a start serves its page within the minute, and the updater has ten seconds to check and download
+      updateInstalled: Math.max(FLOOR_MS, plusAThird(measuredMs.updateInstalled)),
+      updateRestarted: Math.max(FLOOR_MS, plusAThird(measuredMs.updateRestarted), OLD_END_MS + RESTART_PAGE_MS + READS_MS), // the old AIM's end, then the minute for the page, with room for the reads
+      updateEntries: Math.max(FLOOR_MS, plusAThird(measuredMs.updateEntries)),
+      updateQuit: Math.max(FLOOR_MS, plusAThird(measuredMs.updateQuit), QUIT_WAIT_MS + GONE_MS + READS_MS),
+    };
+    assert.deepEqual(least, { updateReady: 70_000, updateInstalled: 30_000, updateRestarted: 100_000, updateEntries: 30_000, updateQuit: 120_000 });
+    for (const [name, ms] of Object.entries(least)) assert.equal(BOUNDS_MS[name], ms, name);
   });
 
   it('says its worst case in minutes from its bounds, a minute over, up to a whole minute, and that is what the lane\'s stage may take', () => {
@@ -1714,7 +1733,7 @@ describe('the update round', () => {
   it('fails step 12 naming the line it waited for when the AIM never says its update is ready, and a ready line from before the round does not pass it', async () => {
     const plain = await failing(['no-ready-line']);
     assert.deepEqual(plain.failed.map((r) => r.id), ['update-ready']);
-    assert.match(plain.failed[0].line, /the line "aim: update: 1\.20\.5 is ready" in shell\.log: expected it within 240 s, observed none/);
+    assert.match(plain.failed[0].line, /the line "aim: update: 1\.20\.5 is ready" in shell\.log: expected it within 70 s, observed none/);
     assert.deepEqual(plain.outcome.cleanUp.ended.map((e) => e.pid).sort((a, b) => a - b), [OLD_SHELL, OLD_SHELL + 1, OLD_SHELL + 2, OLD_SHELL + 3, 4310]);
     const stale = await failing(['stale-shell-log', 'no-ready-line']);
     assert.deepEqual(stale.failed.map((r) => r.id), ['update-ready'], 'the older line is before the offset');

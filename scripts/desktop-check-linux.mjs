@@ -99,10 +99,15 @@ export function recordPlaceOf(env) {
 }
 
 /**
- * The bounds of the steps, in milliseconds. Their sum is the check's worst case (`CHECK_MINUTES`), which the lane's stage bound is made from. The five steps of the update are provisional: the platform build that first
- * runs them measures them, and they are then set to the measured time plus a third. `updateReady` covers the start, the updater's check and the download of the whole AppImage (about 400 MB, from this computer, with its SHA-512
- * checked) as well as the app's own start; `updateInstalled` the old AIM's orderly stop (it finishes what it is doing) and the move of the new file; `updateRestarted` the old AIM's end (the new one waits for it up to `OLD_END_MS`)
- * and the minute the new one has to serve its page, with room for the reads; `updateEntries` is the entries' wait as the first one's; `updateQuit` the quit's, as the first quit's.
+ * The bounds of the steps, in milliseconds. Their sum is the check's worst case (`CHECK_MINUTES`), which the lane's stage bound is made from. The first eleven are the bounds of the first round. The five of the update
+ * were set from what two platform builds measured, each time from the line of the step before to the step's own line: ready 12.3 s and 10.1 s, installed 4.2 s and 6.6 s, restarted 3.4 s (the first build's step
+ * failed on a leftover server, fixed since), entries under a millisecond, quit 3.4 s. In both builds the download moved no bytes: the feed's file is the same AppImage under the next version, so every block matched.
+ * Each bound is the largest measured time plus a third, rounded up to the next ten seconds, and then lifted by three rules: none is below thirty seconds (the smallest bound of the first round, `tray` and `entries`);
+ * none is below the waits inside the step and room for its reads; and a step that starts AIM has at least the minute a later start has to serve its page (`RESTART_PAGE_MS`). So:
+ * `updateReady` is that minute and ten seconds for the updater's check and its download; `updateInstalled` is the floor (the old AIM's orderly stop and the move of the new file took under seven seconds);
+ * `updateRestarted` is the wait for the old AIM's end (`OLD_END_MS`), the minute for the page and ten seconds for the reads; `updateEntries` is the floor and the first round's own bound for the same wait;
+ * `updateQuit` is the first quit's (`--quit` waits up to ninety seconds for the AIM to stop, and the run's processes then have twenty to be gone, with ten for the reads). The bounds hold what a healthy AIM does on the
+ * test desktop: they do not cover the most the product tolerates (a start up to 180 s, a stop up to 43 s).
  */
 export const BOUNDS_MS = {
   preconditions: 90_000,
@@ -116,8 +121,8 @@ export const BOUNDS_MS = {
   notification: 90_000,
   secondLaunch: 90_000,
   quit: 120_000,
-  updateReady: 240_000,
-  updateInstalled: 120_000,
+  updateReady: 70_000,
+  updateInstalled: 30_000,
   updateRestarted: 100_000,
   updateEntries: 30_000,
   updateQuit: 120_000,
@@ -133,7 +138,7 @@ export const CHECK_MINUTES = Math.ceil((CHECK_WORST_MS + 60_000) / 60_000);
 export const RESTART_PAGE_MS = 60_000;
 
 /** How long the old AIM has to be gone once the new file is in place: the new AIM itself waits for it this long (apps/desktop/src/entry.ts), and starts anyway after that. */
-const OLD_END_MS = 30_000;
+export const OLD_END_MS = 30_000;
 
 /** The plan: the steps in the order they run, each with its bound. */
 export const STEPS = [

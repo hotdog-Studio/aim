@@ -409,12 +409,12 @@ def versionStage() {
 // only this build's names can exist there: the filter cannot remove another build's container or volume.
 //
 // 'AppImage desktop: x64' starts the stashed AppImage the way a person does, on the Linux desktop agent (label linux-desktop: a real signed-in desktop with a panel's tray, a notification service and no Docker), and checks
-// what a person sees there (scripts/desktop-check-linux.mjs: sixteen steps, each with its own bound, printing one line each: the last five prove that the AppImage updates itself). It asks for the agent through onAgentSoon: ten minutes to start there, 59 in all (the wait for the agent counts against the bound, so a full ten-minute
+// what a person sees there (scripts/desktop-check-linux.mjs: sixteen steps, each with its own bound, printing one line each: the last five prove that the AppImage updates itself). It asks for the agent through onAgentSoon: ten minutes to start there, 54 in all (the wait for the agent counts against the bound, so a full ten-minute
 // wait still leaves the three bounds below and the clean-up: the outer timeout never cuts the check before the check's own bound speaks). It deletes the workspace, checks out the commit that was built (and fails when the checkout is another), runs the ONE install on that
 // agent with no scripts (the check needs the installed tree for the app's own helpers; nothing is compiled or fetched), unstashes the AppImage and runs the check. The stage's own bounds are the checkout's 5 minutes, the
-// install's 15 and the check's 24 (the minutes the script's own table of bounds needs, CHECK_MINUTES in scripts/desktop-check-linux.mjs, the worst case of its sixteen steps and a minute); the clean-up sits outside them. The stage's finally runs the script's --clean-up with its status read: the desktop is shared state, so a process or a mount left after a PASSING check fails the stage,
+// install's 15 and the check's 19 (the minutes the script's own table of bounds needs, CHECK_MINUTES in scripts/desktop-check-linux.mjs, the worst case of its sixteen steps and a minute); the clean-up sits outside them. The stage's finally runs the script's --clean-up with its status read: the desktop is shared state, so a process or a mount left after a PASSING check fails the stage,
 // and one left after a failed check is only said, never hiding the first failure. The check keeps its record of what it started in the SESSION's runtime folder, not in the workspace: when a build's agent dies mid-check, the next build's workspace delete
-// does not hide it. That build's first step fails naming the leftovers (ending none), its clean-up ends them from the record, and the build after that starts clean. The stage runs after the flag below is cleared: the analysis never waits for another machine. A branch build measured the checkout at 0.24 minutes, the install at 1.2 (the agent's store was warm: a cold one downloads about 760 packages, so both bounds stay) and the check at 33 seconds for its first eleven steps, the whole stage at about 2 minutes. The five update steps have bounds that are estimates (the update is downloaded from this computer and installed over the AppImage); the first platform build that runs them measures them.
+// does not hide it. That build's first step fails naming the leftovers (ending none), its clean-up ends them from the record, and the build after that starts clean. The stage runs after the flag below is cleared: the analysis never waits for another machine. A branch build measured the checkout at 0.24 minutes, the install at 1.2 (the agent's store was warm: a cold one downloads about 760 packages, so both bounds stay) and the check at 33 seconds for its first eleven steps, the whole stage at about 2 minutes. The five update steps have bounds that two platform builds measured (each plus a third, with a floor of thirty seconds and room for the waits inside the step; the table is in scripts/desktop-check-linux.mjs).
 //
 // The flag `appImageRunning` is true from before the build starts until the build and the check on this node have ended: after the check and its stash, and in a finally that also runs on a failure or an abort. The controller's SonarQube
 // Analysis stage waits for it to clear, so neither the build container nor the check's containers ever run beside the scanner on this node. The two waits cannot hold each other (they cannot deadlock): the check waits
@@ -464,7 +464,7 @@ def appImageStages() {
         }
         // the stashed AppImage, started on a real signed-in Linux desktop: after the flag is cleared (the analysis never waits for another machine), inside the outer try (its failure is the lane's)
         def commit = scmVars.GIT_COMMIT
-        onAgentSoon('linux-desktop', 10, 59) {
+        onAgentSoon('linux-desktop', 10, 54) {
             stage('AppImage desktop: x64') {
                 def checkStarted = false
                 def checkPassed = false
@@ -483,7 +483,7 @@ def appImageStages() {
                     }
                     unstash 'aim-appimage-x64'
                     checkStarted = true
-                    stageTimeout('AppImage desktop: x64 check', 24) {
+                    stageTimeout('AppImage desktop: x64 check', 19) {
                         sh 'node scripts/desktop-check-linux.mjs --appimage aim-appimage/*.AppImage'
                     }
                     checkPassed = true

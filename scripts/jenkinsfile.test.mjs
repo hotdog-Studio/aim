@@ -1007,9 +1007,9 @@ describe('the x64 AppImage lane (on main or on request, beside the tests, never 
   });
 
   it('starts the stashed AppImage on the Linux desktop agent after the flag is cleared and inside the lane\'s outer try, so its failure is the lane\'s and the join throws it', () => {
-    assert.match(linuxDesktopText, /^def commit = scmVars\.GIT_COMMIT\s+onAgentSoon\('linux-desktop', 10, 59\) \{\s+stage\('AppImage desktop: x64'\) \{/);
-    assert.equal(CHECK_MINUTES, 24, 'the check\'s stage has the minutes of the script\'s own table of bounds: its sixteen steps and a minute');
-    assert.equal(DESKTOP_CHECK_LANE_MINUTES, 59, 'ten minutes of waiting for the agent, the three bounds (the check\'s from its own table of bounds) and five for the gaps');
+    assert.match(linuxDesktopText, /^def commit = scmVars\.GIT_COMMIT\s+onAgentSoon\('linux-desktop', 10, 54\) \{\s+stage\('AppImage desktop: x64'\) \{/);
+    assert.equal(CHECK_MINUTES, 19, 'the check\'s stage has the minutes of the script\'s own table of bounds: its sixteen steps and a minute');
+    assert.equal(DESKTOP_CHECK_LANE_MINUTES, 54, 'ten minutes of waiting for the agent, the three bounds (the check\'s from its own table of bounds) and five for the gaps');
     assert.ok(appImageText.indexOf('appImageRunning = false') < appImageText.indexOf("onAgentSoon('linux-desktop'"), 'after the flag is cleared');
     assert.ok(appImageText.indexOf("onAgentSoon('linux-desktop'") < appImageText.lastIndexOf('} catch (e) {'), 'before the lane\'s catch');
     assert.equal(appImageText.split("onAgentSoon('linux-desktop'").length - 1, 1, 'the one agent stage of the lane');
@@ -1024,7 +1024,7 @@ describe('the x64 AppImage lane (on main or on request, beside the tests, never 
     assert.match(stage, /stageTimeout\('AppImage desktop: x64 checkout', 5\) \{\s+deleteDir\(\)\s+def got = checkout scm\s+if \(got\.GIT_COMMIT != commit\) \{\s+error "linux-desktop checked out \$\{got\.GIT_COMMIT\}, not the built commit \$\{commit\}"\s+\}\s+\}/);
     assert.match(stage, /stageTimeout\('AppImage desktop: x64 install', 15\) \{\s+withEnv\(\['COREPACK_ENABLE_DOWNLOAD_PROMPT=0', 'CI=true', 'CYPRESS_INSTALL_BINARY=0'\]\) \{\s+sh 'corepack pnpm install --frozen-lockfile --ignore-scripts'\s+\}\s+\}/);
     assert.equal(stage.split('corepack pnpm install').length - 1, 1, 'the one install on this agent');
-    assert.match(stage, /unstash 'aim-appimage-x64'\s+checkStarted = true\s+stageTimeout\('AppImage desktop: x64 check', 24\) \{\s+sh 'node scripts\/desktop-check-linux\.mjs --appimage aim-appimage\/\*\.AppImage'\s+\}\s+checkPassed = true/);
+    assert.match(stage, /unstash 'aim-appimage-x64'\s+checkStarted = true\s+stageTimeout\('AppImage desktop: x64 check', 19\) \{\s+sh 'node scripts\/desktop-check-linux\.mjs --appimage aim-appimage\/\*\.AppImage'\s+\}\s+checkPassed = true/);
     assert.equal(code.split("unstash 'aim-appimage-x64'").length - 1, 2, 'the stash of the anywhere stage is unstashed twice: here, to be started, and by the controller\'s AppImages ready stage, to be checked against its record');
     assert.equal(appImageText.split("unstash 'aim-appimage-x64'").length - 1, 1, 'the lane\'s own text holds the one on the desktop agent');
     assert.equal(code.split('desktop-check-linux.mjs').length - 1, 2, 'the check and its clean-up, nothing else');
