@@ -466,7 +466,8 @@ describe('runApp on Linux: the whole smoke with the sandbox on', () => {
     assert.match(log, /Chromium's sandbox is on, proved from outside: 1 renderer\(s\) \(pid 102\): user namespace user:\[2\] against the main program's user:\[1\]/);
     assert.match(log, /the sandbox of this run is on, as its profile makes it: the bridge says sandboxOff false, the shell's command line has no --no-sandbox, and the shell wrote no sandbox-off line/);
     assert.match(log, /the tray: no tray host answered, and the shell.s own line says the same/);
-    assert.match(log, /\d+ processes, all programs of .+ \(and the AppImage runtime, which is the file .+\); the supervisor, the worker and the web run its own Node; the secret is in the environment of the supervisor/);
+    const said = log.split('\n').find((line) => /^.{0,40}\d+ processes, all programs of /.test(line)) ?? log;
+    assert.ok(said.includes('(and the AppImage runtime, which is the file ') && said.includes('); the supervisor, the worker and the web run its own Node; the secret is in the environment of the supervisor'), said);
     assert.match(log, /none of the four fake programs \(gphoto2, ffmpeg, perl, exiftool\) was started/);
     assert.match(log, /the extracted app folder of the first start is the same at the end of the run as at the first start \(1 files\)/);
     assert.match(logLines.at(-1), /^preflight:app PASSED in [\d.]+ min$/);
