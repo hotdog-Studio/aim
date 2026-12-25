@@ -4,13 +4,13 @@
 //
 // After the git tag v<VERSION> is pushed and the release folder (aim-desktop/: the Windows installer and zip, the two Linux AppImages, x64 and arm64, and the three update files the desktop apps read to update themselves) is on the controller, this publishes
 // the release "AIM <VERSION>" of that tag: a body made of the hand-written "what's new" for the minor (docs/release-notes/1.<minor>.md), a download table with the size and SHA-256 of each of the four apps (the update files have no row), the install and upgrade
-// notes, a link to CHANGELOG.md at the tag and the commits since the previous release in a collapsed list, with the seven files and SHA256SUMS attached, in that order. Each attachment says its size and how long its upload took:
+// notes, a link to CHANGELOG.md at the tag and the commits since the previous release in a collapsed list. A new release has the seven files and SHA256SUMS attached, in that order; a run on a release that is already published attaches only the files it lacks (see below). Each attachment says its size and how long its upload took:
 // those lines are how the one bound the Jenkinsfile puts around this script is checked against what the uploads really cost.
 //
 // A new release is made as a DRAFT, which nobody sees and no updater reads, and is published only after every file is on it: a release that people or an updater could find with a file missing would be worse than none. A failure after the draft exists
 // and before the publish deletes the draft (and says so, or says that it could not). A stop of the whole script (the stage's time bound) leaves the draft, and the next run deletes the drafts of its tag before it makes its own. A release of the tag that is already
 // published (a rebuild after a full success) is found by its tag and its files are never replaced or deleted: people and updaters already hold them, and an update file must keep naming the program it was made with. Only its notes are written again (the
-// download table keeps the published files' own sizes and hashes), and a file that it lacks is attached, that file alone. So running it again is safe, and a repair run (the images, the wiki) does not upload the release again.
+// download table keeps the published files' own sizes and hashes), and a file that it lacks is attached, that file alone (an asset of a file's name whose upload did not finish, which has no bytes to download, is the one thing deleted: it counts as a missing file). So running it again is safe, and a repair run (the images, the wiki) does not upload the release again.
 //
 // Environment: VERSION (what scripts/ci-version.sh printed), GITHUB_TOKEN (a token that may write the repository's releases; read here and never printed), GITHUB_REPOSITORY
 // (owner/name, default hotdog-Studio/aim), BRANCH_NAME (when set, only `main` publishes) and GHCR_IMAGE (the Jenkinsfile sets it to ghcr.io/hotdog-studio/aim:<VERSION> only when scripts/ci-ghcr.mjs
@@ -18,7 +18,7 @@
 // Exit codes: 0 published; 1 failed (the files, the notes or GitHub's answer are wrong; a draft that was made is deleted); 2 a bad command line or VERSION; 3 SKIPPED, with the reason on stdout:
 // no token, or GitHub refused it (401, 403 or 404 before the release was written), or the branch is not main. A refusal after the release was created or updated (a file's upload, say) is a failure (1). A skip is not a failure: the tag, the images and the archive are the release, this is its notice.
 //
-// The release files are big (about 1.5 GB for the seven) and this runs on the build controller, so no release file is ever held whole: each one's size and SHA-256 are taken as a stream before anything is written to GitHub,
+// The release files are big (about 1.5 GB for the seven, which only a new release uploads; a run on a published release uploads just what is missing, often nothing) and this runs on the build controller, so no release file is ever held whole: each one's size and SHA-256 are taken as a stream before anything is written to GitHub,
 // and each is uploaded from a read stream with its exact Content-Length, one after the other, so the memory it needs is the buffers of a few streams (the seven hashes together, then one upload), not the files. Only the notes and SHA256SUMS (small) are read whole.
 //
 // The pure functions (`notesPath`, `fileTable`, `commitLines`, `buildBody`, `sha256Of`, `checksumsText`) are tested without any network; `publish` takes `fetch`, `git`, `readFile` (small files), `disk` (the release files: `size`, `hash`, `open`), `now` and `log`
@@ -275,10 +275,28 @@ async function writeRelease({ send, api, tag, fieldsOf, drafts, attach, wrote, l
   if (!('body' in fields)) log(`the release ${tag} has a download table that cannot be read: its notes are left as they are`);
   const release = await send(`${api}/releases/${existing.id}`, { method: 'PATCH', body: JSON.stringify(fields), type: 'application/json' });
   wrote();
-  const held = new Set((existing.assets ?? []).map((asset) => asset.name));
-  const lacking = await attach(release, held);
+  const assets = existing.assets ?? [];
+  const held = new Set(assets.filter((asset) => isUploaded(asset)).map((asset) => asset.name));
+  const lacking = await attach(release, held, assets.filter((asset) => !isUploaded(asset)));
   log(lackingLine({ tag, lacking }));
   return release;
+}
+
+/** Whether a release asset is a file people can download: GitHub says its upload is complete (`state` is `uploaded`; a failed or killed upload leaves one that is `starter` or `open`, with no bytes). */
+const isUploaded = (asset) => asset.state === 'uploaded';
+
+// An asset of a file's name whose upload did not finish has no bytes anyone can download, so it is not one of the release's files: it is deleted (the one asset of a published release that is ever deleted) and the file is attached again.
+// A failed delete fails the run naming the file, and nothing is attached under that name. An unfinished asset of any other name is not the script's and is left alone.
+async function removeUnfinished({ send, api, tag, unfinished, names, log }) {
+  const ours = unfinished.filter((asset) => names.includes(asset.name));
+  for (const asset of ours) {
+    log(`the release ${tag} has ${asset.name} as an asset whose upload did not finish (state ${asset.state}), which nobody can download: it is deleted and the file is attached again`);
+    try {
+      await send(`${api}/releases/assets/${asset.id}`, { method: 'DELETE' }); // NOSONAR S9382: one asset at a time, each named in the log first
+    } catch (error) {
+      throw new Error(`the unfinished asset of ${asset.name} (${asset.id}) could not be deleted (${error.message}): the file is not attached again`, { cause: error });
+    }
+  }
 }
 
 /** What a rebuild says of a published release's files: that it holds them all and leaves them, or which it lacks (and attaches, those alone). */
@@ -293,7 +311,7 @@ function lackingLine({ tag, lacking }) {
  * that people can download), and an app it lacks is listed with the new file's. Null when a held app has no row in the body or no size, so the table cannot be written truthfully.
  */
 export function tableFilesOfPublished({ published, files }) {
-  const held = new Map((published.assets ?? []).map((asset) => [asset.name, asset.size]));
+  const held = new Map((published.assets ?? []).filter((asset) => isUploaded(asset)).map((asset) => [asset.name, asset.size])); // an unfinished asset is no file people can download: its app is listed with the new file's own size and hash
   const rows = String(published.body ?? '').split('\n');
   const result = [];
   for (const file of files) {
@@ -418,8 +436,9 @@ export async function publish({ env, root = '.', fetch, git, readFile, disk = RE
     };
     const everyFile = [...files.map(({ name, bytes, file }) => ({ name, bytes, file })), { name: SUMS_FILE, bytes: sums.length, content: sums }];
     // `held` names the files the release already has: those are not touched; the ones it lacks are attached, and their names are returned
-    const attach = async (release, held = new Set()) => {
+    const attach = async (release, held = new Set(), unfinished = []) => {
       const lacking = everyFile.filter((file) => !held.has(file.name));
+      await removeUnfinished({ send, api, tag, unfinished, names: lacking.map((file) => file.name), log });
       await attachFiles({ send, repository, release, files: lacking, disk, now, log });
       return lacking.map((file) => file.name);
     };

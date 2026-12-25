@@ -609,7 +609,7 @@ describe('publish: the Docker section is made only when the images were publishe
 function publishedRelease(names, { id = 5 } = {}) {
   const apps = FILES.map((file) => ({ name: file.name, bytes: 5_242_880, sha256: sha256Of(`the first build's ${file.name}`) }));
   const body = buildBody({ repository: REPO, version: VERSION, previousTag: 'v1.18.6', whatsNew: '## AIM 1.19\n\nThe notes of the first build.', files: apps, commits: [], image: null });
-  const assets = names.map((name, index) => ({ id: 100 + index, name, size: apps.find((app) => app.name === name)?.bytes ?? 100 }));
+  const assets = names.map((name, index) => ({ id: 100 + index, name, state: 'uploaded', size: apps.find((app) => app.name === name)?.bytes ?? 100 }));
   return { id, html_url: `https://github.com/${REPO}/releases/tag/${TAG}`, body, assets, firstSha: (name) => apps.find((app) => app.name === name).sha256 };
 }
 
@@ -695,6 +695,71 @@ describe('publish: a rebuild of a tag that has a published release leaves its fi
     assert.equal(gh.state.created, null);
     assert.ok(!keysOf(gh).some((key) => key.startsWith('DELETE')), keysOf(gh).join(' | '));
     assert.match(lines.join('\n'), /GitHub release FAILED: GitHub POST .*\/releases\/5\/assets answered 500/);
+  });
+
+  describe('an asset whose upload did not finish', () => {
+    /** The release with every file, except that the asset of `name` is in `state` (GitHub leaves an asset of the name with no bytes when an upload fails or is killed): `{ release, id }`. */
+    const withUnfinished = (name, state, size = 0) => {
+      const release = publishedRelease(everyName);
+      const asset = release.assets.find((candidate) => candidate.name === name);
+      Object.assign(asset, { state, size });
+      return { release, id: String(asset.id) };
+    };
+
+    for (const state of ['starter', 'open']) {
+      it(`deletes the asset of a file that is ${state} and attaches the file, and touches nothing else`, async () => {
+        const { release, id } = withUnfinished(UPDATE_X64, state);
+        const gh = fakeGitHub({ tagRelease: release });
+        const { code, lines } = await run({ gh });
+        assert.equal(code, 0, lines.join('\n'));
+        assert.deepEqual(gh.state.deleted, [id], 'only the incomplete asset is deleted');
+        assert.deepEqual(gh.state.uploads.map((upload) => upload.name), [UPDATE_X64]);
+        assert.deepEqual(gh.state.deletedReleases, []);
+        assert.equal(gh.state.created, null);
+        const keys = keysOf(gh);
+        assert.ok(keys.indexOf(`DELETE /repos/${REPO}/releases/assets/${id}`) < keys.indexOf(`POST /repos/${REPO}/releases/5/assets`), 'the incomplete asset goes before the file is attached');
+        assert.ok(lines.includes(`the release ${TAG} has ${UPDATE_X64} as an asset whose upload did not finish (state ${state}), which nobody can download: it is deleted and the file is attached again`), lines.join('\n'));
+      });
+    }
+
+    it('a complete asset is never deleted, and an unfinished asset of a name that is no file of the release is left alone', async () => {
+      const gh = fakeGitHub({ tagRelease: { ...publishedRelease(everyName), assets: [...publishedRelease(everyName).assets, { id: 900, name: 'notes.txt', state: 'starter', size: 0 }] } });
+      const { code } = await run({ gh });
+      assert.equal(code, 0);
+      assert.deepEqual(gh.state.deleted, []);
+      assert.deepEqual(gh.state.uploads, []);
+    });
+
+    it('fails and names the file when the unfinished asset cannot be deleted, and never attaches a second asset under that name', async () => {
+      const { release, id } = withUnfinished(UPDATE_X64, 'starter');
+      const gh = fakeGitHub({ tagRelease: release, fail: { [`DELETE /repos/${REPO}/releases/assets/${id}`]: 500 } });
+      const { code, lines } = await run({ gh });
+      assert.equal(code, 1, lines.join('\n'));
+      assert.deepEqual(gh.state.uploads, [], 'nothing is attached');
+      assert.ok(lines.some((line) => line.startsWith('GitHub release FAILED: ') && line.includes(UPDATE_X64) && line.includes('could not be deleted')), lines.join('\n'));
+      const refused = fakeGitHub({ tagRelease: release, fail: { [`DELETE /repos/${REPO}/releases/assets/${id}`]: 403 } });
+      const second = await run({ gh: refused });
+      assert.equal(second.code, 1, 'a refusal after the notes were written is a failure, not a skip');
+      assert.deepEqual(refused.state.uploads, []);
+    });
+
+    it('does not let the table claim a file people cannot download: an unfinished app is listed with the new file\'s own size and hash, the others keep theirs', async () => {
+      const { release } = withUnfinished(ZIP, 'starter');
+      const gh = fakeGitHub({ tagRelease: release });
+      await run({ gh });
+      const { body } = gh.state.patched;
+      assert.ok(rowOf(body, ZIP).includes(`\`${sha256Of(zipBytes)}\``), rowOf(body, ZIP));
+      assert.ok(rowOf(body, INSTALLER).includes(`\`${release.firstSha(INSTALLER)}\``));
+    });
+
+    it('a release that says "uploaded" with no bytes at all is not a table it can write: its notes are left as they are', async () => {
+      const { release } = withUnfinished(ZIP, 'uploaded', 0);
+      const gh = fakeGitHub({ tagRelease: release });
+      const { code } = await run({ gh });
+      assert.equal(code, 0);
+      assert.ok(!('body' in gh.state.patched));
+      assert.deepEqual(gh.state.deleted, [], 'a complete asset is never deleted');
+    });
   });
 
   it('a body whose table cannot be read is left as it is, and the files are still left alone', async () => {
