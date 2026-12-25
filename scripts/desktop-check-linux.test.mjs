@@ -915,8 +915,16 @@ function fakeDesktop({ flaws = [], extra = {} } = {}) {
     if (!has('no-download-line') && !has('download-fallback')) at(4000, () => shellSays('aim: update: updater: Full: 401,408.14 KB, To download: 0 KB (0%)'));
     if (has('download-fallback')) at(4000, () => shellSays('aim: update: updater: error: Cannot download differentially, fallback to full download: Error: the range request was answered 200'));
     if (has('no-ready-line')) return;
-    at(5000, () => shellSays('aim: update: 1.20.5 is ready: it installs when AIM restarts to update'));
-    at(6000, updateInstall);
+    if (has('install-at-ready')) {
+      // the app acts in the very turn that writes the ready line (the test switch): when the check next looks, the new AIM is already there beside the old one
+      at(5000, () => {
+        shellSays('aim: update: 1.20.5 is ready: it installs when AIM restarts to update');
+        updateInstall();
+      });
+    } else {
+      at(5000, () => shellSays('aim: update: 1.20.5 is ready: it installs when AIM restarts to update'));
+      at(6000, updateInstall);
+    }
     at(8000, updateOldEnds);
     at(12_000, () => {
       pageUp = !has('no-page');
@@ -1745,6 +1753,21 @@ describe('the update round', () => {
     assert.deepEqual(failed.map((r) => r.id), ['update-ready']);
     assert.match(failed[0].line, /the update feed: expected it to start, observed the feed could not listen/);
     assert.equal(desktop.starts.filter((s) => s.args[0] === '--hidden').length, 1, 'the AIM was not started without a feed');
+  });
+
+  it('tells the old AIM from the new by when it was seen, not by what is alive after the ready line: a new AIM that is already there when the check looks again is not the old one', async () => {
+    const quick = await failing(['install-at-ready']);
+    assert.equal(quick.outcome.ok, true, quick.desktop.lines.join('\n'));
+    assert.deepEqual(quick.ids.slice(11), UPDATE_STEPS);
+    assert.deepEqual(quick.failed, []);
+    // the old AIM that stays is still named, and only it: the new AIM's processes are never among the old
+    const stays = await failing(['install-at-ready', 'old-stays']);
+    assert.deepEqual(stays.failed.map((r) => r.id), ['update-restarted']);
+    assert.match(stays.failed[0].line, /the old AIM's processes: expected all gone within 30 s, observed \["aim \(pid 4300\)"/);
+    assert.doesNotMatch(stays.failed[0].line, /pid 4410|pid 4400/);
+    // a second run of the new file is still two AIMs, however quickly the first came
+    const two = await failing(['install-at-ready', 'two-aims']);
+    assert.match(two.failed[0].line, /the run's new FUSE mounts: expected exactly one, observed 2:/);
   });
 
   it('fails step 13 when the old file is left, naming it', async () => {

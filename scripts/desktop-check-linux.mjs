@@ -30,6 +30,7 @@
 // name, a hard link beside the run's other files, served from a loopback feed (scripts/update-feed.mjs) as the update file of the file's architecture; the app is started with the feed and the test switch that restarts it:
 //   12 Update: ready: the AppImage says in its shell log that the next version is ready (it checked, downloaded and verified it), and electron-updater's own line says it downloaded only the changed parts
 //      (`Full: <size>, To download: <size> (<n>%)`); a line that it could not download that way and fell back to the whole file fails the step, quoted.
+//      What is alive in the last look before that line is the old AIM (the app acts in the turn that writes it, so the new AIM may be there at the next look).
 //   13 Update: installed: it says it is installing; the old file is gone, the file under the next version's name is in the same folder and executable, and the log says the AppImage is now that file.
 //   14 Update: restarted: the old AIM and its mount are gone (an old FUSE server that outlives the old AIM is named with the processes that hold the read end of its keepalive pipe); exactly one AIM shell and one server run from the new file's mount (the mount is the run's by what runs
 //      from it: a process under it whose environment names a copy of the run as APPIMAGE and the mount as APPDIR); the page answers within a minute of the old AIM's end; the new AIM's log says the old one is gone (`the old AIM is gone after <ms> ms; starting`, whether it waited or not) and never that it started anyway.
@@ -1675,6 +1676,15 @@ async function closeFeed(ctx) {
   await feed.close();
 }
 
+/**
+ * Notes what is alive in `list` (a look of the run's processes and mounts) as the old AIM: its processes and its mounts. Called only for a look made while the shell log did not yet say the update is ready: the app acts in
+ * the turn that writes that line, so no process of the new file can exist before it, and a look after it could already hold the new AIM.
+ */
+function rememberOldAim(ctx, list) {
+  ctx.update.oldKnown = [...ctx.known.values()].filter((rec) => isAlive(list, rec));
+  ctx.update.oldMounts = new Set(ctx.mounts);
+}
+
 async function stepUpdateReady(ctx) {
   const { world, places } = ctx;
   const { next, arch, release, newFile } = updatePlanOf(ctx);
@@ -1691,9 +1701,12 @@ async function stepUpdateReady(ctx) {
   }
   ctx.update.handle = await startOwn(ctx, places.copies[0], ['--hidden'], { name: 'update', env: updateEnvironment({ env: world.env, places, user: ctx.user, feedUrl: ctx.update.feed.url }) });
   const ready = `aim: update: ${next} is ready`;
+  // the AIM has only just started: nothing of the new file can be there yet, so this look is the first picture of the old one
+  rememberOldAim(ctx, await track(ctx));
   const arrived = await pollUntil(world, ctx.deadline, async () => {
-    await track(ctx);
+    const list = await track(ctx);
     if (says(await shellSince(ctx), ready)) return true;
+    rememberOldAim(ctx, list); // the look came before the log was read, so before the ready line: the old AIM and nothing else
     const ended = ctx.update.handle.result();
     if (ended !== undefined) throw new StepFailure([`the AIM of the round: expected it to run until its update is ready, observed it ended ${json(ended)}; its output ${json(((await world.fs.read(ctx.update.handle.outFile)) ?? '').slice(-600))}`]);
     return undefined;
@@ -1701,9 +1714,6 @@ async function stepUpdateReady(ctx) {
   if (arrived !== true) throw new StepFailure([missingLine(ready, await shellSince(ctx), BOUNDS_MS.updateReady)]);
   const download = partialDownloadProblems(await shellSince(ctx));
   if (download.problems.length > 0) throw new StepFailure(download.problems);
-  const list = await track(ctx);
-  ctx.update.oldKnown = [...ctx.known.values()].filter((rec) => isAlive(list, rec));
-  ctx.update.oldMounts = new Set(ctx.mounts);
   return `the feed (${ctx.update.feed.url}) offers ${path.posix.basename(release)} (${made}) as ${updateFileName(arch)}, the AIM started with it, and its shell log says ${next} is ready; electron-updater downloaded only the changed parts (${download.words})`;
 }
 
