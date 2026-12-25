@@ -9,7 +9,8 @@
 //
 // A new release is made as a DRAFT, which nobody sees and no updater reads, and is published only after every file is on it: a release that people or an updater could find with a file missing would be worse than none. A failure after the draft exists
 // and before the publish deletes the draft (and says so, or says that it could not). A stop of the whole script (the stage's time bound) leaves the draft, and the next run deletes the drafts of its tag before it makes its own. A release of the tag that is already
-// published (a rebuild after a full success) is found by its tag: its body is replaced in place and the files of the same names are replaced, so running it again is safe.
+// published (a rebuild after a full success) is found by its tag and its files are never replaced or deleted: people and updaters already hold them, and an update file must keep naming the program it was made with. Only its notes are written again (the
+// download table keeps the published files' own sizes and hashes), and a file that it lacks is attached, that file alone. So running it again is safe, and a repair run (the images, the wiki) does not upload the release again.
 //
 // Environment: VERSION (what scripts/ci-version.sh printed), GITHUB_TOKEN (a token that may write the repository's releases; read here and never printed), GITHUB_REPOSITORY
 // (owner/name, default hotdog-Studio/aim), BRANCH_NAME (when set, only `main` publishes) and GHCR_IMAGE (the Jenkinsfile sets it to ghcr.io/hotdog-studio/aim:<VERSION> only when scripts/ci-ghcr.mjs
@@ -263,23 +264,49 @@ async function removeStaleDrafts({ send, api, tag, drafts, log }) {
   if (failed !== undefined) throw failed.reason;
 }
 
-// Writes the release and attaches every file. A release of the tag that is already published (found by its tag: GitHub never finds a draft that way) is updated in place; otherwise the drafts that an earlier run left are deleted and
-// the release is made through a draft of its own. `wrote` is told once something of the release exists. Returns the release as it is published.
-async function writeRelease({ send, api, tag, fields, drafts, attach, wrote, log }) {
+// Writes the release and attaches its files. A release of the tag that is already published (found by its tag: GitHub never finds a draft that way) keeps the files it has and gets the ones it lacks; otherwise the drafts that an earlier
+// run left are deleted and the release is made through a draft of its own. `fieldsOf(published)` is the release's fields (the published release, or null for a new one). `wrote` is told once something of the release exists. Returns the release as it is published.
+async function writeRelease({ send, api, tag, fieldsOf, drafts, attach, wrote, log }) {
   const existing = await send(`${api}/releases/tags/${tag}`, { allow: [404] });
   await removeStaleDrafts({ send, api, tag, drafts, log });
-  if (existing === null) return releaseThroughDraft({ send, api, tag, fields, attach, wrote, log });
-  const release = await updatePublished({ send, api, tag, existing, fields, log });
+  if (existing === null) return releaseThroughDraft({ send, api, tag, fields: fieldsOf(null), attach, wrote, log });
+  const fields = fieldsOf(existing);
+  if (!('body' in fields)) log(`the release ${tag} has a download table that cannot be read: its notes are left as they are`);
+  const release = await send(`${api}/releases/${existing.id}`, { method: 'PATCH', body: JSON.stringify(fields), type: 'application/json' });
   wrote();
-  await attach(release);
+  const held = new Set((existing.assets ?? []).map((asset) => asset.name));
+  const lacking = await attach(release, held);
+  log(lackingLine({ tag, lacking }));
   return release;
 }
 
-// A release that is already published (a rebuild of the tag): its body is replaced in place; it is never made a draft. Returns it (with its files).
-async function updatePublished({ send, api, tag, existing, fields, log }) {
-  const updated = await send(`${api}/releases/${existing.id}`, { method: 'PATCH', body: JSON.stringify(fields), type: 'application/json' });
-  log(`the release ${tag} exists: its body is replaced and its files are replaced`);
-  return updated;
+/** What a rebuild says of a published release's files: that it holds them all and leaves them, or which it lacks (and attaches, those alone). */
+function lackingLine({ tag, lacking }) {
+  if (lacking.length === 0) return `the release ${tag} is published with all its files: they are left as they are, and only its notes are written`;
+  const names = lacking.length === 1 ? lacking[0] : `${lacking.slice(0, -1).join(', ')} and ${lacking.at(-1)}`;
+  return `the release ${tag} is published without ${names}: only ${lacking.length === 1 ? 'that file is' : 'those files are'} attached, and the files it has are left as they are`;
+}
+
+/**
+ * The files of the four apps for the download table of a release that is already published: the ones it holds keep the size and the SHA-256 its own table gives them (the files of a rebuild are other bytes, and the table must describe the files
+ * that people can download), and an app it lacks is listed with the new file's. Null when a held app has no row in the body or no size, so the table cannot be written truthfully.
+ */
+export function tableFilesOfPublished({ published, files }) {
+  const held = new Map((published.assets ?? []).map((asset) => [asset.name, asset.size]));
+  const rows = String(published.body ?? '').split('\n');
+  const result = [];
+  for (const file of files) {
+    if (!held.has(file.name)) {
+      result.push(file);
+      continue;
+    }
+    const row = rows.find((line) => line.startsWith(`| [${file.name}](`));
+    const sha256 = row === undefined ? null : /`([0-9a-f]{64})`\s*\|\s*$/.exec(row)?.[1];
+    const bytes = held.get(file.name);
+    if (!sha256 || !Number.isSafeInteger(bytes) || bytes <= 0) return null;
+    result.push({ name: file.name, bytes, sha256 });
+  }
+  return result;
 }
 
 // Deletes the draft this run made, and says whether that worked (a failed delete is logged: the next run deletes the draft).
@@ -329,15 +356,12 @@ async function releaseThroughDraft({ send, api, tag, fields, attach, wrote, log 
   }
 }
 
-// Attaches the files in order; a file of the same name that is already there is deleted just before its replacement goes up. Each upload says its size and how long it took (`now` is a clock in milliseconds).
-async function attachFiles({ send, api, repository, release, files, disk, now, log }) {
-  const attached = new Map((release.assets ?? []).map((asset) => [asset.name, asset.id]));
+// Attaches the files in order. A file is never deleted or replaced: the caller leaves out the ones the release already has. Each upload says its size and how long it took (`now` is a clock in milliseconds).
+async function attachFiles({ send, repository, release, files, disk, now, log }) {
   const upload = `https://uploads.github.com/repos/${repository}/releases/${release.id}/assets`;
   for (const file of files) {
-    const old = attached.get(file.name);
-    if (old !== undefined) await send(`${api}/releases/assets/${old}`, { method: 'DELETE' }); // NOSONAR S9382: the old file goes just before its replacement, one file at a time
     const started = now();
-    // a release file's stream is opened here, when its turn comes (after the old file of its name is gone), and ends with its upload; a small body (SHA256SUMS) is sent as it is
+    // a release file's stream is opened here, when its turn comes, and ends with its upload; a small body (SHA256SUMS) is sent as it is
     const body = file.content ?? disk.open(file.file);
     try {
       await send(`${upload}?name=${encodeURIComponent(file.name)}`, { method: 'POST', body, length: file.bytes, type: 'application/octet-stream' }); // NOSONAR S9382: in order, one upload at a time
@@ -377,15 +401,31 @@ export async function publish({ env, root = '.', fetch, git, readFile, disk = RE
     if (commits === null) log(`${previousTag} is not in this checkout: the body links the comparison and lists no commits`);
     const image = imageOf({ env, version, log });
     const apps = artifactNames(version).apps;
-    const body = buildBody({ repository, version, previousTag, whatsNew, files: files.filter((file) => apps.includes(file.name)), commits, image });
-    if (body.length > BODY_LIMIT) throw new Error(`the release body is ${body.length} characters, over GitHub's ${BODY_LIMIT}`);
-
-    const fields = { tag_name: tag, name: `AIM ${version}`, body, draft: false, prerelease: false };
-    const attach = (release) => attachFiles({ send, api, repository, release, files: [...files.map(({ name, bytes, file }) => ({ name, bytes, file })), { name: SUMS_FILE, bytes: sums.length, content: sums }], disk, now, log });
+    const appFiles = files.filter((file) => apps.includes(file.name));
+    const bodyOf = (tableFiles) => {
+      const body = buildBody({ repository, version, previousTag, whatsNew, files: tableFiles, commits, image });
+      if (body.length > BODY_LIMIT) throw new Error(`the release body is ${body.length} characters, over GitHub's ${BODY_LIMIT}`);
+      return body;
+    };
+    // a new release says this build's files; a published one says the files it holds (or, when its table cannot be read, no body is sent)
+    const base = { tag_name: tag, name: `AIM ${version}`, draft: false, prerelease: false };
+    const fresh = { ...base, body: bodyOf(appFiles) }; // made here, before GitHub is written to: a body over the limit stops the run first
+    const fieldsOf = (published) => {
+      if (published === null) return fresh;
+      const tableFiles = tableFilesOfPublished({ published, files: appFiles });
+      return tableFiles === null ? base : { ...base, body: bodyOf(tableFiles) };
+    };
+    const everyFile = [...files.map(({ name, bytes, file }) => ({ name, bytes, file })), { name: SUMS_FILE, bytes: sums.length, content: sums }];
+    // `held` names the files the release already has: those are not touched; the ones it lacks are attached, and their names are returned
+    const attach = async (release, held = new Set()) => {
+      const lacking = everyFile.filter((file) => !held.has(file.name));
+      await attachFiles({ send, repository, release, files: lacking, disk, now, log });
+      return lacking.map((file) => file.name);
+    };
     const wrote = () => {
       written = true;
     };
-    const release = await writeRelease({ send, api, tag, fields, drafts: draftsOfTag(releases, tag), attach, wrote, log });
+    const release = await writeRelease({ send, api, tag, fieldsOf, drafts: draftsOfTag(releases, tag), attach, wrote, log });
     const where = release.html_url ?? `https://github.com/${repository}/releases/tag/${tag}`;
     log(`GitHub release published: ${where}`);
     return EXIT_PUBLISHED;

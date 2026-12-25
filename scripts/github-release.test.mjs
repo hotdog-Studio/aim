@@ -492,10 +492,9 @@ describe('publish: a new release', () => {
     assert.ok((await disk(path.join('.', 'aim-desktop', 'SHA256SUMS'))).length > 0, 'SHA256SUMS is small and read whole');
   });
 
-  it('opens a file\'s stream only when its turn comes: after the old file of that name is deleted, and not before the file before it was uploaded', async () => {
-    const existing = { id: 5, html_url: 'https://github.com/x/y', assets: [{ name: ZIP, id: 21 }] };
+  it('opens a file\'s stream only when its turn comes: not before the file before it was uploaded', async () => {
     const disk = fakeDisk();
-    const gh = fakeGitHub({ tagRelease: existing });
+    const gh = fakeGitHub();
     const seen = [];
     const fetch = async (url, init) => {
       seen.push(`${init?.method ?? 'GET'} ${new URL(url).searchParams.get('name') ?? new URL(url).pathname.split('/').at(-1)} opened=${disk.touched.opened.length}`);
@@ -504,9 +503,8 @@ describe('publish: a new release', () => {
     const { code } = await run({ gh: { ...gh, fetch }, disk });
     assert.equal(code, 0);
     const mark = (prefix) => seen.findIndex((entry) => entry.startsWith(prefix));
-    assert.ok(mark('DELETE 21') >= 0 && mark('DELETE 21') < mark(`POST ${ZIP}`), 'the old zip is deleted before the new one goes up');
-    assert.match(seen[mark('DELETE 21')], /opened=1$/, 'the old zip goes before the zip\'s own stream is opened: only the installer\'s has been');
     assert.match(seen[mark(`POST ${INSTALLER}`)], /opened=1$/, 'the installer\'s stream is open when its upload starts, and no other');
+    assert.match(seen[mark(`POST ${ZIP}`)], /opened=2$/);
     assert.match(seen[mark(`POST ${APPIMAGE_ARM64}`)], /opened=4$/);
   });
 
@@ -604,27 +602,122 @@ describe('publish: the Docker section is made only when the images were publishe
   });
 });
 
-describe('publish: a rebuild of a tag that has a release', () => {
-  const existing = { id: 5, html_url: 'https://github.com/x/y', assets: [{ name: INSTALLER, id: 11 }, { name: 'SHA256SUMS', id: 12 }, { name: 'notes.txt', id: 13 }, { name: APPIMAGE_ARM64, id: 14 }, { name: UPDATE_X64, id: 15 }] };
+/**
+ * A release of the tag that is already published, as the first build made it: the names given are on it as files (the four apps with the first build's size of 5 MB and its own hashes in the body's table, which are not the bytes of the
+ * build that is run again), and the body is the one that build wrote.
+ */
+function publishedRelease(names, { id = 5 } = {}) {
+  const apps = FILES.map((file) => ({ name: file.name, bytes: 5_242_880, sha256: sha256Of(`the first build's ${file.name}`) }));
+  const body = buildBody({ repository: REPO, version: VERSION, previousTag: 'v1.18.6', whatsNew: '## AIM 1.19\n\nThe notes of the first build.', files: apps, commits: [], image: null });
+  const assets = names.map((name, index) => ({ id: 100 + index, name, size: apps.find((app) => app.name === name)?.bytes ?? 100 }));
+  return { id, html_url: `https://github.com/${REPO}/releases/tag/${TAG}`, body, assets, firstSha: (name) => apps.find((app) => app.name === name).sha256 };
+}
 
-  it('replaces the body and un-drafts it (no second release), deletes the files of the same names first and uploads the new ones', async () => {
-    const gh = fakeGitHub({ tagRelease: existing });
-    const { code } = await run({ gh });
-    assert.equal(code, 0);
-    assert.equal(gh.state.created, null, 'no second release');
+describe('publish: a rebuild of a tag that has a published release leaves its files alone', () => {
+  const everyName = [...ALL_NAMES, 'SHA256SUMS'];
+  const keysOf = (gh) => gh.calls.map((call) => call.key);
+  const rowOf = (body, name) => body.split('\n').find((line) => line.startsWith(`| [${name}](`));
+
+  it('a release that holds all eight files gets no upload and no delete of a file or of itself: only its notes are written, the run exits 0 and says so', async () => {
+    const release = publishedRelease(everyName);
+    const gh = fakeGitHub({ tagRelease: release });
+    const { code, lines } = await run({ gh });
+    assert.equal(code, 0, lines.join('\n'));
+    assert.deepEqual(gh.state.uploads, [], 'no file is uploaded');
+    assert.deepEqual(gh.state.deleted, [], 'no file is deleted');
+    assert.deepEqual(gh.state.deletedReleases, [], 'the release is not deleted');
+    assert.equal(gh.state.created, null, 'no second release and no draft');
+    assert.deepEqual(keysOf(gh), [`GET /repos/${REPO}`, `GET /repos/${REPO}/releases`, `GET /repos/${REPO}/releases/tags/${TAG}`, `PATCH /repos/${REPO}/releases/5`]);
     assert.equal(gh.state.patched.draft, false);
     assert.equal(gh.state.patched.name, `AIM ${VERSION}`);
-    assert.equal(gh.state.deletedReleases.length, 0, 'a published release is never deleted');
-    assert.deepEqual(gh.state.deleted.toSorted(), ['11', '12', '14', '15'], 'only the names it uploads again, the AppImages\' and an update file among them');
-    assert.deepEqual(gh.state.uploads.map((u) => u.name), [...ALL_NAMES, 'SHA256SUMS']);
-    const keys = gh.calls.map((c) => c.key);
-    const firstUpload = keys.findIndex((key) => key.startsWith('POST') && key.endsWith('/assets'));
-    assert.ok(keys.indexOf(`DELETE /repos/${REPO}/releases/assets/11`) < firstUpload, 'the old installer is deleted before a new file goes up');
-    assert.ok(keys.indexOf(`DELETE /repos/${REPO}/releases/assets/12`) > firstUpload, 'SHA256SUMS is deleted just before its own upload');
+    assert.ok(lines.includes(`the release ${TAG} is published with all its files: they are left as they are, and only its notes are written`), lines.join('\n'));
+  });
+
+  it('writes the notes with the published files\' own sizes and hashes in the table, not those of the build that is run again', async () => {
+    const release = publishedRelease(everyName);
+    const gh = fakeGitHub({ tagRelease: release });
+    await run({ gh });
+    const { body } = gh.state.patched;
+    for (const file of FILES) {
+      assert.ok(rowOf(body, file.name).includes(`| 5.0 MB | \`${release.firstSha(file.name)}\` |`), rowOf(body, file.name));
+      assert.ok(!body.includes(file.sha256), `${file.name}: the hash of the rebuilt file is not in the notes`);
+    }
+    assert.ok(body.startsWith('## AIM 1.19\n\nHand-written.'), 'the notes themselves are this run\'s');
+  });
+
+  it('adds the Docker section to a published release whose images were published by the rebuild', async () => {
+    const gh = fakeGitHub({ tagRelease: publishedRelease(everyName) });
+    const { code } = await run({ gh, env: { GHCR_IMAGE: IMAGE_REF } });
+    assert.equal(code, 0);
+    assert.ok(gh.state.patched.body.includes(`docker pull ${IMAGE_REF}`));
+    assert.deepEqual(gh.state.uploads, []);
+    assert.deepEqual(gh.state.deleted, []);
+  });
+
+  for (const missing of [UPDATE_X64, UPDATE_WINDOWS, UPDATE_ARM64, 'SHA256SUMS', APPIMAGE_ARM64]) {
+    it(`a release that lacks only ${missing} gets only that file: nothing is deleted, nothing else is uploaded, no draft is made`, async () => {
+      const gh = fakeGitHub({ tagRelease: publishedRelease(everyName.filter((name) => name !== missing)) });
+      const { code, lines } = await run({ gh });
+      assert.equal(code, 0, lines.join('\n'));
+      assert.deepEqual(gh.state.uploads.map((upload) => upload.name), [missing]);
+      assert.deepEqual(gh.state.deleted, []);
+      assert.deepEqual(gh.state.deletedReleases, []);
+      assert.equal(gh.state.created, null);
+      assert.deepEqual(keysOf(gh).slice(-2), [`PATCH /repos/${REPO}/releases/5`, `POST /repos/${REPO}/releases/5/assets`]);
+      assert.ok(lines.includes(`the release ${TAG} is published without ${missing}: only that file is attached, and the files it has are left as they are`), lines.join('\n'));
+    });
+  }
+
+  it('says every file a release lacks and uploads them in the release\'s own order, each with its exact bytes', async () => {
+    const gh = fakeGitHub({ tagRelease: publishedRelease(everyName.filter((name) => name !== ZIP && name !== UPDATE_X64)) });
+    const { code, lines } = await run({ gh });
+    assert.equal(code, 0, lines.join('\n'));
+    assert.deepEqual(gh.state.uploads.map((upload) => upload.name), [ZIP, UPDATE_X64]);
+    assert.ok(gh.state.uploads[0].bytes.equals(zipBytes) && gh.state.uploads[1].bytes.equals(updateX64Bytes));
+    assert.ok(lines.includes(`the release ${TAG} is published without ${ZIP} and ${UPDATE_X64}: only those files are attached, and the files it has are left as they are`), lines.join('\n'));
+  });
+
+  it('a missing app\'s row in the table is the new file\'s own; the apps the release has keep their published rows', async () => {
+    const release = publishedRelease(everyName.filter((name) => name !== ZIP));
+    const gh = fakeGitHub({ tagRelease: release });
+    await run({ gh });
+    const { body } = gh.state.patched;
+    assert.ok(rowOf(body, ZIP).includes(`\`${sha256Of(zipBytes)}\``), 'the zip that goes up is listed with its own hash');
+    assert.ok(rowOf(body, INSTALLER).includes(`\`${release.firstSha(INSTALLER)}\``), 'the installer that stays is listed with its published hash');
+  });
+
+  it('an upload that fails leaves the published release as it was: no file is deleted, no draft is made, the release is not deleted, the exit is 1', async () => {
+    const gh = fakeGitHub({ tagRelease: publishedRelease(everyName.filter((name) => name !== UPDATE_X64)), fail: { [`POST /repos/${REPO}/releases/5/assets`]: 500 } });
+    const { code, lines } = await run({ gh });
+    assert.equal(code, 1, lines.join('\n'));
+    assert.deepEqual(gh.state.deleted, []);
+    assert.deepEqual(gh.state.deletedReleases, []);
+    assert.equal(gh.state.created, null);
+    assert.ok(!keysOf(gh).some((key) => key.startsWith('DELETE')), keysOf(gh).join(' | '));
+    assert.match(lines.join('\n'), /GitHub release FAILED: GitHub POST .*\/releases\/5\/assets answered 500/);
+  });
+
+  it('a body whose table cannot be read is left as it is, and the files are still left alone', async () => {
+    const release = { ...publishedRelease(everyName), body: 'notes somebody wrote by hand, with no table' };
+    const gh = fakeGitHub({ tagRelease: release });
+    const { code, lines } = await run({ gh });
+    assert.equal(code, 0, lines.join('\n'));
+    assert.ok(!('body' in gh.state.patched), 'no body is sent');
+    assert.deepEqual(gh.state.uploads, []);
+    assert.ok(lines.includes(`the release ${TAG} has a download table that cannot be read: its notes are left as they are`), lines.join('\n'));
+  });
+
+  it('a release with no files at all is filled in as a whole: every file goes up, still with nothing deleted', async () => {
+    const gh = fakeGitHub({ tagRelease: publishedRelease([]) });
+    const { code } = await run({ gh });
+    assert.equal(code, 0);
+    assert.deepEqual(gh.state.uploads.map((upload) => upload.name), everyName);
+    assert.deepEqual(gh.state.deleted, []);
+    assert.ok(gh.state.patched.body.includes(sha256Of(installerBytes)), 'every app is new, so the table is this build\'s');
   });
 
   it('the previous release is not itself', async () => {
-    const gh = fakeGitHub({ tagRelease: existing, releases: [{ tag_name: TAG }, { tag_name: 'v1.18.6' }] });
+    const gh = fakeGitHub({ tagRelease: publishedRelease(everyName), releases: [{ tag_name: TAG }, { tag_name: 'v1.18.6' }] });
     const { git } = await run({ gh });
     assert.ok(git.calls.some((c) => c.includes('v1.18.6..refs/tags/')));
   });
@@ -649,8 +742,8 @@ describe('publish: a draft until every file is on it', () => {
     assert.ok(lines.some((line) => line === `created the draft release ${TAG}`), lines.join('\n'));
   });
 
-  it('makes its calls in this order for a re-run on a release that is already published: find, update it in place, replace each file of the same name', async () => {
-    const gh = fakeGitHub({ tagRelease: { id: 5, html_url: `https://github.com/${REPO}/releases/tag/${TAG}`, assets: [{ name: ZIP, id: 21 }] } });
+  it('makes its calls in this order for a re-run on a release that is already published and whole: find it, write its notes, and nothing else', async () => {
+    const gh = fakeGitHub({ tagRelease: publishedRelease([...ALL_NAMES, 'SHA256SUMS']) });
     const { code, lines } = await run({ gh });
     assert.equal(code, 0, lines.join('\n'));
     assert.deepEqual(keysOf(gh), [
@@ -658,13 +751,9 @@ describe('publish: a draft until every file is on it', () => {
       `GET /repos/${REPO}/releases`,
       `GET /repos/${REPO}/releases/tags/${TAG}`,
       `PATCH /repos/${REPO}/releases/5`,
-      assets(5),
-      `DELETE /repos/${REPO}/releases/assets/21`,
-      ...Array.from({ length: 7 }, () => assets(5)),
     ]);
     assert.equal(gh.state.created, null, 'no draft is made');
     assert.equal(gh.state.published, null, 'and nothing is published again');
-    assert.ok(lines.some((line) => line === `the release ${TAG} exists: its body is replaced and its files are replaced`), lines.join('\n'));
     assert.ok(lines.some((line) => line === `GitHub release published: https://github.com/${REPO}/releases/tag/${TAG}`));
   });
 
@@ -846,14 +935,14 @@ describe('publish: skipped, not failed', () => {
     assert.equal(gh.state.uploads.length, 0);
   });
 
-  it('a refusal AFTER the release was written is a failure, not a skip: a 403 on an upload, a 404 on deleting an old file', async () => {
+  it('a refusal AFTER the release was written is a failure, not a skip: a 403 on an upload to a new draft, a 403 on an upload to a published release', async () => {
     const created = await run({ gh: fakeGitHub({ fail: { [`POST /repos/${REPO}/releases/77/assets`]: 403 } }) });
     assert.equal(created.code, 1);
     assert.match(created.lines.join('\n'), /FAILED/);
     assert.ok(!/SKIPPED/.test(created.lines.join('\n')));
     assert.deepEqual(created.gh.state.deletedReleases, ['77'], 'a refusal after the draft was made takes the draft back too');
-    const existing = { id: 5, assets: [{ name: INSTALLER, id: 11 }] };
-    const updated = await run({ gh: fakeGitHub({ tagRelease: existing, fail: { [`DELETE /repos/${REPO}/releases/assets/11`]: 404 } }) });
+    const existing = publishedRelease([ZIP, APPIMAGE_X64, APPIMAGE_ARM64, UPDATE_WINDOWS, UPDATE_X64, UPDATE_ARM64, 'SHA256SUMS']);
+    const updated = await run({ gh: fakeGitHub({ tagRelease: existing, fail: { [`POST /repos/${REPO}/releases/5/assets`]: 403 } }) });
     assert.equal(updated.code, 1);
     const patch = await run({ gh: fakeGitHub({ tagRelease: existing, fail: { [`PATCH /repos/${REPO}/releases/5`]: 403 } }) });
     assert.equal(patch.code, 3, 'a refused update writes nothing, so it is still a skip');

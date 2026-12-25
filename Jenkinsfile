@@ -1348,7 +1348,7 @@ def githubReleaseStage() {
         // The public notice of a release of main: the GitHub release "AIM <version>" of the tag, with the hand-written notes of the minor (docs/release-notes/1.<minor>.md), the download
         // table, the commits since the previous release, and the installer, the zip, the two AppImages, the three update files and SHA256SUMS attached (scripts/github-release.mjs says all of it, a draft that is published only with every file on it among it; this stage only calls it). `main` ONLY: a sprint branch's
         // release makes none. It runs after the archive and the platform push, so that the release names nothing that is not there: when either failed it does not run (the stage Release verdict says what is
-        // missing, and the repair, a new run of this commit, makes this release too: it finds the release of the tag and updates it).
+        // missing, and the repair, a new run of this commit, makes this release too: it finds the release of the tag, writes its notes again and leaves its files alone; only a file it lacks is attached).
         // It is the NOTICE, not the release: the tag, the images and the archive are the release. A credential that is missing or that GitHub refuses (401, 403, 404) SKIPS it with a line in the console and in the
         // build description and the build stays green; a failure (GitHub down, a file that is not right) makes the build UNSTABLE, says so, and takes nothing back. The stage never throws, so it cannot hide what
         // the Release verdict reports, except for an abort by a person, which goes on as an abort. The token reaches the script as the environment variable GITHUB_TOKEN only: it is never in a command line and the script never prints it.
