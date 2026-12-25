@@ -64,6 +64,7 @@ import { inspectLinux, inspectProcesses, linuxIo, linuxProcessesUnder, linuxTree
 import { LINUX_DROPPED, fakesProblems, lockSocketProblem, readMarkers, writeFakes } from './app-linux.mjs';
 import { stepsOf } from './app-steps.mjs';
 import { defenderLine, readDefender, reasonOf, sampleProcesses, sampleWords, startSampler } from './kill-sample.mjs';
+import { removeWaiting } from './remove-waiting.mjs';
 import { BIG_FILE_BYTES, BIG_FILE_NAME, ENCODE_LIMIT_MS, appRoles, bigCopyOf, commandLineOf, describeAll, freePorts, isFfmpeg, isLongEncode, listProcesses, LONG_CLIP_NAME, makeBigFile, makeLongClip, nodeRunProblems, RCLONE_CONF, survivors, withoutDeletedMark, workerVersionProblems } from './preflight-native.mjs';
 import { execBounded } from './bounds.mjs';
 import { runner } from './run.mjs';
@@ -151,12 +152,6 @@ export const LIMITS = {
   toldMs: 10_000,
   /** One program the script runs and reads (icacls, taskkill, the clip's ffmpeg). */
   execMs: 60_000,
-  /**
-   * The folders' removal: tries, and the pause that grows by this much after each failed one (Node's linear back-off): an entry that stays locked costs 500 x (1 + 2 + ... + 15) ms, 60 s, not 15 x 500 ms
-   * (a virus scanner may hold some of the 11,000 files of the app's folder for a while; the run does this at its start and again at its end).
-   */
-  rmRetries: 15,
-  rmRetryMs: 500,
   /** The tree after a quit. */
   goneMs: 20_000,
   /**
@@ -1836,7 +1831,7 @@ export async function createWorld({ argv, options = {}, env = process.env, platf
       const leftBehind = path.join(SMOKE_DIR, APP_FOLDER);
       if (existsSync(leftBehind)) await smokeAccount.removeDeny(leftBehind).catch(() => undefined);
       for (const p of await processesUnder({ env, folder: SMOKE_DIR }).catch(() => [])) await endTree(p.pid, { platform, grace: false }).catch(() => undefined); // NOSONAR S9382: a few, one after the other
-      rmSync(SMOKE_DIR, { recursive: true, force: true, maxRetries: LIMITS.rmRetries, retryDelay: LIMITS.rmRetryMs });
+      await removeWaiting(SMOKE_DIR);
       rmSync(LOGS_DIR, { recursive: true, force: true });
       const { code, text } = await runAndTee(process.execPath, [path.join(ROOT, 'scripts', 'build-desktop.mjs'), ...buildArgs(argv)]);
       if (code !== 0) throw new Error(`build:desktop ${buildArgs(argv).join(' ')} exited ${code}: the unpacked app was not built (the build's own message says what to fetch)`);
@@ -1913,11 +1908,9 @@ export async function createWorld({ argv, options = {}, env = process.env, platf
       // Appears the way a card is plugged: made under a dot name (the fake source skips those) and then renamed into place.
       renameSync(staged, path.join(run.fakeDir, 'big'));
     },
-    removeBigCard(run, part) {
-      const gone = { recursive: true, force: true, maxRetries: LIMITS.rmRetries, retryDelay: LIMITS.rmRetryMs };
-      rmSync(path.join(run.fakeDir, 'big'), gone);
-      // The copy the stop waited for (and its part, when the stop was forced before the copy ended).
-      for (const left of [bigCopyOf(part), part]) if (left !== undefined) rmSync(left, gone);
+    async removeBigCard(run, part) {
+      // The card, and the copy the stop waited for (and its part, when the stop was forced before the copy ended).
+      await Promise.all([path.join(run.fakeDir, 'big'), ...[bigCopyOf(part), part].filter((left) => left !== undefined)].map((left) => removeWaiting(left)));
     },
     async makeLongClip(run) {
       const ffmpeg = path.join(run.toolsDir, 'ffmpeg', 'bin', linux ? 'ffmpeg' : 'ffmpeg.exe');
@@ -1931,7 +1924,7 @@ export async function createWorld({ argv, options = {}, env = process.env, platf
       // Appears the way a card is plugged: made under a dot name (the fake source skips those) and then renamed into place.
       renameSync(staged, path.join(run.fakeDir, 'long'));
     },
-    removeLongCard: (run) => rmSync(path.join(run.fakeDir, 'long'), { recursive: true, force: true, maxRetries: LIMITS.rmRetries, retryDelay: LIMITS.rmRetryMs }),
+    removeLongCard: (run) => removeWaiting(path.join(run.fakeDir, 'long')),
     logSize(run) {
       try {
         return statSync(run.logFile).size;
@@ -2054,7 +2047,7 @@ export async function createWorld({ argv, options = {}, env = process.env, platf
       outFds.clear();
       // A folder that was made unwritable is made writable first; a deny entry left behind would keep the folder from being removed.
       if (existsSync(appDir)) await smokeAccount.removeDeny(appDir).catch(() => undefined);
-      rmSync(SMOKE_DIR, { recursive: true, force: true, maxRetries: LIMITS.rmRetries, retryDelay: LIMITS.rmRetryMs });
+      await removeWaiting(SMOKE_DIR);
     },
   };
   if (linux) Object.assign(world, linuxWorld({ env, options, linuxFiles, runEnv, apps, outFds, appDir, setStandin: (made) => { standin = made; } }));
@@ -2076,7 +2069,6 @@ function exeOf(pid) {
  * makes the stand-in from the main run's extracted Node (named as the product names its own Node by the variable `APPDIR`, with the config folder of the run it is a leftover of).
  */
 function linuxWorld({ env, options, linuxFiles, runEnv, apps, outFds, appDir, setStandin }) {
-  const gone = { recursive: true, force: true, maxRetries: LIMITS.rmRetries, retryDelay: LIMITS.rmRetryMs };
   return {
     mode: { expectSandbox: options.expectSandbox, firstStartOnly: options.firstStartOnly },
     arch: process.arch,
@@ -2085,11 +2077,9 @@ function linuxWorld({ env, options, linuxFiles, runEnv, apps, outFds, appDir, se
       return runAndTee(file, args, cardsEnv);
     },
     pathProblems: () => fakesProblems({ pathValue: runEnv(apps.get(MAIN)).PATH, folder: linuxFiles.fakes }),
-    prepare() {
+    async prepare() {
       // What an earlier run left: its folders, and its logs.
-      rmSync(SMOKE_DIR, gone);
-      rmSync(LOGS_DIR, gone);
-      rmSync(path.posix.join('/tmp', USER_FOLDER), gone);
+      await Promise.all([SMOKE_DIR, LOGS_DIR, path.posix.join('/tmp', USER_FOLDER)].map((left) => removeWaiting(left)));
       mkdirSync(appDir, { recursive: true });
       copyFileSync(options.appImage, linuxFiles.appFile);
       chmodSync(linuxFiles.appFile, 0o755);
@@ -2113,12 +2103,10 @@ function linuxWorld({ env, options, linuxFiles, runEnv, apps, outFds, appDir, se
       await made.ready;
       return { pid: made.pid, path: main.node };
     },
-    cleanup() {
+    async cleanup() {
       for (const fd of outFds) closeSync(fd);
       outFds.clear();
-      rmSync(SMOKE_DIR, gone);
-      for (const root of linuxFiles.roots) rmSync(root, gone);
-      return Promise.resolve();
+      await Promise.all([SMOKE_DIR, ...linuxFiles.roots].map((left) => removeWaiting(left)));
     },
   };
 }

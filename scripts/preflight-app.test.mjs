@@ -20,6 +20,7 @@ import { portTakenText } from '../apps/desktop/src/texts.ts';
 import { BRIDGE_KEYS } from './app-checks.mjs';
 import { linuxTreeOf } from './app-inspect.mjs';
 import { ENCODE_LIMIT_MS } from './preflight-native.mjs';
+import { REMOVAL_BOUND_MS } from './remove-waiting.mjs';
 import {
   APP_FOLDER, LIMITS, foldersLine, NOT_BUILT_LINE, RUN_AS_NODE_LINE, SMOKE_DIR, USER_FOLDER, appEnv, appPath, appSupported, buildArgs, earlyQuitLimitMs, endOf, hasRunAsNode, impostorServer, launchApp, launchOne, main, manifestOf, printedOf,
   resultOf, runApp, runEnvironments, runPaths, singletonWordsOf, stageOf, standinProcess, startApp, startFailureOf, stepFailure, stuckLaunchHook, TREE_BOUND_MS,
@@ -802,11 +803,14 @@ describe('runApp', () => {
     assert.ok(LIMITS.quitNothingMs > LIMITS.quitWarmMs, 'the cold start is the one that gets the room');
   });
 
-  // Node's rmSync waits `retryDelay` MORE after each failed try (linear back-off), so the wait for an entry that stays locked is retryDelay x (1 + 2 + ... + maxRetries), not the product of the two numbers.
-  it('retries the removal of the smoke folders for about a minute for an entry that stays locked (15 tries, half a second more each time: 60 s in all), long enough for a virus scanner reading 11,000 files', () => {
-    assert.equal(LIMITS.rmRetries, 15);
-    assert.equal(LIMITS.rmRetryMs, 500);
-    assert.equal((LIMITS.rmRetryMs * LIMITS.rmRetries * (LIMITS.rmRetries + 1)) / 2, 60_000);
+  // Node's rmSync ignores its retry options on Windows: it fails with EPERM after no time at all, so a removal given them does not wait for an entry that stays locked. The wait is the helper's, which is tried (see remove-waiting.test.mjs).
+  it('removes the smoke folders through the waiting removal for about a minute, long enough for a virus scanner reading 11,000 files, and never through rmSync with retry options', () => {
+    const source = readFileSync(path.join(import.meta.dirname, 'preflight-app.mjs'), 'utf8');
+    assert.match(source, /import \{ removeWaiting \} from '\.\/remove-waiting\.mjs';/);
+    assert.ok(!/maxRetries|retryDelay/.test(source), 'no removal of the script is given retry options');
+    assert.equal(LIMITS.rmRetries, undefined);
+    assert.equal(LIMITS.rmRetryMs, undefined);
+    assert.equal(REMOVAL_BOUND_MS, 60_000);
   });
 
   it('keeps the two bounds that guard a product limit below what they guard: the early quit below the old 38 s kill delay, the tree after a kill below twice the orderly stop', () => {
