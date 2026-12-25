@@ -1,6 +1,6 @@
 // The words and the small rules of the Settings pane "Desktop app", apart from the component so a unit test can reach them. The pane mirrors the tray menu's settings, so its
 // words are the tray's, character for character (`apps/desktop/src/texts.ts`): `web-mirror.test.ts` in the desktop package compares each one, because the web cannot import them.
-import type { DesktopPlatform, DesktopSettings, InstallKind, MenuEntryKind, UpdateState } from './desktop.ts';
+import type { DesktopPlatform, DesktopSettings, FailedWhat, InstallKind, MenuEntryKind, UpdateState } from './desktop.ts';
 import { formatTimestamp } from './format.ts';
 
 /** The pane's anchor: the tray's "Other devices…" opens the app at `/settings#desktop-app`. */
@@ -79,8 +79,8 @@ export function updateActionText(state: UpdateState): string | undefined {
 /** Whether the pane shows the switch for automatic updates: not for the zip, which only looks for an update and points to the release page. */
 export const hasAutoUpdateSwitch = (installKind: InstallKind): boolean => installKind !== 'zip';
 
-/** What the pane says when an update is on offer but this AppImage cannot replace itself. */
-export const APPIMAGE_READ_ONLY = 'AIM cannot update itself here: the folder of the AppImage is read-only.';
+/** What the pane says when an update is on offer but this AppImage cannot replace itself: its folder or the file may be read-only, or the file may have been moved or renamed while AIM runs. */
+export const APPIMAGE_CANNOT_REPLACE = 'AIM cannot replace its own file here.';
 
 /** The line for a check that found nothing newer, with the time it was made in `tz`; none when there is no time, or it is not one a date can hold. */
 function lastChecked(time: number | undefined, tz: string): string | undefined {
@@ -88,6 +88,16 @@ function lastChecked(time: number | undefined, tz: string): string | undefined {
   const at = new Date(time);
   return Number.isNaN(at.getTime()) ? undefined : `AIM is up to date. Last checked ${formatTimestamp(at.toISOString(), tz)}.`;
 }
+
+/** The start of the line for a failure, by what failed. */
+const FAILED_LINES: Record<FailedWhat, string> = {
+  check: 'AIM could not check for updates',
+  download: 'AIM could not download the update',
+  update: 'AIM could not update',
+};
+
+/** The whole percent of a download that is running, for a progress bar; none in any other state. */
+export const downloadPercent = (state: UpdateState): number | undefined => (state.kind === 'downloading' ? state.percent : undefined);
 
 /**
  * The line that says where the updater is, or none when there is nothing to say (no check yet, or no updater). `tz` is the zone the time of the last check is shown in
@@ -102,11 +112,12 @@ export function updateLine(state: UpdateState, tz: string): string | undefined {
     case 'available':
       return `AIM ${state.version} is out.`;
     case 'downloading':
-      return `Downloading AIM ${state.version}: ${state.percent}%`;
+      // Whole tens only: the line is a live region, and a reader would speak each percent. The exact percent is in the bar (`downloadPercent`).
+      return `Downloading AIM ${state.version}: ${Math.floor(state.percent / 10) * 10}%`;
     case 'ready':
       return `AIM ${state.version} is ready.`;
     case 'failed':
-      return `AIM could not check for updates: ${state.message}`;
+      return `${FAILED_LINES[state.what]}: ${state.message}`;
     case 'off':
       return undefined;
   }
@@ -114,5 +125,5 @@ export function updateLine(state: UpdateState, tz: string): string | undefined {
 
 /** The second line under an offered update: only an AppImage that cannot replace itself has one. Its way out is the "Get AIM" button beside it. */
 export function updateNote(state: UpdateState, installKind: InstallKind): string | undefined {
-  return state.kind === 'available' && !state.canInstall && installKind === 'appimage' ? APPIMAGE_READ_ONLY : undefined;
+  return state.kind === 'available' && !state.canInstall && installKind === 'appimage' ? APPIMAGE_CANNOT_REPLACE : undefined;
 }

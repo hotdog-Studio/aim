@@ -67,7 +67,7 @@ describe('when the tray is built again', () => {
     h.pushUpdate({ kind: 'idle' });
     const idle = refreshes(h);
     h.pushUpdate({ kind: 'idle', lastCheck: 9 });
-    h.pushUpdate({ kind: 'failed', message: 'no network' });
+    h.pushUpdate({ kind: 'failed', what: 'check', message: 'no network' });
     expect(refreshes(h)).toBe(idle);
   });
 
@@ -92,7 +92,7 @@ describe('the push to the window\'s page', () => {
   it('sends every state the updater says, in order, and nothing before the first', async () => {
     const h = await running({ updates: {} });
     expect(h.window.updateChanged).not.toHaveBeenCalled();
-    const states: UpdateState[] = [{ kind: 'checking' }, { kind: 'idle', lastCheck: 7 }, OFFERED, { kind: 'failed', message: 'x' }];
+    const states: UpdateState[] = [{ kind: 'checking' }, { kind: 'idle', lastCheck: 7 }, OFFERED, { kind: 'failed', what: 'check', message: 'x' }];
     for (const state of states) h.pushUpdate(state);
     expect(h.window.updateChanged.mock.calls.map(([state]) => state)).toEqual(states);
   });
@@ -112,7 +112,7 @@ describe('the notification that an update is ready', () => {
     const h = await running({ tray: true, updates: {} });
     h.notify.mockClear();
     h.pushUpdate(READY);
-    expect(h.notify).toHaveBeenCalledExactlyOnceWith({ title: 'AIM 1.20.4 is ready', body: 'AIM updates when it next stops, or now with "Restart to update".' }, h.trayHandle, expect.any(Function));
+    expect(h.notify).toHaveBeenCalledExactlyOnceWith({ title: 'AIM 1.20.4 is ready', body: 'AIM updates when you next quit AIM, or now with "Restart to update".' }, h.trayHandle, expect.any(Function));
   });
 
   it('says that only the person\'s own choice updates while the switch is off, because a quit then installs nothing', async () => {
@@ -147,7 +147,7 @@ describe('the notification that an update is ready', () => {
   it('comes for no other state', async () => {
     const h = await running({ tray: true, updates: {} });
     h.notify.mockClear();
-    for (const state of [{ kind: 'off' }, { kind: 'idle' }, { kind: 'checking' }, OFFERED, { kind: 'downloading', version: '1.20.4', percent: 99 }, { kind: 'failed', message: 'x' }] as UpdateState[]) h.pushUpdate(state);
+    for (const state of [{ kind: 'off' }, { kind: 'idle' }, { kind: 'checking' }, OFFERED, { kind: 'downloading', version: '1.20.4', percent: 99 }, { kind: 'failed', what: 'check', message: 'x' }] as UpdateState[]) h.pushUpdate(state);
     expect(h.notify).not.toHaveBeenCalled();
   });
 

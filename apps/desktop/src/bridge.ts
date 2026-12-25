@@ -12,7 +12,7 @@ import type { DesktopPlatform } from './paths.ts';
 import type { PageNotice } from './page-calls.ts';
 import type { FileKind } from './pickers.ts';
 import type { DesktopSettings } from './settings.ts';
-import type { UpdateState } from './updates.ts';
+import type { FailedWhat, UpdateState } from './updates.ts';
 
 /** Who has AIM's entry in the applications menu: AIM itself, another program (an entry of its own names this AppImage), or nobody can (AIM does not run from an AppImage, or the system is Windows). */
 export type MenuEntryKind = 'own' | 'elsewhere' | 'unavailable';
@@ -164,6 +164,7 @@ export function parseInfo(argv: readonly string[]): AimDesktopInfo | null {
 
 const isText = (value: unknown): value is string => typeof value === 'string';
 const isCount = (value: unknown): value is number => typeof value === 'number' && Number.isInteger(value) && value >= 0;
+const isFailedWhat = (value: unknown): value is FailedWhat => value === 'check' || value === 'download' || value === 'update';
 const isPercent = (value: unknown): value is number => isCount(value) && value <= 100;
 
 /**
@@ -183,7 +184,7 @@ const UPDATE_STATES = new Map<unknown, (value: Record<string, unknown>) => Updat
   ['available', ({ version, canInstall }) => (isText(version) && typeof canInstall === 'boolean' ? { kind: 'available', version, canInstall } : undefined)],
   ['downloading', ({ version, percent }) => (isText(version) && isPercent(percent) ? { kind: 'downloading', version, percent } : undefined)],
   ['ready', ({ version }) => (isText(version) ? { kind: 'ready', version } : undefined)],
-  ['failed', ({ message }) => (isText(message) ? { kind: 'failed', message } : undefined)],
+  ['failed', ({ what, message }) => (isFailedWhat(what) && isText(message) ? { kind: 'failed', what, message } : undefined)],
 ]);
 
 /** The updater's state in `value`, with its own members and no others, or `undefined` when it is not one: an unknown kind, or a member of the wrong type. The page is given nothing else. */

@@ -2,6 +2,7 @@
 // entries that follow a renamed AppImage. `main.ts` calls these with the real updater, shell and entries; the tests call them with fakes, so the whole chain runs without
 // Electron. Nothing here loads Electron or electron-updater.
 import type { InstallKind } from './install-kind.ts';
+import type { InstallFiles } from './update-install.ts';
 import type { Shell, ShellDeps, ShellUpdates } from './shell-types.ts';
 import { nodeCleanStart, startWithoutInherited } from './update-spawn.ts';
 import type { CleanStartDeps, StartsPrograms } from './update-spawn.ts';
@@ -38,8 +39,20 @@ export function makeUpdater(kind: InstallKind, makers: UpdaterMakers, note: (lin
   }
 }
 
-/** The AppImage's updater, with its start of the new file changed by `startWithoutInherited` (said when it has no such call to change). */
+/**
+ * The AppImage's updater, with the file its install moves made changeable (`installFrom`: AIM puts a copy beside the AppImage when the download is on another file system)
+ * and its start of the new file changed by `startWithoutInherited`. Each is said when the updater has nothing to change.
+ */
 function appImageUpdater(updater: UpdaterLike & Partial<StartsPrograms>, cleanStart: CleanStartDeps, note: (line: string) => void): UpdaterLike {
+  if ('installerPath' in updater) {
+    updater.installFrom = (file) => {
+      // `installerPath` is a getter of the updater's class (the file the install moves): an own property of the updater answers in its place, and deleting it puts the class's back.
+      if (file === undefined) delete (updater as { installerPath?: unknown }).installerPath;
+      else Object.defineProperty(updater, 'installerPath', { configurable: true, get: () => file });
+    };
+  } else {
+    note('aim: update: the updater has no installerPath: an update downloaded to another disk than the AppImage is not installed');
+  }
   if (typeof updater.spawnLog === 'function') return startWithoutInherited(updater as UpdaterLike & StartsPrograms, cleanStart);
   note('aim: update: the updater has no spawnLog: the new AppImage would inherit what this AIM holds, and may keep this AppImage mounted');
   return updater;
@@ -58,6 +71,8 @@ export interface UpdateWiring {
   updater: UpdaterLike | undefined;
   settings: () => { autoUpdate: boolean };
   writable: (target: string) => boolean;
+  /** The file system calls that look at the downloaded AppImage and copy it beside the old one. */
+  files: InstallFiles;
   /** The two entries, each followed on its own: a failure of one is logged and the other still follows. */
   entries: readonly (RepointableEntry | undefined)[];
   /** The shell, asked for when it is needed (it is made after the updater). */
@@ -93,6 +108,7 @@ export function wireUpdates(parts: UpdateWiring): { updates: Updates; view: Shel
     settings: parts.settings,
     requestStop: stopShell,
     writable: parts.writable,
+    files: parts.files,
     // The AppImage was renamed: both entries follow, each on its own, before the updater starts the new file.
     repoint: (appImage) => {
       for (const entry of parts.entries) {

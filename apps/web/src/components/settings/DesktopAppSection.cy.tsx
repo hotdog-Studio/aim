@@ -603,12 +603,12 @@ describe('<DesktopAppSection> the part "Updates"', () => {
       part().contains('AIM cannot update itself here').should('not.exist');
     });
 
-    it('says an AppImage that cannot replace itself is read-only, with the release page as the button beside it', () => {
+    it('says an AppImage that cannot replace itself cannot, with the release page as the button beside it', () => {
       installBridge({ platform: 'linux', installKind: 'appimage', update: { kind: 'available', version: '1.20.4', canInstall: false } });
       mount();
       cy.contains('h3', 'Updates').should('be.visible');
       part().contains('p', 'AIM 1.20.4 is out.').should('be.visible');
-      part().contains('p', 'AIM cannot update itself here: the folder of the AppImage is read-only.').should('be.visible');
+      part().contains('p', 'AIM cannot replace its own file here.').should('be.visible');
       part().contains('button', 'Get AIM 1.20.4').should('be.enabled');
     });
 
@@ -617,7 +617,7 @@ describe('<DesktopAppSection> the part "Updates"', () => {
       mount();
       cy.contains('h3', 'Updates').should('be.visible');
       part().contains('p', 'AIM 1.20.4 is out.').should('be.visible');
-      part().contains('read-only').should('not.exist');
+      part().contains('cannot replace its own file').should('not.exist');
       part().contains('button', 'Get AIM 1.20.4').should('be.visible');
     });
 
@@ -625,7 +625,8 @@ describe('<DesktopAppSection> the part "Updates"', () => {
       installBridge({ update: { kind: 'downloading', version: '1.20.4', percent: 41 } });
       mount();
       cy.contains('h3', 'Updates').should('be.visible');
-      part().contains('p[role="status"]', 'Downloading AIM 1.20.4: 41%').should('be.visible');
+      part().contains('p[role="status"]', 'Downloading AIM 1.20.4: 40%').should('be.visible');
+      part().find('progress').should('have.attr', 'value', '41').and('have.attr', 'max', '100');
       part().contains('button', 'Update to AIM').should('not.exist');
     });
 
@@ -638,7 +639,7 @@ describe('<DesktopAppSection> the part "Updates"', () => {
     });
 
     it('says why a check failed, as text', () => {
-      installBridge({ update: { kind: 'failed', message: '<b>no</b> network' } });
+      installBridge({ update: { kind: 'failed', what: 'check', message: '<b>no</b> network' } });
       mount();
       cy.contains('h3', 'Updates').should('be.visible');
       part().contains('p', 'AIM could not check for updates: <b>no</b> network').should('be.visible');
@@ -649,7 +650,7 @@ describe('<DesktopAppSection> the part "Updates"', () => {
       const shell = installBridge({ platform: 'linux', update: { kind: 'idle', lastCheck: AT } });
       mount();
       cy.contains('h3', 'Updates').should('be.visible');
-      for (const state of [{ kind: 'checking' }, OFFERED, { kind: 'available', version: '1.20.4', canInstall: false }, { kind: 'downloading', version: '1.20.4', percent: 3 }, READY, { kind: 'failed', message: 'no network' }] as UpdateState[]) {
+      for (const state of [{ kind: 'checking' }, OFFERED, { kind: 'available', version: '1.20.4', canInstall: false }, { kind: 'downloading', version: '1.20.4', percent: 3 }, READY, { kind: 'failed', what: 'check', message: 'no network' }] as UpdateState[]) {
         cy.then(() => shell.updates.push(state));
         part().invoke('text').should('not.match', /Windows|firewall|OneDrive/i);
       }
@@ -668,7 +669,7 @@ describe('<DesktopAppSection> the part "Updates"', () => {
     const CHECKABLE: Array<[string, UpdateState, boolean]> = [
       ['idle', { kind: 'idle' }, true],
       ['an offered update', OFFERED, true],
-      ['a failure', { kind: 'failed', message: 'x' }, true],
+      ['a failure', { kind: 'failed', what: 'check', message: 'x' }, true],
       ['a check that runs', { kind: 'checking' }, false],
       ['a download', { kind: 'downloading', version: '1.20.4', percent: 5 }, false],
       ['a ready update', READY, false],
@@ -719,9 +720,10 @@ describe('<DesktopAppSection> the part "Updates"', () => {
       cy.then(() => shell.updates.push({ kind: 'checking' }));
       part().contains('p', 'Checking for updates…').should('be.visible');
       cy.then(() => shell.updates.push({ kind: 'downloading', version: '1.20.4', percent: 7 }));
-      part().contains('p', 'Downloading AIM 1.20.4: 7%').should('be.visible');
+      part().contains('p[role="status"]', 'Downloading AIM 1.20.4: 0%').should('be.visible');
+      part().find('progress').should('have.attr', 'value', '7');
       cy.then(() => shell.updates.push({ kind: 'downloading', version: '1.20.4', percent: 8 }));
-      part().contains('p', 'Downloading AIM 1.20.4: 8%').should('be.visible');
+      part().find('progress').should('have.attr', 'value', '8');
       cy.then(() => shell.updates.push(READY));
       part().contains('p', 'AIM 1.20.4 is ready.').should('be.visible');
       part().contains('button', 'Restart to update to AIM 1.20.4').should('be.visible');
@@ -788,6 +790,31 @@ describe('<DesktopAppSection> the part "Updates"', () => {
       cy.contains('button', 'leave').click();
       cy.get('section#desktop-app').should('not.exist');
       cy.wrap(shell.updates).should((updates) => expect(updates.listeners()).to.equal(0));
+    });
+
+    it('does not change the words of the live region between 41 % and 49 %, while the bar follows every percent', () => {
+      const shell = installBridge({ update: { kind: 'downloading', version: '1.20.4', percent: 41 } });
+      mount();
+      cy.contains('h3', 'Updates').should('be.visible');
+      part().contains('p[role="status"]', 'Downloading AIM 1.20.4: 40%').should('be.visible');
+      for (const percent of [42, 45, 49]) {
+        cy.then(() => shell.updates.push({ kind: 'downloading', version: '1.20.4', percent }));
+        part().find('progress').should('have.attr', 'value', String(percent));
+        part().contains('p[role="status"]', 'Downloading AIM 1.20.4: 40%').should('be.visible');
+      }
+      cy.then(() => shell.updates.push({ kind: 'downloading', version: '1.20.4', percent: 50 }));
+      part().contains('p[role="status"]', 'Downloading AIM 1.20.4: 50%').should('be.visible');
+    });
+
+    it('says what failed in words that fit it: a check, a download, or the update', () => {
+      const shell = installBridge({ update: { kind: 'failed', what: 'check', message: 'the release could not be read.' } });
+      mount();
+      cy.contains('h3', 'Updates').should('be.visible');
+      part().contains('p', 'AIM could not check for updates: the release could not be read.').should('be.visible');
+      cy.then(() => shell.updates.push({ kind: 'failed', what: 'download', message: 'the new version did not download.' }));
+      part().contains('p', 'AIM could not download the update: the new version did not download.').should('be.visible');
+      cy.then(() => shell.updates.push({ kind: 'failed', what: 'update', message: 'the downloaded file is gone.' }));
+      part().contains('p', 'AIM could not update: the downloaded file is gone.').should('be.visible');
     });
 
     it('keeps the line a polite status region that is there from the start, so what is put into it is spoken', () => {

@@ -2,9 +2,14 @@ import { describe, expect, it, vi } from 'vitest';
 import type { InstallKind } from './install-kind.ts';
 import { CHECK_EVERY_MS, RELEASES_PAGE, RETRY_AFTER_MS, createUpdates, updaterLogger } from './updates.ts';
 import type { UpdateState, UpdateStop, UpdaterLike, UpdaterLogger } from './updates.ts';
+import type { FileFacts, InstallFiles } from './update-install.ts';
 
 const APPIMAGE = '/home/anna/Applications/AIM-1.20.4-x86_64.AppImage';
 const FOLDER = '/home/anna/Applications';
+/** Where the updater put the downloaded file, and how big the update file says it is. */
+const DOWNLOADED = '/home/anna/.cache/aim-updater/pending/AIM-1.20.4-x86_64.AppImage';
+const SIZE = 150_000_000;
+const COPY = `${FOLDER}/.aim-update-copy`;
 
 type Listener = (...args: unknown[]) => void;
 
@@ -25,6 +30,8 @@ function fakeUpdater(script: Script) {
     for (const listener of listeners.get(event) ?? []) listener(...args);
   };
   let version = '';
+  /** The file the install would move: the one the updater downloaded, unless the shell pointed it at another. */
+  const moving = { file: DOWNLOADED };
   const updater = {
     autoDownload: true,
     autoInstallOnAppQuit: true,
@@ -51,9 +58,12 @@ function fakeUpdater(script: Script) {
         throw script.download;
       }
       for (const percent of script.download.progress) emit('download-progress', { percent });
-      emit('update-downloaded', { version });
+      emit('update-downloaded', { version, downloadedFile: DOWNLOADED, files: [{ url: `AIM-${version}-x86_64.AppImage`, sha512: 'x', size: SIZE }] });
     }),
     quitAndInstall: vi.fn<(silent: boolean, restart: boolean) => void>(),
+    installFrom: vi.fn((file: string | undefined) => {
+      moving.file = file ?? DOWNLOADED;
+    }),
     setFeedURL: vi.fn<(options: { provider: 'generic'; url: string; useMultipleRangeRequest: false }) => void>(),
     on: vi.fn((event: string, listener: Listener) => {
       listeners.set(event, [...(listeners.get(event) ?? []), listener]);
@@ -65,7 +75,7 @@ function fakeUpdater(script: Script) {
       );
     }),
   } satisfies UpdaterLike;
-  return { updater, emit, listenerCount: () => [...listeners.values()].reduce((sum, list) => sum + list.length, 0) };
+  return { updater, emit, moving, listenerCount: () => [...listeners.values()].reduce((sum, list) => sum + list.length, 0) };
 }
 
 interface Options {
@@ -77,12 +87,62 @@ interface Options {
   noUpdater?: boolean;
   script?: Partial<Script>;
   repointThrows?: boolean;
+  /** What the fake file system holds. */
+  disk?: DiskOptions;
+  /** An updater that has no way to move another file than the one it downloaded. */
+  noInstallFrom?: boolean;
+}
+
+interface DiskOptions {
+  /** The downloaded file: its facts, or false when it is gone. */
+  download?: Partial<FileFacts> | false;
+  /** The id of the file system the AppImage's folder is on. */
+  folderDevice?: number;
+  /** Room left on the folder's file system. */
+  free?: number;
+  /** The copy fails with this error (after writing part of the file). */
+  copyFails?: Error;
+  /** The copy ends with this many bytes, without an error. */
+  copyBytes?: number;
+}
+
+/** A file system in memory: the downloaded file, the AppImage's folder, and what AIM adds. */
+function memoryDisk(options: DiskOptions = {}) {
+  const entries = new Map<string, FileFacts>();
+  if (options.download !== false) entries.set(DOWNLOADED, { size: SIZE, regular: true, device: 1, ...options.download });
+  entries.set(FOLDER, { size: 4096, regular: false, device: options.folderDevice ?? 1 });
+  entries.set(APPIMAGE, { size: 140_000_000, regular: true, device: options.folderDevice ?? 1 });
+  const calls: string[] = [];
+  const files: InstallFiles = {
+    stat: (target) => entries.get(target),
+    freeBytes: () => options.free,
+    makeFolder: (folder) => {
+      calls.push(`makeFolder ${folder}`);
+      entries.set(folder, { size: 4096, regular: false, device: options.folderDevice ?? 1 });
+    },
+    copy: (from, to) => {
+      calls.push(`copy ${from} ${to}`);
+      const source = entries.get(from);
+      if (options.copyFails !== undefined) {
+        entries.set(to, { size: 1000, regular: true, device: options.folderDevice ?? 1 });
+        throw options.copyFails;
+      }
+      entries.set(to, { size: options.copyBytes ?? source?.size ?? 0, regular: true, device: options.folderDevice ?? 1 });
+    },
+    remove: (target) => {
+      calls.push(`remove ${target}`);
+      for (const key of entries.keys()) if (key === target || key.startsWith(`${target}/`)) entries.delete(key);
+    },
+  };
+  return { files, entries, calls };
 }
 
 function setup(options: Options = {}) {
   const kind = options.kind ?? 'installer';
   const script: Script = { check: 'none', download: { progress: [] }, ...options.script };
   const fake = fakeUpdater(script);
+  const disk = memoryDisk(options.disk);
+  if (options.noInstallFrom === true) delete (fake.updater as { installFrom?: unknown }).installFrom;
   const timers: Array<{ fn: () => void; ms: number; cancelled: boolean }> = [];
   const lines: string[] = [];
   const states: UpdateState[] = [];
@@ -101,6 +161,7 @@ function setup(options: Options = {}) {
     settings: () => ({ autoUpdate }),
     requestStop,
     writable,
+    files: disk.files,
     repoint,
     openExternal,
     setTimer: (fn, ms) => {
@@ -120,6 +181,7 @@ function setup(options: Options = {}) {
   const pending = () => timers.filter((timer) => !timer.cancelled);
   return {
     ...fake,
+    disk,
     updates,
     script,
     timers,
@@ -272,10 +334,11 @@ describe('the checks', () => {
     expect(h.pending()).toHaveLength(1);
   });
 
-  it('a failed check shows failed with the first line of the reason, and is tried once more after fifteen minutes', async () => {
+  it('a failed check shows failed in a fixed sentence, keeps the first line of the reason for the log, and is tried once more after fifteen minutes', async () => {
     const h = setup({ script: { check: new Error('net::ERR_INTERNET_DISCONNECTED\nat somewhere\nat elsewhere') } });
     await h.begin();
-    expect(h.updates.state()).toEqual({ kind: 'failed', message: 'net::ERR_INTERNET_DISCONNECTED' });
+    expect(h.updates.state()).toEqual({ kind: 'failed', what: 'check', message: 'the release could not be read. AIM tries again later.' });
+    expect(h.lines.join('\n')).toContain('check failed: net::ERR_INTERNET_DISCONNECTED');
     expect(RETRY_AFTER_MS).toBe(15 * 60 * 1000);
     expect(h.pending().map((timer) => timer.ms)).toEqual([RETRY_AFTER_MS]);
     await h.fire();
@@ -389,14 +452,37 @@ describe('the download', () => {
     expect(progressLines.map((line) => /: (\d+) %/.exec(line)?.[1])).toEqual(['10', '20', '50', '100']);
   });
 
-  it('a download that fails shows failed and is tried again at the retry time, by a new check', async () => {
+  it('a download that fails shows failed as a download, and is tried again at the retry time, by a new check', async () => {
     const h = setup({ script: { check: { version: '1.20.4' }, download: new Error('sha512 checksum mismatch') } });
     await h.begin();
-    expect(h.updates.state()).toEqual({ kind: 'failed', message: 'sha512 checksum mismatch' });
+    expect(h.updates.state()).toEqual({ kind: 'failed', what: 'download', message: 'the new version did not download. AIM tries again later.' });
+    expect(h.lines.join('\n')).toContain('download failed: sha512 checksum mismatch');
     expect(h.pending().map((timer) => timer.ms)).toEqual([RETRY_AFTER_MS]);
     h.script.download = { progress: [] };
     await h.fire();
     expect(h.updates.state()).toEqual({ kind: 'ready', version: '1.20.4' });
+  });
+
+  it('a failure with a path in its text tells the page no path, and the log has the whole line', async () => {
+    const reason = 'ENOENT: no such file or directory, open /home/anna/.cache/aim-updater/pending/AIM.AppImage';
+    for (const script of [{ check: new Error(reason) }, { check: { version: '1.20.4' }, download: new Error(reason) }]) {
+      const h = setup({ script });
+      await h.begin();
+      const state = h.updates.state();
+      expect(state.kind === 'failed' ? state.message : '').not.toMatch(/\/home|ENOENT|\.cache/);
+      expect(h.lines.join('\n')).toContain('/home/anna/.cache/aim-updater/pending/AIM.AppImage');
+    }
+  });
+
+  it('an error the updater reports with no rejection of its own is a failed check while checking and a failed update otherwise', async () => {
+    const h = setup();
+    h.updates.start();
+    h.emit('error', new Error('boom'));
+    expect(h.updates.state()).toMatchObject({ kind: 'failed', what: 'check' });
+    const g = setup({ script: { check: { version: '1.20.4' } } });
+    await g.begin();
+    g.emit('error', new Error('boom'));
+    expect(g.updates.state()).toMatchObject({ kind: 'failed', what: 'update' });
   });
 
   it('a check that comes while the download runs starts nothing', async () => {
@@ -599,6 +685,166 @@ describe('the install after the stop', () => {
     h.updates.installAfterStop(true);
     expect(h.updates.installAfterStop(true)).toBe(false);
     expect(h.updater.quitAndInstall).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('an AppImage update that cannot be moved into place safely', () => {
+  /** An update that is downloaded on an AppImage, with the disk as `disk` says. */
+  async function readyAppImage(disk: DiskOptions = {}, options: Options = {}) {
+    const h = setup({ kind: 'appimage', script: { check: { version: '1.20.4' } }, disk, ...options });
+    await h.begin();
+    expect(h.updates.state().kind).toBe('ready');
+    return h;
+  }
+
+  /** What the person is told, and the one thing AIM does about it: the old file is not touched, nothing is installed, the state leaves ready and a new check is planned. */
+  function expectRefused(h: Awaited<ReturnType<typeof readyAppImage>>, reason: RegExp): void {
+    expect(h.updater.quitAndInstall).not.toHaveBeenCalled();
+    expect(h.env.AIM_UPDATE_RESTART_PID).toBeUndefined();
+    expect(h.disk.entries.has(APPIMAGE)).toBe(true);
+    expect(h.disk.entries.has(COPY)).toBe(false);
+    const state = h.updates.state();
+    expect(state).toMatchObject({ kind: 'failed', what: 'update' });
+    expect(state.kind === 'failed' ? state.message : '').toMatch(reason);
+    expect(h.pending().map((timer) => timer.ms)).toEqual([RETRY_AFTER_MS]);
+  }
+
+  it('a downloaded file that is gone at the stop: the old file stays, no install starts, the person is told, the next check tries again', async () => {
+    const h = await readyAppImage();
+    h.disk.entries.delete(DOWNLOADED);
+    expect(h.updates.installAfterStop(true)).toBe(false);
+    expectRefused(h, /downloaded file is gone/);
+    expect(h.lines.join('\n')).toMatch(/1\.20\.4 is not installed: .*not there any more/);
+    h.script.check = { version: '1.20.4' };
+    h.disk.entries.set(DOWNLOADED, { size: SIZE, regular: true, device: 1 });
+    await h.fire();
+    expect(h.updates.state()).toEqual({ kind: 'ready', version: '1.20.4' });
+  });
+
+  it('a downloaded file of the wrong size is not installed either', async () => {
+    const h = await readyAppImage();
+    h.disk.entries.set(DOWNLOADED, { size: SIZE - 1, regular: true, device: 1 });
+    expect(h.updates.installAfterStop(false)).toBe(false);
+    expectRefused(h, /not the size it should be/);
+  });
+
+  it('a download that is not a file is not installed', async () => {
+    const h = await readyAppImage();
+    h.disk.entries.set(DOWNLOADED, { size: SIZE, regular: false, device: 1 });
+    expect(h.updates.installAfterStop(true)).toBe(false);
+    expectRefused(h, /not a file/);
+  });
+
+  it('an update whose event named no file is not installed', async () => {
+    const h = setup({ kind: 'appimage', script: { check: { version: '1.20.4' } } });
+    h.updater.downloadUpdate.mockImplementationOnce(() => {
+      h.emit('update-downloaded', { version: '1.20.4' });
+      return Promise.resolve();
+    });
+    await h.begin();
+    expect(h.updates.state().kind).toBe('ready');
+    expect(h.updates.installAfterStop(true)).toBe(false);
+    expectRefused(h, /lost track/);
+  });
+
+  it('another file system with too little room: the copy is not tried, nothing is installed, the person is told', async () => {
+    const h = await readyAppImage({ folderDevice: 2, free: SIZE - 1 });
+    expect(h.updates.installAfterStop(true)).toBe(false);
+    expectRefused(h, /no room/);
+    expect(h.disk.calls.filter((call) => call.startsWith('copy'))).toEqual([]);
+  });
+
+  it('another file system where the copy fails for lack of space: the old file stays, the temporary copy is gone, no install starts, the person is told', async () => {
+    const h = await readyAppImage({ folderDevice: 2, free: undefined, copyFails: Object.assign(new Error('ENOSPC: no space left on device, copyfile'), { code: 'ENOSPC' }) });
+    expect(h.updates.installAfterStop(true)).toBe(false);
+    expectRefused(h, /no room/);
+    expect(h.disk.calls).toContain(`remove ${COPY}`);
+    expect(h.updater.installFrom).not.toHaveBeenCalled();
+    expect(h.lines.join('\n')).toMatch(/ENOSPC/);
+  });
+
+  it('another file system where the copy is refused for want of permission: the old file stays and the person is told', async () => {
+    const h = await readyAppImage({ folderDevice: 2, copyFails: Object.assign(new Error('EACCES: permission denied, copyfile'), { code: 'EACCES' }) });
+    expect(h.updates.installAfterStop(false)).toBe(false);
+    expectRefused(h, /may not write/);
+  });
+
+  it('another file system where the copy is cut short without an error: not installed, the copy is removed', async () => {
+    const h = await readyAppImage({ folderDevice: 2, free: SIZE * 2, copyBytes: SIZE - 5 });
+    expect(h.updates.installAfterStop(true)).toBe(false);
+    expectRefused(h, /could not copy/);
+  });
+
+  it('another file system with enough room: the copy is whole before the install starts, the install moves the copy, and the copy folder is removed after it', async () => {
+    const h = await readyAppImage({ folderDevice: 2, free: SIZE * 2 });
+    let seen: { file: string; copy: FileFacts | undefined; oldFile: boolean } | undefined;
+    h.updater.quitAndInstall.mockImplementation(() => {
+      seen = { file: h.moving.file, copy: h.disk.entries.get(h.moving.file), oldFile: h.disk.entries.has(APPIMAGE) };
+    });
+    expect(h.updates.installAfterStop(true)).toBe(true);
+    expect(seen).toEqual({ file: `${COPY}/AIM-1.20.4-x86_64.AppImage`, copy: { size: SIZE, regular: true, device: 2 }, oldFile: true });
+    expect(h.updater.quitAndInstall).toHaveBeenCalledExactlyOnceWith(true, true);
+    expect(h.env.AIM_UPDATE_RESTART_PID).toBe('4242');
+    expect(h.disk.entries.has(COPY)).toBe(false);
+    expect(h.disk.entries.has(DOWNLOADED)).toBe(true);
+  });
+
+  it('another file system with an updater that cannot move another file: nothing is installed and the person is told', async () => {
+    const h = await readyAppImage({ folderDevice: 2, free: SIZE * 2 }, { noInstallFrom: true });
+    expect(h.updates.installAfterStop(true)).toBe(false);
+    expectRefused(h, /another disk/);
+  });
+
+  it('the same file system: the install moves the downloaded file as it did, and nothing is copied', async () => {
+    const h = await readyAppImage();
+    h.updater.quitAndInstall.mockImplementation(() => {
+      expect(h.moving.file).toBe(DOWNLOADED);
+    });
+    expect(h.updates.installAfterStop(true)).toBe(true);
+    expect(h.updater.quitAndInstall).toHaveBeenCalledExactlyOnceWith(true, true);
+    expect(h.disk.calls).toEqual([]);
+    expect(h.updater.installFrom).not.toHaveBeenCalled();
+    expect.hasAssertions();
+  });
+
+  it('the file is not asked about for the installer, which has no file of its own to replace', async () => {
+    const h = setup({ kind: 'installer', script: { check: { version: '1.20.4' } }, disk: { download: false } });
+    await h.begin();
+    expect(h.updates.installAfterStop(true)).toBe(true);
+    expect(h.updater.quitAndInstall).toHaveBeenCalledTimes(1);
+  });
+
+  describe('Restart to update', () => {
+    it('a downloaded file that is gone: AIM is not stopped, the state says why, the old file stays', async () => {
+      const h = await readyAppImage();
+      h.disk.entries.delete(DOWNLOADED);
+      await h.updates.act();
+      expect(h.requestStop).not.toHaveBeenCalled();
+      expectRefused(h, /downloaded file is gone/);
+    });
+
+    it('a folder that has become read-only: AIM is not stopped and the release page is the way', async () => {
+      let writes = true;
+      const h = await readyAppImage({}, { writable: () => writes });
+      writes = false;
+      await h.updates.act();
+      expect(h.requestStop).not.toHaveBeenCalled();
+      expect(h.updates.state()).toEqual({ kind: 'available', version: '1.20.4', canInstall: false });
+    });
+
+    it('another file system with too little room: AIM is not stopped', async () => {
+      const h = await readyAppImage({ folderDevice: 2, free: 10 });
+      await h.updates.act();
+      expect(h.requestStop).not.toHaveBeenCalled();
+      expectRefused(h, /no room/);
+    });
+
+    it('everything in order: AIM is asked to stop, and nothing is copied before it has', async () => {
+      const h = await readyAppImage({ folderDevice: 2, free: SIZE * 2 });
+      await h.updates.act();
+      expect(h.requestStop).toHaveBeenCalledExactlyOnceWith('update-restart');
+      expect(h.disk.calls).toEqual([]);
+    });
   });
 });
 
@@ -827,6 +1073,7 @@ describe('the log', () => {
       settings: () => ({ autoUpdate: true }),
       requestStop: vi.fn(),
       writable: () => true,
+      files: h.disk.files,
       repoint: vi.fn(),
       openExternal: vi.fn(),
       setTimer: () => () => undefined,

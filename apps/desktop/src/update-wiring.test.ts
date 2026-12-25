@@ -5,6 +5,7 @@ import type { InstallKind } from './install-kind.ts';
 import { makeUpdater, wireUpdates } from './update-wiring.ts';
 import type { UpdateShell, UpdaterMakers } from './update-wiring.ts';
 import type { UpdaterLike, UpdaterLogger } from './updates.ts';
+import { nodeInstallFiles } from './update-install.ts';
 
 type Listener = (...args: unknown[]) => void;
 
@@ -100,7 +101,7 @@ describe('the updater as it is made', () => {
       expect(makeUpdater('appimage', { appImage: () => made, installer: () => fakeUpdater().updater }, (line) => lines.push(line), cleanStart(lines))).toBe(made);
       await made.spawnLog('/home/a/AIM-1.20.5-linux-x86_64.AppImage', [], {});
       expect(starts).toEqual([{ cmd: '/home/a/AIM-1.20.5-linux-x86_64.AppImage', stdio: ['ignore', 'ignore', 'ignore', 'ignore', 77] }]);
-      expect(lines).toEqual(["aim: update: the new AppImage gets /dev/null in place of this AIM's descriptors 4, so it does not keep this AppImage mounted"]);
+      expect(lines.filter((line) => !line.includes('installerPath'))).toEqual(["aim: update: the new AppImage gets /dev/null in place of this AIM's descriptors 4, so it does not keep this AppImage mounted"]);
     });
 
     it.each(['installer', 'zip'] as const)('%s: the Windows updater starts its installer as electron-updater does', async (kind) => {
@@ -113,7 +114,43 @@ describe('the updater as it is made', () => {
     it('says so when the AppImage updater has no start of its own to change', () => {
       const lines: string[] = [];
       makeUpdater('appimage', { appImage: () => fakeUpdater().updater, installer: () => fakeUpdater().updater }, (line) => lines.push(line), cleanStart(lines));
-      expect(lines).toEqual(['aim: update: the updater has no spawnLog: the new AppImage would inherit what this AIM holds, and may keep this AppImage mounted']);
+      expect(lines).toContain('aim: update: the updater has no spawnLog: the new AppImage would inherit what this AIM holds, and may keep this AppImage mounted');
+    });
+  });
+
+  describe('the file the AppImage updater installs', () => {
+    /** electron-updater's shape: the file the install moves is a getter on the class (`installerPath`, the downloaded file). */
+    class WithInstallerPath {
+      get installerPath(): string {
+        return '/home/a/.cache/aim-updater/pending/AIM.AppImage';
+      }
+    }
+    const withInstallerPath = (): UpdaterLike & { installerPath: string } => Object.setPrototypeOf(fakeUpdater().updater, WithInstallerPath.prototype) as UpdaterLike & { installerPath: string };
+
+    it('can be pointed at another file, and back at the downloaded one', () => {
+      const made = withInstallerPath();
+      const lines: string[] = [];
+      expect(makeUpdater('appimage', { appImage: () => made, installer: () => made }, (line) => lines.push(line))).toBe(made);
+      expect(made.installFrom).toBeTypeOf('function');
+      made.installFrom?.('/home/a/Applications/.aim-update-copy/AIM.AppImage');
+      expect(made.installerPath).toBe('/home/a/Applications/.aim-update-copy/AIM.AppImage');
+      made.installFrom?.(undefined);
+      expect(made.installerPath).toBe('/home/a/.cache/aim-updater/pending/AIM.AppImage');
+      expect(lines.join('\n')).not.toMatch(/installerPath/);
+    });
+
+    it('an updater with no such file to point has no way to be pointed, and says so', () => {
+      const made = fakeUpdater().updater;
+      const lines: string[] = [];
+      makeUpdater('appimage', { appImage: () => made, installer: () => made }, (line) => lines.push(line));
+      expect('installFrom' in made).toBe(false);
+      expect(lines.join('\n')).toMatch(/no installerPath/);
+    });
+
+    it('the installer updater is not given the call', () => {
+      const made = withInstallerPath();
+      makeUpdater('installer', { appImage: () => made, installer: () => made }, () => undefined);
+      expect('installFrom' in made).toBe(false);
     });
   });
 
@@ -156,6 +193,7 @@ describe('the chain from the updater to the shell and back', () => {
       updater: makeUpdater(kind, { appImage: () => fake.updater, installer: () => fake.updater }, (line) => lines.push(line)),
       settings: () => ({ autoUpdate: options.autoUpdate ?? true }),
       writable: () => true,
+      files: nodeInstallFiles,
       entries: options.entries ?? [],
       shell: () => {
         if (holder.shell === undefined) throw new Error('the shell is not made yet');

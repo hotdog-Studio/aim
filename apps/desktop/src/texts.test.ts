@@ -105,13 +105,13 @@ describe('the words of the updates in the tray and the notification', () => {
   });
 
   it('has no update item when there is nothing to do: off, idle, checking, downloading and failed', () => {
-    const states: UpdateState[] = [{ kind: 'off' }, { kind: 'idle' }, { kind: 'idle', lastCheck: 5 }, { kind: 'checking' }, { kind: 'downloading', version: '1.20.4', percent: 40 }, { kind: 'failed', message: 'no network' }];
+    const states: UpdateState[] = [{ kind: 'off' }, { kind: 'idle' }, { kind: 'idle', lastCheck: 5 }, { kind: 'checking' }, { kind: 'downloading', version: '1.20.4', percent: 40 }, { kind: 'failed', what: 'check', message: 'no network' }];
     for (const state of states) expect(texts.updateItemText(state), state.kind).toBeUndefined();
   });
 
   it('says in the notification what is ready, and what happens next by the switch', () => {
     expect(texts.updateReadyTitle('1.20.4')).toBe('AIM 1.20.4 is ready');
-    expect(texts.updateReadyBody(true)).toBe('AIM updates when it next stops, or now with "Restart to update".');
+    expect(texts.updateReadyBody(true)).toBe('AIM updates when you next quit AIM, or now with "Restart to update".');
     expect(texts.updateReadyBody(false)).toBe('AIM updates when you choose "Restart to update".');
   });
 });

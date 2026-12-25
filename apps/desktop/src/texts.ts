@@ -132,7 +132,7 @@ export const updateReadyTitle = (version: string): string => `AIM ${version} is 
 
 /** What it says next: with automatic updates on, a stop installs it; with them off, only the person's own restart does. */
 export function updateReadyBody(autoUpdate: boolean): string {
-  return autoUpdate ? 'AIM updates when it next stops, or now with "Restart to update".' : 'AIM updates when you choose "Restart to update".';
+  return autoUpdate ? 'AIM updates when you next quit AIM, or now with "Restart to update".' : 'AIM updates when you choose "Restart to update".';
 }
 
 /** What the page says under "Start when I sign in" when the system would not change AIM's start-up entry (the switch shows what the system has). */

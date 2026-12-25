@@ -48,6 +48,7 @@ import { NO_TRAY_HOST_LINE, TRAY_HOST_ANSWERED_LINE, trayHostPresent, waitForTra
 import { createTray } from './tray.ts';
 import type { StartsPrograms } from './update-spawn.ts';
 import type { UpdaterLike } from './updates.ts';
+import { nodeInstallFiles } from './update-install.ts';
 import { makeUpdater, wireUpdates } from './update-wiring.ts';
 import { createShellWindow, declineClientCertificate, windowOptions } from './window.ts';
 
@@ -266,6 +267,8 @@ function startShell(plan: Extract<BootPlan, { ok: true }>, parts: StartParts): v
     updater: makeUpdater(kind, { appImage: () => new AppImageUpdater() as unknown as UpdaterLike & StartsPrograms, installer: () => new NsisUpdater() }, note),
     settings: () => ({ autoUpdate: latestSettings.autoUpdate }),
     writable: isWritable,
+    // The check of the downloaded AppImage and the copy beside the old one, before the updater's install deletes the old file.
+    files: nodeInstallFiles,
     // The menu entry and the start entry follow an AppImage that the update renamed.
     entries: [menuEntry, autostartControl],
     // A restart to update and a quit go through the same question as the tray's Quit.

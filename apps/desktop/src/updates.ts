@@ -12,6 +12,8 @@
 import path from 'node:path';
 import type { InstallKind } from './install-kind.ts';
 import { smokeIsOn } from './smoke.ts';
+import { checkAppImageInstall, prepareAppImageInstall } from './update-install.ts';
+import type { DownloadedFile, InstallFiles, Refusal } from './update-install.ts';
 
 /** How long after a check ended the next one is made. */
 export const CHECK_EVERY_MS = 21_600_000;
@@ -38,6 +40,11 @@ export interface UpdaterLike {
   downloadUpdate(): Promise<unknown>;
   quitAndInstall(isSilent: boolean, isForceRunAfter: boolean): void;
   /**
+   * Makes the next install move this file in place of the one the updater downloaded (the AppImage's updater moves its `installerPath`); no argument puts the downloaded one back.
+   * Only an updater that can do that has it: without it, a new file on another file system than the AppImage is not installed.
+   */
+  installFrom?(file: string | undefined): void;
+  /**
    * Points the updater at a test feed. `useMultipleRangeRequest: false` makes electron-updater's generic provider ask for one range per request (its factory turns it into
    * the provider's `isUseMultipleRangeRequest`), as its GitHub provider always does: a test feed then sees the partial download a real release gets.
    */
@@ -47,6 +54,9 @@ export interface UpdaterLike {
   removeListener?(event: string, listener: Listener): unknown;
 }
 
+/** What failed: the look for a release, the download of the new version, or the update itself (its install, or what the updater reported without saying which). */
+export type FailedWhat = 'check' | 'download' | 'update';
+
 /** Where the updater is, as the window and the tray will show it. */
 export type UpdateState =
   | { kind: 'off' }
@@ -55,7 +65,7 @@ export type UpdateState =
   | { kind: 'available'; version: string; canInstall: boolean }
   | { kind: 'downloading'; version: string; percent: number }
   | { kind: 'ready'; version: string }
-  | { kind: 'failed'; message: string };
+  | { kind: 'failed'; what: FailedWhat; message: string };
 
 /** Why the shell is asked to stop: the person chose to restart to update, or (the test switch only) to quit. */
 export type UpdateStop = 'update-restart' | 'quit';
@@ -70,6 +80,8 @@ export interface UpdatesDeps {
   requestStop: (after: UpdateStop) => void;
   /** Whether the system lets this user write in that folder or to that file (an AppImage is replaced, so both). */
   writable: (target: string) => boolean;
+  /** What looks at the downloaded AppImage and copies it next to the old one before an install (`update-install.ts`). */
+  files: InstallFiles;
   /** Writes the menu entry and the start entry again with the AppImage's new path. It must finish before it returns: the install goes on at once. */
   repoint: (appImage: string) => void;
   /** Opens a page in the system's browser. */
@@ -113,6 +125,22 @@ export interface UpdaterLogger {
 }
 
 const PREFIX = 'aim: update: ';
+
+/** What the page is told of a failure, one fixed sentence by what failed: the updater's own text (it can name a path) is in the log only. */
+const FAILED_MESSAGES: Record<FailedWhat, string> = {
+  check: 'the release could not be read. AIM tries again later.',
+  download: 'the new version did not download. AIM tries again later.',
+  update: 'the update did not go ahead. AIM tries again later.',
+};
+
+/** What an updater error that comes with no rejection of its own is, by the step the state is in. */
+const STEP_FAILING: Partial<Record<UpdateState['kind'], FailedWhat>> = { checking: 'check', downloading: 'download' };
+
+/** What the log calls each kind of failure. */
+const FAILED_LABELS: Record<FailedWhat, string> = { check: 'check', download: 'download', update: 'the update' };
+
+/** What is added to the reason when an update is not installed because of the file: nothing was touched. */
+const REFUSED_TAIL = ' Your AIM stays as it is, and AIM tries again later.';
 const MAX_MESSAGE_CHARS = 200;
 
 const textOf = (value: unknown): string => (value instanceof Error ? value.message : String(value));
@@ -215,19 +243,26 @@ export function createUpdates(deps: UpdatesDeps): Updates {
     }, ms);
   }
 
-  /** A check or a download failed: the state says so, and the next check is the retry (once) or the six-hour one. Said once for the event and the rejection of one failure. */
-  function fail(error: unknown, what: string): void {
+  /**
+   * A check, a download or an install failed: the state says so (in a fixed sentence, `message`; the log has `detail`), and the next check is the retry (once) or the six-hour one.
+   * Said once for the event and the rejection of one failure.
+   */
+  function fail(what: FailedWhat, detail: string, message: string = FAILED_MESSAGES[what]): void {
     if (installing) {
       // The install has begun and the app is quitting: there is no state to change and no later check to plan.
-      say(`install error: ${firstLine(error)}`);
+      say(`install error: ${detail}`);
       return;
     }
     if (held.state.kind === 'failed') return;
-    const message = firstLine(error);
-    say(`${what} failed: ${message}`);
-    setState({ kind: 'failed', message });
+    say(`${FAILED_LABELS[what]} failed: ${detail}`);
+    setState({ kind: 'failed', what, message });
     scheduleNext(retried ? CHECK_EVERY_MS : RETRY_AFTER_MS);
     retried = true;
+  }
+
+  /** What the updater reported without a rejection of its own to say which step: the step the state is in tells. */
+  function failFromEvent(error: unknown): void {
+    fail(STEP_FAILING[held.state.kind] ?? 'update', firstLine(error));
   }
 
   /** The folder and the file of the AppImage can both be written: electron-updater deletes the file and moves the new one into the folder. */
@@ -235,6 +270,9 @@ export function createUpdates(deps: UpdatesDeps): Updates {
     const appImage = deps.env.APPIMAGE;
     return appImage !== undefined && appImage !== '' && deps.writable(path.posix.dirname(appImage)) && deps.writable(appImage);
   }
+
+  /** The update file as the updater's last `update-downloaded` named it. */
+  let downloaded: DownloadedFile = { path: undefined, size: undefined };
 
   const canInstall = (): boolean => deps.kind === 'installer' || (deps.kind === 'appimage' && appImageReplaceable());
 
@@ -261,7 +299,7 @@ export function createUpdates(deps: UpdatesDeps): Updates {
     try {
       await live.downloadUpdate();
     } catch (error) {
-      fail(error, 'download');
+      fail('download', firstLine(error));
       return;
     }
     if (held.state.kind === 'downloading') becomeReady(version);
@@ -294,7 +332,17 @@ export function createUpdates(deps: UpdatesDeps): Updates {
     }
   }
 
+  /** The path of the downloaded file and the size the update file names for the AppImage, from the `update-downloaded` event's info. */
+  function downloadedOf(info: unknown): DownloadedFile {
+    const file = memberOf(info, 'downloadedFile');
+    const listed = memberOf(info, 'files');
+    const appImages = Array.isArray(listed) ? listed.filter((one) => typeof memberOf(one, 'url') === 'string' && String(memberOf(one, 'url')).endsWith('.AppImage')) : [];
+    const size = memberOf(appImages[0], 'size');
+    return { path: typeof file === 'string' && file !== '' ? file : undefined, size: typeof size === 'number' && size > 0 ? size : undefined };
+  }
+
   function onDownloaded(info: unknown): void {
+    downloaded = downloadedOf(info);
     const state = held.state;
     const version = memberOf(info, 'version');
     if (state.kind === 'downloading') becomeReady(state.version);
@@ -323,7 +371,7 @@ export function createUpdates(deps: UpdatesDeps): Updates {
     'download-progress': onProgress,
     'update-downloaded': onDownloaded,
     'appimage-filename-updated': onRenamed,
-    error: (error) => fail(error, 'the update'),
+    error: failFromEvent,
   };
 
   async function runCheck(): Promise<void> {
@@ -333,7 +381,7 @@ export function createUpdates(deps: UpdatesDeps): Updates {
     try {
       await live.checkForUpdates();
     } catch (error) {
-      fail(error, 'check');
+      fail('check', firstLine(error));
       return;
     }
     if (held.state.kind === 'failed') return;
@@ -362,9 +410,37 @@ export function createUpdates(deps: UpdatesDeps): Updates {
     return run;
   }
 
+  /** The update was not installed because of its file: the old AIM stays untouched, the person is told why, and the next check tries again. */
+  function refuseInstall(version: string, refusal: Refusal): void {
+    say(`${version} is not installed: ${refusal.detail}. The AppImage is not touched`);
+    fail('update', refusal.detail, `${refusal.reason}${REFUSED_TAIL}`);
+  }
+
+  /**
+   * Whether an AppImage update that is ready can be installed now, looked at before anything is stopped: the AppImage and its folder can be written, and the downloaded file is there
+   * with its size and fits next to the AppImage. When it cannot, the state says so and this answers false. The installer has no file of its own to replace and is not asked.
+   */
+  function installPossible(version: string): boolean {
+    const appImage = deps.env.APPIMAGE;
+    if (deps.kind !== 'appimage' || appImage === undefined) return true;
+    // The AppImage or its folder may have been locked since the download: the updater would delete the file and then fail to put the new one there.
+    if (!appImageReplaceable()) {
+      setState({ kind: 'available', version, canInstall: false });
+      say(`this copy cannot install ${version} itself: the AppImage or its folder is not writable now, so nothing is installed and the release page is the way`);
+      return false;
+    }
+    const checked = checkAppImageInstall(deps.files, appImage, downloaded);
+    if (!checked.ok) {
+      refuseInstall(version, checked);
+      return false;
+    }
+    return true;
+  }
+
   async function act(): Promise<void> {
     const state = held.state;
     if (state.kind === 'ready') {
+      if (!installPossible(state.version)) return;
       say(`restarting to install ${state.version}: AIM stops first`);
       deps.requestStop('update-restart');
     } else if (state.kind === 'available' && state.canInstall) {
@@ -403,6 +479,34 @@ export function createUpdates(deps: UpdatesDeps): Updates {
     void check();
   }
 
+  /**
+   * What the install needs before it starts: nothing for the installer; for an AppImage the checks, and the whole copy beside the old file when the new one is on another
+   * file system, with the updater pointed at the copy. Undefined when the install must not start (said, and the state changed).
+   */
+  function planInstall(version: string): { cleanup: () => void } | undefined {
+    const appImage = deps.env.APPIMAGE;
+    if (deps.kind !== 'appimage' || appImage === undefined) return { cleanup: () => undefined };
+    if (!installPossible(version)) return undefined;
+    const plan = prepareAppImageInstall(deps.files, appImage, downloaded);
+    if (!plan.ok) {
+      refuseInstall(version, plan);
+      return undefined;
+    }
+    const redirect = plan.file !== downloaded.path;
+    if (redirect && live?.installFrom === undefined) {
+      plan.cleanup();
+      refuseInstall(version, { reason: 'the new version is on another disk than the AppImage and this copy of AIM cannot move it across.', detail: 'the updater cannot be told to move another file' });
+      return undefined;
+    }
+    if (redirect) live?.installFrom?.(plan.file);
+    return {
+      cleanup: () => {
+        if (redirect) live?.installFrom?.(undefined);
+        plan.cleanup();
+      },
+    };
+  }
+
   function installAfterStop(restart: boolean): boolean {
     const state = held.state;
     if (live === undefined || installing || state.kind !== 'ready') return false;
@@ -410,12 +514,9 @@ export function createUpdates(deps: UpdatesDeps): Updates {
       say(`${state.version} stays ready: automatic updates are off, so a quit installs nothing`);
       return false;
     }
-    // The AppImage or its folder may have been locked since the download: the updater would delete the file and then fail to put the new one there.
-    if (deps.kind === 'appimage' && !appImageReplaceable()) {
-      setState({ kind: 'available', version: state.version, canInstall: false });
-      say(`this copy cannot install ${state.version} itself: the AppImage or its folder is not writable now, so nothing is installed and the release page is the way`);
-      return false;
-    }
+    // An AppImage update is installed only when its file is there and can be put in place: the updater deletes the old AppImage before it moves the new one in.
+    const plan = planInstall(state.version);
+    if (plan === undefined) return false;
     installing = true;
     // The program the installer or the new AppImage starts waits for this process to be gone (entry.ts).
     deps.env.AIM_UPDATE_RESTART_PID = String(deps.pid);
@@ -426,6 +527,8 @@ export function createUpdates(deps: UpdatesDeps): Updates {
       delete deps.env.AIM_UPDATE_RESTART_PID;
       say(`install of ${state.version} failed: ${firstLine(error)}`);
       return false;
+    } finally {
+      plan.cleanup();
     }
     return true;
   }

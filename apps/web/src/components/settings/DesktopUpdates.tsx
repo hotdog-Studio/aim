@@ -4,7 +4,7 @@ import { useCallback, useEffect, useId, useRef, useState } from 'react';
 import type { ReactElement } from 'react';
 import { useWakeRead } from '../../hooks/useWakeRead.ts';
 import type { AimDesktop, PageSettings, UpdateState } from '../../lib/desktop.ts';
-import { AUTO_UPDATE_LABEL, CHECK_FOR_UPDATES, UPDATES_HEADING, canCheck, hasAutoUpdateSwitch, updateActionText, updateLine, updateNote } from '../../lib/desktop-pane.ts';
+import { AUTO_UPDATE_LABEL, CHECK_FOR_UPDATES, UPDATES_HEADING, canCheck, downloadPercent, hasAutoUpdateSwitch, updateActionText, updateLine, updateNote } from '../../lib/desktop-pane.ts';
 import { sentenceOf } from '../../lib/other-devices.ts';
 import { Button } from '../ui/Button.tsx';
 import { ERROR, HINT, MUTED } from '../ui/text.ts';
@@ -82,6 +82,7 @@ export function DesktopUpdates({ desktop, settings, changing, sentence, onSwitch
   const line = updateLine(update, tz);
   const note = updateNote(update, desktop.installKind);
   const action = updateActionText(update);
+  const percent = downloadPercent(update);
   const switchEnabled = settings !== undefined && !changing;
 
   return (
@@ -116,6 +117,12 @@ export function DesktopUpdates({ desktop, settings, changing, sentence, onSwitch
       <p role="status" aria-live="polite" className={HINT}>
         {line ?? ''}
       </p>
+      {/* The exact percent is a bar outside the live region, which speaks only every ten percent. */}
+      {percent !== undefined && (
+        <progress value={percent} max={100} aria-label="Download progress" className="block h-2 w-48">
+          {percent}%
+        </progress>
+      )}
       {note !== undefined && <p className={HINT}>{note}</p>}
       <div className="flex flex-wrap gap-2">
         <Button disabled={!canCheck(update)} onClick={() => void press(() => desktop.checkForUpdates())}>

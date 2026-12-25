@@ -85,6 +85,9 @@ export type MenuEntryKind = 'own' | 'elsewhere' | 'unavailable';
  */
 export type InstallKind = 'installer' | 'zip' | 'appimage' | 'unpacked';
 
+/** What failed: the look for a release, the download of the new version, or the update itself (`FailedWhat` in the shell's `updates.ts`, which `web-mirror.test.ts` compares). */
+export type FailedWhat = 'check' | 'download' | 'update';
+
 /** Where the updater is (`UpdateState` in the shell's `updates.ts`, which `web-mirror.test.ts` compares). `lastCheck` is a time in milliseconds since 1970. */
 export type UpdateState =
   | { kind: 'off' }
@@ -93,7 +96,7 @@ export type UpdateState =
   | { kind: 'available'; version: string; canInstall: boolean }
   | { kind: 'downloading'; version: string; percent: number }
   | { kind: 'ready'; version: string }
-  | { kind: 'failed'; message: string };
+  | { kind: 'failed'; what: FailedWhat; message: string };
 
 /** What the page is told at once, without a call. */
 export interface AimDesktopInfo {

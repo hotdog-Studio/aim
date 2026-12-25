@@ -89,6 +89,12 @@
       "cases": 4
     },
     {
+      "file": "apps/desktop/src/update-install.real.test.ts",
+      "title": "the copy next to the old AppImage, over real files (Linux only: mode bits, and /dev/shm as a second file system)",
+      "group": "posix-modes",
+      "cases": 2
+    },
+    {
       "file": "apps/desktop/src/proc-linux.test.ts",
       "title": "the real /proc (Linux only: this process's own files; Windows has no /proc)",
       "group": "posix-processes",

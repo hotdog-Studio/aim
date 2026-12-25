@@ -137,7 +137,10 @@ describe('the web\'s mirror of the bridge', () => {
       'a state with no download percent': real.replace('  | { kind: \'downloading\'; version: string; percent: number }', "  | { kind: 'downloading'; version: string }"),
       'a state that may not install': real.replace('canInstall: boolean }', 'canInstall?: boolean }'),
       'a state with a kind more': real.replace("  | { kind: 'checking' }\n", "  | { kind: 'checking' }\n  | { kind: 'paused' }\n"),
-      'a failed state without its message': real.replace("| { kind: 'failed'; message: string };", "| { kind: 'failed' };"),
+      'a failed state without its cause': real.replace("| { kind: 'failed'; what: FailedWhat; message: string };", "| { kind: 'failed'; message: string };"),
+      'a failed state whose cause may be text': real.replace("what: FailedWhat;", "what: string;"),
+      'a failed cause with a fourth kind': real.replace("export type FailedWhat = 'check' | 'download' | 'update';", "export type FailedWhat = 'check' | 'download' | 'update' | 'restart';"),
+      'a failed state without its message': real.replace("| { kind: 'failed'; what: FailedWhat; message: string };", "| { kind: 'failed'; what: FailedWhat };"),
       'a check time that may be text': real.replace('lastCheck?: number', 'lastCheck?: number | string'),
       'a dropped call for the state of the updater': real.replace('  getUpdateState: () => Promise<UpdateState>;\n', ''),
       'a call that checks and takes an argument': real.replace('checkForUpdates: () => Promise<void>;', 'checkForUpdates: (force: boolean) => Promise<void>;'),
@@ -233,7 +236,7 @@ const STATES: UpdateState[] = [
   { kind: 'available', version: '1.20.4', canInstall: false },
   { kind: 'downloading', version: '1.20.4', percent: 40 },
   { kind: 'ready', version: '1.20.4' },
-  { kind: 'failed', message: 'no network' },
+  { kind: 'failed', what: 'check', message: 'no network' },
 ];
 
 describe('the pane "Updates" and the tray menu', () => {
