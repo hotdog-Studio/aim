@@ -414,6 +414,13 @@ describe('looksOwn on Linux: this install\'s server Node, of this user, started 
       expect(withParent({ path: MOUNT_NODE, appDir: MOUNT, started: '6999' })).toBe(false);
     });
 
+    it('is false when the parent looks like a server of this config folder but its program is not under its own APPDIR (a spelling or mount mismatch): it is not told apart from this install\'s, so its child is no orphan', () => {
+      const other = '/tmp/.mount_OTHER/resources/aim/node/bin/node';
+      expect(withParent({ path: other, appDir: MOUNT, started: '6999', configDir: CONFIG })).toBe(false);
+      expect(withParent({ path: other, started: '6999', configDir: `${CONFIG}/` })).toBe(false);
+      expect(withParent({ path: other, appDir: MOUNT, started: '6999', configDir: '/home/me/other' })).toBe(true);
+    });
+
     it('is false when the parent is this install\'s Node whose file was replaced since it started (its link reads "(deleted)", as a supervisor across an upgrade): its web is not an orphan; the holder\'s own replaced file stays a foreigner', () => {
       expect(withParent({ path: `${SERVER} (deleted)`, started: '6999', configDir: CONFIG })).toBe(false);
       expect(withParent({ path: `${SERVER} (deleted)`, started: '7001', configDir: CONFIG })).toBe(true);
@@ -476,6 +483,15 @@ describe('end on Linux: SIGTERM, a wait, a second look, SIGKILL; each signal aft
     const found = (await h.portHolders.find(8000)) ?? [];
     expect(h.portHolders.looksOwn(found)).toBe(false);
     expect(h.portHolders.ofThisInstall(found)).toBe(true);
+    expect(await h.portHolders.end(found)).toBe(false);
+    expect(h.signals).toEqual([]);
+  });
+
+  it('does not end a server whose parent looks like a server of this config folder that its own APPDIR does not match: nothing is signalled', async () => {
+    const supervisor: FakeProcess = { pid: 77, ppid: 1, exe: '/tmp/.mount_OTHER/resources/aim/node/bin/node', started: '6000', env: { APPDIR: MOUNT, AIM_CONFIG_DIR: CONFIG } };
+    const h = holders([{ ...ORPHAN, ppid: 77 }, supervisor], { tcp: LISTENING });
+    const found = (await h.portHolders.find(8000)) ?? [];
+    expect(h.portHolders.looksOwn(found)).toBe(false);
     expect(await h.portHolders.end(found)).toBe(false);
     expect(h.signals).toEqual([]);
   });
