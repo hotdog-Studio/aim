@@ -212,16 +212,60 @@ const KEYS_SENT = ['f5', 'ctrl+r', 'ctrl+shift+i'];
 /** The only items the window's right-click menu may hold (apps/desktop/src/context-menu.ts): never developer tools, a new window, Save as, search, share or a spelling list. */
 const MENU_LABELS = [MENU_UNDO, MENU_CUT, MENU_COPY, MENU_PASTE, MENU_SELECT_ALL, MENU_COPY_LINK, MENU_OPEN_IN_BROWSER, MENU_BACK, MENU_FORWARD, MENU_RELOAD];
 
+const plural = (count, word) => `${count} ${word}${count === 1 ? '' : 's'}`;
+
+/** The element the page found at the point, as a selector would write it, with whether it takes text and whether it is a link. */
+function elementText(hit) {
+  const id = hit.id ? '#' + hit.id : '';
+  const classes = hit.className ? '.' + hit.className.trim().split(/\s+/).join('.') : '';
+  const editable = hit.editable ? 'editable' : 'not editable';
+  const link = hit.link ? 'a link' : 'no link';
+  return `at the point: ${hit.tag}${id}${classes}, ${editable}, ${link}`;
+}
+
+/** What the file says is at the point the right-click landed on, in words (the page's own answer, or why it gave none). */
+function underText(under) {
+  if (under === undefined) return 'nothing recorded of the point';
+  if (typeof under.error === 'string') return `the page could not say what is at the point: ${under.error}`;
+  const at = under.element === null ? 'nothing at the point' : elementText(under.element);
+  const [width, height] = under.viewport ?? [0, 0];
+  const focus = under.focused ? 'focused' : 'not focused';
+  return `${at}; the window ${width}x${height}, ${under.visibility}, ${focus}; the page ${under.ready}; ${plural(under.selection ?? 0, 'character')} selected`;
+}
+
+/** What the file records of the right-click, in words: the clicks and when each was sent, whether a menu came, and what is at the point. */
+function menuRecord(menu) {
+  const clicks = menu.clicks ?? [];
+  const sent = clicks.length === 0 ? 'no clicks recorded' : `${plural(clicks.length, 'click')} sent, at ${clicks.join(', ')} ms`;
+  const came = (menu.popups ?? []).length === 0 ? 'no menu came' : `menus came at ${(menu.menuMs ?? []).join(', ')} ms`;
+  return `${sent}; ${came}; ${underText(menu.under)}`;
+}
+
+/**
+ * The line a run prints about the right-click, on a pass too: when the first menu came, counted from the first click, and how many clicks were sent. Nothing when the file holds no right-click.
+ */
+export function menuLine(report) {
+  const menu = report.contextMenu;
+  if (menu === undefined) return undefined;
+  if ((menu.popups ?? []).length === 0) return 'the right-click: no menu came';
+  const first = (menu.menuMs ?? [])[0];
+  if (first === undefined) return 'the right-click: a menu came (the file holds no time for it)';
+  const clicks = menu.clicks ?? [];
+  if (clicks.length <= 1) return `the right-click: the first menu came ${first} ms after the click (${plural(Math.max(clicks.length, 1), 'click')} sent)`;
+  return `the right-click: the first menu came ${first} ms after the first click (${plural(clicks.length, 'click')} sent, the second at ${clicks[1]} ms)`;
+}
+
 /**
  * The problems of the right-click the smoke sent the app's page: the click raised at least one menu, and any menu it raised holds the menu's own items only. Judged apart from the file (like `navigationProblems`): a red here is one finding and
- * does not stop the checks that follow. That the click raises a menu at all is a demand since 1.19.26: release builds showed the menu on the Windows agent.
+ * does not stop the checks that follow. That the click raises a menu at all is a demand since 1.19.26: release builds showed the menu on the Windows agent. A missing menu is reported with what the file recorded
+ * (the clicks, and what the page said is at the point), because the same red can be a click the page never took or a menu that came too late, and the record is what tells them apart.
  */
 export function contextMenuProblems(report) {
   const menu = report.contextMenu;
   if (menu === undefined) return ['the right-click menu: expected a result, observed none'];
   const problems = [];
   const popups = menu.popups ?? [];
-  need(problems, popups.length >= 1, 'menus the right click raised', 'at least one menu', popups.length);
+  need(problems, popups.length >= 1, 'menus the right click raised', 'at least one menu', `${popups.length} (${menuRecord(menu)})`);
   const stray = popups.flat().filter((label) => !MENU_LABELS.includes(label));
   need(problems, stray.length === 0, 'items in the right-click menu', `only ${MENU_LABELS.join(', ')}`, stray.join(', ') || 'none');
   return problems;

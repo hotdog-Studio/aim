@@ -385,7 +385,8 @@ def versionStage() {
 // 'AppImage: x64' builds it: scripts/appimage-build.mjs makes the AppImage in a container of the build image under a 3 GB memory cap, runs the app's two smokes on it in containers of their own, and copies it out to aim-appimage.
 // It needs nothing installed, so it starts right after Version. Its bound is 45 minutes: a warm build with both smokes took about 7 minutes where it was measured, this node shares its cores with the controller's tests, so that is
 // tripled, and the first build on a node also makes the build image and fills the cache volumes, which takes about 20 minutes more (a branch build measured 12.9 minutes, both smokes included, on a node shared with the controller's tests). The stage's finally removes by name what the build left, each with `|| true` (the
-// script removes its own containers first; this is for a build that was stopped in the middle of it); the cache volumes and the build image stay, they are what makes the next build short.
+// script removes its own containers first; this is for a build that was stopped in the middle of it); the cache volumes and the build image stay, they are what makes the next build short. The finally first archives
+// the logs a red smoke run left (the script copies them out of the stopped container into aim-appimage/smoke-logs-*): the logs of a red smoke are archived on the build page, and a green build has none (an empty archive is allowed).
 //
 // 'AppImage anywhere: x64' checks the programs inside on six Linux images with scripts/appimage-anywhere.mjs and then stashes the AppImage's folder for the stage that tests it on a desktop; the stash is made only when the check
 // passed. The check builds its own program with the worker's bundler, so it needs the installed tree: it waits (quietly, inside its own bound) for the flag the controller's Install stage sets as its last step. A failed install
@@ -419,6 +420,7 @@ def appImageStages() {
                         sh "node scripts/appimage-build.mjs --arch x64 --version ${version} --out aim-appimage --memory 3g --name ${name}"
                     }
                 } finally {
+                    archiveArtifacts artifacts: 'aim-appimage/smoke-logs-*/**', allowEmptyArchive: true
                     sh "docker rm -f ${name}-smoke-on || true"
                     sh "docker rm -f ${name}-smoke-off || true"
                     sh "docker rm -f ${name}-copy || true"
@@ -944,7 +946,8 @@ def controllerStages() {
 // arm64 images, and stashes the AppImage's folder only after the check passed. The lane's bound is the sum of its three: the image's 120 minutes (the bound for a cold image build, older than the AppImage work: a branch build found its layers cached and took 3.8), 82 for the build and 15 for the check. A branch build measured the build at 28.2 minutes
 // (3 for the build image from cached layers, 14.2 for the packaging, 6.8 and 3.4 for the two smokes): the measured time plus a third is 38, and 44 more are the cost of a cold run that the measured one did not pay (the x64 build's 20-minute first-run allowance, times 2.19, how much slower the board was than the controller in the same build, for a build
 // image that a change to its inputs rebuilds). It measured the check at 8.6 minutes (a cold install of 554 packages, no image pulled, a stash of 415 MB in 2.3): the measured time plus a third is 12, and 3 more cover the pulls of the three images, which that build did not need. The lane took 41.3 minutes in that build. The build image and the cache volumes stay on the agent: they are what makes the next build short. The lane has no catch of its own
-// inside: the two AppImage stages end in a finally that removes what they made by name (the image stage is cleaned by the catch below and cleanPlatformImages), and that one catch keeps the failure.
+// inside: the two AppImage stages end in a finally that removes what they made by name (the image stage is cleaned by the catch below and cleanPlatformImages), and that one catch keeps the failure. The build stage's finally also archives the logs a red smoke left in aim-appimage/smoke-logs-*:
+// the logs of a red smoke are archived on the build page (the board's smoke has no other record: nothing of its run is kept on the board), and a green build has none, so an empty archive is allowed.
 //
 // It CATCHES its own failure and ends normally, with the error kept in `platformFailure`: the top-level parallel's failFast then stops the platform build when a CONTROLLER stage
 // fails, but a failed platform build does not stop the controller's tests (the build is thrown red after the join, before the Release stage). Either way what the agent made is
@@ -984,6 +987,7 @@ def platformStages() {
                         sh "node scripts/appimage-build.mjs --arch arm64 --version ${version} --out aim-appimage --memory 2500m --name ${name} --headless-start --min-free 10g --min-free-cached 9g --remove-older-images"
                     }
                 } finally {
+                    archiveArtifacts artifacts: 'aim-appimage/smoke-logs-*/**', allowEmptyArchive: true
                     sh "docker rm -f ${name}-smoke-off || true"
                     sh "docker rm -f ${name}-copy || true"
                     sh "docker image rm -f aim-appimage-smoke:${name} || true"

@@ -11,7 +11,7 @@ import { PREVIOUS_RUN_WAITING_LINE, previousRunStoppedLine } from '../apps/deskt
 import { AlreadyRunning } from '../apps/worker/src/config-dir.ts';
 import { PROOF_FAILED_TEXT, portTakenText } from '../apps/desktop/src/texts.ts';
 import {
-  BRIDGE_KEYS, ORDERLY_STOP_EXIT, QUIT_LOG, interruptedJobProblems, accountDeny, accountOf, ackedLaunchProblems, stopLaunchHow, stopLaunchProblems, budgetProblems, buildProblems, fuseProblems, impostorProblems, isHtmlPage, isUnder, killedShellProblems, launchWaitSteps, leftoverProblems, lockTakenMsOf, loadedAppProblems, logProblems, contextMenuProblems, manifestProblems, navigationProblems, pathProblems, previousRunProblems, readFailure, relaunchProblems, settingsPushLine, startLeftoverProblems, stopTookOf,
+  BRIDGE_KEYS, ORDERLY_STOP_EXIT, QUIT_LOG, interruptedJobProblems, accountDeny, accountOf, ackedLaunchProblems, stopLaunchHow, stopLaunchProblems, budgetProblems, buildProblems, fuseProblems, impostorProblems, isHtmlPage, isUnder, killedShellProblems, launchWaitSteps, leftoverProblems, lockTakenMsOf, loadedAppProblems, logProblems, contextMenuProblems, manifestProblems, menuLine, navigationProblems, pathProblems, previousRunProblems, readFailure, relaunchProblems, settingsPushLine, startLeftoverProblems, stopTookOf,
   movedPortOf, previousRunDecision, WORKER_REFUSAL, processProblems, reportProblems, sessionCookieOf, splitSmokeOutput, toolProblems, workerLateNote, visitProblems, waitedMsOf, windowProblems, windowReadProblems,
 } from './app-checks.mjs';
 import { NAV_ACTIONS, PROBE_KINDS } from '../apps/desktop/src/smoke.ts';
@@ -43,6 +43,9 @@ function rightProbes() {
   };
 }
 
+/** What the page says of the point the right-click lands on. */
+const MENU_UNDER = { element: { tag: 'DIV', id: 'root', className: 'page', editable: false, link: false }, viewport: [1280, 721], visibility: 'visible', focused: true, ready: 'complete', selection: 0 };
+
 /** The shell's file of a right run. */
 function goodReport() {
   const local = `${ROOT}\\AppData\\Local\\AIM\\window`;
@@ -73,7 +76,7 @@ function goodReport() {
     menuIsNull: true,
     windowTitle: 'Dashboard · AIM',
     inputs: { delivered: ['f5', 'ctrl+r', 'ctrl+shift+i'], devToolsOpened: false, loadsBefore: 2, loadsAfter: 2, loadStartsBefore: 1, loadStartsAfter: 1 },
-    contextMenu: { at: [470, 470], popups: [['Back', 'Forward', 'Reload']] },
+    contextMenu: { at: [470, 470], popups: [['Back', 'Forward', 'Reload']], clicks: [0], menuMs: [40], under: MENU_UNDER },
     navigation: {
       actions: [
         { name: 'location to an https address', opened: ['https://example.com/aim-smoke-location'], events: [{ event: 'will-frame-navigate', url: 'https://example.com/aim-smoke-location' }], url: `${ORIGIN}/` },
@@ -115,6 +118,30 @@ describe('BRIDGE_KEYS', () => {
   });
 });
 
+describe('menuLine', () => {
+  it('says when the first menu came, and how many clicks it took, on a right run too', () => {
+    assert.equal(menuLine(goodReport()), 'the right-click: the first menu came 40 ms after the click (1 click sent)');
+    const slow = goodReport();
+    slow.contextMenu.clicks = [0, 5000];
+    slow.contextMenu.menuMs = [5230, 5400];
+    assert.equal(menuLine(slow), 'the right-click: the first menu came 5230 ms after the first click (2 clicks sent, the second at 5000 ms)');
+  });
+
+  it('says so when no menu came, and when the file does not hold the times', () => {
+    const none = goodReport();
+    none.contextMenu.popups = [];
+    none.contextMenu.menuMs = [];
+    assert.equal(menuLine(none), 'the right-click: no menu came');
+    const old = goodReport();
+    delete old.contextMenu.menuMs;
+    delete old.contextMenu.clicks;
+    assert.equal(menuLine(old), 'the right-click: a menu came (the file holds no time for it)');
+    const nothing = goodReport();
+    delete nothing.contextMenu;
+    assert.equal(menuLine(nothing), undefined);
+  });
+});
+
 describe('settingsPushLine', () => {
   it('says how many pushes the window heard and that none came after the unsubscribe', () => {
     assert.equal(settingsPushLine(goodReport().page.settingsPush), 'the window heard its settings change (2 pushes, none after the unsubscribe)');
@@ -140,13 +167,29 @@ describe('reportProblems', () => {
   it('is red, once, for a right click that raised no menu, and clean for a menu with only the window\'s own items', () => {
     const report = goodReport();
     report.contextMenu.popups = [];
+    report.contextMenu.menuMs = [];
+    report.contextMenu.clicks = [0, 5000];
     const problems = contextMenuProblems(report);
     assert.equal(problems.length, 1, problems.join('\n'));
     assert.match(problems[0], /menus the right click raised: expected at least one menu, observed 0/);
+    // The red line says what was recorded: the clicks and when they were sent, that no menu came, and what is at the point.
+    assert.match(problems[0], /observed 0 \(2 clicks sent, at 0, 5000 ms; no menu came; at the point: DIV#root\.page, not editable, no link; the window 1280x721, visible, focused; the page complete; 0 characters selected\)$/);
     report.contextMenu.popups = [['Back', 'Forward', 'Reload']];
     assert.deepEqual(contextMenuProblems(report), []);
     delete report.contextMenu.popups;
     assert.equal(contextMenuProblems(report).length, 1, 'a report without the popups list is no menu');
+  });
+
+  it('says what the file holds when the point could not be looked at, or held nothing, or the file has no record at all', () => {
+    const report = goodReport();
+    report.contextMenu.popups = [];
+    report.contextMenu.under = { error: 'the page is busy' };
+    assert.match(contextMenuProblems(report)[0], /observed 0 \(1 click sent, at 0 ms; no menu came; the page could not say what is at the point: the page is busy\)$/);
+    report.contextMenu.under = { ...MENU_UNDER, element: null, visibility: 'hidden', focused: false, ready: 'loading', selection: 12 };
+    assert.match(contextMenuProblems(report)[0], /nothing at the point; the window 1280x721, hidden, not focused; the page loading; 12 characters selected\)$/);
+    delete report.contextMenu.under;
+    delete report.contextMenu.clicks;
+    assert.match(contextMenuProblems(report)[0], /observed 0 \(no clicks recorded; no menu came; nothing recorded of the point\)$/);
   });
 
   it('keeps a menu with an item that is not the window\'s own red, whatever else was seen', () => {

@@ -1,8 +1,8 @@
 import net from 'node:net';
 import { runInNewContext } from 'node:vm';
 import { describe, expect, it, vi } from 'vitest';
-import { KEY_LISTENER, MAX_FOREIGN, MAX_HITS, NAV_ACTIONS, NAV_SETTLE_MS, PAGE_SCRIPT, PROBE_KINDS, STATE_SCRIPT, STATE_WAIT_MS, SHELL_PAGE_SCRIPT, PROBE_LIMIT_MS, SETTINGS_PUSH_PROBE, SMOKE_FORMAT, SMOKE_VARIABLE, atomicWrite, chooseOpener, pathFacts, probeProblems, smokeIsOn, writeSmokeLine, runHeaderProbes, startSmoke } from './smoke.ts';
-import type { AppFacts, NavigationEventName, PageFacts, ProbeFacts, ProbeHit, ProbeWindow, ProcessFact, SmokeContents, SmokeDeps, SmokeReport } from './smoke.ts';
+import { KEY_LISTENER, MAX_FOREIGN, MAX_HITS, MENU_ATTEMPTS, MENU_POINT, MENU_PROBE_SCRIPT, MENU_WAIT_MS, NAV_ACTIONS, NAV_SETTLE_MS, PAGE_SCRIPT, PROBE_KINDS, STATE_SCRIPT, STATE_WAIT_MS, SHELL_PAGE_SCRIPT, PROBE_LIMIT_MS, SETTINGS_PUSH_PROBE, SMOKE_FORMAT, SMOKE_VARIABLE, atomicWrite, chooseOpener, pathFacts, probeProblems, smokeIsOn, writeSmokeLine, runHeaderProbes, startSmoke } from './smoke.ts';
+import type { AppFacts, MenuFacts, NavigationEventName, PageFacts, ProbeFacts, ProbeHit, ProbeWindow, ProcessFact, SmokeContents, SmokeDeps, SmokeReport } from './smoke.ts';
 import { launchWaitLine } from './relaunch.ts';
 import { renameRetry } from './rename-retry.ts';
 import { SECRET_HEADER } from './window.ts';
@@ -28,6 +28,9 @@ const FACTS: AppFacts = {
   paths: { userData: String.raw`C:\smoke\José Müller\AppData\Local\AIM\window` },
 };
 
+/** What the page says of the point the right-click lands on. */
+const MENU_FACTS: MenuFacts = { element: { tag: 'DIV', id: 'root', className: 'page', editable: false, link: false }, viewport: [1280, 721], visibility: 'visible', focused: true, ready: 'complete', selection: 0 };
+
 const PAGE: PageFacts = {
   url: APP_URL,
   title: 'AIM',
@@ -44,7 +47,7 @@ const PAGE: PageFacts = {
 };
 
 /** The window's contents: it answers what the smoke asks of the page, and `load(url)` plays a finished load. */
-function fakeContents(answers: { states?: unknown[]; page?: unknown; bridge?: unknown; fails?: boolean; replaceOnShellScript?: string; reloadsOnKeys?: boolean; wipesKeys?: boolean; devTools?: boolean; onRightClick?: () => void; onScript?: (code: string, emit: (event: NavigationEventName, address: string) => void) => void } = {}) {
+function fakeContents(answers: { states?: unknown[]; page?: unknown; bridge?: unknown; fails?: boolean; replaceOnShellScript?: string; reloadsOnKeys?: boolean; wipesKeys?: boolean; devTools?: boolean; onRightClick?: () => void; menuProbe?: unknown; onScript?: (code: string, emit: (event: NavigationEventName, address: string) => void) => void } = {}) {
   const listeners = new Map<string, Array<(details: { url: string }) => void>>();
   let url = STARTING;
   const asked: string[] = [];
@@ -83,6 +86,7 @@ function fakeContents(answers: { states?: unknown[]; page?: unknown; bridge?: un
       if (code === 'window.__aimSmokeKeys' && answers.wipesKeys === true) return Promise.resolve(undefined);
       if (code === 'window.__aimSmokeKeys') return Promise.resolve(sent.filter((e) => e.type === 'keyDown').map((e) => keyNames[e.keyCode]));
       if (code === KEY_LISTENER) return Promise.resolve(undefined);
+      if (code === MENU_PROBE_SCRIPT) return Promise.resolve(answers.menuProbe ?? MENU_FACTS);
       if (code === STATE_SCRIPT) return Promise.resolve(answers.states?.[Math.min(stateAsks++, answers.states.length - 1)] ?? { stateStatus: 200, serviceOk: true });
       return Promise.resolve(code === PAGE_SCRIPT ? (answers.page ?? PAGE) : (answers.bridge ?? { bridge: 'undefined', shown: 'Starting AIM…' }));
     },
@@ -246,7 +250,7 @@ describe('what the shell records', () => {
     expect(report.probes?.finished).toBe(true);
     expect(report.probes?.steps.at(-1)).toBe('the servers are closed');
     expect(report.probes?.hits.map((hit) => `${hit.server} ${hit.path}`)).toEqual(['origin /page']);
-    expect(page.asked).toEqual([PAGE_SCRIPT, ...NAV_ACTIONS.map((a) => a.code), KEY_LISTENER, 'window.__aimSmokeKeys']);
+    expect(page.asked).toEqual([PAGE_SCRIPT, ...NAV_ACTIONS.map((a) => a.code), KEY_LISTENER, 'window.__aimSmokeKeys', MENU_PROBE_SCRIPT]);
   });
 
   describe('a worker that answers later than the web', () => {
@@ -394,7 +398,7 @@ describe('what the shell records', () => {
     expect(h.last().openedExternal).toHaveLength(3);
     expect(page.asked.slice(1, 1 + NAV_ACTIONS.length)).toEqual(NAV_ACTIONS.map((a) => a.code));
     // The keys come AFTER the attempts: a key the page was sent could give it a user activation for the attempts that follow.
-    expect(page.asked.slice(1 + NAV_ACTIONS.length)).toEqual([KEY_LISTENER, 'window.__aimSmokeKeys']);
+    expect(page.asked.slice(1 + NAV_ACTIONS.length)).toEqual([KEY_LISTENER, 'window.__aimSmokeKeys', MENU_PROBE_SCRIPT]);
   });
 
   it('an attempt that opens nothing is waited for to the bound, and no longer; one that opens a link at once is not waited for', async () => {
@@ -443,7 +447,7 @@ describe('what the shell records', () => {
     await page.load(`${APP_URL}jobs`);
     await page.load('http://localhost:8123/');
     await page.load('https://example.com/');
-    expect(page.asked).toEqual([PAGE_SCRIPT, ...NAV_ACTIONS.map((a) => a.code), KEY_LISTENER, 'window.__aimSmokeKeys']);
+    expect(page.asked).toEqual([PAGE_SCRIPT, ...NAV_ACTIONS.map((a) => a.code), KEY_LISTENER, 'window.__aimSmokeKeys', MENU_PROBE_SCRIPT]);
     expect(h.last().loads).toEqual([APP_URL, `${APP_URL}jobs`, 'http://localhost:8123/', 'https://example.com/']);
   });
 
@@ -839,8 +843,82 @@ describe('the right-click menu check of the shell\'s own window', () => {
       { type: 'mouseDown', button: 'right', x: 470, y: 470, clickCount: 1 },
       { type: 'mouseUp', button: 'right', x: 470, y: 470, clickCount: 1 },
     ]);
-    expect(h.last().contextMenu).toEqual({ at: [470, 470], popups: [['Back', 'Forward', 'Reload']] });
+    expect(h.last().contextMenu).toEqual({ at: [470, 470], popups: [['Back', 'Forward', 'Reload']], clicks: [0], menuMs: [0], under: MENU_FACTS });
     expect(h.last().errors).toEqual([]);
+  });
+
+  it('gives a menu that comes late the time the board needs, with one click only, and records when it came (a pass costs no more time than the menu does)', async () => {
+    const h = harness();
+    const smoke = startSmoke(h.deps);
+    const slept = h.deps.sleep;
+    let clicked = false;
+    let fired = false;
+    let waited = 0;
+    h.deps.sleep = async (ms) => {
+      await slept(ms);
+      if (clicked) waited += ms;
+      if (clicked && waited >= 3000 && !fired) {
+        fired = true;
+        smoke?.menuPopped(['Back', 'Forward', 'Reload']);
+      }
+    };
+    const page = fakeContents({ onRightClick: () => { clicked = true; } });
+    smoke?.watch(page.contents, WINDOW);
+    await page.load(APP_URL);
+    await vi.waitFor(() => expect(h.last().stage).toBe('checked'));
+    expect(MENU_WAIT_MS).toBeGreaterThan(3000);
+    expect(page.mouse).toHaveLength(2);
+    expect(h.last().contextMenu).toMatchObject({ popups: [['Back', 'Forward', 'Reload']], clicks: [0], menuMs: [3000] });
+    expect(waited).toBe(3000);
+  });
+
+  it('clicks again when the first click raised no menu within the bound, and records both clicks and the menu the second raised', async () => {
+    const h = harness();
+    const smoke = startSmoke(h.deps);
+    let clicks = 0;
+    const page = fakeContents({
+      onRightClick: () => {
+        clicks += 1;
+        if (clicks === 2) smoke?.menuPopped(['Back', 'Forward', 'Reload']);
+      },
+    });
+    smoke?.watch(page.contents, WINDOW);
+    await page.load(APP_URL);
+    await vi.waitFor(() => expect(h.last().stage).toBe('checked'));
+    expect(page.mouse.map((event) => event.type)).toEqual(['mouseDown', 'mouseUp', 'mouseDown', 'mouseUp']);
+    expect(h.last().contextMenu).toMatchObject({ popups: [['Back', 'Forward', 'Reload']], clicks: [0, MENU_WAIT_MS], menuMs: [MENU_WAIT_MS] });
+  });
+
+  it('is given the same number of clicks and the same wait each time, and a right click that never raises a menu stays without one, with both clicks and the whole wait recorded', async () => {
+    expect(MENU_ATTEMPTS).toBe(2);
+    expect(MENU_WAIT_MS).toBe(5000);
+    const h = harness();
+    const smoke = startSmoke(h.deps);
+    const page = fakeContents();
+    smoke?.watch(page.contents, WINDOW);
+    await page.load(APP_URL);
+    await vi.waitFor(() => expect(h.last().stage).toBe('checked'));
+    expect(page.mouse).toHaveLength(2 * MENU_ATTEMPTS);
+    expect(h.last().contextMenu).toEqual({ at: [470, 470], popups: [], clicks: [0, MENU_WAIT_MS], menuMs: [], under: MENU_FACTS });
+  });
+
+  it('asks the page, before the click, what is at the point (a look that changes nothing), and says so when the page cannot answer', async () => {
+    const h = harness();
+    const smoke = startSmoke(h.deps);
+    const page = fakeContents({
+      onRightClick: () => smoke?.menuPopped(['Reload']),
+      onScript: (code) => {
+        if (code === MENU_PROBE_SCRIPT) throw new Error('the page is busy');
+      },
+    });
+    smoke?.watch(page.contents, WINDOW);
+    await page.load(APP_URL);
+    await vi.waitFor(() => expect(h.last().stage).toBe('checked'));
+    expect(h.last().contextMenu?.under).toEqual({ error: 'the page is busy' });
+    expect(h.last().contextMenu?.popups).toEqual([['Reload']]);
+    const script = MENU_PROBE_SCRIPT;
+    expect(script).toContain(`elementFromPoint(${MENU_POINT[0]}, ${MENU_POINT[1]})`);
+    expect(script).not.toMatch(/dispatchEvent|click\(|focus\(|\.value\s*=|innerHTML\s*=/);
   });
 
   it('records no menu when the window made none (so it is a red line, not a silence), after waiting a bound that the clock the smoke was given measures', async () => {
@@ -850,7 +928,7 @@ describe('the right-click menu check of the shell\'s own window', () => {
     smoke?.watch(page.contents, WINDOW);
     await page.load(APP_URL);
     await vi.waitFor(() => expect(h.last().stage).toBe('checked'));
-    expect(h.last().contextMenu).toEqual({ at: [470, 470], popups: [] });
+    expect(h.last().contextMenu).toMatchObject({ at: [470, 470], popups: [] });
   });
 
   it('does not count a menu made before the right-click as its own', async () => {
