@@ -250,9 +250,9 @@ function fakeLinuxWorld(mode = { expectSandbox: 'on', firstStartOnly: false }, f
     const ended = run.name.startsWith('leftover') ? `\naim: ended a leftover AIM that held port ${run.webPort}: process ${standin} (${standinNode})` : '';
     outputs.set(run.name, `${outputs.get(run.name) ?? ''}${shellOutput()}${ended}\n`);
   };
-  /** The runtime extracts into a new folder for each launch: `<the run's temp folder>/appimage_extracted_<hex>`, the hex told by the run and by the number of its starts. */
+  /** The runtime extracts into one folder for the file, and every start of that file reuses it: `<the run's temp folder>/appimage_extracted_<hex>`, the hex told by the run. */
   const starts = new Map();
-  const extracted = (run) => fail.extractedAt ?? `${run.profile}/tmp/appimage_extracted_${Buffer.from(run.name).toString('hex')}${(starts.get(run.name) ?? 0).toString(16)}`;
+  const extracted = (run) => fail.extractedAt ?? `${run.profile}/tmp/appimage_extracted_${Buffer.from(run.name).toString('hex')}`;
   const remove = (pids) => { for (const pid of pids) { const at = procs.findIndex((p) => p.pid === pid); if (at !== -1) procs.splice(at, 1); } };
   /**
    * What of the tree killed in the quit right after a kill stays listed after the quit answered, and until when: `fail.orphan` keeps the killed shell's renderer (a Chromium child: the shell's own
@@ -466,6 +466,7 @@ describe('runApp on Linux: the whole smoke with the sandbox on', () => {
     assert.match(log, /Chromium's sandbox is on, proved from outside: 1 renderer\(s\) \(pid 102\): user namespace user:\[2\] against the main program's user:\[1\]/);
     assert.match(log, /the sandbox of this run is on, as its profile makes it: the bridge says sandboxOff false, the shell's command line has no --no-sandbox, and the shell wrote no sandbox-off line/);
     assert.match(log, /the tray: no tray host answered, and the shell.s own line says the same/);
+    assert.match(log, /\d+ processes, all programs of .+ \(and the AppImage runtime, which is the file .+\); the supervisor, the worker and the web run its own Node; the secret is in the environment of the supervisor/);
     assert.match(log, /none of the four fake programs \(gphoto2, ffmpeg, perl, exiftool\) was started/);
     assert.match(log, /the extracted app folder of the first start is the same at the end of the run as at the first start \(1 files\)/);
     assert.match(logLines.at(-1), /^preflight:app PASSED in [\d.]+ min$/);
@@ -480,7 +481,7 @@ describe('runApp on Linux: the whole smoke with the sandbox on', () => {
   it('reads where the app is from the shell, once it runs, and judges the shell\'s own folders against it', async () => {
     const { world, logLines } = fakeLinuxWorld(undefined, { report: { app: { version: '1.20.0', packaged: true, execPath: '/elsewhere/aim', resourcesPath: '/elsewhere/resources', paths: {} } } });
     assert.equal(await runApp(world), 1);
-    assert.match(failed(logLines), /first start: the folders Electron reports:\n {2}- the program that runs: expected .*\/appimage_extracted_6d61696e\d+\/aim, observed \/elsewhere\/aim/);
+    assert.match(failed(logLines), /first start: the folders Electron reports:\n {2}- the program that runs: expected .*\/appimage_extracted_6d61696e\/aim, observed \/elsewhere\/aim/);
   });
 
   it('is red when the shell runs from a folder that is not one the runtime made in the run\'s own temp folder (the folder of the AppImage\'s copy, for one)', async () => {
@@ -536,13 +537,13 @@ describe('runApp on Linux: the whole smoke with the sandbox on', () => {
     assert.match(failed(logLines), /APPIMAGE in the environment of the shell \(pid \d+\): expected .*AIM-1\.20\.0-linux-x86_64\.AppImage, observed \/somewhere\/AIM\.AppImage/);
   });
 
-  it('judges each start by the folder its own shell runs from, and the folders of the starts differ (the kill run\'s restart is a new extraction)', async () => {
+  it('judges each start by the folder its own shell runs from, which is the one folder the runtime keeps for the file: the kill run\'s restart runs from the folder the first start extracted', async () => {
     const { world, logLines } = fakeLinuxWorld();
     const folders = new Set();
     const report = world.report;
     world.report = (run) => { const made = report(run); if (run.name === 'main' && made?.app) folders.add(made.app.execPath); return made; };
     assert.equal(await runApp(world), 0, logLines.join('\n'));
-    assert.ok(folders.size >= 2, [...folders].join(', '));
+    assert.equal(folders.size, 1, [...folders].join(', '));
   });
 
   it('makes the fixture cards before anything is copied or started, and says so', async () => {
@@ -681,6 +682,10 @@ describe('the manifest of the extracted app folder', () => {
 
   it('says a link re-made to another target changed', () => {
     assert.deepEqual(manifestProblems(first, manifest(folder({ link: 'elsewhere.so', mtimeMs: 1000 })), 'the extracted app folder'), [`the extracted app folder: expected nothing changed, observed 1, for example ${LIB}`]);
+  });
+
+  it('says a file turned into a link changed, the reverse of a link replaced by a file', () => {
+    assert.deepEqual(manifestProblems(first, manifest(folder({ link: 'libcom_err.so.2.0', mtimeMs: 1000 }, { link: 'elsewhere.png', mtimeMs: 1000 })), 'the extracted app folder'), ['the extracted app folder: expected nothing changed, observed 1, for example aim.png']);
   });
 
   it('says a file rewritten with another size changed, and a link replaced by a file of its own', () => {

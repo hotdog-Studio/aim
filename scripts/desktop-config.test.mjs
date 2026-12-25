@@ -24,10 +24,31 @@ const withoutAllowed = (text, own, owner) => ['io.github.hotdog-studio.aim', ...
 const BLOCK_OPENERS = ['!macro', 'Function', 'Section', 'SectionGroup', 'PageEx', '!if', '!ifdef', '!ifndef', '!ifmacrodef', '!ifmacrondef'];
 const BLOCK_CLOSERS = ['!macroend', 'FunctionEnd', 'SectionEnd', 'SectionGroupEnd', 'PageExEnd', '!endif'];
 
-/** Is the line at `index` of `lines` outside every block: as many blocks closed as opened above it. */
+/** `lines` without the text of block comments (from the opener `/` and `*` to the closer `*` and `/`): a line that opens one keeps what comes before it, one that closes one keeps what comes after. */
+function withoutBlockComments(lines) {
+  let inside = false;
+  return lines.map((line) => {
+    let kept = '';
+    let rest = line;
+    while (rest !== '') {
+      const edge = inside ? rest.indexOf('*/') : rest.indexOf('/*');
+      if (edge === -1) {
+        if (!inside) kept += rest;
+        rest = '';
+      } else {
+        if (!inside) kept += rest.slice(0, edge);
+        inside = !inside;
+        rest = rest.slice(edge + 2);
+      }
+    }
+    return kept;
+  });
+}
+
+/** Is the line at `index` of `lines` outside every block: as many blocks closed as opened above it. The compiler's words are read in any case, after any white space, and not inside a block comment. */
 function atTopLevel(lines, index) {
-  const above = lines.slice(0, index).map((line) => line.trim());
-  const count = (words) => above.filter((line) => words.some((word) => line === word || line.startsWith(`${word} `))).length;
+  const first = withoutBlockComments(lines.slice(0, index)).map((line) => line.trim().split(/\s+/)[0].toLowerCase());
+  const count = (words) => first.filter((word) => words.some((one) => one.toLowerCase() === word)).length;
   return count(BLOCK_OPENERS) === count(BLOCK_CLOSERS);
 }
 
@@ -517,6 +538,22 @@ describe('the installer script', () => {
       assert.equal(at(opener, 'CRCCheck off'), false, `inside ${opener}`);
     }
     assert.equal(at('!ifmacrondef a', '  CRCCheck off', '!endif'), false, 'a line inside an !ifmacrondef block');
+  });
+
+  it('reads the compiler\'s words in any case and after any white space, leaves out the text of a /* */ block, and counts each closer against its own opener', () => {
+    const at = (...lines) => atTopLevel(lines, lines.findIndex((line) => line.trim() === 'CRCCheck off'));
+    assert.equal(at('!IFNDEF A', 'CRCCheck off'), false, 'a conditional written in capitals');
+    assert.equal(at('function f', 'CRCCheck off'), false, 'a function written in lower case');
+    assert.equal(at('!macro\ta', 'CRCCheck off'), false, 'a tab after the keyword');
+    assert.equal(at('Section   s', 'CRCCheck off'), false, 'several spaces after the keyword');
+    assert.equal(at('!macro a', '!MACROEND', 'CRCCheck off'), true, 'a closer in capitals');
+    assert.equal(at('/*', '!macro a', '*/', 'CRCCheck off'), true, 'an opener inside a block comment opens nothing');
+    assert.equal(at('/* Function f */', 'CRCCheck off'), true, 'a block comment on one line');
+    assert.equal(at('/* a note */ Function f', 'CRCCheck off'), false, 'what follows the block comment on its line is read');
+    for (const [opener, closer] of [['Function f', 'FunctionEnd'], ['Section s', 'SectionEnd'], ['SectionGroup g', 'SectionGroupEnd'], ['PageEx license', 'PageExEnd'], ['!macro a', '!macroend'], ['!ifdef A', '!endif']]) {
+      assert.equal(at(opener, 'CRCCheck off'), false, `inside ${opener}`);
+      assert.equal(at(opener, closer, 'CRCCheck off'), true, `after ${closer}`);
+    }
   });
 
   it('turns the installer\'s own check of its file off, once, at the top level, so no "verifying installer" window shows in a silent update or in a person\'s own install; and nothing the packager does turns it back on', () => {

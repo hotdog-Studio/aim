@@ -670,7 +670,7 @@ export async function runApp(deps) {
       ...nodeRunProblems({ tree: app.tree, supervisorPid: app.supervisorPid, lockPid: app.lockPid, seen, node: run.node, platform: d.platform }),
     ];
     demand(step, problems);
-    d.log(`preflight:app: ${step}: ${app.tree.length} processes, all programs of ${run.appDir}${runtimeSaid} the supervisor, the worker and the web run its own Node; the secret is in the environment of the supervisor (${app.supervisorPid}) and the web (${app.webPid}) only`);
+    d.log(`preflight:app: ${step}: ${app.tree.length} processes, all programs of ${run.appDir}${runtimeSaid}; the supervisor, the worker and the web run its own Node; the secret is in the environment of the supervisor (${app.supervisorPid}) and the web (${app.webPid}) only`);
     return { ...app, inspection };
   }
 

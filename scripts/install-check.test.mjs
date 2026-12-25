@@ -597,7 +597,7 @@ describe('the drive script\'s result', () => {
   });
 
   it('keeps the error and the dump of a drive that stopped (the open window\'s title, and every control\'s text and state)', () => {
-    const result = parseDriveResult(resultText(['started', 7], ['error', 'no installer window with \'Completed\' in its title within 670 seconds (Error)'], ['dump', 'window', 99, '#32770', 'AIM Setup: Installing'], ['dump', 'control', 'Button', 'Cancel', 'checked=', 'enabled=1']));
+    const result = parseDriveResult(resultText(['started', 7], ['error', 'the installer\'s finish page did not appear within 670 seconds (the window showed: AIM Setup: Installing; the installer\'s process (pid 9000) still runs) (WaitForPage)'], ['dump', 'window', 99, '#32770', 'AIM Setup: Installing'], ['dump', 'control', 'Button', 'Cancel', 'checked=', 'enabled=1']));
     assert.match(result.error, /within 670 seconds/);
     assert.deepEqual(result.dump, ['window\t99\t#32770\tAIM Setup: Installing', 'control\tButton\tCancel\tchecked=\tenabled=1']);
   });
@@ -1885,11 +1885,11 @@ describe('the whole check', () => {
   it('fails with the drive\'s error, the open windows and the drive\'s dump when the script stopped', async () => {
     const { world, deps } = makeWorld({
       driveFails: () => true,
-      driveText: () => [['started', 1], ['error', 'no installer window with \'Completed\' in its title within 670 seconds (Error)'], ['dump', 'window', 5, '#32770', 'AIM Setup: Installing'], ['dump', 'control', 'Button', 'Cancel', 'checked=', 'enabled=1']],
+      driveText: () => [['started', 1], ['error', 'the installer\'s finish page did not appear within 670 seconds (the window showed: AIM Setup: Installing; the installer\'s process (pid 9000) still runs) (WaitForPage)'], ['dump', 'window', 5, '#32770', 'AIM Setup: Installing'], ['dump', 'control', 'Button', 'Cancel', 'checked=', 'enabled=1']],
       windows: [{ hwnd: 5, pid: 9000, name: 'AIM-1.19.18-win-x64-setup.exe', className: '#32770', title: 'AIM Setup: Installing' }, { hwnd: 6, pid: 1, name: 'explorer.exe', className: 'Shell_TrayWnd', title: '' }],
     });
     assert.equal(await runInstallCheck(deps), 1);
-    assert.match(lastLine(world), /FAILED at step 'new install: the drive': the drive script stopped: no installer window/);
+    assert.match(lastLine(world), /FAILED at step 'new install: the drive': the drive script stopped: the installer's finish page did not appear within 670 seconds/);
     const text = joined(world);
     assert.ok(text.includes("install check: open window: 'AIM Setup: Installing' (AIM-1.19.18-win-x64-setup.exe pid 9000, class #32770)"), text);
     assert.ok(!text.includes('explorer.exe'), 'only the windows of the check\'s programs');

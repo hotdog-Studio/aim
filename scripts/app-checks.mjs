@@ -530,7 +530,7 @@ export function startLeftoverProblems({ report, ex, port, standin, remaining, ou
   return problems;
 }
 
-/** A folder's manifest (`path -> "size:mtimeMs"`) compared with another: what was added, removed or changed, as sentences (at most five named); `folder` names the folder in each. */
+/** A folder's manifest (`path -> "size:mtimeMs"` for a file, `path -> "link:<target>"` for a symbolic link) compared with another: what was added, removed or changed, as sentences (at most five named); `folder` names the folder in each. */
 export function manifestProblems(before, after, folder = 'the read-only app folder') {
   const problems = [];
   if (before.size === 0) problems.push(`${folder}: expected a manifest of its files, observed none (a folder that could not be read cannot be said to be unchanged)`);

@@ -707,6 +707,12 @@ describe('runApp', () => {
     assert.deepEqual(steps(stray.calls), seen.calls);
   });
 
+  it('says on one line that the processes are all programs of the app\'s folder, then, after a semicolon, that its supervisor, worker and web run the folder\'s own Node', async () => {
+    const seen = fakeWorld();
+    assert.equal(await runApp(seen.world), 0, seen.logLines.join('\n'));
+    assert.ok(seen.logLines.some((l) => /\d+ processes, all programs of .+; the supervisor, the worker and the web run its own Node; the secret is in the environment of the supervisor \(\d+\) and the web \(\d+\) only/.test(l)), seen.logLines.join('\n'));
+  });
+
   it('prints when the first menu came on a green run too, and says what was recorded on a red one (the clicks, the point, the page)', async () => {
     const seen = fakeWorld();
     assert.equal(await runApp(seen.world), 0, seen.logLines.join('\n'));

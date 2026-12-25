@@ -563,8 +563,8 @@ export async function proveAnywhere(o, deps) {
 async function runImages({ o, images, names, built, started, deps }) {
   const volumeMade = deps.runSync('docker', ['volume', 'create', names.volume]);
   if (volumeMade.status !== 0) throw new Error(`docker volume create ${names.volume} ended with exit ${volumeMade.status}: ${firstLines(volumeMade.stderr)}`);
+  started.push(names.extract); // before anything else can throw: the volume is made, so the caller removes it
   deps.log(`extracting ${path.basename(o.appimage)} once into the volume ${names.volume}`);
-  started.push(names.extract);
   const extracted = await deps.extract({ args: extractionArgs({ arch: o.arch, volume: names.volume, name: names.extract }), entries: tarEntries({ appImage: o.appimage, checkFile: built.file }), timeout: EXTRACT_TIMEOUT_MS });
   if (extracted.error !== undefined) throw new Error(`the extraction of ${o.appimage} could not be done: ${extracted.error.message}`);
   if (extracted.status !== 0) throw new Error(`the extraction of ${o.appimage} ended with exit ${extracted.status}: ${firstLines(extracted.stderr)}`);

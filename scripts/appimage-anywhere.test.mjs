@@ -939,6 +939,15 @@ describe('proveAnywhere', () => {
     assert.deepEqual(calls.slice(-(names.length + 1)), removalCommands({ volume: VOLUME, names }).map((args) => ['docker', ...args]));
   });
 
+  it('removes the volume it made even when the log line after the volume\'s making throws', async () => {
+    const { calls, deps } = fakeWorld();
+    deps.log = (line) => {
+      if (line.startsWith('extracting')) throw new Error('the log broke');
+    };
+    await assert.rejects(proveAnywhere(O, deps), /the log broke/);
+    assert.deepEqual(calls.slice(-2), removalCommands({ volume: VOLUME, names: [EXTRACT] }).map((args) => ['docker', ...args]));
+  });
+
   it('runs every image after one failed, names the failed image by tag and digest and the program, and says not ok', async () => {
     const dead = ANYWHERE_IMAGES.x64[4];
     const report = broken((r) => Object.assign(programOf(r, 'ffmpeg'), { status: 127, out: `${LOADER_ERROR}: libx264.so.163` }));
@@ -1299,10 +1308,11 @@ describe('the check program over a made-up server folder', { skip: NOT_LINUX }, 
 });
 
 describe('the script as a whole', () => {
-  it('has a usage line that names every option, the flag that pulls included', () => {
-    const source = readFileSync(path.join(import.meta.dirname, 'appimage-anywhere.mjs'), 'utf8');
-    assert.match(source, /--appimage <file> --arch x64\|arm64/);
-    assert.ok(source.includes('usage: appimage-anywhere.mjs --appimage <file> --arch x64|arm64 [--pull]'));
+  it('has a usage line that names every option, the flag that pulls included: run with no arguments it says what is missing, prints the line on stderr and exits 2', () => {
+    const ran = spawnSync(process.execPath, [path.join(import.meta.dirname, 'appimage-anywhere.mjs')], { encoding: 'utf8', timeout: 60_000 });
+    assert.equal(ran.status, 2, ran.stderr);
+    assert.equal(ran.stdout, '');
+    assert.equal(ran.stderr, 'appimage-anywhere: --appimage is required\nusage: appimage-anywhere.mjs --appimage <file> --arch x64|arm64 [--pull]\n');
   });
 
   it('mounts nothing of the host: no bind mount and no -v, so it works where the Docker daemon is not on this machine\'s file system', () => {
