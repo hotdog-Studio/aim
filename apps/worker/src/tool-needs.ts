@@ -44,6 +44,11 @@ export interface ToolNeed {
    * every other platform the need is left out altogether, as a `windowsOnly` one is off Windows, so a tool only such needs name is not in the report.
    */
   desktopOnly?: true;
+  /**
+   * `true`: the need is the server's: on a Linux desktop (`AIM_DESKTOP=1`) the feature is never registered (the desktop's card reader is `volumes`), so the need is left
+   * out altogether, and a tool only such needs name is not in the report.
+   */
+  serverOnly?: true;
   /** Given an instance's config: whether this instance needs these tools. Absent: every instance of the type does. */
   when?: (config: Record<string, unknown>) => boolean;
 }
@@ -74,7 +79,7 @@ export const TOOL_NEEDS: Record<string, ToolNeed[]> = {
     { kind: 'exporter', typeId: 'restic', tools: ['rclone'], when: usesRclone },
   ],
   source: [
-    { kind: 'source', typeId: 'block', tools: ['lsblk', 'blkid', 'mount', 'umount', 'blockdev'], windows: false },
+    { kind: 'source', typeId: 'block', tools: ['lsblk', 'blkid', 'mount', 'umount', 'blockdev'], windows: false, serverOnly: true },
     { kind: 'source', typeId: 'ptp', tools: ['gphoto2'], windows: false },
     { kind: 'source', typeId: 'rclone', tools: ['rclone'] },
     // The card reader of a Linux desktop lists the volumes the desktop mounted with lsblk, and mounts a card nobody mounted (read-only) and ejects (an
@@ -186,9 +191,14 @@ export type ToolLookup = (name: string) => Promise<ResolvedTool | undefined>;
 
 const LISTS = { transform: 'transforms', exporter: 'exporters', source: 'sources' } as const;
 
-/** Whether `need` is left out: its tools exist for Windows only and this is not Windows, or they are a Linux desktop's and this is not one (`desktop`: `AIM_DESKTOP=1`). */
-const absentOn = (need: ToolNeed, platform: Platform, desktop: boolean): boolean =>
-  (platform !== 'win32' && need.windowsOnly === true) || (need.desktopOnly === true && !(platform === 'linux' && desktop));
+/**
+ * Whether `need` is left out: its tools exist for Windows only and this is not Windows, they are a Linux desktop's and this is not one (`desktop`: `AIM_DESKTOP=1`),
+ * or they are the server's and this is a Linux desktop.
+ */
+const absentOn = (need: ToolNeed, platform: Platform, desktop: boolean): boolean => {
+  const linuxDesktop = platform === 'linux' && desktop;
+  return (platform !== 'win32' && need.windowsOnly === true) || (need.desktopOnly === true && !linuxDesktop) || (need.serverOnly === true && linuxDesktop);
+};
 
 /**
  * Whether `need` does not apply on `platform`: it is a Windows-only need elsewhere, its tools have no build there, or (`'when-found'`) the fetch recorded that what stands for them did not unpack

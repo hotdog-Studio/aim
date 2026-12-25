@@ -255,9 +255,10 @@ describe('HealthMonitor', () => {
       expect(desktop.view().tools.find((t) => t.name === 'lsblk')).toEqual({
         name: 'lsblk',
         found: false,
-        neededBy: [{ kind: 'source', typeId: 'block', enabled: false }, { kind: 'source', typeId: 'volumes', enabled: true }],
+        neededBy: [{ kind: 'source', typeId: 'volumes', enabled: true }],
       });
       expect(desktop.view().tools.some((t) => 'install' in t)).toBe(false);
+      expect(desktop.view().tools.some((t) => ['blkid', 'mount', 'umount', 'blockdev'].includes(t.name))).toBe(false);
       const server = monitorWith([], { platform: 'linux', env: {}, settings: () => volumes });
       await server.check();
       expect(server.view().tools.find((t) => t.name === 'lsblk')).toMatchObject({ neededBy: [{ kind: 'source', typeId: 'block', enabled: false }], install: expect.any(String) });

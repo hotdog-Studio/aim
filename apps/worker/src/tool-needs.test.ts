@@ -819,13 +819,18 @@ describe('the card reader of the volumes type: the helper on Windows, lsblk and 
     expect(await missingToolWarnings(sources('volumes'), none, 'win32')).toEqual(['volumes name is on but needs aim-helper, which is missing from this AIM build.']);
   });
 
-  it('on a Linux desktop lsblk is needed by block and by volumes, enabled as the instances are, and no helper is in the report', async () => {
+  it('on a Linux desktop lsblk is needed by volumes alone, enabled as the instance is, the server card reader (block) and its programs are not in the report, and no helper is', async () => {
     const report = await toolsReport(sources('volumes'), none, 'linux', new Set(), undefined, new Set(), true);
-    expect(lsblk(report)?.neededBy).toEqual([
-      { kind: 'source', typeId: 'block', enabled: false },
-      { kind: 'source', typeId: 'volumes', enabled: true },
-    ]);
+    expect(lsblk(report)?.neededBy).toEqual([{ kind: 'source', typeId: 'volumes', enabled: true }]);
+    for (const name of ['blkid', 'mount', 'umount', 'blockdev']) expect(report.some((t) => t.name === name), name).toBe(false);
+    expect(report.some((t) => t.name === 'gphoto2')).toBe(true);
     expect(report.some((t) => t.name === HELPER_TOOL)).toBe(false);
+  });
+
+  it('the block row is the server card reader: a mark says so, and a Linux server still lists its programs', async () => {
+    expect(TOOL_NEEDS.source?.find((need) => need.typeId === 'block')).toMatchObject({ serverOnly: true });
+    const report = await toolsReport(sources('volumes'), none, 'linux', new Set(), undefined, new Set(), false);
+    for (const name of ['lsblk', 'blkid', 'mount', 'umount', 'blockdev']) expect(report.some((t) => t.name === name), name).toBe(true);
   });
 
   it('on a Linux desktop a volumes source that is on warns when lsblk or udisksctl is missing, and says nothing when both are found', async () => {
