@@ -219,10 +219,19 @@ export function findXz(platform, env, exists = isFile) {
   return ['mingw64', 'usr'].map((folder) => path.win32.join(programs, 'Git', folder, 'bin', 'xz.exe')).find((candidate) => exists(candidate));
 }
 
-/** `decompress` over the program at `xz`: `xz -dc`, the bytes in on its input and the text out, within a time and a size. */
-export function xzDecompressor(xz) {
+/** How a decompressor that did not end well ended, in words: its exit status, the bound it ran out of, or the signal that ended it. */
+function endOf(code, signal, timeoutMs) {
+  if (code !== null) return `exit ${code}`;
+  return signal === 'SIGTERM' ? `timed out after ${timeoutMs / 1000} s` : `ended by ${signal}`;
+}
+
+/**
+ * `decompress` over the program at `xz`: `xz -dc`, the bytes in on its input and the text out, within a time (`timeoutMs`) and a size. `run` is `spawn`, the seam a test replaces.
+ * A program that was ended at the bound says so ("timed out after N s"): Node ends it with SIGTERM and gives no exit code then.
+ */
+export function xzDecompressor(xz, timeoutMs = XZ_TIMEOUT_MS, run = spawn) {
   return (bytes) => new Promise((resolve, reject) => {
-    const child = spawn(xz, ['-dc'], { env: { LC_ALL: 'C' }, timeout: XZ_TIMEOUT_MS, windowsHide: true, stdio: ['pipe', 'pipe', 'pipe'] });
+    const child = run(xz, ['-dc'], { env: { LC_ALL: 'C' }, timeout: timeoutMs, windowsHide: true, stdio: ['pipe', 'pipe', 'pipe'] });
     const out = [];
     const err = [];
     let size = 0;
@@ -234,12 +243,12 @@ export function xzDecompressor(xz) {
     child.stderr.on('data', (chunk) => err.push(chunk));
     child.stdin.on('error', () => undefined); // xz that stops early closes its input: its exit status says why
     child.on('error', (e) => reject(new Error(`xz could not be run (${e.message})`)));
-    child.on('close', (code) => {
+    child.on('close', (code, signal) => {
       if (code === 0) {
         resolve(Buffer.concat(out).toString('utf8'));
         return;
       }
-      const how = size > MAX_TEXT_BYTES ? `more than ${MAX_TEXT_BYTES} bytes of text` : `exit ${code}`;
+      const how = size > MAX_TEXT_BYTES ? `more than ${MAX_TEXT_BYTES} bytes of text` : endOf(code, signal, timeoutMs);
       const said = Buffer.concat(err).toString('utf8').trim().split('\n').slice(-2).join(' | ');
       reject(new Error(`xz failed (${how}): ${said}`));
     });
@@ -290,6 +299,7 @@ export function parseArgs(argv) {
     if (given.has(name)) return { error: `${flag} is given twice` };
     given.set(name, argv[i + 1]);
   }
+  if (given.has('xz') && !path.isAbsolute(given.get('xz'))) return { error: `--xz needs an absolute path, not '${given.get('xz')}': a bare name would be looked up on PATH` };
   const lacking = OPTIONS.find((name) => !given.has(name));
   if (lacking !== undefined) return { error: `--${lacking} is missing` };
   const request = Object.fromEntries(OPTIONS.map((name) => [name, LISTS.has(name) ? given.get(name).split(',') : given.get(name)]));

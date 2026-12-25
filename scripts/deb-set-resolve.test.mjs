@@ -5,9 +5,12 @@
 import assert from 'node:assert/strict';
 import { Buffer } from 'node:buffer';
 import { createHash } from 'node:crypto';
+import { EventEmitter } from 'node:events';
 import { readFileSync } from 'node:fs';
 import path from 'node:path';
 import process from 'node:process';
+import { PassThrough } from 'node:stream';
+import { setImmediate } from 'node:timers';
 import { describe, it } from 'node:test';
 import {
   compareVersions,
@@ -19,6 +22,7 @@ import {
   parsePackages,
   requestProblems,
   resolveParts,
+  USAGE,
   xzDecompressor,
 } from './deb-set-resolve.mjs';
 import { loadManifest, manifestProblems } from './tools-manifest.mjs';
@@ -267,6 +271,32 @@ describe('the compressed index, as the archive serves it', () => {
     await assert.rejects(xzDecompressor(xz)(Buffer.from('this is not xz data')), /xz failed/);
   });
 
+  /** A stand-in for `spawn`: records how it was called and gives a child that ends as `end` says (`close` with a code and a signal) once its input is closed. */
+  const fakeSpawn = (end) => {
+    const calls = [];
+    const spawnFn = (program, args, options) => {
+      calls.push({ program, args, options });
+      const child = new EventEmitter();
+      child.stdout = new PassThrough();
+      child.stderr = new PassThrough();
+      child.stdin = new PassThrough();
+      child.stdin.on('finish', () => setImmediate(() => child.emit('close', ...end)));
+      return child;
+    };
+    return { spawnFn, calls };
+  };
+
+  it('says "timed out after N s" when xz was ended at the bound, and not "exit null"', async () => {
+    const { spawnFn, calls } = fakeSpawn([null, 'SIGTERM']);
+    await assert.rejects(xzDecompressor('/usr/bin/xz', 90_000, spawnFn)(Buffer.from('x')), (error) => error.message.startsWith('xz failed (timed out after 90 s)') && !error.message.includes('null'));
+    assert.deepEqual([calls[0].program, calls[0].args, calls[0].options.timeout], ['/usr/bin/xz', ['-dc'], 90_000], 'the bound is the one given to the child');
+  });
+
+  it('says which signal ended xz when it was not the bound, and its exit status when it ended on its own', async () => {
+    await assert.rejects(xzDecompressor('/usr/bin/xz', 90_000, fakeSpawn([null, 'SIGKILL']).spawnFn)(Buffer.from('x')), /xz failed \(ended by SIGKILL\)/);
+    await assert.rejects(xzDecompressor('/usr/bin/xz', 90_000, fakeSpawn([1, null]).spawnFn)(Buffer.from('x')), /xz failed \(exit 1\)/);
+  });
+
   it('is found by absolute path: the system folders on Linux, Git for Windows\' folders on Windows, nowhere else', () => {
     const present = (set) => (file) => set.includes(file);
     assert.equal(findXz('linux', {}, present(['/usr/bin/xz', '/bin/xz'])), '/usr/bin/xz');
@@ -309,6 +339,20 @@ describe('the command line', () => {
   it('reads every option, and splits the lists at the commas', () => {
     assert.deepEqual(parseArgs(ARGV), { request: { host: 'snapshot.ubuntu.com', archive: 'ubuntu-ports', stamp: STAMP, suites: ['jammy', 'jammy-updates'], components: ['main', 'universe'], arch: 'arm64', packages: ['gphoto2', 'perl-base'] } });
     assert.deepEqual(parseArgs([...ARGV, '--xz', '/usr/bin/xz']).xz, '/usr/bin/xz');
+  });
+
+  it('refuses an --xz that is not an absolute path: a bare name would be looked up on PATH', () => {
+    for (const bad of ['xz', 'xz.exe', './xz', 'bin/xz', '']) assert.match(parseArgs([...ARGV, '--xz', bad]).error, /--xz needs an absolute path/, bad);
+    assert.equal(parseArgs([...ARGV, '--xz', path.resolve('xz')]).xz, path.resolve('xz'));
+  });
+
+  it('refuses a bare --xz with exit 2 and the usage line, before it fetches anything or starts a program', async () => {
+    const { code, err, calls, out } = await run([...ARGV, '--xz', 'xz'], { decompress: undefined });
+    assert.equal(code, 2);
+    assert.match(err, /--xz needs an absolute path/);
+    assert.ok(err.includes(USAGE), 'the usage line is printed');
+    assert.deepEqual(calls, []);
+    assert.equal(out, '');
   });
 
   it('refuses a missing option, an unknown one, an option without a value, and one given twice', () => {
