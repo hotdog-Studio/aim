@@ -19,7 +19,7 @@ import { planBoot, readKnownFolders } from './boot.ts';
 import type { BootPlan } from './boot.ts';
 import { nodeEntryFs, nodeEntrySyncFs } from './desktop-file.ts';
 import { enter } from './entry.ts';
-import { installKindOf } from './install-kind.ts';
+import { installKindOf, ownAppImage } from './install-kind.ts';
 import { isPortFree } from './free-port.ts';
 import { ACK_FOLDER, LAUNCH_FIELD, createAckFiles, nodeAckIo } from './launch-ack.ts';
 import { readLogTail } from './log-tail.ts';
@@ -118,8 +118,8 @@ function makeLogs(plan: Extract<BootPlan, { ok: true }>): { shellLog: ReturnType
  * an entry to start). The icons are the ones the shell ships for Linux.
  */
 function makeMenuEntry(plan: Extract<BootPlan, { ok: true }>, log: (error: unknown) => void): MenuEntryControl | undefined {
-  const appImage = process.env.APPIMAGE;
-  if (plan.platform !== 'linux' || appImage === undefined || appImage === '') return undefined;
+  const appImage = ownAppImage(process.env, process.execPath);
+  if (plan.platform !== 'linux' || appImage === undefined) return undefined;
   return createMenuEntry({
     env: process.env,
     home: app.getPath('home'),
@@ -198,7 +198,7 @@ function startShell(plan: Extract<BootPlan, { ok: true }>, parts: StartParts): v
   // Chromium's sandbox is off when the launcher (or the user) passed `--no-sandbox`: the system does not let AIM use it. Only Linux has the question.
   const sandboxOff = plan.platform === 'linux' && app.commandLine.hasSwitch('no-sandbox');
   // How this copy was installed: the updater's own rules, and the Settings pane's (a zip has no switch for automatic updates), follow it.
-  const kind = installKindOf({ platform: plan.platform, packaged: plan.packaged, execPath: process.execPath, appImage: process.env.APPIMAGE, exists: existsSync });
+  const kind = installKindOf({ platform: plan.platform, packaged: plan.packaged, execPath: process.execPath, appImage: ownAppImage(process.env, process.execPath), exists: existsSync });
   const info = desktopInfo({ version: app.getVersion(), platform: plan.platform, importFolderNote: plan.importFolderNote, sandboxOff, menuEntry: parts.menuKind, installKind: kind });
   smoke?.recordApp(smokeAppFacts());
   // The shell makes a tray only where a tray host answered: the smoke reads which it was.
@@ -248,7 +248,7 @@ function startShell(plan: Extract<BootPlan, { ok: true }>, parts: StartParts): v
   const autostartControl = autostartFor({
     platform: plan.platform,
     packaged: plan.packaged,
-    appImage: process.env.APPIMAGE,
+    appImage: ownAppImage(process.env, process.execPath),
     linux: (appImage) => linuxAutostart({ file: autostartFile(process.env, app.getPath('home')), appImage, fs: nodeEntryFs, syncFs: nodeEntrySyncFs }),
     deps: {
       login: { set: (change) => app.setLoginItemSettings(change), get: (options) => app.getLoginItemSettings(options) },

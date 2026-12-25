@@ -33,3 +33,15 @@ export function installKindOf(facts: InstallKindFacts): InstallKind {
   if (facts.platform === 'win32') return facts.exists(path.win32.join(path.win32.dirname(facts.execPath), UNINSTALLER_NAME)) ? 'installer' : 'zip';
   return facts.appImage !== undefined && facts.appImage !== '' ? 'appimage' : 'unpacked';
 }
+
+/**
+ * The AppImage file that this AIM runs from, or none. The AppImage runtime sets `$APPIMAGE` (the file) and `$APPDIR` (the folder it mounted, or the one extract-and-run unpacked into)
+ * before it starts the app, so a program that really runs from its AppImage is under `$APPDIR`. An AIM that is not (an unpacked build, or a tree someone extracted by hand) and was
+ * started from a program that itself runs in an AppImage inherits that program's `$APPIMAGE`; it is not this AIM's file, and no menu entry, start entry or update may name it.
+ */
+export function ownAppImage(env: { APPIMAGE?: string; APPDIR?: string }, execPath: string): string | undefined {
+  const { APPIMAGE: appImage, APPDIR: appDir } = env;
+  if (appImage === undefined || appImage === '' || appDir === undefined || !path.posix.isAbsolute(appDir) || !path.posix.isAbsolute(execPath)) return undefined;
+  const inside = path.posix.relative(appDir, execPath);
+  return inside !== '' && inside !== '..' && !inside.startsWith('../') && !path.posix.isAbsolute(inside) ? appImage : undefined;
+}

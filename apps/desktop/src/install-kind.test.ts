@@ -1,5 +1,7 @@
+import { readFileSync } from 'node:fs';
+import path from 'node:path';
 import { describe, expect, it } from 'vitest';
-import { installKindOf } from './install-kind.ts';
+import { installKindOf, ownAppImage } from './install-kind.ts';
 import type { InstallKind } from './install-kind.ts';
 
 const WIN_PROGRAM = String.raw`C:\Users\anna\AppData\Local\Programs\AIM\AIM.exe`;
@@ -43,5 +45,47 @@ describe('which kind of install this is', () => {
 
   it('reads a program path with forward slashes on Windows', () => {
     expect(installKindOf({ platform: 'win32', packaged: true, execPath: 'C:/Apps/AIM/AIM.exe', appImage: undefined, exists: filesThat(String.raw`C:\Apps\AIM\Uninstall AIM.exe`) })).toBe('installer');
+  });
+});
+
+describe('the AppImage file that is this AIM\'s own', () => {
+  const MOUNT = '/tmp/.mount_AIMa1b2c3';
+  const own = (env: { APPIMAGE?: string; APPDIR?: string }, execPath: string) => ownAppImage(env, execPath);
+
+  it('is $APPIMAGE when the program runs from under $APPDIR, as the AppImage runtime sets both (the mounted run)', () => {
+    expect(own({ APPIMAGE: APPIMAGE, APPDIR: MOUNT }, `${MOUNT}/aim`)).toBe(APPIMAGE);
+    expect(own({ APPIMAGE: APPIMAGE, APPDIR: `${MOUNT}/` }, `${MOUNT}/aim`)).toBe(APPIMAGE);
+  });
+
+  it('is $APPIMAGE for the extract-and-run layout, where the folder is a plain one that the program is under', () => {
+    expect(own({ APPIMAGE: APPIMAGE, APPDIR: '/tmp/appimage_extracted_0a1b2c' }, '/tmp/appimage_extracted_0a1b2c/aim')).toBe(APPIMAGE);
+  });
+
+  it('is none when an AppImage variable came from the program that started AIM and AIM is not under its own APPDIR (an unpacked build started from a terminal that runs in an AppImage)', () => {
+    expect(own({ APPIMAGE: APPIMAGE }, '/opt/aim/aim')).toBeUndefined();
+    expect(own({ APPIMAGE: APPIMAGE, APPDIR: '/tmp/.mount_OTHER' }, '/opt/aim/aim')).toBeUndefined();
+    expect(own({ APPIMAGE: APPIMAGE, APPDIR: '/tmp/.mount_AIM' }, '/tmp/.mount_AIMa1b2c3/aim')).toBeUndefined();
+    expect(own({ APPIMAGE: APPIMAGE, APPDIR: MOUNT }, `${MOUNT}/../elsewhere/aim`)).toBeUndefined();
+  });
+
+  it('is none for a relative or blank APPDIR, a relative program, and no or a blank APPIMAGE', () => {
+    expect(own({ APPIMAGE: APPIMAGE, APPDIR: 'tmp/.mount_AIM' }, 'tmp/.mount_AIM/aim')).toBeUndefined();
+    expect(own({ APPIMAGE: APPIMAGE, APPDIR: '' }, '/aim')).toBeUndefined();
+    expect(own({ APPIMAGE: APPIMAGE, APPDIR: MOUNT }, 'aim')).toBeUndefined();
+    expect(own({ APPDIR: MOUNT }, `${MOUNT}/aim`)).toBeUndefined();
+    expect(own({ APPIMAGE: '', APPDIR: MOUNT }, `${MOUNT}/aim`)).toBeUndefined();
+  });
+
+  it('is what makes a packaged Linux run an AppImage: an inherited variable makes it unpacked, with no menu entry, no start entry and no updater to follow', () => {
+    const inherited = { APPIMAGE: APPIMAGE };
+    const given = (appImage: string | undefined) => ({ platform: 'linux' as const, packaged: true, execPath: '/opt/aim/aim', appImage, exists: filesThat() });
+    expect(installKindOf(given(own(inherited, '/opt/aim/aim')))).toBe('unpacked');
+    expect(installKindOf(given(own({ ...inherited, APPDIR: MOUNT }, `${MOUNT}/aim`)))).toBe('appimage');
+  });
+
+  it('is the only way the shell\'s main file reads the variable: the menu entry, the install kind, the start entry and the updater all follow it', () => {
+    const main = readFileSync(path.join(import.meta.dirname, 'main.ts'), 'utf8');
+    expect(main).not.toMatch(/process\.env\.APPIMAGE/);
+    expect(main.match(/ownAppImage\(/g)?.length).toBe(3);
   });
 });
