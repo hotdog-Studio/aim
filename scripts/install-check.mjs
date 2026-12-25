@@ -16,7 +16,7 @@
 //               a window watch (scripts/install-check.ahk, mode=watch) runs from before AIM starts until the installer ends; then the record still leaves the tool out and its folder is absent, the shortcut is there, the Run value
 //               and the approval are byte for byte as they were, no installer window ever showed, AIM was not started again, the uninstall entry says the build's version, and the install ran (the installer was seen and ended, AIM's log says it installed, the record was written again)
 //   restartUpdate  the update again, with the test switch that restarts AIM to install it: AIM stops, the updater runs the installer silently and with --force-run (its Executing line in AIM's shell log says so), and the installer starts AIM again,
-//               once, with --updated (the log says so once); exactly one main AIM.exe runs within 15 seconds of the installer's end and stays; everything the silent update judges holds again (the choices, no installer window, the version, the install ran); then AIM.exe --quit
+//               once, with --updated (the log says so once); exactly one main AIM.exe runs within 15 seconds of the installer's end and stays and its page answers (/api/health on the port desktop.json says: 200, "ok", the build's version, within the first start's 180 seconds); everything the silent update judges holds again (the choices, no installer window, the version, the install ran); then AIM.exe --quit
 //   uninstall   `Uninstall AIM.exe /S`: the program folder, the uninstall entry, the desktop shortcut and the start entry are gone, and the copy of the uninstaller NSIS runs from the temp folder has ended
 //   always      (a finally) windows closed, what the check started ended, what is left of the install, the start entry and the data folder it made removed
 //
@@ -38,6 +38,9 @@ import { artifactNames, BUILD_FOLDER, endWindowsProcess, listWindowsProcesses, l
 import { exiftoolVersionOf, installerComponents, RECORD_COMMENT, SHORTCUT_LINE } from './installer-components.mjs';
 import { loadManifest, MARKER } from './tools-manifest.mjs';
 import { isReleaseVersion, nextPatch, serveUpdateFeed } from './update-feed.mjs';
+
+const { AbortSignal, fetch } = globalThis;
+const LOOPBACK = '127.0.0.1'; // NOSONAR S1313: loopback only, where AIM's page is
 
 /** The start entry's value name (the application id, as Electron and the installer name it) and the two keys it lives under. */
 export const ENTRY_NAME = APP_ID;
@@ -854,6 +857,7 @@ export function installRanProblems({ installerSeen, installerEnded, installingSa
  * The silent update's waits, each from the one before: `updateReady` is how long AIM, started with the feed, may take to check, download the installer (the feed is on this computer) and say its update is ready (it took 40.8 s: 60 s); `updateStop` how
  * long it may take to stop by itself after that (23.2 s, and 13.9 s in the restart update: 40 s); `updateAppear` how long the installer it starts may take to appear (it was seen at the same look that saw AIM end: the 15 s an appearance has after an install); `updateInstall` how long that silent install may take (the same work as the driven upgrade, which has
  * the same bound); `updateSettle` how long nothing may start AIM again (the restart update: nothing but the one AIM); `restartAppear` how long the AIM that the restart update's installer starts may take to appear once the installer has ended (it was there 1.5 s after: 15 s); `watchMargin` how much longer than the update's waits the watch may run before its own limit (`WATCH_SECONDS`) ends it.
+ * `pageGet` cuts one look at the restarted AIM's page (`/api/health`); the restart update looks again every 2 s for `firstStart` (the first start's bound: the page of a fresh start is the same wait), so the last look may end `pageGet` after it.
  */
 export const BOUNDS = Object.freeze({
   refusal: 120,
@@ -866,6 +870,7 @@ export const BOUNDS = Object.freeze({
   upgradeInstall: 770,
   appear: 15,
   firstStart: 180,
+  pageGet: 10,
   quit: 120,
   quitSettle: 30,
   uninstall: 360,
@@ -921,7 +926,7 @@ export const PHASE_SECONDS = Object.freeze({
     BOUNDS.installerEnd + driveSeconds(BOUNDS.upgradeInstall) + BOUNDS.installerEnd + BOUNDS.tail + 3 * BOUNDS.reads + BOUNDS.updateReady + BOUNDS.updateStop + BOUNDS.updateAppear + BOUNDS.updateInstall + BOUNDS.updateSettle + WATCH_END_SECONDS + BOUNDS.reads + BOUNDS.dump,
   // another installer to end, the read of the choices, the update's waits (the five, and AIM's return), the end of the watch, the reads that judge it (the choices, the version, the install's proof), one dump and the quit
   restartUpdate:
-    BOUNDS.installerEnd + BOUNDS.reads + BOUNDS.updateReady + BOUNDS.updateStop + BOUNDS.updateAppear + BOUNDS.updateInstall + BOUNDS.restartAppear + BOUNDS.updateSettle + WATCH_END_SECONDS + 3 * BOUNDS.reads + BOUNDS.dump + BOUNDS.quit + BOUNDS.quitSettle,
+    BOUNDS.installerEnd + BOUNDS.reads + BOUNDS.updateReady + BOUNDS.updateStop + BOUNDS.updateAppear + BOUNDS.updateInstall + BOUNDS.restartAppear + BOUNDS.updateSettle + WATCH_END_SECONDS + 3 * BOUNDS.reads + BOUNDS.dump + BOUNDS.firstStart + BOUNDS.pageGet + BOUNDS.quit + BOUNDS.quitSettle,
   uninstall: BOUNDS.installerEnd + BOUNDS.uninstall + BOUNDS.installerEnd + BOUNDS.reads,
   cleanup: BOUNDS.close + REMOVE_SECONDS + BOUNDS.dump + BOUNDS.reads,
 });
@@ -1959,6 +1964,56 @@ export function oneAimProblems(mains) {
   return [];
 }
 
+/** The web port AIM serves on when its settings file does not say (apps/desktop/src/settings.ts `DEFAULT_SETTINGS.webPort`). */
+const DEFAULT_WEB_PORT = 8000;
+const isPort = (value) => Number.isInteger(value) && value >= 1024 && value <= 65_535;
+
+/**
+ * The port of AIM's page, read the way the app reads its settings file (`settingsOf` in apps/desktop/src/settings.ts): `webPort` counts only with a `workerPort`, both ports from 1024 to 65535 and
+ * different, else the default 8000. The app writes the pair when it has stepped around a port in use (apps/desktop/src/shell.ts `portsForStart`, which saves it with `store.update`; `writeOnce`
+ * in settings.ts writes the whole file), so the port is read again at each look: the first start may have moved it. `text` is the file's text, undefined when it is not there.
+ */
+export function webPortOf(text) {
+  let settings;
+  try {
+    settings = text === undefined ? undefined : JSON.parse(text);
+  } catch {
+    return DEFAULT_WEB_PORT;
+  }
+  const pair = settings !== null && typeof settings === 'object' && isPort(settings.webPort) && isPort(settings.workerPort) && settings.webPort !== settings.workerPort;
+  return pair ? settings.webPort : DEFAULT_WEB_PORT;
+}
+
+/** What is wrong with the answer of AIM's page (`answer`: `{ status, body }`, undefined when nothing answered), which must be 200 with `{"status":"ok","version":<the build's>}`: the words of what was seen. */
+export function healthProblems(answer, version) {
+  if (answer === undefined) return ['nothing answered'];
+  let body;
+  try {
+    body = JSON.parse(answer.body);
+  } catch {
+    body = undefined;
+  }
+  if (answer.status !== 200 || body === null || typeof body !== 'object' || body.status !== 'ok') return [`the last answer was ${answer.status} ${flatWords(answer.body)}`];
+  return body.version === version ? [] : [`the answer was 200 and its version is ${body.version ?? 'missing'}, not ${version}`];
+}
+
+/**
+ * The restarted AIM's page answers: `/api/health` on the port its settings file says answers 200 with the version of the build, within the first start's bound (`firstStart`) of the check's last look at AIM.
+ * A fresh start serves 503 `starting` until the worker has made the database and `migrating` while the schema is moved, so the answer is asked for again until the bound. What the last look saw is in the failure.
+ */
+async function pageAnswers(ctx, label) {
+  const { deps } = ctx;
+  let url;
+  let problems = [];
+  const answered = await waitUntil(ctx, BOUNDS.firstStart, 2, async () => {
+    url = `http://${LOOPBACK}:${webPortOf((await deps.fs.read(ctx.paths.settings))?.toString('utf8'))}/api/health`;
+    problems = healthProblems(await deps.get(url, { timeoutMs: BOUNDS.pageGet * 1000 }), deps.version);
+    return problems.length === 0;
+  });
+  if (!answered) throw new CheckFailure(`the page at ${url} did not answer 200 with version ${deps.version} within ${BOUNDS.firstStart} s of AIM's return: ${problems.join('; ')}`);
+  ctx.say(`${label}: the page answers: ${url} said 200 with version ${deps.version}`);
+}
+
 /**
  * Step 6: the restart update. The same installer is offered again and AIM, told to restart on its ready update, stops, the updater runs the installer silently and with `--force-run`, and the installer starts AIM again, once, with `--updated`. Everything the silent update
  * judges holds again, and the installer's own start of AIM is judged: how it was run, the log's line that says who started it, one main AIM. AIM is then quit.
@@ -1984,6 +2039,7 @@ async function restartUpdate(ctx) {
     const mains = mainAimsIn(update.aimAfter, ctx.paths.program);
     judged(ctx, oneAimProblems(mains), `restartUpdate: one AIM runs ${BOUNDS.updateSettle} s after the installer ended: ${processWords(mains)}`);
   });
+  await inStep(ctx, 'restartUpdate: the page answers', () => pageAnswers(ctx, 'restartUpdate'));
   await judgeVersionAndInstall(ctx, update);
   await inStep(ctx, 'restartUpdate: AIM quits', () => quitStep(ctx, 'restartUpdate'));
 }
@@ -2460,6 +2516,15 @@ export function realDeps({ env, installer, zipFile, workDir, expected, root = RO
     },
     runAhk: (args, { timeoutMs }) => runProgram(AUTOHOTKEY, ahkArguments(args), { timeoutMs, execute }),
     feed: (request) => serveUpdateFeed(request),
+    // one GET of a page, cut at `timeoutMs`: `{ status, body }` (the first 2,000 characters of the body), or undefined when nothing answered; a redirect is not followed
+    get: async (url, { timeoutMs }) => {
+      try {
+        const answer = await fetch(url, { redirect: 'manual', signal: AbortSignal.timeout(timeoutMs) });
+        return { status: answer.status, body: (await answer.text()).slice(0, 2000) };
+      } catch {
+        return undefined;
+      }
+    },
     start: (file, args, { env: added, cwd }) => startProgram(file, args, { env: added, cwd }),
     run: (file, args, { timeoutMs }) => runProgram(file, args, { timeoutMs, execute }),
     windows: () => listWindowsWindows(),

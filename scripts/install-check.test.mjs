@@ -42,6 +42,8 @@ import {
   MACHINE_UNINSTALL_KEYS,
   WORST_CASE_SECONDS,
   WATCH_END_SECONDS,
+  healthProblems,
+  webPortOf,
   mainAimsIn,
   oneAimProblems,
   updatedLineProblems,
@@ -1276,6 +1278,7 @@ function makeWorld(options = {}) {
     driveStarts: [],
     deleted: [],
     feeds: [],
+    gets: [],
     started: [],
     watches: [],
     shown: [],
@@ -1462,6 +1465,8 @@ function makeWorld(options = {}) {
       if (!flaws.noExecutingLine) shellLog(`aim: update: updater: Executing: ${UPDATER_INSTALLER.path} with args: ${args}`);
       for (const aim of AIM_UPDATING) world.end(aim.pid);
     });
+    // the settings the app writes once it has stepped around a port in use (shell.ts `portsForStart`): the whole file, with the pair
+    if (flaws.ports) world.at(7000 + (flaws.installMs ?? 30_000) + 1000, () => world.put(`${DATA}\\desktop.json`, Buffer.from(JSON.stringify({ ...flaws.ports, startAtSignIn: true }))));
     world.at(7000, () => {
       world.processes.push(UPDATER_INSTALLER);
       world.put(UPDATER_INSTALLER.path, Buffer.alloc(10));
@@ -1651,6 +1656,17 @@ function makeWorld(options = {}) {
       throw new Error(`unexpected run of ${file}`);
     },
     windows: async () => options.windows ?? [],
+    // the page of the AIM that runs: the restart update's flaw `health` says what it answers (nothing, 503 for ever, 503 for `startingMs` first, another version)
+    get: async (url, { timeoutMs }) => {
+      const health = restartFlaws.health ?? {};
+      world.gets.push({ url, timeoutMs, at: world.clock });
+      world.firstGetAt ??= world.clock;
+      if (health.silent) return undefined;
+      if (health.migrating || (health.startingMs !== undefined && world.clock - world.firstGetAt < health.startingMs)) {
+        return { status: 503, body: health.migrating ? '{"status":"migrating","schema":3,"expected":4}' : '{"status":"starting"}' };
+      }
+      return { status: 200, body: JSON.stringify({ status: 'ok', version: health.version ?? '1.19.18', schema: 4 }) };
+    },
     feed: async (request) => {
       if (silent.feedFails) throw new Error('the feed could not listen');
       const feed = { ...request, url: 'http://127.0.0.1:5151', closed: false, startedAt: world.clock };
@@ -1971,6 +1987,7 @@ describe('the whole check: the silent update', () => {
       'install check: restartUpdate: the installer ran silent and forced',
       'install check: restartUpdate: AIM was started by the installer once',
       'install check: restartUpdate: one AIM runs',
+      'install check: restartUpdate: the page answers',
       'install check: restartUpdate: DisplayVersion is 1.19.18',
       'install check: restartUpdate: the install ran',
       'install check: restartUpdate: AIM quit',
@@ -2243,6 +2260,63 @@ describe('the whole check: the restart update', () => {
     assert.equal(code, 1);
     assert.match(problemAt(text, 'restartUpdate: one AIM runs'), /2 AIMs run from the program folder: AIM\.exe pid 800, AIM\.exe pid 810/);
     assert.equal(problemAt((await runWith({})).text, 'restartUpdate: one AIM runs'), '', 'AIM and its renderer, its server, are one AIM');
+  });
+
+  it('asks the restarted AIM\'s page, at the port its settings file says, until it answers 200 with the build\'s version', async () => {
+    const good = await runWith({});
+    assert.equal(good.code, 0, good.text);
+    assert.match(good.text, /restartUpdate: the page answers: http:\/\/127\.0\.0\.1:8000\/api\/health said 200 with version 1\.19\.18/);
+    assert.deepEqual([...new Set(good.world.gets.map((get) => get.url))], ['http://127.0.0.1:8000/api/health'], 'the default port: the settings file of the check says 8000');
+    assert.ok(good.world.gets.every((get) => get.timeoutMs > 0 && get.timeoutMs <= BOUNDS.pageGet * 1000), 'each look is cut at its own bound');
+    const stepped = await runWith({ ports: { webPort: 8123, workerPort: 8124 } });
+    assert.equal(stepped.code, 0, stepped.text);
+    assert.deepEqual([...new Set(stepped.world.gets.map((get) => get.url))], ['http://127.0.0.1:8123/api/health'], 'the pair the app wrote after stepping around a port in use');
+    const same = await runWith({ ports: { webPort: 8123, workerPort: 8123 } });
+    assert.deepEqual([...new Set(same.world.gets.map((get) => get.url))], ['http://127.0.0.1:8000/api/health'], 'a pair that is not two different ports is read as the app reads it: the default');
+  });
+
+  it('names the step and the last answer when the page answers 503 for ever, when it never answers, and when it answers with another version', async () => {
+    const starting = await runWith({ health: { startingMs: Infinity } });
+    assert.equal(starting.code, 1);
+    assert.match(problemAt(starting.text, 'restartUpdate: the page answers'), /the page at http:\/\/127\.0\.0\.1:8000\/api\/health did not answer 200 with version 1\.19\.18 within 180 s of AIM's return: the last answer was 503 \{"status":"starting"\}/);
+    assert.ok(starting.world.gets.length > 10, 'it asked again and again, not once');
+    const migrating = await runWith({ health: { migrating: true } });
+    assert.match(problemAt(migrating.text, 'restartUpdate: the page answers'), /the last answer was 503 \{"status":"migrating"/);
+    const silent = await runWith({ health: { silent: true } });
+    assert.match(problemAt(silent.text, 'restartUpdate: the page answers'), /nothing answered/);
+    const wrong = await runWith({ health: { version: '1.19.17' } });
+    assert.match(problemAt(wrong.text, 'restartUpdate: the page answers'), /its version is 1\.19\.17, not 1\.19\.18/);
+    for (const failed of [starting, migrating, silent, wrong]) assert.equal(problemAt(failed.text, 'restartUpdate: AIM quits'), '', 'the check goes on: AIM is still quit');
+  });
+
+  it('lets a page that is starting for 60 seconds pass: it is asked again within the first start\'s bound', async () => {
+    const { code, text } = await runWith({ health: { startingMs: 60_000 } });
+    assert.equal(code, 0, text);
+  });
+
+  it('reads the web port as the app does: the pair is used only when both are ports from 1024 up, and different', () => {
+    assert.equal(webPortOf(undefined), 8000);
+    assert.equal(webPortOf('{'), 8000);
+    assert.equal(webPortOf('[]'), 8000);
+    assert.equal(webPortOf('{"webPort":8123,"workerPort":8124}'), 8123);
+    assert.equal(webPortOf('{"webPort":8123}'), 8000, 'no worker port: the pair is not valid');
+    assert.equal(webPortOf('{"webPort":8123,"workerPort":8123}'), 8000);
+    assert.equal(webPortOf('{"webPort":80,"workerPort":8124}'), 8000);
+    assert.equal(webPortOf('{"webPort":65536,"workerPort":8124}'), 8000);
+    assert.equal(webPortOf('{"webPort":"8123","workerPort":8124}'), 8000);
+    assert.equal(webPortOf('{"webPort":8123.5,"workerPort":8124}'), 8000);
+    assert.equal(webPortOf('{"webPort":65535,"workerPort":1024}'), 65_535);
+  });
+
+  it('judges an answer: 200, "ok" and the build\'s version, and says what it saw otherwise', () => {
+    const body = (value) => JSON.stringify(value);
+    assert.deepEqual(healthProblems({ status: 200, body: body({ status: 'ok', version: '1.19.18', schema: 4 }) }, '1.19.18'), []);
+    assert.match(healthProblems(undefined, '1.19.18')[0], /nothing answered/);
+    assert.match(healthProblems({ status: 503, body: body({ status: 'starting' }) }, '1.19.18')[0], /the last answer was 503 \{"status":"starting"\}/);
+    assert.match(healthProblems({ status: 200, body: 'not json' }, '1.19.18')[0], /the last answer was 200 not json/);
+    assert.match(healthProblems({ status: 200, body: body({ status: 'starting', version: '1.19.18' }) }, '1.19.18')[0], /the last answer was 200/);
+    assert.match(healthProblems({ status: 200, body: body({ status: 'ok', version: 'dev' }) }, '1.19.18')[0], /its version is dev, not 1\.19\.18/);
+    assert.match(healthProblems({ status: 200, body: body({ status: 'ok' }) }, '1.19.18')[0], /its version is missing, not 1\.19\.18/);
   });
 
   it('names an AIM that did not come back within 15 seconds of the installer ending, and lets one that came back in 10 seconds pass', async () => {
@@ -2808,7 +2882,7 @@ describe('the bounds', () => {
     assert.ok(PHASE_SECONDS.newInstall >= driveSeconds(BOUNDS.newInstall) + BOUNDS.tail + BOUNDS.appear + BOUNDS.firstStart + BOUNDS.quit + BOUNDS.quitSettle);
     assert.ok(PHASE_SECONDS.before >= BOUNDS.quit + BOUNDS.cleanupUninstall, 'the removal of what an earlier check left is counted');
     assert.ok(PHASE_SECONDS.cleanup >= BOUNDS.close + BOUNDS.quit + BOUNDS.cleanupUninstall + BOUNDS.dump);
-    assert.ok(WORST_CASE_SECONDS / 60 > 150 && WORST_CASE_SECONDS / 60 < 180, `about 165 minutes: the first six phases, the silent update's 47 and the restart update's 28: ${WORST_CASE_SECONDS / 60}`);
+    assert.ok(WORST_CASE_SECONDS / 60 > 150 && WORST_CASE_SECONDS / 60 < 180, `about 168 minutes: the first six phases, the silent update's 47 and the restart update's 31: ${WORST_CASE_SECONDS / 60}`);
   });
 
   it('count the silent update\'s waits once each: another installer to end, the set-up drive and its installer\'s end, the three reads of its set-up, the update\'s five waits, the end of the watch, the judging reads and one dump', () => {
@@ -2846,8 +2920,9 @@ describe('the bounds', () => {
     assert.ok(RESTART_WATCH_SECONDS > WATCH_SECONDS);
     assert.equal(
       PHASE_SECONDS.restartUpdate,
-      BOUNDS.installerEnd + BOUNDS.reads + update + WATCH_END_SECONDS + 3 * BOUNDS.reads + BOUNDS.dump + BOUNDS.quit + BOUNDS.quitSettle,
+      BOUNDS.installerEnd + BOUNDS.reads + update + WATCH_END_SECONDS + 3 * BOUNDS.reads + BOUNDS.dump + BOUNDS.firstStart + BOUNDS.pageGet + BOUNDS.quit + BOUNDS.quitSettle,
     );
+    assert.equal(BOUNDS.pageGet, 10, 'one look at the page is cut at 10 s, and the last look may end that long after the first start\'s bound');
   });
 
   it('are the bounds a run really keeps: an uninstaller that does nothing is waited for once, in the step and in the clean-up', async () => {
@@ -3446,8 +3521,8 @@ describe('no AIM installer runs when the upgrade starts', () => {
 
   it('counts the bound once more in the upgrade\'s phase, and once in the uninstall\'s, and the stage has the minutes of the sum', () => {
     assert.equal(PHASE_SECONDS.upgrade, BOUNDS.installerEnd + driveSeconds(BOUNDS.upgradeInstall) + BOUNDS.installerEnd + BOUNDS.tail + BOUNDS.poll + BOUNDS.reads);
-    assert.equal(WORST_CASE_SECONDS, 9875);
-    assert.equal(INSTALL_CHECK_MINUTES, 166);
+    assert.equal(WORST_CASE_SECONDS, 10_065);
+    assert.equal(INSTALL_CHECK_MINUTES, 169);
   });
 });
 
