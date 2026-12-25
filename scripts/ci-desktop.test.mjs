@@ -59,8 +59,13 @@ const HASH_B = 'b'.repeat(64);
 const escaped = (name) => name.replaceAll('.', String.raw`\.`);
 const sha512 = (bytes) => createHash('sha512').update(bytes).digest('base64');
 
-/** An update file as the packager writes it for a program (`name` holding `bytes`); each field can be told wrong, and `extra` adds lines of other keys. */
-function updateYaml({ name, bytes, version = VERSION, path: named = name, url = name, hash = sha512(bytes), size = Buffer.byteLength(bytes), noSize = false, blockMapSize, extra = '' }) {
+/** The size of the embedded block map that the fake AppImages say: the last four bytes of an AppImage are that number, big-endian, as electron-updater reads it. */
+const APPIMAGE_BLOCKMAP = 7;
+/** What a fake AppImage of an arch holds: some bytes and, last, the four bytes that say the embedded block map's size. */
+const imageBytes = (arch, blockMap = APPIMAGE_BLOCKMAP) => `${arch} appimage bytes${String.fromCodePoint(0, 0, blockMap >> 8, blockMap & 0xff)}`;
+
+/** An update file as the packager writes it for a program (`name` holding `bytes`); each field can be told wrong, and `extra` adds lines of other keys. An AppImage's file has the block map's size beside the size, the installer's has neither. */
+function updateYaml({ name, bytes, version = VERSION, path: named = name, url = name, hash = sha512(bytes), size = Buffer.byteLength(bytes), noSize = false, blockMapSize = name.endsWith('.AppImage') ? APPIMAGE_BLOCKMAP : undefined, extra = '' }) {
   const entry = [`  - url: ${url}`, `    sha512: ${hash}`, ...(noSize ? [] : [`    size: ${size}`]), ...(blockMapSize === undefined ? [] : [`    blockMapSize: ${blockMapSize}`])];
   const lines = [`version: ${version}`, 'files:', ...entry, `path: ${named}`, `sha512: ${hash}`, "releaseDate: '2026-12-23T10:00:00.000Z'"];
   return `${lines.join('\n')}\n${extra}`;
@@ -104,8 +109,8 @@ describe('an update file is checked against the program it names', () => {
   });
 
   it('accepts an AppImage\'s update file as the packager writes it: a size that matches, and the blockmap\'s size beside it', async () => {
-    const appImage = { name: NAMES.appImageX64, bytes: Buffer.byteLength('x64 appimage bytes'), sha512: sha512('x64 appimage bytes') };
-    const text = updateYaml({ name: appImage.name, bytes: 'x64 appimage bytes', blockMapSize: 4321 });
+    const appImage = { name: NAMES.appImageX64, bytes: Buffer.byteLength(imageBytes('x64')), sha512: sha512(imageBytes('x64')), blockMapSize: APPIMAGE_BLOCKMAP };
+    const text = updateYaml({ name: appImage.name, bytes: imageBytes('x64'), blockMapSize: APPIMAGE_BLOCKMAP });
     assert.deepEqual(await updateFileProblems({ version: VERSION, updateName: NAMES.updateX64, text, program: appImage }), []);
   });
 
@@ -759,12 +764,69 @@ describe('collect and verify take the installer\'s update file as the packager w
 });
 
 describe('collect-appimages takes the AppImages\' update files with their size and blockmap size', () => {
+  const imageName = (arch) => appImageFileName(VERSION, arch);
+  /** The two lanes' files, the update file of `arch` as `change` makes it from the packager's own text, and both records. */
+  async function stashedWith(arch, change) {
+    await fakeAppImages({ update: (own) => (own === arch ? change(updateYaml({ name: imageName(own), bytes: imageBytes(own) })) : undefined) });
+    for (const lane of ['x64', 'arm64']) assert.equal((await recordAppImage(lane)).code, 0);
+    return run(['collect-appimages']);
+  }
+  const without = (key) => (text) => text.replace(new RegExp(`^ {4}${key}: .*\\n`, 'm'), '');
+
   it('passes files that carry both, and copies the four', async () => {
-    await fakeAppImages({ update: (arch) => updateYaml({ name: appImageFileName(VERSION, arch), bytes: `${arch} appimage bytes`, blockMapSize: 4321 }) });
+    await fakeAppImages({ update: (arch) => updateYaml({ name: imageName(arch), bytes: imageBytes(arch) }) });
     for (const arch of ['x64', 'arm64']) assert.equal((await recordAppImage(arch)).code, 0);
     const { code, text } = await run(['collect-appimages']);
     assert.equal(code, 0, text);
     assert.equal((await readdir(path.join(root, DESKTOP_FOLDER))).length, 4);
+  });
+
+  for (const [arch, updateName] of [['x64', NAMES.updateX64], ['arm64', NAMES.updateArm64]]) {
+    it(`fails the ${arch} update file that has no blockMapSize, naming the file and the field, and copies nothing`, async () => {
+      const { code, text } = await stashedWith(arch, without('blockMapSize'));
+      assert.equal(code, 1);
+      assert.match(text, new RegExp(`${escaped(updateName)}: files\\[0\\] blockMapSize is missing, the end of ${escaped(imageName(arch))} says ${APPIMAGE_BLOCKMAP}`));
+      await assert.rejects(() => readdir(path.join(root, DESKTOP_FOLDER)), 'nothing was copied');
+    });
+
+    it(`fails the ${arch} update file that has no size, naming the file and the field`, async () => {
+      const { code, text } = await stashedWith(arch, without('size'));
+      assert.equal(code, 1);
+      assert.match(text, new RegExp(`${escaped(updateName)}: files\\[0\\] size is missing, ${escaped(imageName(arch))} has ${imageBytes(arch).length} bytes`));
+    });
+
+    it(`fails the ${arch} update file whose blockMapSize is not the one the AppImage ends with`, async () => {
+      const { code, text } = await stashedWith(arch, (yaml) => yaml.replace(`blockMapSize: ${APPIMAGE_BLOCKMAP}`, `blockMapSize: ${APPIMAGE_BLOCKMAP + 1}`));
+      assert.equal(code, 1);
+      assert.match(text, new RegExp(`${escaped(updateName)}: files\\[0\\] blockMapSize is ${APPIMAGE_BLOCKMAP + 1}, the end of ${escaped(imageName(arch))} says ${APPIMAGE_BLOCKMAP}`));
+    });
+
+    it(`fails the ${arch} update file whose blockMapSize is a text, a list or a fraction, never the number the AppImage ends with`, async () => {
+      for (const value of ['"7"', '[7]', '7.5', 'seven']) {
+        const { code, text } = await stashedWith(arch, (yaml) => yaml.replace(`blockMapSize: ${APPIMAGE_BLOCKMAP}`, `blockMapSize: ${value}`));
+        assert.equal(code, 1, value);
+        assert.match(text, new RegExp(`${escaped(updateName)}: files\\[0\\] blockMapSize is `), value);
+        await rm(path.join(root, APPIMAGE_FOLDER), { recursive: true });
+      }
+    });
+  }
+
+  it('fails an AppImage whose end does not hold a block map size that fits in the file, even when the update file says the same', async () => {
+    for (const bad of [0, 22 + 5]) {
+      await fakeAppImages({ arches: ['x64'], bytes: (arch) => imageBytes(arch, bad), update: (arch) => updateYaml({ name: imageName(arch), bytes: imageBytes(arch, bad), blockMapSize: bad }) });
+      await fakeAppImages({ arches: ['arm64'] });
+      for (const arch of ['x64', 'arm64']) assert.equal((await recordAppImage(arch)).code, 0);
+      const { code, text } = await run(['collect-appimages']);
+      assert.equal(code, 1, String(bad));
+      assert.match(text, new RegExp(`the end of ${escaped(imageName('x64'))} does not hold a block map size that fits in the file \\(it says ${bad}, the file has ${imageBytes('x64').length} bytes\\)`), text);
+      await rm(path.join(root, APPIMAGE_FOLDER), { recursive: true });
+    }
+  });
+
+  it('still passes the installer\'s latest.yml without a size, as the packager writes it', async () => {
+    await fakeBuild({ update: updateYaml({ name: NAMES.installer, bytes: 'installer bytes', noSize: true }) });
+    const { code, text } = await run(['collect']);
+    assert.equal(code, 0, text);
   });
 });
 
@@ -988,7 +1050,7 @@ describe('verify: the controller checks what came back from the agent before the
 });
 
 /** What the two AppImage lanes leave in aim-appimage/ (the AppImage and the packager's update file, as appimage-build.mjs copies them out): one folder for both arches, since both stashes unstash into it. */
-async function fakeAppImages({ arches = ['x64', 'arm64'], version = VERSION, bytes = (arch) => `${arch} appimage bytes`, update } = {}) {
+async function fakeAppImages({ arches = ['x64', 'arm64'], version = VERSION, bytes = (arch) => imageBytes(arch), update } = {}) {
   const dir = path.join(root, APPIMAGE_FOLDER);
   await mkdir(dir, { recursive: true });
   for (const arch of arches) {
@@ -1003,7 +1065,7 @@ async function fakeAppImages({ arches = ['x64', 'arm64'], version = VERSION, byt
 const recordAppImage = (arch, env = {}) => run(['record-appimage'], { ARCH: arch, ...env });
 
 describe('record-appimage: an AppImage lane records its two files right before its stash', () => {
-  const UPDATE_X64 = updateYaml({ name: appImageFileName(VERSION, 'x64'), bytes: 'x64 appimage bytes' });
+  const UPDATE_X64 = updateYaml({ name: appImageFileName(VERSION, 'x64'), bytes: imageBytes('x64') });
 
   it('writes aim-appimage/aim-appimage-<arch>-record.json for that arch\'s AppImage and its update file alone, with their real sizes and hashes', async () => {
     await fakeAppImages({ arches: ['x64'] });
@@ -1013,11 +1075,11 @@ describe('record-appimage: an AppImage lane records its two files right before i
     assert.deepEqual(record, {
       version: VERSION,
       files: [
-        { name: NAMES.appImageX64, bytes: 'x64 appimage bytes'.length, sha256: sha('x64 appimage bytes') },
+        { name: NAMES.appImageX64, bytes: imageBytes('x64').length, sha256: sha(imageBytes('x64')) },
         { name: NAMES.updateX64, bytes: UPDATE_X64.length, sha256: sha(UPDATE_X64) },
       ],
     });
-    assert.match(text, new RegExp(`${escaped(NAMES.appImageX64)}.*sha256 ${sha('x64 appimage bytes')}`));
+    assert.match(text, new RegExp(`${escaped(NAMES.appImageX64)}.*sha256 ${sha(imageBytes('x64'))}`));
     assert.match(text, new RegExp(`${escaped(NAMES.updateX64)}.*sha256 ${sha(UPDATE_X64)}`));
   });
 
@@ -1092,8 +1154,8 @@ describe('record-appimage: an AppImage lane records its two files right before i
   it('lists and logs the lane\'s files in the lane\'s own order (the AppImage, then its update file), whatever order they were made in', async () => {
     const dir = path.join(root, APPIMAGE_FOLDER);
     await mkdir(dir, { recursive: true });
-    await writeFile(path.join(dir, NAMES.updateArm64), updateYaml({ name: NAMES.appImageArm64, bytes: 'arm64 appimage bytes' }));
-    await writeFile(path.join(dir, NAMES.appImageArm64), 'arm64 appimage bytes');
+    await writeFile(path.join(dir, NAMES.updateArm64), updateYaml({ name: NAMES.appImageArm64, bytes: imageBytes('arm64') }));
+    await writeFile(path.join(dir, NAMES.appImageArm64), imageBytes('arm64'));
     const { code, said } = await recordAppImage('arm64');
     assert.equal(code, 0, said.join('\n'));
     assert.deepEqual(said.map((line) => line.split('  ')[0]), [`recorded ${NAMES.appImageArm64}`, `recorded ${NAMES.updateArm64}`]);
@@ -1180,12 +1242,12 @@ describe('collect-appimages: the controller checks both lanes\' files against th
     assert.deepEqual((await readdir(path.join(root, DESKTOP_FOLDER))).toSorted(), NAMES.all.toSorted());
     for (const arch of ['x64', 'arm64']) {
       const name = appImageFileName(VERSION, arch);
-      assert.equal(await readFile(path.join(root, DESKTOP_FOLDER, name), 'utf8'), `${arch} appimage bytes`);
-      const hash = sha(`${arch} appimage bytes`);
+      assert.equal(await readFile(path.join(root, DESKTOP_FOLDER, name), 'utf8'), imageBytes(arch));
+      const hash = sha(imageBytes(arch));
       assert.match(text, new RegExp(`${escaped(name)}.*sha256 ${hash}`));
     }
     assert.equal(await readFile(path.join(root, DESKTOP_FOLDER, NAMES.zip), 'utf8'), 'zip bytes', 'the Windows files stay as they were');
-    assert.equal(await readFile(path.join(root, DESKTOP_FOLDER, NAMES.updateX64), 'utf8'), updateYaml({ name: NAMES.appImageX64, bytes: 'x64 appimage bytes' }));
+    assert.equal(await readFile(path.join(root, DESKTOP_FOLDER, NAMES.updateX64), 'utf8'), updateYaml({ name: NAMES.appImageX64, bytes: imageBytes('x64') }));
     assert.match(text, new RegExp(`${escaped(NAMES.updateArm64)}.*sha256 `));
   });
 
@@ -1230,7 +1292,7 @@ describe('collect-appimages: the controller checks both lanes\' files against th
     await writeFile(path.join(root, APPIMAGE_FOLDER, NAMES.appImageArm64), 'arm64 appimage bytes plus');
     const { code, text } = await run(['collect-appimages']);
     assert.equal(code, 1);
-    assert.match(text, new RegExp(`${escaped(NAMES.appImageArm64)}: the record says ${'arm64 appimage bytes'.length} bytes, the file has ${'arm64 appimage bytes plus'.length}`));
+    assert.match(text, new RegExp(`${escaped(NAMES.appImageArm64)}: the record says ${imageBytes('arm64').length} bytes, the file has ${'arm64 appimage bytes plus'.length}`));
   });
 
   it('fails when an AppImage has the size of its record and other bytes, with both hashes: a wrong sum', async () => {
@@ -1238,7 +1300,7 @@ describe('collect-appimages: the controller checks both lanes\' files against th
     await writeFile(path.join(root, APPIMAGE_FOLDER, NAMES.appImageX64), 'x64 appimage bytez');
     const { code, text } = await run(['collect-appimages']);
     assert.equal(code, 1);
-    assert.match(text, new RegExp(`${escaped(NAMES.appImageX64)}: the record says sha256 ${sha('x64 appimage bytes')}, the file has ${sha('x64 appimage bytez')}`));
+    assert.match(text, new RegExp(`${escaped(NAMES.appImageX64)}: the record says sha256 ${sha(imageBytes('x64'))}, the file has ${sha('x64 appimage bytez')}`));
     assert.ok(!(await readdir(path.join(root, DESKTOP_FOLDER)).catch(() => [])).includes(NAMES.appImageArm64), 'nothing is copied when one file is wrong');
   });
 
@@ -1261,8 +1323,8 @@ describe('collect-appimages: the controller checks both lanes\' files against th
   it('fails when a record lacks the update file, or names more than the AppImage and its update file, or is not a record', async () => {
     await stashed();
     const recordFile = path.join(root, APPIMAGE_FOLDER, appImageRecordFile('x64'));
-    const appImage = { name: NAMES.appImageX64, bytes: 18, sha256: sha('x64 appimage bytes') };
-    const update = updateYaml({ name: NAMES.appImageX64, bytes: 'x64 appimage bytes' });
+    const appImage = { name: NAMES.appImageX64, bytes: imageBytes('x64').length, sha256: sha(imageBytes('x64')) };
+    const update = updateYaml({ name: NAMES.appImageX64, bytes: imageBytes('x64') });
     await writeFile(recordFile, recordText({ version: VERSION, files: [appImage, { name: 'extra.bin', bytes: 1, sha256: HASH_A }] }));
     const lacking = await run(['collect-appimages']);
     assert.equal(lacking.code, 1);
@@ -1288,7 +1350,7 @@ describe('collect-appimages: the controller checks both lanes\' files against th
   });
 
   it('fails when an update file says what is wrong of its AppImage, per arch, naming the update file and copying nothing', async () => {
-    const wrong = (arch, fields) => updateYaml({ name: appImageFileName(VERSION, arch), bytes: `${arch} appimage bytes`, ...fields });
+    const wrong = (arch, fields) => updateYaml({ name: appImageFileName(VERSION, arch), bytes: imageBytes(arch), ...fields });
     await stashed();
     await writeFile(path.join(root, APPIMAGE_FOLDER, NAMES.updateX64), wrong('x64', { hash: sha512('other bytes') }));
     await writeFile(path.join(root, APPIMAGE_FOLDER, NAMES.updateArm64), wrong('arm64', { path: 'AIM-1.19.3-linux-x86_64.AppImage' }));
@@ -1297,7 +1359,7 @@ describe('collect-appimages: the controller checks both lanes\' files against th
     for (const arch of ['x64', 'arm64']) assert.equal((await recordAppImage(arch)).code, 0, 'a lane records what its packager made, whatever the file says');
     const { code, text } = await run(['collect-appimages']);
     assert.equal(code, 1);
-    assert.ok(text.includes(`${NAMES.updateX64}: sha512 is ${sha512('other bytes')}, ${NAMES.appImageX64} has ${sha512('x64 appimage bytes')}`), text);
+    assert.ok(text.includes(`${NAMES.updateX64}: sha512 is ${sha512('other bytes')}, ${NAMES.appImageX64} has ${sha512(imageBytes('x64'))}`), text);
     assert.match(text, new RegExp(`${escaped(NAMES.updateArm64)}: path is ${escaped(NAMES.appImageX64)}, not ${escaped(NAMES.appImageArm64)}`));
     assert.ok(!(await readdir(path.join(root, DESKTOP_FOLDER)).catch(() => [])).includes(NAMES.appImageArm64), 'nothing is copied when one file is wrong');
   });
@@ -1310,7 +1372,7 @@ describe('collect-appimages: the controller checks both lanes\' files against th
     const broken = await run(['collect-appimages']);
     assert.equal(broken.code, 1);
     assert.match(broken.text, new RegExp(`${escaped(NAMES.updateX64)} is not valid YAML`));
-    await writeFile(path.join(root, APPIMAGE_FOLDER, NAMES.updateX64), updateYaml({ name: NAMES.appImageX64, bytes: 'x64 appimage bytes', version: '1.19.2' }));
+    await writeFile(path.join(root, APPIMAGE_FOLDER, NAMES.updateX64), updateYaml({ name: NAMES.appImageX64, bytes: imageBytes('x64'), version: '1.19.2' }));
     await rm(path.join(root, APPIMAGE_FOLDER, appImageRecordFile('x64')));
     assert.equal((await recordAppImage('x64')).code, 0);
     const old = await run(['collect-appimages']);
@@ -1320,7 +1382,7 @@ describe('collect-appimages: the controller checks both lanes\' files against th
 
   it('fails when an update file is not the one its record describes: the bytes changed on the way', async () => {
     await stashed();
-    await writeFile(path.join(root, APPIMAGE_FOLDER, NAMES.updateArm64), `${updateYaml({ name: NAMES.appImageArm64, bytes: 'arm64 appimage bytes' })}changed: yes\n`);
+    await writeFile(path.join(root, APPIMAGE_FOLDER, NAMES.updateArm64), `${updateYaml({ name: NAMES.appImageArm64, bytes: imageBytes('arm64') })}changed: yes\n`);
     const { code, text } = await run(['collect-appimages']);
     assert.equal(code, 1);
     assert.match(text, new RegExp(`${escaped(NAMES.updateArm64)}: the record says `));
@@ -1354,12 +1416,12 @@ describe('sums: the SHA256SUMS file the release archives beside the seven files'
     assert.equal(
       written,
       [
-        `${sha('arm64 appimage bytes')}  ${NAMES.appImageArm64}`,
-        `${sha('x64 appimage bytes')}  ${NAMES.appImageX64}`,
+        `${sha(imageBytes('arm64'))}  ${NAMES.appImageArm64}`,
+        `${sha(imageBytes('x64'))}  ${NAMES.appImageX64}`,
         `${sha('installer bytes')}  ${NAMES.installer}`,
         `${sha('zip bytes')}  ${NAMES.zip}`,
-        `${updateOf(NAMES.appImageArm64, 'arm64 appimage bytes')}  ${NAMES.updateArm64}`,
-        `${updateOf(NAMES.appImageX64, 'x64 appimage bytes')}  ${NAMES.updateX64}`,
+        `${updateOf(NAMES.appImageArm64, imageBytes('arm64'))}  ${NAMES.updateArm64}`,
+        `${updateOf(NAMES.appImageX64, imageBytes('x64'))}  ${NAMES.updateX64}`,
         `${updateOf(NAMES.installer, 'installer bytes')}  ${NAMES.updateWindows}`,
         '',
       ].join('\n'),

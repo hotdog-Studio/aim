@@ -21,7 +21,7 @@
 // The names are the ones `corepack pnpm build:desktop` makes (`AIM-<version>-win-x64-setup.exe`, `AIM-<version>-win-x64.zip` and `latest.yml` in dist/desktop) and the two AppImages' and their update files' (scripts/appimage-names.mjs). The Windows lane's folder is
 // a copy of exactly those three, because the packager leaves other output beside them (the unpacked app, block maps, its debug file) that is not a release artifact. The release folder has all seven (four files people download and three update files, which
 // the desktop apps read to update themselves): a lane sees only its own files, so the folder is put together on the controller, from the Windows stash (its three files and its record) and the two AppImage stashes (each AppImage, its update file and its own record,
-// which `collect-appimages` checks and then leaves behind). An update file is checked against the program it names (its version, path, SHA-512 and, where it has one, size: the installer's update file has none, because the installer is built without a blockmap, while each AppImage's has one, which is checked) where it is made and again where it is gathered: the check reads it with the yaml package, which
+// which `collect-appimages` checks and then leaves behind). An update file is checked against the program it names (its version, path, SHA-512 and size, and for an AppImage its block map's size too, which must be the number the AppImage ends with; the installer's update file has no size, because the installer is built without a blockmap, and any size it does have is checked) where it is made and again where it is gathered: the check reads it with the yaml package, which
 // is loaded only by the commands that check content (the lanes with an install: `collect`, `verify` and `collect-appimages`), so this file's own imports stay Node's: `baseline` and `clean` run before an install or after a failed one, and `record-appimage` on an agent with none.
 // Every check names exactly the files of its own set.
 // `clean` is the build agent's hygiene (the agent's README, rule 3: the Windows desktop is shared with the next build) and the only place a leftover AIM may be ended by
@@ -35,7 +35,7 @@ import { execFile } from 'node:child_process';
 import console from 'node:console';
 import { createHash } from 'node:crypto';
 import { createReadStream } from 'node:fs';
-import { copyFile, mkdir, readdir, readFile, rm, stat, writeFile } from 'node:fs/promises';
+import { copyFile, mkdir, open, readdir, readFile, rm, stat, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import process from 'node:process';
 import { pathToFileURL } from 'node:url';
@@ -270,15 +270,34 @@ function said(value) {
 /** The messages of the checks that failed: each check is `[failed, message]`. */
 const failed = (checks) => checks.filter(([bad]) => bad).map(([, message]) => message);
 
+/** The number an AppImage ends with (its last four bytes, big-endian): the size of the embedded block map, which electron-updater reads to fetch only the changed parts. Null when the file is shorter than that. */
+async function blockMapSizeOf(file) {
+  const handle = await open(file, 'r');
+  try {
+    const { size } = await handle.stat();
+    if (size < 4) return null;
+    const { buffer } = await handle.read(Buffer.alloc(4), 0, 4, size - 4);
+    return buffer.readUInt32BE(0);
+  } finally {
+    await handle.close();
+  }
+}
+
 /**
- * What is wrong with the one entry of an update file's `files` list against its program: its url and SHA-512, which it must have, and its size, which is checked when the entry has one and never required (the packager writes
- * no size for the installer, which is built without a blockmap, and one for each AppImage, which embeds its blockmap). A size that is there, of any kind, must be the program's bytes.
+ * What is wrong with the one entry of an update file's `files` list against its program: its url and SHA-512, which it must have. Its size and its block map's size depend on the kind of program. An AppImage (`program.blockMapSize` is
+ * set: the number its own last four bytes say, null when they say nothing that fits) must have both: the size is its bytes and the block map's size is that number, or the updater would download the whole file where it
+ * could fetch the changed parts. The installer (no `blockMapSize` on its program) is built without a blockmap, so the packager writes it no size: a size that is there, of any kind, must be its bytes, and none is required.
  */
 function entryProblems(entry, program) {
+  const embedded = program.blockMapSize;
+  const isAppImage = embedded !== undefined;
+  const fits = Number.isInteger(embedded) && embedded > 0 && embedded < program.bytes;
   return failed([
     [entry?.url !== program.name, `files[0] url is ${said(entry?.url)}, not ${program.name}`],
     [entry?.sha512 !== program.sha512, `files[0] sha512 is ${said(entry?.sha512)}, ${program.name} has ${program.sha512}`],
-    [entry?.size !== undefined && entry.size !== program.bytes, `files[0] size is ${said(entry?.size)}, ${program.name} has ${program.bytes} bytes`],
+    [(isAppImage || entry?.size !== undefined) && entry?.size !== program.bytes, `files[0] size is ${said(entry?.size)}, ${program.name} has ${program.bytes} bytes`],
+    [isAppImage && !fits, `the end of ${program.name} does not hold a block map size that fits in the file (it says ${said(embedded ?? undefined)}, the file has ${program.bytes} bytes)`],
+    [isAppImage && fits && entry?.blockMapSize !== embedded, `files[0] blockMapSize is ${said(entry?.blockMapSize)}, the end of ${program.name} says ${embedded}`],
   ]);
 }
 
@@ -290,8 +309,8 @@ function filesProblems(files, program) {
 }
 
 /**
- * What is wrong with an update file's text (`updateName`, for `version`) against the program it updates to (`program`: `{ name, bytes, sha512 }`, the SHA-512 in base64): its `version` is the release's, its `path` is the program's
- * name, its `sha512` is the program's, and its `files` list has the one entry for the program, with the same url and sha512 and, when it has a size (an AppImage's file does, the installer's does not), the same size. Other keys are allowed. Every line names the update file; empty list: it is right.
+ * What is wrong with an update file's text (`updateName`, for `version`) against the program it updates to (`program`: `{ name, bytes, sha512 }`, the SHA-512 in base64, and for an AppImage `blockMapSize` too: what its last four bytes say): its `version` is the release's, its `path` is the program's
+ * name, its `sha512` is the program's, and its `files` list has the one entry for the program, with the same url and sha512 and the same size and, for an AppImage, its block map's size (the installer's file has neither, and any size it does have must be right). Other keys are allowed. Every line names the update file; empty list: it is right.
  * The text is read with the yaml package, loaded here and nowhere else (see the header).
  */
 export async function updateFileProblems({ version, updateName, text, program }) {
@@ -382,7 +401,9 @@ async function laneFiles({ root, version, arch, withSha512 = false }) {
   const names = laneNames(version, arch);
   const held = await listFolder(dir).catch(() => []);
   const present = names.flatMap((name) => held.filter((file) => file.name === name)); // in the lane's own order, not the file system's
-  const files = await withHashes(dir, present, withSha512 ? [names[0]] : []);
+  const hashed = await withHashes(dir, present, withSha512 ? [names[0]] : []);
+  // the AppImage that an update file is checked against also says its block map's size, in its last four bytes
+  const files = await Promise.all(hashed.map(async (file) => (withSha512 && file.name === names[0] && hasBytes(file) ? { ...file, blockMapSize: await blockMapSizeOf(path.join(dir, file.name)) } : file)));
   return { names, files, held: held.map((file) => file.name) };
 }
 
@@ -426,7 +447,7 @@ async function appImageProblems({ root, version, arch }) {
 
 /**
  * `collect-appimages` (controller, before the tag, both AppImage stashes unstashed into aim-appimage/): each lane's two files are checked against its own record (the record is there, the version, the sizes and
- * the SHA-256 agree) and the update file against its AppImage (its version, path, SHA-512 and, where it has one, size), and only then are the four files, and nothing else of the folder (the records stay), copied into aim-desktop/ beside the Windows
+ * the SHA-256 agree) and the update file against its AppImage (its version, path, SHA-512, size and, for an AppImage, its block map's size), and only then are the four files, and nothing else of the folder (the records stay), copied into aim-desktop/ beside the Windows
  * lane's files and read back. One lane's failure fails the command with every lane's problems named, and copies nothing.
  */
 async function collectAppImages({ root, version, log }) {
