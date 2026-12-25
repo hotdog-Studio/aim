@@ -168,6 +168,12 @@ export function parseProcStat(text) {
   return { pid, ppid, started: fields[19] ?? '', name: text.slice(open + 1, close), state: fields[0] };
 }
 
+/** The path a `/proc/<pid>/exe` link reads, without the " (deleted)" the kernel appends when the program's file was removed or replaced. */
+export function withoutDeletedMark(link) {
+  const mark = ' (deleted)';
+  return link.endsWith(mark) ? link.slice(0, -mark.length) : link;
+}
+
 /**
  * Every process on the machine as `{ pid, ppid, started, name }`. Windows asks PowerShell (from its absolute path) for the CIM process list,
  * which has parents (tasklist has none); elsewhere it reads /proc, which needs no `ps` (the Linux gate's image has none). `io` holds the
@@ -211,7 +217,7 @@ export async function programOf(platform, env, io, pid) {
   if (platform === 'win32') return commandLineOf(platform, env, io, pid);
   if (!Number.isInteger(pid) || pid <= 0) return '';
   try {
-    return (await io.readlink(`/proc/${pid}/exe`)).replace(/ \(deleted\)$/, '');
+    return withoutDeletedMark(await io.readlink(`/proc/${pid}/exe`));
   } catch {
     return '';
   }

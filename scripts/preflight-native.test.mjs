@@ -46,6 +46,7 @@ import {
   nativeEnv,
   parseProcStat,
   parseWindowsListing,
+  withoutDeletedMark,
   proveHeifChild,
   proveOwnNode,
   programOf,
@@ -446,6 +447,15 @@ describe('parseProcStat', () => {
   it('answers undefined for text that is not a stat line', () => {
     assert.equal(parseProcStat('garbage'), undefined);
     assert.equal(parseProcStat('x (name) S notanumber'), undefined);
+  });
+});
+
+describe('withoutDeletedMark', () => {
+  it('takes off the " (deleted)" the kernel appends to the link of a program whose file was removed or replaced, and only there', () => {
+    assert.equal(withoutDeletedMark('/tmp/.mount_AIM-1.AbC123/aim (deleted)'), '/tmp/.mount_AIM-1.AbC123/aim');
+    assert.equal(withoutDeletedMark('/usr/bin/node'), '/usr/bin/node');
+    assert.equal(withoutDeletedMark('/odd (deleted)/node'), '/odd (deleted)/node', 'a name that has the words inside is no mark');
+    assert.equal(withoutDeletedMark(''), '');
   });
 });
 

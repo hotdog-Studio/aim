@@ -5,6 +5,7 @@
 import { Buffer } from 'node:buffer';
 import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
+import { withoutDeletedMark } from './preflight-native.mjs';
 import { nodeProgramOf, platformKey } from './tools-manifest.mjs';
 
 /**
@@ -77,7 +78,7 @@ export function appPlaces(appDir, arch) {
 /** The folder the shell's own `exe` link says it runs from (the link reads `<path> (deleted)` when the file was replaced), or undefined when it is not the app's program `aim`. */
 export function appDirOfExe(link) {
   if (typeof link !== 'string') return undefined;
-  const exe = link.replace(/ \(deleted\)$/, '');
+  const exe = withoutDeletedMark(link);
   return path.posix.isAbsolute(exe) && path.posix.basename(exe) === 'aim' ? path.posix.dirname(exe) : undefined;
 }
 

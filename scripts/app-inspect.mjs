@@ -14,7 +14,7 @@ import { readFile, readdir, readlink } from 'node:fs/promises';
 import path from 'node:path';
 import process from 'node:process';
 import { promisify } from 'node:util';
-import { parseProcStat } from './preflight-native.mjs';
+import { parseProcStat, withoutDeletedMark } from './preflight-native.mjs';
 import { systemTool } from './start.mjs';
 
 const execFileAsync = promisify(execFile);
@@ -254,7 +254,7 @@ export async function inspectLinuxProcess({ pid, secret, io }) {
   const [status, cmdline, exe, userNamespace, environ] = await Promise.allSettled([io.readFile(`${proc}/status`), io.readFile(`${proc}/cmdline`), io.readlink(`${proc}/exe`), io.readlink(`${proc}/ns/user`), io.readFile(`${proc}/environ`)]);
   return {
     pid,
-    path: (valueOf(exe) ?? '').replace(/ \(deleted\)$/, ''),
+    path: withoutDeletedMark(valueOf(exe) ?? ''),
     userNamespace: valueOf(userNamespace),
     ...statusFacts(valueOf(status, parseProcStatus)),
     ...commandFacts(cmdline, secret),
@@ -387,7 +387,7 @@ export async function linuxProcessesUnder({ folders, io = linuxIo }) {
       try {
         const [exe, status, stat] = await Promise.all([io.readlink(`/proc/${name}/exe`), io.readFile(`/proc/${name}/status`), io.readFile(`/proc/${name}/stat`)]);
         const parsed = parseProcStatus(status);
-        const program = exe.replace(/ \(deleted\)$/, '');
+        const program = withoutDeletedMark(exe);
         // `started` is the creation time (clock ticks since boot): what a later signal compares, so that a pid the system gave to another process is not ended.
         return prefixes.some((prefix) => program.startsWith(prefix)) && parsed.state !== 'Z' ? [{ pid: Number(name), name: parsed.name, path: program, started: parseProcStat(stat)?.started }] : [];
       } catch {

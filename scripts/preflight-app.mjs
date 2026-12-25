@@ -64,7 +64,7 @@ import { inspectLinux, inspectProcesses, linuxIo, linuxProcessesUnder, linuxTree
 import { LINUX_DROPPED, fakesProblems, lockSocketProblem, readMarkers, writeFakes } from './app-linux.mjs';
 import { stepsOf } from './app-steps.mjs';
 import { defenderLine, readDefender, reasonOf, sampleProcesses, sampleWords, startSampler } from './kill-sample.mjs';
-import { BIG_FILE_BYTES, BIG_FILE_NAME, ENCODE_LIMIT_MS, appRoles, bigCopyOf, commandLineOf, describeAll, freePorts, isFfmpeg, isLongEncode, listProcesses, LONG_CLIP_NAME, makeBigFile, makeLongClip, nodeRunProblems, RCLONE_CONF, survivors, workerVersionProblems } from './preflight-native.mjs';
+import { BIG_FILE_BYTES, BIG_FILE_NAME, ENCODE_LIMIT_MS, appRoles, bigCopyOf, commandLineOf, describeAll, freePorts, isFfmpeg, isLongEncode, listProcesses, LONG_CLIP_NAME, makeBigFile, makeLongClip, nodeRunProblems, RCLONE_CONF, survivors, withoutDeletedMark, workerVersionProblems } from './preflight-native.mjs';
 import { execBounded } from './bounds.mjs';
 import { runner } from './run.mjs';
 import { NATIVE_TOOLS } from './smoke-options.mjs';
@@ -2064,7 +2064,7 @@ export async function createWorld({ argv, options = {}, env = process.env, platf
 /** The real program of a process (its `exe` link, as /proc says it; ` (deleted)` when the file was replaced is taken off), or undefined for a process that has none (a kernel thread) or that ended. */
 function exeOf(pid) {
   try {
-    return readlinkSync(`/proc/${pid}/exe`).replace(/ \(deleted\)$/, '');
+    return withoutDeletedMark(readlinkSync(`/proc/${pid}/exe`));
   } catch {
     return undefined;
   }
