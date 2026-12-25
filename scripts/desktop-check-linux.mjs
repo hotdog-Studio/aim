@@ -48,6 +48,9 @@
 // still run (the same pid and start time) and on an AIM running from a FUSE mount of an AppImage under this workspace that no record names, and ends none: the stage's own `--clean-up` does.
 // After a crash the next build therefore fails its first step naming the leftovers, its clean-up ends them from the record, and the build after that starts clean.
 //
+// When the run ends it also removes its own folders of the workspace, so the next build does not find them: `Téléchargements` (the copies of the file) always, once nothing of the run is alive,
+// and the check folder (`desktop-check`) after a run that passed whole; a failed run keeps the check folder for a person to read. A folder that cannot be removed is said on one line and does not change the verdict.
+//
 // The orchestration (`runCheck`, `cleanUp`) takes everything that touches the machine as one `world`; scripts/desktop-check-linux.test.mjs drives it on a fake one, and the parsers and
 // judges are pure. `main` wires the real world and runs only when this file is the entry point.
 import { Buffer } from 'node:buffer';
