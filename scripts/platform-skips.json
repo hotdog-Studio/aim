@@ -689,6 +689,12 @@
       "cases": 1
     },
     {
+      "file": "scripts/desktop-check-linux.test.mjs",
+      "title": "reads the pipe ends of real processes: the one that writes a pipe and the one that reads it share its inode (POSIX only: sh and /proc/<pid>/fd)",
+      "group": "posix-processes",
+      "cases": 1
+    },
+    {
       "file": "scripts/app-inspect.test.mjs",
       "title": "reads the environment, the program and the user namespace of a child of this test, keeps the secret out of the answer, and finds the child under its program's folder (Linux only)",
       "group": "posix-processes",

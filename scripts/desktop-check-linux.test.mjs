@@ -1,7 +1,7 @@
 // The check of the AppImage on a real Linux desktop (scripts/desktop-check-linux.mjs): its plan of steps, what the system's programs print and how it is read, what each step requires,
 // which processes are the run's and which the clean-up may end. Pure and on fakes: no desktop, no app, no process of the system is touched. The run on a real desktop is the lane's.
 import assert from 'node:assert/strict';
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawn } from 'node:child_process';
 import { chmodSync, existsSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
@@ -19,7 +19,7 @@ import { REFUSED } from '../apps/desktop/src/ipc.ts';
 import { BRIDGE_KEYS, QUIT_LOG } from './app-checks.mjs';
 import {
   BOUNDS_MS, CHECK_FOLDER, CHECK_MINUTES, DOWNLOADS, FIRST_FOLDER, NOTIFICATIONS_NAME, RECORD_FOLDER, RESTART_PAGE_MS, SECOND_FOLDER, STEPS, StepFailure, USAGE, WATCHER_NAME,
-  appEnvironment, archOfFile, updateEnvironment, updateInstalledProblems, updateRestartedProblems, appImageMounts, ownMountPoints, recordObject, cleanUp, cleanUpPlan, cleanUpRecorded, cleanUpReport, desktopJsonText, earlierRunProcesses, endProcesses, entryTextProblems, failedLine, hiddenWindowProblems, isAlive,
+  appEnvironment, appVariablesOf, archOfFile, keepaliveWords, partialDownloadProblems, updateEnvironment, updateInstalledProblems, updateRestartedProblems, appImageMounts, ownMountPoints, recordObject, cleanUp, cleanUpPlan, cleanUpRecorded, cleanUpReport, desktopJsonText, earlierRunProcesses, endProcesses, entryTextProblems, failedLine, hiddenWindowProblems, isAlive,
   itemBusName, librariesProblems, mainWindowsOf, mountOf, mountPointPrinted, notificationProblems, parseArguments, parseBooleanReply, parseLddMissing, parseLdconfig, parseMonitor, parseMountinfo,
   parseState, parseStringArrayReply, parseUint32Reply, parseWmClass, parseXprop, parseXwininfo, passedLine, placesOf, processKey, realEntryPaths, recordPlaceOf, realEntryProblems, revealedWindowProblems,
   createWorld, linkFallsBack, oldAimLineProblems, parseHealth, serversRootsUnder, shellsUnder,
@@ -449,8 +449,31 @@ describe('the mounts the run judges', () => {
   const copies = [FIRST_COPY, SECOND_COPY];
   const judged = (mounts, list, extra = {}) => ownMountPoints({ mounts, before: new Set(), list, roots: [], printed: [], copies, ...extra });
 
-  it('count a mount whose source names one of the run\'s copies, though nothing runs from it any more', () => {
-    assert.deepEqual(judged([mountOfName('/tmp/.mount_a', SECOND_COPY), mountOfName('/tmp/.mount_b', '/home/other/AIM-1.20.4-linux-x86_64.AppImage')], []), ['/tmp/.mount_a']);
+  // the mount as the system writes it: the source is the file's bare name, never its path
+  const bare = (point, name = 'AIM-1.20.5-linux-x86_64.AppImage') => mountOfName(point, name);
+  const NEW_COPY = `${WORKSPACE}/${DOWNLOADS}/${FIRST_FOLDER}/AIM-1.20.5-linux-x86_64.AppImage`;
+  const environment = (appImage, appDir) => ({ appImage, appDir });
+
+  it('count the mount of a file the run started by what runs from it: a process whose environment says the AppImage is a copy of the run and the mount point is that mount, though no process of the run is its ancestor', () => {
+    // an updated AIM: its FUSE server and its app have no parent among the run's processes
+    const list = [proc(20, NEW_COPY), proc(21, '/tmp/.mount_new/aim'), proc(22, '/tmp/.mount_new/resources/aim/node/bin/node', 21)];
+    const environs = new Map([[21, undefined], [22, environment(NEW_COPY, '/tmp/.mount_new')]]);
+    assert.deepEqual(judged([bare('/tmp/.mount_new')], list, { copies: [...copies, NEW_COPY], environs }), ['/tmp/.mount_new']);
+  });
+
+  it('never count a mount by its bare source alone, though it is the name of one of the run\'s copies: the same name from another folder has the same source', () => {
+    assert.deepEqual(judged([bare('/tmp/.mount_a', 'AIM-1.20.4-linux-x86_64.AppImage')], []), []);
+    assert.deepEqual(judged([bare('/tmp/.mount_a', 'AIM-1.20.4-linux-x86_64.AppImage')], [proc(31, '/tmp/.mount_a/aim')], { environs: new Map([[31, undefined]]) }), [], 'a process whose environment cannot be read says nothing');
+  });
+
+  it('never count a same-named AppImage that another folder started, or a mount that is not the one the environment names', () => {
+    const name = 'AIM-1.20.4-linux-x86_64.AppImage';
+    const list = [proc(30, `/home/other/${name}`), proc(31, '/tmp/.mount_b/aim', 30), proc(32, '/tmp/.mount_b/resources/aim/node/bin/node', 31), proc(33, '/tmp/.mount_c/resources/aim/node/bin/node')];
+    const environs = new Map([
+      [32, environment(`/home/other/${name}`, '/tmp/.mount_b')], // another folder's file: not one of the run's copies
+      [33, environment(FIRST_COPY, '/tmp/.mount_elsewhere')], // a copy of the run, but another mount point
+    ]);
+    assert.deepEqual(judged([bare('/tmp/.mount_b', name), bare('/tmp/.mount_c', name)], list, { environs }), []);
   });
 
   it('count a mount that runs under a FUSE server whose program is one of the copies, wherever that server started from, and never one whose server is another file', () => {
@@ -461,7 +484,7 @@ describe('the mounts the run judges', () => {
 
   it('never judge a mount by its file name alone, and take none that was there before the run', () => {
     assert.deepEqual(judged([mountOfName('/tmp/.mount_x', 'AIM-1.20.4-linux-x86_64.AppImage')], []), []);
-    assert.deepEqual(judged([mountOfName('/tmp/.mount_a', SECOND_COPY)], [], { before: new Set(['/tmp/.mount_a']) }), []);
+    assert.deepEqual(judged([bare('/tmp/.mount_a')], [proc(40, '/tmp/.mount_a/node')], { before: new Set(['/tmp/.mount_a']), copies: [NEW_COPY], environs: new Map([[40, environment(NEW_COPY, '/tmp/.mount_a')]]) }), []);
   });
 });
 
@@ -697,12 +720,16 @@ const PAGE = (origin) => ({
 function fakeDesktop({ flaws = [], extra = {} } = {}) {
   const files = new Map([[GIVEN, 'appimage']]);
   const folders = new Map();
+  // the bare file name the system writes as a mount's source
+  const appImageNameOf = (mount) => ([NEW_MOUNT, SECOND_NEW_MOUNT].includes(mount) ? 'AIM-1.20.5-linux-x86_64.AppImage' : 'AIM-1.20.4-linux-x86_64.AppImage');
   const modes = new Map(); // the mode every folder was made with, kept when the folder is removed
   const written = [];
   const procs = new Map([[1, { ppid: 0, started: '1', name: 'init', exe: '/sbin/init', state: 'S' }]]);
   const mounts = new Set();
+  const pipes = new Map(); // the pipe ends a process holds: [{ inode, end: 'read' | 'write' }]
   const otherMounts = new Map(); // another program's AppImage, mounted while the run goes: mount point to its file name
   const kills = [];
+  const environs = new Map(); // the environment text of a process, where it is readable (the shell's own reads as NULs)
   let windows = [];
   let clock = 0;
   const seen = [];
@@ -737,6 +764,8 @@ function fakeDesktop({ flaws = [], extra = {} } = {}) {
     otherMounts.set('/tmp/.mount_AIM-1.Elsewhere', 'AIM-1.20.4-linux-x86_64.AppImage');
     add(7001, 1, 'AIM-1.20.4-lin', '/home/other/Downloads/AIM-1.20.4-linux-x86_64.AppImage');
     add(7002, 7001, 'aim', '/tmp/.mount_AIM-1.Elsewhere/aim');
+    add(7003, 7002, 'node', '/tmp/.mount_AIM-1.Elsewhere/resources/aim/node/bin/node');
+    environs.set(7003, 'APPIMAGE=/home/other/Downloads/AIM-1.20.4-linux-x86_64.AppImage\0APPDIR=/tmp/.mount_AIM-1.Elsewhere\0');
   };
   const firstStart = (env = {}) => {
     add(SHELL, 1, 'aim', has('shell-not-fuse') ? '/opt/aim/aim' : `${MOUNT}/aim`);
@@ -804,6 +833,11 @@ function fakeDesktop({ flaws = [], extra = {} } = {}) {
     add(shell + 2, shell + 1, 'node', `${mount}/resources/aim/node/bin/node`);
     add(shell + 3, shell + 1, 'node', `${mount}/resources/aim/node/bin/node`);
   };
+  // what the runtime sets before it starts the app: the file and the mount point; Chromium overwrites the shell's own block, the servers' are read
+  const runtimeEnvironment = (shell, file, mount) => {
+    environs.set(shell, '\0'.repeat(300));
+    for (const server of [shell + 1, shell + 2, shell + 3]) environs.set(server, `APPIMAGE=${file}\0APPDIR=${mount}\0HOME=/home/agent\0`);
+  };
   const updateInstall = () => {
     shellSays('aim: update: restarting to install 1.20.5: AIM stops first');
     if (!has('no-installing-line')) shellSays('aim: update: installing 1.20.5 and starting it');
@@ -813,17 +847,21 @@ function fakeDesktop({ flaws = [], extra = {} } = {}) {
     if (!has('no-name-line')) shellSays(`aim: update: the AppImage is now ${NEW_FILE}: the menu entry and the start entry follow`);
     files.set(MENU_ENTRY, desktopEntryText({ appImage: NEW_FILE, autostart: false }));
     if (!has('entry-not-repointed')) files.set(AUTOSTART_ENTRY, desktopEntryText({ appImage: NEW_FILE, autostart: true }));
+    // as the real one: the old AIM started the new file, and ended; the runtime's FUSE server and the app it started are no one's children now (the runtime forks the FUSE server and runs the app in
+    // its own process), so no process of the run is an ancestor of the new AIM
     add(4400, 1, 'AIM-1.20.5-lin', NEW_FILE);
     mounts.add(NEW_MOUNT);
     // the shell's process name may be renamed by the program itself; its program (the exe) is the file's own
-    add(NEW_SHELL, 4400, has('renamed-shell') ? 'electron' : 'aim', `${NEW_MOUNT}/aim`);
+    add(NEW_SHELL, 1, has('renamed-shell') ? 'electron' : 'aim', `${NEW_MOUNT}/aim`);
     addServers(NEW_SHELL, NEW_MOUNT);
+    runtimeEnvironment(NEW_SHELL, NEW_FILE, NEW_MOUNT);
     if (has('two-aims')) {
       // a second run of the new file: its own runtime, its own mount, its own shell and server
       add(4420, 1, 'AIM-1.20.5-lin', NEW_FILE);
       mounts.add(SECOND_NEW_MOUNT);
-      add(4450, 4420, 'aim', `${SECOND_NEW_MOUNT}/aim`);
+      add(4450, 1, 'aim', `${SECOND_NEW_MOUNT}/aim`);
       addServers(4450, SECOND_NEW_MOUNT);
+      runtimeEnvironment(4450, NEW_FILE, SECOND_NEW_MOUNT);
     }
     if (has('two-servers')) add(4430, NEW_SHELL, 'node', `${NEW_MOUNT}/resources/aim/node/bin/node`);
   };
@@ -841,6 +879,11 @@ function fakeDesktop({ flaws = [], extra = {} } = {}) {
     addServers(OLD_SHELL, UPDATE_OLD_MOUNT);
     add(4310, 1, 'AIM-1.20.4-lin', FIRST_COPY);
     mounts.add(UPDATE_OLD_MOUNT);
+    runtimeEnvironment(OLD_SHELL, FIRST_COPY, UPDATE_OLD_MOUNT);
+    pipes.set(4310, [{ inode: '900', end: 'write' }]); // the FUSE server's keepalive pipe: it ends when nobody holds the read end any more
+    if (has('keepalive-held')) pipes.set(OLD_SHELL + 1, [{ inode: '900', end: 'read' }]);
+    if (!has('no-download-line') && !has('download-fallback')) at(4000, () => shellSays('aim: update: updater: Full: 401,408.14 KB, To download: 0 KB (0%)'));
+    if (has('download-fallback')) at(4000, () => shellSays('aim: update: updater: error: Cannot download differentially, fallback to full download: Error: the range request was answered 200'));
     if (has('no-ready-line')) return;
     at(5000, () => shellSays('aim: update: 1.20.5 is ready: it installs when AIM restarts to update'));
     at(6000, updateInstall);
@@ -1008,8 +1051,9 @@ function fakeDesktop({ flaws = [], extra = {} } = {}) {
     },
     procs: {
       stat: (pid) => Promise.resolve(procs.has(pid) ? { started: procs.get(pid).started, state: procs.get(pid).state } : undefined),
-      mountinfo: () => Promise.resolve([...[...mounts].map((m) => [m, 'AIM-1.20.4-linux-x86_64.AppImage']), ...otherMounts].map(([m, name]) => `36 25 0:32 / ${m} ro,nosuid shared:12 - fuse.${name} ${name} ro`).join('\n')),
+      mountinfo: () => Promise.resolve([...[...mounts].map((m) => [m, appImageNameOf(m)]), ...otherMounts].map(([m, name]) => `36 25 0:32 / ${m} ro,nosuid shared:12 - fuse.${name} ${name} ro`).join('\n')),
       environ: (pid) => {
+        if (environs.has(pid)) return Promise.resolve(environs.get(pid));
         const named = has('wrong-appimage') ? SECOND_COPY : FIRST_COPY;
         // like the real browser process, whose environment block Chromium overwrites with NULs; the embedded node it started keeps its own
         if (pid === SHELL) return Promise.resolve('\0'.repeat(300));
@@ -1019,6 +1063,10 @@ function fakeDesktop({ flaws = [], extra = {} } = {}) {
       },
       cmdline: () => Promise.resolve(`${MOUNT}/aim --no-sandbox --hidden`),
       exe: (pid) => Promise.resolve(procs.get(pid)?.exe),
+      pipeEnds: (pid) => {
+        if (has('keepalive-unreadable') || !procs.has(pid)) return Promise.resolve(undefined); // unreadable, or no such process
+        return Promise.resolve(pipes.get(pid) ?? []);
+      },
       scan: () => Promise.resolve([...procs].map(([pid, p]) => ({ pid, ...p }))),
       kill: (pid, signal) => {
         kills.push([pid, signal]);
@@ -1606,7 +1654,47 @@ describe('the update round', () => {
     const { desktop, outcome } = await failing(['no-page']);
     assert.ok(outcome.cleanUp.ended.some((e) => e.pid === NEW_SHELL), 'the shell of the AIM that came back');
     assert.ok(outcome.cleanUp.ended.some((e) => e.pid === 4400), 'its FUSE server');
+    assert.ok(outcome.cleanUp.ended.some((e) => e.pid === NEW_SHELL + 1), 'the server node under its mount: the mount is the run\'s by what runs from it');
     assert.deepEqual([...desktop.procs.keys()], [1]);
+  });
+
+  it('counts the new file\'s mount as the run\'s although no process of the run is an ancestor of the new AIM, and records its shell and its servers', async () => {
+    const { desktop, outcome } = await failing([]);
+    assert.equal(outcome.ok, true);
+    const last = parseState(desktop.written.at(-1));
+    assert.ok(last.mounts.includes(NEW_MOUNT));
+    for (const pid of [NEW_SHELL, NEW_SHELL + 1, NEW_SHELL + 2, NEW_SHELL + 3]) assert.ok(last.processes.some((p) => p.pid === pid), `pid ${pid} is recorded`);
+    assert.match(desktop.lines[13], /one AIM shell \(pid 4410\) and one server \(pid 4411\) run from \/tmp\/\.mount_AIM-1\.NewOne/);
+  });
+
+  it('counts the mount of a second run of the new file too, and names both shells', async () => {
+    const { failed } = await failing(['two-aims']);
+    assert.deepEqual(failed.map((r) => r.id), ['update-restarted']);
+    assert.match(failed[0].line, /the run's new FUSE mounts: expected exactly one, observed 2:/);
+    assert.match(failed[0].line, /the AIM shell under .*: expected exactly one, observed 2: aim \(pid 4410\), aim \(pid 4450\)/);
+  });
+
+  it('never takes a same-named AppImage of another folder for the run\'s, whatever it mounts, and leaves it alone', async () => {
+    const { desktop, outcome } = await failing(['same-name-during-second']);
+    assert.ok(!outcome.cleanUp.ended.some((e) => [7001, 7002, 7003].includes(e.pid)), 'none of the other folder\'s processes was ended');
+    assert.ok(![...desktop.mounts].includes('/tmp/.mount_AIM-1.Elsewhere'));
+    assert.ok(![...parseState(desktop.written.at(-1)).mounts].includes('/tmp/.mount_AIM-1.Elsewhere'));
+  });
+
+  it('passes step 12 on the line of the partial download and says how much was downloaded', async () => {
+    const { desktop, outcome } = await failing([]);
+    assert.equal(outcome.ok, true);
+    assert.match(desktop.lines[11], /electron-updater downloaded only the changed parts \(Full: 401,408\.14 KB, To download: 0 KB \(0%\)\)/);
+  });
+
+  it('fails step 12 when the updater fell back to the whole file, quoting its line, and when its line about the changed parts is missing', async () => {
+    const fallback = await failing(['download-fallback']);
+    assert.deepEqual(fallback.failed.map((r) => r.id), ['update-ready']);
+    assert.match(fallback.failed[0].line, /the partial download: expected the changed parts only, observed "aim: update: updater: error: Cannot download differentially, fallback to full download: Error: the range request was answered 200"/);
+    const missing = await failing(['no-download-line']);
+    assert.deepEqual(missing.failed.map((r) => r.id), ['update-ready']);
+    assert.match(missing.failed[0].line, /the line "Full: <size>, To download: <size> \(<n>%\)" in shell\.log: expected it, observed none/);
+    assert.deepEqual(missing.desktop.feeds.map((f) => f.closed), [true]);
   });
 
   it('fails step 12 naming the line it waited for when the AIM never says its update is ready, and a ready line from before the round does not pass it', async () => {
@@ -1664,6 +1752,21 @@ describe('the update round', () => {
     const { failed } = await failing(['old-stays']);
     assert.deepEqual(failed.map((r) => r.id), ['update-restarted']);
     assert.match(failed[0].line, /the old AIM's processes: expected all gone within 30 s, observed \["aim \(pid 4300\)"/);
+  });
+
+  it('names what keeps the old FUSE server alive: the process that holds the read end of its keepalive pipe, with its pid, name and program', async () => {
+    const { failed } = await failing(['old-stays', 'keepalive-held']);
+    assert.match(failed[0].line, /what keeps the old FUSE server AIM-1\.20\.4-lin \(pid 4310\) alive: the read end of its keepalive pipe \(pipe:\[900\]\) is held by node \(pid 4301, \/tmp\/\.mount_AIM-1\.UpdOld\/resources\/aim\/node\/bin\/node\)/);
+  });
+
+  it('says when no process holds that read end, and when the descriptors could not be read', async () => {
+    assert.match((await failing(['old-stays'])).failed[0].line, /what keeps the old FUSE server AIM-1\.20\.4-lin \(pid 4310\) alive: no process holds the read end of its keepalive pipe \(pipe:\[900\]\)/);
+    assert.match((await failing(['old-stays', 'keepalive-unreadable'])).failed[0].line, /what keeps the old FUSE server AIM-1\.20\.4-lin \(pid 4310\) alive: its descriptors could not be read/);
+  });
+
+  it('asks nothing of the descriptors when the old AIM ended', async () => {
+    const { desktop } = await failing([]);
+    assert.ok(!desktop.lines.some((line) => line.includes('keepalive')));
   });
 
   it('fails step 14 when the page is not served within a minute of the old AIM\'s end, asking for the one address', async () => {
@@ -1753,11 +1856,51 @@ describe('what the update round judges, on its own', () => {
     const anyway = 'aim: update: the old AIM (process 4300) was still running after 30 s; starting anyway';
     assert.deepEqual(oldAimLineProblems(log(gone)), []);
     assert.deepEqual(oldAimLineProblems(log(waiting, gone)), []);
+    assert.deepEqual(oldAimLineProblems(log('aim: update: the old AIM is gone after 1234 ms; starting')), [], 'whole milliseconds, as the shell writes them');
+    assert.match(oldAimLineProblems(log('aim: update: the old AIM is gone after 1234.5 ms; starting')).join(), /observed none/, 'the old fractional form is not the line');
     assert.match(oldAimLineProblems(log(waiting)).join(), /the new AIM's line about the old one: expected "the old AIM is gone after <ms> ms; starting" in shell\.log, observed none; /);
     assert.match(oldAimLineProblems(log('')).join(), /observed none/);
     const problem = oldAimLineProblems(log(waiting, anyway)).join();
     assert.match(problem, /observed "aim: update: the old AIM \(process 4300\) was still running after 30 s; starting anyway": the new AIM started while the old one still ran/);
     assert.equal(oldAimLineProblems(log(waiting, anyway)).length, 1);
+  });
+
+  it('reads the file and the mount point the runtime sets in a process\'s environment, and nothing when there is none', () => {
+    assert.deepEqual(appVariablesOf(`HOME=/home/a\0APPIMAGE=${NEW_FILE}\0APPDIR=${NEW_MOUNT}/\0`), { appImage: NEW_FILE, appDir: NEW_MOUNT });
+    assert.deepEqual(appVariablesOf('\0'.repeat(50)), { appImage: undefined, appDir: undefined });
+    assert.deepEqual(appVariablesOf(undefined), { appImage: undefined, appDir: undefined });
+  });
+
+  const server = { pid: 4310, name: 'AIM-1.20.4-linu', exe: FIRST_COPY };
+
+  it('names what keeps an old FUSE server alive: the processes that hold the read end of its keepalive pipe, each with its pid, name and program', () => {
+    const words = keepaliveWords({ server, serverPipes: ['900'], holders: [{ pid: 5, name: 'node', exe: '/tmp/.mount_x/node' }, { pid: 6, name: 'sh', exe: '/usr/bin/dash' }], unreadable: 2, scanned: 40 });
+    assert.equal(words, 'what keeps the old FUSE server AIM-1.20.4-linu (pid 4310) alive: the read end of its keepalive pipe (pipe:[900]) is held by node (pid 5, /tmp/.mount_x/node), sh (pid 6, /usr/bin/dash); 2 of the 40 processes could not be read');
+  });
+
+  it('says so when nobody that could be read holds it, and when the server\'s own pipes could not be read or it has no write end', () => {
+    assert.match(keepaliveWords({ server, serverPipes: ['900'], holders: [], unreadable: 0, scanned: 40 }), /no process holds the read end of its keepalive pipe \(pipe:\[900\]\) among the 40 that were read$/);
+    assert.match(keepaliveWords({ server, serverPipes: ['900'], holders: [], unreadable: 3, scanned: 40 }), /no process holds the read end .* among the 37 that could be read \(3 of 40 could not\)$/);
+    assert.match(keepaliveWords({ server, serverPipes: undefined, holders: [], unreadable: 0, scanned: 0 }), /its descriptors could not be read$/);
+    assert.match(keepaliveWords({ server, serverPipes: [], holders: [], unreadable: 0, scanned: 0 }), /it holds no pipe it writes to$/);
+  });
+
+  const downloaded = 'aim: update: updater: Full: 401,408.14 KB, To download: 12.5 KB (0%)';
+  const fellBack = 'aim: update: updater: error: Cannot download differentially, fallback to full download: Error: the range request was answered 200';
+
+  it('wants electron-updater\'s own line that says only the changed parts were downloaded, and says how much', () => {
+    assert.deepEqual(partialDownloadProblems(log(downloaded)), { problems: [], words: 'Full: 401,408.14 KB, To download: 12.5 KB (0%)' });
+    assert.deepEqual(partialDownloadProblems(log('aim: update: updater: Full: 400 KB, To download: 0 KB (0%)')).problems, []);
+  });
+
+  it('is red when the updater fell back to the whole file, quoting its line, and when the line is missing', () => {
+    const fallback = partialDownloadProblems(log(fellBack)).problems.join('\n');
+    assert.match(fallback, /the partial download: expected the changed parts only, observed "aim: update: updater: error: Cannot download differentially, fallback to full download: Error: the range request was answered 200"/);
+    assert.match(fallback, /the line "Full: <size>, To download: <size> \(<n>%\)" in shell\.log: expected it, observed none/);
+    const none = partialDownloadProblems(log('aim: update: 1.20.5 is ready')).problems;
+    assert.equal(none.length, 1);
+    assert.match(none[0], /observed none; shell\.log since the round began: /);
+    assert.equal(partialDownloadProblems(log(fellBack, downloaded)).problems.length, 1, 'a fallback is red even when a line of the full download is there too');
   });
 
   it('reads the health route\'s answer: the route\'s JSON, or nothing', () => {
@@ -1886,6 +2029,35 @@ describe('the real parts of the update round: the page, the link and the mode', 
       assert.equal(await world.fs.mode(file), 0o755);
     } finally {
       rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('reads the pipe ends of real processes: the one that writes a pipe and the one that reads it share its inode (POSIX only: sh and /proc/<pid>/fd)', { skip: process.platform === 'win32' && 'POSIX only: sh and /proc' }, async () => {
+    const world = worldOf();
+    const shell = spawn('/bin/sh', ['-c', 'sleep 30 | sleep 30'], { stdio: 'ignore' });
+    let sleepers = [];
+    try {
+      for (let tries = 0; tries < 100 && sleepers.length < 2; tries += 1) {
+        await sleep(50); // NOSONAR S9382: one look after another, a pause between
+        sleepers = (await world.procs.scan()).filter((p) => p.ppid === shell.pid && p.name === 'sleep');
+      }
+      assert.equal(sleepers.length, 2, 'the two sleeps of the pipeline');
+      const ends = await Promise.all(sleepers.map((p) => world.procs.pipeEnds(p.pid)));
+      const written = ends.flat().filter((e) => e.end === 'write');
+      const read = ends.flat().filter((e) => e.end === 'read');
+      assert.equal(written.length, 1);
+      assert.equal(read.length, 1);
+      assert.equal(read[0].inode, written[0].inode, 'the same pipe');
+      assert.equal(await world.procs.pipeEnds(2 ** 22 + 1), undefined, 'a process that is not there has no descriptors to read');
+    } finally {
+      for (const p of sleepers) {
+        try {
+          process.kill(p.pid);
+        } catch {
+          // already gone
+        }
+      }
+      shell.kill();
     }
   });
 

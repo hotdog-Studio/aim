@@ -28,15 +28,17 @@
 //
 // Then the AppImage updates itself, five more steps (the updater is off while the smoke variable is set, so this round starts the first copy without it). The release it updates to is the same file under the next patch version's
 // name, a hard link beside the run's other files, served from a loopback feed (scripts/update-feed.mjs) as the update file of the file's architecture; the app is started with the feed and the test switch that restarts it:
-//   12 Update: ready: the AppImage says in its shell log that the next version is ready (it checked, downloaded and verified it).
+//   12 Update: ready: the AppImage says in its shell log that the next version is ready (it checked, downloaded and verified it), and electron-updater's own line says it downloaded only the changed parts
+//      (`Full: <size>, To download: <size> (<n>%)`); a line that it could not download that way and fell back to the whole file fails the step, quoted.
 //   13 Update: installed: it says it is installing; the old file is gone, the file under the next version's name is in the same folder and executable, and the log says the AppImage is now that file.
-//   14 Update: restarted: the old AIM and its mount are gone; exactly one AIM shell and one server run from the new file's mount; the page answers within a minute of the old AIM's end; the new AIM's log says the old one is gone (`the old AIM is gone after <ms> ms; starting`, whether it waited or not) and never that it started anyway.
+//   14 Update: restarted: the old AIM and its mount are gone (an old FUSE server that outlives the old AIM is named with the processes that hold the read end of its keepalive pipe); exactly one AIM shell and one server run from the new file's mount (the mount is the run's by what runs
+//      from it: a process under it whose environment names a copy of the run as APPIMAGE and the mount as APPDIR); the page answers within a minute of the old AIM's end; the new AIM's log says the old one is gone (`the old AIM is gone after <ms> ms; starting`, whether it waited or not) and never that it started anyway.
 //   15 Update: entries: the menu entry and the autostart entry now name the new file, exactly; desktop.json still says start at sign-in; the user's own entries are as they were.
 //   16 Update: quit: `<new file> --quit` exits 0 and nothing of the run is left, the new file's own processes, windows and mount included; the app's own log shows an orderly stop from that quit.
 // The bytes are the same build's, so the AIM that comes back still reports the build's own version. Each of the two logs is judged only from where it ended when the round (or the quit) began: the run's earlier lines prove nothing.
 //
 // The run's processes are every process the check started and their descendants, every process whose program lies under one of the run's FUSE mounts, and the FUSE servers whose program
-// is one of the two copies. Each is recorded with its start time (so a pid the system reuses is never taken) in the run's RECORD, `$XDG_RUNTIME_DIR/aim-desktop-check/run-state.json`: the
+// is one of the run's copies. A mount is the run's when what runs from it was started from one of them (the AIM an update starts is nobody's child by then, so its environment says it). Each is recorded with its start time (so a pid the system reuses is never taken) in the run's RECORD, `$XDG_RUNTIME_DIR/aim-desktop-check/run-state.json`: the
 // session's own folder (made private, mode 0700), which lives exactly as long as the session whose processes it names, so no build's workspace delete and no other branch's workspace hides it.
 // Only a run whose first step got past the earlier leftovers writes it, so a start that fails never overwrites an earlier run's record. `--clean-up` reads the record there, whatever the workspace
 // is: it ends exactly the recorded processes that still run (TERM, then KILL), names them, checks that no window of theirs is left, removes the record (and its folder when empty) once nothing
@@ -249,16 +251,45 @@ function hasServerOf(p, list, copies) {
 }
 
 /**
- * The mount points of the mounts the run made: the new AppImage mounts (`before` are the ones there when the run began) that are the run's by what they mount, never by a file name alone:
- * the mount's source names one of the run's `copies`, or a process the run started (`roots` are `{ pid, started }`, `list` is a scan) or one under a FUSE server whose program is a copy runs
- * from it, or a runtime the check started `printed` it. Another program's AppImage, mounted while the run goes (a same-named one from another folder too), is none of them.
+ * What the runtime of an AppImage sets in the environment of the app it starts, from a process's `environ` text: the file it was started from (`APPIMAGE`) and the folder it mounted itself at (`APPDIR`, with
+ * no trailing slash); each undefined when the text has none (the text of a process whose environment block was overwritten has none, and neither has a text that could not be read).
  */
-export function ownMountPoints({ mounts, before, list, roots, printed, copies = [] }) {
+export function appVariablesOf(text) {
+  const variables = parseEnviron(text ?? '');
+  const value = (name) => variables.find(([key]) => key === name)?.[1];
+  const appDir = value('APPDIR');
+  return { appImage: value('APPIMAGE'), appDir: appDir === undefined ? undefined : withoutTrailingSlashes(appDir) };
+}
+
+/** A folder's name without the slashes at its end (the root stays). */
+function withoutTrailingSlashes(folder) {
+  let end = folder.length;
+  while (end > 1 && folder[end - 1] === '/') end -= 1;
+  return folder.slice(0, end);
+}
+
+/** Whether a program lies under a folder. */
+const isUnder = (exe, folder) => exe !== undefined && exe.startsWith(folder.endsWith('/') ? folder : `${folder}/`);
+
+/**
+ * The mount points of the mounts the run made: the new AppImage mounts (`before` are the ones there when the run began) that are the run's by what runs from them, never by a file name: a process the run
+ * started (`roots` are `{ pid, started }`, `list` is a scan) runs from it, or a process that runs from it has a FUSE server of a copy among its ancestors, or a process that runs from it was started from one of
+ * the run's `copies` (`environs` maps a pid to what its environment says, `{ appImage, appDir }`, as `appVariablesOf` reads it: the runtime sets both before it starts the app, so `APPIMAGE` is the file and
+ * `APPDIR` is the mount point; this is the one that holds for an AIM another AIM of the run started and that has since lost its parent, as the app an update starts has), or a runtime the check
+ * started `printed` it. The mount's source is the file's bare name (`AIM-1.20.5-linux-x86_64.AppImage`, not a path), the same for the same-named file of another folder, so it decides nothing: another
+ * program's AppImage, mounted while the run goes, is none of the above.
+ */
+export function ownMountPoints({ mounts, before, list, roots, printed, copies = [], environs = new Map() }) {
   const started = runProcessesOf({ list, roots, mounts: [], copies: [] });
-  const under = (exe, point) => exe !== undefined && exe.startsWith(point.endsWith('/') ? point : `${point}/`);
-  const runsFrom = (point) => started.some((p) => under(p.exe, point)) || list.some((p) => p.state !== 'Z' && under(p.exe, point) && hasServerOf(p, list, copies));
+  const startedFromACopy = (p, point) => {
+    const variables = environs.get(p.pid);
+    return variables?.appImage !== undefined && copies.includes(variables.appImage) && variables.appDir === point;
+  };
+  const runsFrom = (point) =>
+    started.some((p) => isUnder(p.exe, point)) ||
+    list.some((p) => p.state !== 'Z' && isUnder(p.exe, point) && (hasServerOf(p, list, copies) || startedFromACopy(p, withoutTrailingSlashes(point))));
   return appImageMounts(mounts, before)
-    .filter((m) => printed.includes(m.mountPoint) || copies.includes(m.source) || runsFrom(m.mountPoint))
+    .filter((m) => printed.includes(m.mountPoint) || runsFrom(m.mountPoint))
     .map((m) => m.mountPoint);
 }
 
@@ -716,6 +747,26 @@ export function createWorld({ env, log = console.log, trace = false }) {
           return undefined;
         }
       },
+      // The pipe ends a process holds: [{ inode, end: 'read' | 'write' }], from its descriptors and their flags (read-only); undefined when its descriptors cannot be read (another user's process, one that ended).
+      pipeEnds: async (pid) => {
+        try {
+          const fds = await readdir(`/proc/${pid}/fd`);
+          const ends = await Promise.all(
+            fds.map(async (fd) => {
+              try {
+                const inode = /^pipe:\[(\d+)\]$/.exec(await readlink(`/proc/${pid}/fd/${fd}`))?.[1];
+                const flags = inode === undefined ? undefined : /^flags:\s+([0-7]+)/m.exec(await readFile(`/proc/${pid}/fdinfo/${fd}`, 'utf8'))?.[1];
+                return inode === undefined || flags === undefined ? [] : [{ inode, end: (Number.parseInt(flags, 8) & 3) === 0 ? 'read' : 'write' }];
+              } catch {
+                return []; // the descriptor was closed meanwhile
+              }
+            }),
+          );
+          return ends.flat();
+        } catch {
+          return undefined;
+        }
+      },
       cmdline: async (pid) => {
         try {
           return (await readFile(`/proc/${pid}/cmdline`, 'utf8')).replaceAll('\0', ' ').trim();
@@ -900,11 +951,22 @@ function beginStep(ctx, boundMs) {
   ctx.deadline = ctx.world.now() + boundMs;
 }
 
+/**
+ * The mount points of the new AppImage mounts that are the run's (`ownMountPoints`). The environment of a process is read only for one that runs from a new mount the run has not recorded yet (a few
+ * processes, and none once the mount is recorded), because that is what says an app started from one of the run's copies runs from it.
+ */
+async function ownMounts(ctx, list, mounts) {
+  const fresh = appImageMounts(mounts, ctx.baselineMounts).map((m) => m.mountPoint).filter((point) => !ctx.mounts.has(point));
+  const candidates = list.filter((p) => p.state !== 'Z' && fresh.some((point) => isUnder(p.exe, point)));
+  const environs = new Map(await Promise.all(candidates.map(async (p) => [p.pid, appVariablesOf(await ctx.world.procs.environ(p.pid))])));
+  return ownMountPoints({ mounts, before: ctx.baselineMounts, list, roots: ctx.roots, printed: [], copies: copiesOf(ctx), environs });
+}
+
 /** Records the run's processes and mounts (and writes the record, once the run may): what a clean-up needs if the check is cut off right after this. */
 async function track(ctx) {
   const { world } = ctx;
   const [list, mountText] = await Promise.all([world.procs.scan(), world.procs.mountinfo()]);
-  for (const point of ownMountPoints({ mounts: parseMountinfo(mountText), before: ctx.baselineMounts, list, roots: ctx.roots, printed: [], copies: copiesOf(ctx) })) ctx.mounts.add(point);
+  for (const point of await ownMounts(ctx, list, parseMountinfo(mountText))) ctx.mounts.add(point);
   const mine = runProcessesOf({ list, roots: ctx.roots, mounts: [...ctx.mounts], copies: copiesOf(ctx) });
   for (const p of mine) ctx.known.set(processKey(p), { pid: p.pid, started: p.started, name: p.name, exe: p.exe });
   if (ctx.recording) {
@@ -1315,13 +1377,13 @@ async function stepNotification(ctx) {
 const serverNodes = (list, mount) => list.filter((p) => p.state !== 'Z' && p.exe !== undefined && p.exe.startsWith(`${mount}/`) && path.posix.basename(p.exe) === 'node');
 
 /**
- * The mount points of the run's FUSE mounts that exist now: the ones the run recorded, and any new mount that is the run's by what it mounts (its source names a copy, or a process under a
- * FUSE server whose program is a copy runs from it). Never one judged by its file name alone: another program's AppImage, mounted while the run goes, is not the run's.
+ * The mount points of the run's FUSE mounts that exist now: the ones the run recorded, and any new mount that is the run's by what runs from it (`ownMountPoints`). Never one judged by its file name
+ * alone: another program's AppImage, mounted while the run goes, is not the run's.
  */
 async function runMounts(ctx) {
   const [list, mountText] = await Promise.all([ctx.world.procs.scan(), ctx.world.procs.mountinfo()]);
   const mounts = parseMountinfo(mountText);
-  const own = new Set(ownMountPoints({ mounts, before: ctx.baselineMounts, list, roots: ctx.roots, printed: [], copies: copiesOf(ctx) }));
+  const own = new Set(await ownMounts(ctx, list, mounts));
   return appImageMounts(mounts, ctx.baselineMounts)
     .map((m) => m.mountPoint)
     .filter((point) => ctx.mounts.has(point) || own.has(point));
@@ -1422,6 +1484,22 @@ function missingLine(line, log, within) {
 const logWords = (log) => `shell.log since the round began: ${log.trim() === '' ? 'nothing' : json(log.trim().slice(-300))}`;
 
 /**
+ * What the shell log (since the round began) says of the update's download: electron-updater's own line for a differential download (`Full: <size>, To download: <size> (<n>%)`, which its
+ * `DifferentialDownloader` writes before it fetches the changed parts, and AIM relays into the shell log) is there, and no line says it could not download that way and fell back to the whole file
+ * (`Cannot download differentially, fallback to full download: ...`). The served file is the same bytes under the next name, so the part to download is none or little: no size is pinned.
+ * Returns `{ problems, words }`: `words` is the updater's line (without AIM's prefix) when it is there.
+ */
+export function partialDownloadProblems(log) {
+  const lines = log.split('\n');
+  const fallback = lines.find((line) => line.includes('Cannot download differentially'));
+  const found = lines.map((line) => /aim: update: updater: (Full: [\d,.]+ KB, To download: [\d,.]+ KB \(\d+%\))/.exec(line)?.[1]).find((words) => words !== undefined);
+  const problems = [];
+  if (fallback !== undefined) problems.push(`the partial download: expected the changed parts only, observed ${json(fallback.slice(fallback.indexOf('aim: update:')))}: the updater fell back to the whole file`);
+  if (found === undefined) problems.push(missingLine('Full: <size>, To download: <size> (<n>%)', log));
+  return { problems, words: found };
+}
+
+/**
  * What is wrong after the app said it installs: its log (since the round began) has the installing line and the one that names the new file, the old file is gone (the updater deletes it before it moves the new one in),
  * and the new file is in the old one's folder and executable. `newMode` is the new file's permission bits, undefined when it is not there.
  */
@@ -1441,11 +1519,12 @@ export function updateInstalledProblems({ log, next, oldFile, oldExists, newFile
  * What is wrong after the restart: the old AIM's processes (`oldAlive`: `[{ pid, name }]`) and mounts (`oldMountsLeft`) are gone; the run has exactly one new mount (`newMounts`: every mount of the run that is not the old
  * one: each run of an AppImage makes its own, so a second AIM of the new file has a second mount), and over all of them exactly one AIM shell (`shells`) and exactly one server (`servers`: the Node programs under them that
  * no other Node program of them started); the health route answered 200 within a minute of the old AIM's end with the build's own version (`page`: `{ port, status, answer }`, `answer` the route's JSON, `version` the build's);
- * and the new AIM's own lines in the shell log (since the round began) say it found the old one gone.
+ * and the new AIM's own lines in the shell log (since the round began) say it found the old one gone. `keepalive` are the sentences that say what keeps an old FUSE server alive (`keepaliveWords`), when one is.
  */
-export function updateRestartedProblems({ oldAlive, oldMountsLeft, newMounts, shells, servers, page, version, log }) {
+export function updateRestartedProblems({ oldAlive, oldMountsLeft, newMounts, shells, servers, page, version, log, keepalive = [] }) {
   const problems = [];
   if (oldAlive.length > 0) problems.push(`the old AIM's processes: expected all gone within ${seconds(OLD_END_MS)}, observed ${json(oldAlive.map((p) => describeProcess(p)))}`);
+  problems.push(...keepalive);
   if (oldMountsLeft.length > 0) problems.push(`the old AIM's FUSE mount: expected it gone, observed ${json(oldMountsLeft)}`);
   const mountWords = newMounts.length === 0 ? 'none' : `${newMounts.length}: ${json(newMounts)}`;
   if (newMounts.length !== 1) problems.push(`the run's new FUSE mounts: expected exactly one, observed ${mountWords}`);
@@ -1575,10 +1654,12 @@ async function stepUpdateReady(ctx) {
     return undefined;
   });
   if (arrived !== true) throw new StepFailure([missingLine(ready, await shellSince(ctx), BOUNDS_MS.updateReady)]);
+  const download = partialDownloadProblems(await shellSince(ctx));
+  if (download.problems.length > 0) throw new StepFailure(download.problems);
   const list = await track(ctx);
   ctx.update.oldKnown = [...ctx.known.values()].filter((rec) => isAlive(list, rec));
   ctx.update.oldMounts = new Set(ctx.mounts);
-  return `the feed (${ctx.update.feed.url}) offers ${path.posix.basename(release)} (${made}) as ${updateFileName(arch)}, the AIM started with it, and its shell log says ${next} is ready`;
+  return `the feed (${ctx.update.feed.url}) offers ${path.posix.basename(release)} (${made}) as ${updateFileName(arch)}, the AIM started with it, and its shell log says ${next} is ready; electron-updater downloaded only the changed parts (${download.words})`;
 }
 
 async function stepUpdateInstalled(ctx) {
@@ -1594,6 +1675,41 @@ async function stepUpdateInstalled(ctx) {
   const problems = judged(arrived ?? (await look()));
   if (problems.length > 0) throw new StepFailure(problems);
   return `the log says it is installing ${u.next} and starting it and that the AppImage is now ${u.newFile}; the old file is gone, and the new one is there and executable (mode ${((await world.fs.mode(u.newFile)) ?? 0).toString(8)})`;
+}
+
+/**
+ * The sentence for an old FUSE server that outlives the old AIM: what keeps it alive is the read end of the pipe it holds the write end of (the runtime ends the server when nobody holds that read end any more).
+ * `serverPipes` are the inodes of the pipes the server writes to (undefined when its descriptors could not be read), `holders` the other processes that hold a read end of one of them (`{ pid, name, exe }`),
+ * `scanned` how many processes were looked at and `unreadable` how many of those had descriptors that could not be read.
+ */
+export function keepaliveWords({ server, serverPipes, holders, unreadable, scanned }) {
+  const head = `what keeps the old FUSE server ${server.name} (pid ${server.pid}) alive:`;
+  if (serverPipes === undefined) return `${head} its descriptors could not be read`;
+  if (serverPipes.length === 0) return `${head} it holds no pipe it writes to`;
+  const pipes = serverPipes.map((inode) => `pipe:[${inode}]`).join(', ');
+  if (holders.length > 0) {
+    const unread = unreadable > 0 ? `; ${unreadable} of the ${scanned} processes could not be read` : '';
+    return `${head} the read end of its keepalive pipe (${pipes}) is held by ${holders.map((p) => describeWithProgram(p)).join(', ')}${unread}`;
+  }
+  const readable = scanned - unreadable;
+  const among = unreadable === 0 ? `among the ${scanned} that were read` : `among the ${readable} that could be read (${unreadable} of ${scanned} could not)`;
+  return `${head} no process holds the read end of its keepalive pipe (${pipes}) ${among}`;
+}
+
+/**
+ * For each old FUSE server still running (an old process whose program is one of the run's copies): the sentence that names what holds the read end of its keepalive pipe (`keepaliveWords`). Read-only: the
+ * server's own descriptors, then the descriptors of every process of `list`, once, when an old FUSE server outlives the old AIM.
+ */
+async function keepaliveLines(ctx, alive, list) {
+  const servers = alive.filter((p) => copiesOf(ctx).includes(p.exe));
+  if (servers.length === 0) return [];
+  const ends = new Map(await Promise.all(list.map(async (p) => [p.pid, await ctx.world.procs.pipeEnds(p.pid)])));
+  const unreadable = [...ends.values()].filter((read) => read === undefined).length;
+  return servers.map((server) => {
+    const serverPipes = ends.get(server.pid)?.filter((e) => e.end === 'write').map((e) => e.inode);
+    const holders = list.filter((p) => p.pid !== server.pid && (ends.get(p.pid) ?? []).some((e) => e.end === 'read' && serverPipes?.includes(e.inode)));
+    return keepaliveWords({ server, serverPipes, holders, unreadable, scanned: list.length });
+  });
 }
 
 /** The old AIM's processes that still run and its mounts that are still mounted. */
@@ -1625,7 +1741,8 @@ async function stepUpdateRestarted(ctx) {
   const shells = shellsUnder(list, newMounts);
   const servers = serversRootsUnder(list, newMounts);
   const page = { port: ctx.ports[0], status: seen?.status, answer: seen?.status === 200 ? parseHealth(seen.body) : undefined };
-  const problems = updateRestartedProblems({ oldAlive: old.alive, oldMountsLeft: old.mounts, newMounts, shells, servers, page, version: ctx.version, log: await shellSince(ctx) });
+  const keepalive = await keepaliveLines(ctx, old.alive, list);
+  const problems = updateRestartedProblems({ oldAlive: old.alive, oldMountsLeft: old.mounts, newMounts, shells, servers, page, version: ctx.version, log: await shellSince(ctx), keepalive });
   if (problems.length > 0) throw new StepFailure(problems);
   return `the old AIM and its mount are gone, one AIM shell (pid ${shells[0].pid}) and one server (pid ${servers[0].pid}) run from ${newMounts[0]}, ${url} answered 200 with the build's version ${ctx.version}, and the new AIM's log says the old one was gone`;
 }
