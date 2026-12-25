@@ -1142,6 +1142,39 @@ describe('busy cameras', () => {
     expect(src.opens).toBe(1);
   });
 
+  it('shows the new sentence when a later poll names another holder, or another process, and keeps a named holder when a later poll names none', async () => {
+    const src = camera();
+    src.busy = true;
+    src.problem = HOLDER;
+    const dm = make([src]);
+    await dm.tick();
+    expect(dm.get(ID)).toMatchObject({ state: 'error', message: HOLDER });
+    const OTHER_PID = 'AIM cannot open the camera: darktable (pid 9876) is using it. Close that program and try again.';
+    const OTHER_PROGRAM = 'AIM cannot open the camera: digiKam (pid 1234) is using it. Close that program and try again.';
+    src.problem = OTHER_PID;
+    await dm.tick();
+    expect(dm.get(ID)).toMatchObject({ state: 'error', message: OTHER_PID });
+    src.problem = OTHER_PROGRAM;
+    await dm.tick();
+    expect(dm.get(ID)).toMatchObject({ state: 'error', message: OTHER_PROGRAM });
+    src.problem = undefined;
+    await dm.tick();
+    expect(dm.get(ID)).toMatchObject({ state: 'error', message: OTHER_PROGRAM });
+    expect(src.opens).toBe(0);
+  });
+
+  it('shows the holder a poll names over the plain busy sentence of an open that failed busy', async () => {
+    const src = camera();
+    src.openFails = new BusyError('Camera busy or locked');
+    const dm = make([src]);
+    await dm.tick();
+    expect(dm.get(ID)).toMatchObject({ state: 'error', message: 'Camera busy or locked' });
+    src.busy = true;
+    src.problem = HOLDER;
+    await dm.tick();
+    expect(dm.get(ID)).toMatchObject({ state: 'error', message: HOLDER });
+  });
+
   it('says the holder from a BusyError of open(), and opens again once the camera is free', async () => {
     const src = camera();
     src.openFails = new BusyError(HOLDER);

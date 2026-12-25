@@ -192,18 +192,24 @@ interface Tick {
  * holds it: a poll that finds it free and answering admits it again.
  */
 function heldAside(device: Device): boolean {
-  const held = (device.message !== undefined && device.message === device.holdMessage) || device.message === CAMERA_BUSY_MESSAGE || device.message === CAMERA_UNREACHABLE_MESSAGE;
-  return device.state === 'error' && held && device.jobId === undefined;
+  return device.state === 'error' && showsHold(device) && device.jobId === undefined;
 }
+
+/** Whether the sentence a device shows is one of a hold: a camera held by a program, or a network camera that does not answer. */
+const showsHold = (device: Device): boolean =>
+  (device.message !== undefined && device.message === device.holdMessage) || device.message === CAMERA_BUSY_MESSAGE || device.message === CAMERA_UNREACHABLE_MESSAGE;
 
 /**
  * The message a poll's flags put on an idle device: a network camera that does not answer always reads
  * "not reachable"; one that turns busy replaces that message (a free card that turns busy keeps its
- * state and shows the flag).
+ * state and shows the flag). A camera already shown held shows the holder a later poll names, so a change of
+ * program or of process shows; a poll that names none leaves the sentence that does.
  */
 function flaggedMessage(device: Device, info: DeviceInfo): string | undefined {
   if (info.unreachable === true) return CAMERA_UNREACHABLE_MESSAGE;
-  return info.busy === true && device.message === CAMERA_UNREACHABLE_MESSAGE ? polledHold(info) : undefined;
+  if (info.busy !== true) return undefined;
+  if (device.message === CAMERA_UNREACHABLE_MESSAGE) return polledHold(info);
+  return showsHold(device) ? info.problem : undefined;
 }
 
 /** A finished job's card, read afresh (the state may have moved while a release awaited); an ejected card is a finished one. */
