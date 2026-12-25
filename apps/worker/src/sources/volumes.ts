@@ -9,6 +9,8 @@ import path from 'node:path';
 import { z } from 'zod';
 import type { Platform } from '@aim/core/platform';
 import type { DeviceInfo, EjectResult, Source, SourceCapabilities, SourceSession, SourceType } from '@aim/core/plugins';
+import { ROOT_STAT_TIMEOUT_MS, boundedStat } from '../fsutil.ts';
+import type { StatTimer } from '../fsutil.ts';
 import { volumeIdFor } from '../lsblk.ts';
 import { isWithinRoot } from '../root-compare.ts';
 import { DirSession } from './dir-session.ts';
@@ -69,6 +71,10 @@ export interface VolumesSourceDeps {
   log: (line: string) => void;
   /** The real path of a folder (`fs.promises.realpath`); a test passes its own. Used on Linux only, to find the drive a link to a folder of AIM's leads onto. */
   realpath?: (p: string) => Promise<string>;
+  /** How long a folder's real path has to answer; default `ROOT_STAT_TIMEOUT_MS`. */
+  realpathTimeoutMs?: number;
+  /** The bound's timer; tests fire it by hand. */
+  timer?: StatTimer;
   /** The platform the lister is for: how roots are compared (`root-compare.ts`), whether the Windows system drive is an own root, and which words an eject uses. No default. */
   platform: Platform;
 }
@@ -102,6 +108,10 @@ export class VolumesSource implements Source {
    * with that id; the entry goes when the key leaves the listing, shows another id, or is seen mounted again (the user opened it in the file manager).
    */
   private readonly ejected = new Map<string, string>();
+  /** The real-path asks still open, by folder: a folder on a stalled mount holds one thread, not one per poll. */
+  private readonly realAsks = new Map<string, Promise<string | undefined>>();
+  /** The last real path each folder gave, used when a later ask does not answer within the bound. */
+  private readonly realKnown = new Map<string, string | undefined>();
   private readonly deps: VolumesSourceDeps;
 
   constructor(deps: VolumesSourceDeps) {
@@ -115,8 +125,30 @@ export class VolumesSource implements Source {
     const system: OwnRoot[] = platform === 'win32' && systemDrive !== undefined ? [{ path: `${systemDrive}${path.win32.sep}`, why: 'the Windows system drive' }] : [];
     const own = this.deps.ownRoots();
     if (platform !== 'linux') return [...system, ...own];
-    const real = await Promise.all(own.map(async (root) => ({ path: await this.realOf(root.path), why: root.why })));
+    const real = await Promise.all(own.map(async (root) => ({ path: await this.realBounded(root.path), why: root.why })));
     return [...system, ...own, ...real.flatMap((root) => (root.path === undefined ? [] : [{ path: root.path, why: root.why }]))];
+  }
+
+  /**
+   * `realOf` within a bound: a folder of AIM's on a mount that does not answer (a network share that is down) must not hold the poll, and with it
+   * every card to come. A folder whose ask is still open is not asked again; one that does not answer in time is judged by the last real path it gave,
+   * or by its plain path alone when it never gave one.
+   */
+  private realBounded(p: string): Promise<string | undefined> {
+    let ask = this.realAsks.get(p);
+    if (ask === undefined) {
+      ask = this.realOf(p)
+        .then((real) => {
+          this.realKnown.set(p, real);
+          return real;
+        })
+        .finally(() => {
+          this.realAsks.delete(p);
+        });
+      this.realAsks.set(p, ask);
+    }
+    const open = ask;
+    return boundedStat(p, () => open, this.deps.realpathTimeoutMs ?? ROOT_STAT_TIMEOUT_MS, this.deps.timer).then((answer) => (answer.kind === 'answered' ? answer.value : this.realKnown.get(p)));
   }
 
   /**

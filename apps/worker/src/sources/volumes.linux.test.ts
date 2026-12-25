@@ -485,3 +485,67 @@ describe('a drive that holds a folder AIM writes to, found beyond the first moun
     expect(await sourceOf([drive()], { '/home/alice/Pictures': '/data/Pictures' }).poll()).toHaveLength(1);
   });
 });
+
+describe('a folder of AIM\'s on a mount that does not answer must not hold the card reader\'s poll', () => {
+  const drive = (extra: Partial<VolumeInfo> = {}): VolumeInfo => linuxVolume({ id: 'AAAA-0001', devPath: '/dev/sdd1', mount: '/media/alice/BACKUP', label: 'BACKUP', size: 2_000_000_000_000, ...extra });
+  const lister: VolumeLister = { list: async () => [drive()], confirm: async () => 'same' };
+
+  /** A source whose real-path bound is fired by hand: `fire()` ends every bound that is open. */
+  const boundBy = (realpath: (p: string) => Promise<string>): { source: VolumesSource; fire: () => Promise<void> } => {
+    const open: Array<() => void> = [];
+    const source = new VolumesSource({
+      lister,
+      instance: 'volumes',
+      ownRoots: () => roots,
+      log: (line) => log.push(line),
+      platform: 'linux',
+      realpath,
+      timer: (fn) => {
+        open.push(fn);
+        return () => {};
+      },
+    });
+    const fire = async (): Promise<void> => {
+      await new Promise((resolve) => setImmediate(resolve));
+      for (const fn of open.splice(0)) fn();
+    };
+    return { source, fire };
+  };
+
+  it('answers when the real path of a folder never does, still judging the folder by its plain path, and does not ask again while that ask is open', async () => {
+    roots = [{ path: '/media/alice/BACKUP/AIM', why: "AIM's import folder" }];
+    const asked: string[] = [];
+    const { source, fire } = boundBy((p) => {
+      asked.push(p);
+      return new Promise<string>(() => {});
+    });
+    const first = source.poll();
+    await fire();
+    expect(await first).toEqual([]);
+    const second = source.poll();
+    await fire();
+    expect(await second).toEqual([]);
+    expect(asked).toEqual(['/media/alice/BACKUP/AIM']);
+  });
+
+  it('offers the card when no folder of AIM\'s is on it, and the poll still answers while a folder does not', async () => {
+    roots = [{ path: '/home/alice/Pictures/AIM', why: "AIM's import folder" }];
+    const { source, fire } = boundBy(() => new Promise<string>(() => {}));
+    const polled = source.poll();
+    await fire();
+    expect(await polled).toHaveLength(1);
+  });
+
+  it('judges by the last real path that did answer when a later ask of the same folder does not', async () => {
+    roots = [{ path: '/home/alice/Pictures/AIM', why: "AIM's import folder" }];
+    let answers = true;
+    const { source, fire } = boundBy((p) => (answers ? Promise.resolve(p.replace('/home/alice/Pictures', '/media/alice/BACKUP/Pictures')) : new Promise<string>(() => {})));
+    const first = source.poll();
+    await fire();
+    expect(await first).toEqual([]);
+    answers = false;
+    const second = source.poll();
+    await fire();
+    expect(await second).toEqual([]);
+  });
+});
