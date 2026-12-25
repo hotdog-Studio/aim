@@ -1353,7 +1353,26 @@ describe('shippedPrograms: the list a build writes of the programs it ships', ()
     expect(shippedPrograms('').size).toBe(0);
     expect(shippedPrograms(folderWith(undefined)).size).toBe(0);
     fs.mkdirSync(path.join(root, 'bundled', SHIPPED_FILE));
-    expect(shippedPrograms(path.join(root, 'bundled')).size).toBe(0);
+    expect(shippedPrograms(path.join(root, 'bundled'), () => {}).size).toBe(0);
+  });
+
+  it('says nothing for a list that is not there, and says once that a list it cannot read is not known, so PATH is looked in again', () => {
+    setSaidLines(new Set());
+    const said: string[] = [];
+    const log = (line: string): void => void said.push(line);
+    expect(shippedPrograms(folderWith(undefined), log).size).toBe(0);
+    expect(said).toEqual([]);
+    const denied = (): string => {
+      throw Object.assign(new Error('EACCES: permission denied'), { code: 'EACCES' });
+    };
+    expect(shippedPrograms(folderWith('ffmpeg\n'), log, denied).size).toBe(0);
+    expect(said).toHaveLength(1);
+    expect(said[0]).toContain(SHIPPED_FILE);
+    expect(said[0]).toContain('EACCES');
+    expect(said[0]).toContain('PATH');
+    shippedPrograms(folderWith('ffmpeg\n'), log, denied);
+    expect(said).toHaveLength(1);
+    setSaidLines(null);
   });
 });
 

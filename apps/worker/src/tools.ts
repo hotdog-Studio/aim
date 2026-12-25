@@ -360,7 +360,7 @@ export function createToolResolver(opts: ToolResolverOptions): ToolResolver {
   const recorded = (): NonNullable<typeof record> => {
     const at = now();
     const folder = opts.bundledDir?.();
-    if (record === undefined || record.folder !== folder || at - record.at >= TOOL_CACHE_MS) record = { at, folder, programs: leftOutPrograms(folder, opts.log), shipped: shippedPrograms(folder) };
+    if (record === undefined || record.folder !== folder || at - record.at >= TOOL_CACHE_MS) record = { at, folder, programs: leftOutPrograms(folder, opts.log), shipped: shippedPrograms(folder, opts.log) };
     return record;
   };
   const leftOut = (): ReadonlySet<string> => recorded().programs;
@@ -657,16 +657,22 @@ export const SHIPPED_FILE = 'shipped-programs.txt';
 
 /**
  * The programs the bundled `folder` lists as shipped (`SHIPPED_FILE`): ASCII, CRLF or LF; a line that starts with `#` and a blank line say nothing; a leading byte order mark is
- * dropped. Empty with no folder, no file or one that cannot be read. A file read, nothing started.
+ * dropped. Empty with no folder, no file or one that cannot be read. A file that is not there is silent (a checkout, the Docker image and an older build have none);
+ * one that is there and cannot be read is said once per process through `log` (default `console.warn`), since no program is then known as shipped and PATH is looked in
+ * again. A file read, nothing started; `readText` is the test seam.
  */
-export function shippedPrograms(folder: string | undefined): ReadonlySet<string> {
+export function shippedPrograms(folder: string | undefined, log?: (line: string) => void, readText: (file: string) => string = (file) => readFileSync(file, 'utf8')): ReadonlySet<string> {
   if (folder === undefined || folder === '') return new Set();
+  let text: string;
   try {
-    const lines = readFileSync(path.join(folder, SHIPPED_FILE), 'utf8').replace(/^\uFEFF/, '').split(/\r\n|\r|\n/);
-    return new Set(lines.map((line) => line.trim()).filter((line) => line !== '' && !line.startsWith('#')));
-  } catch {
+    text = readText(path.join(folder, SHIPPED_FILE));
+  } catch (e) {
+    const code = (e as NodeJS.ErrnoException).code;
+    if (code !== 'ENOENT') sayOnce(`shipped:${code ?? 'unreadable'}`, `${SHIPPED_FILE} cannot be read (${code ?? 'unreadable'}), so no program is known as shipped and PATH is looked in again`, log);
     return new Set();
   }
+  const lines = text.replace(/^\uFEFF/, '').split(/\r\n|\r|\n/);
+  return new Set(lines.map((line) => line.trim()).filter((line) => line !== '' && !line.startsWith('#')));
 }
 
 /**
