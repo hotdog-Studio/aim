@@ -491,6 +491,38 @@ describe("the Linux app's notices: the programs the Linux build fetches, and wha
       assert.match(fetched, /vendor\/tools/);
     });
 
+    describe('names the sets of packages and the GPL programs from the manifest, not from a fixed list', () => {
+      const listIn = (text, pattern) => {
+        const list = pattern.exec(text)?.[1];
+        assert.ok(list !== undefined, `${pattern} is in the prose`);
+        return list.split(/, | and /);
+      };
+      const SETS = /^The programs that are sets of packages \(([^)]*)\) are Ubuntu's or Debian's packages/m;
+      const GPL = /The licence cells of ([^\n]*?) name the GPL\b/;
+      const prose = (lines) => lines.filter((line) => !line.startsWith('|')).join('\n');
+      const withExtra = (extra) => {
+        const more = copy();
+        for (const key of KEYS) more.platforms[key].tools.zzset = { ...more.platforms[key].tools.hugin, licence: extra, provides: ['zzset'] };
+        return more;
+      };
+
+      it('names every tool of kind deb-set of the Linux key, and every tool whose licence names the GPL and not only the LGPL', () => {
+        const sets = tools.filter(([, tool]) => tool.kind === 'deb-set').map(([name]) => name);
+        const gpl = tools.filter(([, tool]) => tool.licence.replaceAll('LGPL', '').includes('GPL')).map(([name]) => name);
+        assert.ok(sets.includes('gphoto2') && sets.includes('perl') && sets.includes('hugin'), sets.join(', '));
+        assert.ok(gpl.includes('ffmpeg') && gpl.includes('gphoto2') && gpl.includes('perl') && !gpl.includes('dnglab'), gpl.join(', '));
+        assert.deepEqual(listIn(fetched, SETS), sets);
+        assert.deepEqual(listIn(fetched, GPL), gpl);
+      });
+
+      it('follows the manifest: a set added with a GPL licence is named in both, and one with an LGPL licence in the first only', () => {
+        const gplText = prose(linuxFetchedToolsSection(withExtra('GPL-2.0-only')));
+        assert.ok(listIn(gplText, SETS).includes('zzset') && listIn(gplText, GPL).includes('zzset'));
+        const lgplText = prose(linuxFetchedToolsSection(withExtra('LGPL-2.1')));
+        assert.ok(listIn(lgplText, SETS).includes('zzset') && !listIn(lgplText, GPL).includes('zzset'));
+      });
+    });
+
     it('has none of the Windows text (the installer, Microsoft\'s runtime), draws no legal conclusion and leaves the release to the packaging release', () => {
       assert.doesNotMatch(fetched, /msiexec|MSI\b|Microsoft|vcruntime|\.exe\b|gyan\.dev|Windows/);
       assert.doesNotMatch(fetched, /\b(?:complies|compliant|permitted|is allowed|may be distributed|no obligation)\b/i);

@@ -701,9 +701,9 @@ Each keeps its own licence; the version and the licence are what the publisher s
 | gphoto2 (gphoto2) | 2.5.27-1 | LGPL-2.0-or-later; some camera drivers and libgphoto2's exif.c are GPL-2.0-only, GPL-2.0-or-later or GPL-3.0-or-later (libgphoto2-6's copyright file lists each) | Ubuntu (the Ubuntu 22.04 packages of gphoto2 and libgphoto2) (a third party) | https://snapshot.ubuntu.com/ubuntu/20261222T000000Z/pool/universe/g/gphoto2/gphoto2_2.5.27-1.dsc | yes |
 | perl (perl) | 5.34.0-3ubuntu1.13 | GPL-1.0-or-later OR Artistic-1.0-Perl | Ubuntu (the Ubuntu 22.04 packages of Perl) (a third party) | https://snapshot.ubuntu.com/ubuntu/20261222T000000Z/pool/main/p/perl/perl_5.34.0-3ubuntu1.13.dsc | yes |
 
-A program that is a set of packages (Hugin's) is Ubuntu's or Debian's packages, each pinned by its snapshot URL and SHA-256 in the manifest, unpacked with `dpkg-deb -x` (no package script runs) into one folder.
+The programs that are sets of packages (hugin, gphoto2 and perl) are Ubuntu's or Debian's packages, each pinned by its snapshot URL and SHA-256 in the manifest, unpacked with `dpkg-deb -x` (no package script runs) into one folder.
 Each package keeps its own `usr/share/doc/<package>/copyright` there. A package whose doc folder is a link to another package's has no copyright file of its own, and its licence is that package's; the set's note in the manifest names them.
-The ffmpeg build is BtbN's, not the FFmpeg project's (which publishes source only); it and Hugin's are GPL builds. What releasing an app that carries these programs obliges
+The ffmpeg build is BtbN's, not the FFmpeg project's (which publishes source only). The licence cells of ffmpeg, hugin, gphoto2 and perl name the GPL, for the whole program or for some of what is built or as one of two licences (each cell says which). What releasing an app that carries these programs obliges
 is for the packaging release to settle with the licences of each; this file states the facts and nothing about that.
 
 ## The desktop app (Linux x64 and arm64)

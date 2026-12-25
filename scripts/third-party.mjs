@@ -388,12 +388,21 @@ function agreedLinuxTools(manifest) {
   return tools;
 }
 
+/** Names as a sentence lists them: `a`, `a and b`, `a, b and c`. */
+const sentenceList = (names) => (names.length < 2 ? names.join('') : `${names.slice(0, -1).join(', ')} and ${names.at(-1)}`);
+
+/** Whether a licence cell names the GPL itself and not only the LGPL (`LGPL-2.1` does not; `LGPL-2.0-or-later; some drivers GPL-2.0-only` does). */
+const namesGpl = (licence) => licence.replaceAll('LGPL', '').includes('GPL');
+
 /**
  * The notices section for the programs `corepack pnpm tools:fetch` downloads for Linux, as lines: the Windows table's columns, one row per program of the x64 key
  * (the arm64 key must agree in every cell, or this throws). Facts only, no legal conclusion; the prose states what the Linux kinds do (an archive, a set of packages).
  */
 export function linuxFetchedToolsSection(manifest) {
-  const rows = agreedLinuxTools(manifest).map(([name, tool]) => fetchedRow(name, tool));
+  const tools = agreedLinuxTools(manifest);
+  const rows = tools.map(([name, tool]) => fetchedRow(name, tool));
+  const sets = tools.filter(([, tool]) => tool.kind === 'deb-set').map(([name]) => name);
+  const gpl = tools.filter(([, tool]) => namesGpl(tool.licence)).map(([name]) => name);
   return [
     '## Programs that `corepack pnpm tools:fetch` downloads (Linux x64 and arm64)',
     '',
@@ -406,9 +415,9 @@ export function linuxFetchedToolsSection(manifest) {
     '| --- | --- | --- | --- | --- | --- |',
     ...rows,
     '',
-    "A program that is a set of packages (Hugin's) is Ubuntu's or Debian's packages, each pinned by its snapshot URL and SHA-256 in the manifest, unpacked with `dpkg-deb -x` (no package script runs) into one folder.",
+    `The programs that are sets of packages (${sentenceList(sets)}) are Ubuntu's or Debian's packages, each pinned by its snapshot URL and SHA-256 in the manifest, unpacked with \`dpkg-deb -x\` (no package script runs) into one folder.`,
     "Each package keeps its own `usr/share/doc/<package>/copyright` there. A package whose doc folder is a link to another package's has no copyright file of its own, and its licence is that package's; the set's note in the manifest names them.",
-    "The ffmpeg build is BtbN's, not the FFmpeg project's (which publishes source only); it and Hugin's are GPL builds. What releasing an app that carries these programs obliges",
+    `The ffmpeg build is BtbN's, not the FFmpeg project's (which publishes source only). The licence cells of ${sentenceList(gpl)} name the GPL, for the whole program or for some of what is built or as one of two licences (each cell says which). What releasing an app that carries these programs obliges`,
     'is for the packaging release to settle with the licences of each; this file states the facts and nothing about that.',
     '',
   ];
