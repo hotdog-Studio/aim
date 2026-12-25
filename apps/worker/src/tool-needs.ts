@@ -123,9 +123,9 @@ const FETCHED_BY_KEY: Readonly<Record<string, readonly string[]>> = {
 /**
  * The programs `corepack pnpm tools:fetch` fetches for `key` (the manifest's `platforms` key, `<platform>-<arch>`) that AIM starts: the manifest's `provides`, less ascmhl, which only the
  * tests use, and enblend, which no need lists. A key the manifest has not (macOS, another architecture) fetches nothing. `scripts/tools-manifest.test.mjs` pins the lists to the manifest.
- * Where the fetch has a key for the worker's system (`fetchKeyOn`), a missing one is offered with the command that gets it.
+ * Where the fetch has a key for the worker's system (`fetchKeyOn`), a missing one is offered with the command that gets it; no key (`undefined`) fetches nothing.
  */
-export const fetchedToolsFor = (key: string): readonly string[] => (Object.hasOwn(FETCHED_BY_KEY, key) ? (FETCHED_BY_KEY[key] ?? []) : []);
+export const fetchedToolsFor = (key: string | undefined): readonly string[] => (key !== undefined && Object.hasOwn(FETCHED_BY_KEY, key) ? (FETCHED_BY_KEY[key] ?? []) : []);
 
 /**
  * What a person does to get a tool the worker cannot find, on Linux (the desktop app carries its tools and a person installs the rest). Each text
@@ -258,7 +258,7 @@ export async function toolsReport(doc: AppSettings, lookup: ToolLookup, platform
       return { name, found: false, left_out: true, left_out_item: leftOutItem(name), neededBy: neededBy.map((need, i) => (users[i]!.when === undefined ? need : { ...need, conditional: true as const })) };
     }
     // Missing, and `corepack pnpm tools:fetch` gets it on this system: said so, so a user who never ran it is not told the program cannot exist here.
-    const fetchable = fetchedToolsFor(fetchKeyOn(platform, fetch) ?? '').includes(name) && unavailable.unavailable !== true ? ({ fetchable: true } as const) : {};
+    const fetchable = fetchedToolsFor(fetchKeyOn(platform, fetch)).includes(name) && unavailable.unavailable !== true ? ({ fetchable: true } as const) : {};
     // Missing from an installed app that has a bundled folder: the tool came with AIM, so it was removed from the install (a scanner that quarantines `rclone.exe` is the real case); installing AIM again is the remedy, and nothing is fetched there.
     const shipped = found === undefined && fetch?.checkout === false && fetch.bundled === true && fetchedToolsFor(`${platform}-${fetch.arch}`).includes(name) && unavailable.unavailable !== true ? ({ shipped: true } as const) : {};
     // Missing, and a person can install it (Linux server): said how. A tool that is found, bundled or not, never carries it. On a Linux desktop none does: the

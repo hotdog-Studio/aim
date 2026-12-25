@@ -490,6 +490,8 @@ describe("Hugin's tools on Windows: 'Not available on Windows' only when its ins
       expect(fetchedToolsFor('win32-x64'), program).not.toContain(program);
     }
     for (const key of ['darwin-arm64', 'linux-riscv64', 'win32-arm64', 'toString', '']) expect(fetchedToolsFor(key), key).toEqual([]);
+    // No key at all (the system has none the fetch knows) is undefined, not an empty name.
+    expect(fetchedToolsFor(undefined)).toEqual([]);
   });
 });
 

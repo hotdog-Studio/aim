@@ -251,7 +251,8 @@ function runEntries(dir: string, run: { libraryPath?: unknown; path?: unknown; e
 /**
  * The run settings of the fetched tool in `dir`, from its marker (`.aim-tool.json`: `run: { libraryPath, path, env }`, the lists relative to the tool's folder,
  * `env` names to values with `${dir}` as the one placeholder). Undefined, never a guess, when the tool has none (a single archive), the marker cannot be read or is
- * not the schema 1 this reads, `run` is not those, the lists and `env` hold more than `MAX_RUN_ENTRIES` together, an `env` name or value is refused (`envEntries`), an entry is refused (`insideTool`: as text; `reallyInside`: a link out), or the tool folder's
+ * not the schema 1 this reads, `run` is not those, the lists and `env` hold more than `MAX_RUN_ENTRIES` together, an `env` name or value is refused
+ * (`envEntries`), an entry is refused (`insideTool`: as text; `reallyInside`: a link out), or the tool folder's
  * absolute path holds the list delimiter (it would split the variable: the set then reads as missing, which is the safe side).
  */
 async function readRunSettings(dir: string): Promise<RunSettings | undefined> {

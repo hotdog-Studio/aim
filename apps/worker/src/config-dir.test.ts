@@ -1363,7 +1363,7 @@ describe('prepareConfigDir on a Linux desktop: a private config folder and the i
 describe.skipIf(process.platform !== 'linux')('prepareConfigDir on a real Linux folder (Linux only: mode bits)', () => {
   const modeOf = async (dir: string): Promise<number> => (await stat(dir)).mode & 0o777;
 
-  it('makes a new config folder, and its parents, 0700, whatever the umask lets through', async () => {
+  it('makes a new config folder 0700, whatever the umask lets through', async () => {
     const dir = path.join(base, 'AIM', 'config');
     await prepareConfigDir(dir, 'linux', { run: fakeRun().run, log: () => {}, env: { AIM_DESKTOP: '1', HOME: base, AIM_ALLOWED_ROOTS: '/srv/pics' } });
     expect(await modeOf(dir)).toBe(0o700);

@@ -223,7 +223,7 @@ describe('a worker off Windows', { timeout: 20_000 }, () => {
     expect(worker.devices.list()).toEqual([]);
   });
 
-  it('AIM_DESKTOP=1 starts on Linux: the config folder is made (private) and the lock is taken', async () => {
+  it('AIM_DESKTOP=1 starts on Linux: the config folder is made and the lock is taken', async () => {
     const base = options({ platform: 'linux' });
     worker = await createWorker({ ...base, env: { ...base.env, AIM_DESKTOP: '1', AIM_ALLOWED_ROOTS: configDir } });
     expect(JSON.parse(await readFile(path.join(configDir, 'aim.lock'), 'utf8')).pid).toBe(process.pid);

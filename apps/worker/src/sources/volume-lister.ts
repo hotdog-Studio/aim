@@ -1,7 +1,8 @@
 // What a platform can say about the volumes it has already mounted. The `volumes` card source asks a lister
 // which volumes are there and turns the ones that are cards into devices; the lister knows nothing of settings, ids or sessions. The
-// listers are Windows's and the Linux desktop's (the volumes the desktop mounted, read from `lsblk`, and the cards it mounts itself through udisks). Any other run gets no `volumes`
-// type at all (`listerFor` answers undefined), which is how a Linux server keeps its `block` source and a Mac gets a lister of its own later.
+// listers are Windows's and the Linux desktop's (the volumes the desktop mounted, read from `lsblk`, and the cards it mounts itself through udisks).
+// Any other run gets no `volumes` type at all (`listerFor` answers undefined), which is how a Linux server keeps its `block` source and a Mac gets a
+// lister of its own later.
 import type { Platform } from '@aim/core/platform';
 import type { EjectResult, SourceRunner } from '@aim/core/plugins';
 import type { StatTimer } from '../fsutil.ts';
@@ -11,8 +12,9 @@ import { windowsLister } from './volume-lister-win.ts';
 
 /**
  * One volume that holds media, as its platform describes it. On Windows `mount` is its root (`E:\`) and the key the card keeps while its
- * letter stays; on Linux it is the folder the desktop mounted the card at, or the empty string for a card that is present and not mounted. `removable` is the platform's own "removable drive" answer; `bus` is the lower-case name of the bus it sits on (`usb`,
- * `sd`, `mmc`, `sata`, ...) when the platform could say. A field the platform could not read is absent: the source treats an absent
+ * letter stays; on Linux it is the folder the desktop mounted the card at, or the empty string for a card that is present and not mounted.
+ * `removable` is the platform's own "removable drive" answer; `bus` is the lower-case name of the bus it sits on (`usb`, `sd`, `mmc`, `sata`, ...)
+ * when the platform could say. A field the platform could not read is absent: the source treats an absent
  * `removable` and `bus` as "not a card".
  */
 export interface VolumeInfo {

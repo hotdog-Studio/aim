@@ -398,6 +398,15 @@ describe('runLsblk', () => {
     expect(calls.map((c) => c.args)).toEqual([LSBLK_ARGS_BY_COLUMN.singular]);
   });
 
+  it('answers a downgraded column only from a call that succeeded: when the call after the downgrade fails too, nothing is answered, so a caller that keeps the column keeps the one it had', async () => {
+    const failing = runnerOf(unknown('MOUNTPOINTS'), new Error('lsblk: failed to read sysfs'));
+    await expect(runLsblk(failing.run, 'plural')).rejects.toThrow(/failed to read sysfs/);
+    expect(failing.calls.map((c) => c.args)).toEqual([LSBLK_ARGS, LSBLK_ARGS_BY_COLUMN.singular]);
+    // The same caller asks again from the column it kept, and a lsblk that answers now settles it.
+    const again = runnerOf(unknown('MOUNTPOINTS'), 'ok');
+    expect(await runLsblk(again.run, 'plural')).toEqual({ stdout: 'ok', column: 'singular' });
+  });
+
   it('throws any other failure as it is, and an unknown column when there is no column left', async () => {
     await expect(runLsblk(runnerOf(new Error('lsblk: failed to read sysfs')).run, 'plural')).rejects.toThrow(/failed to read sysfs/);
     await expect(runLsblk(runnerOf(unknown('MOUNTPOINT')).run, 'none')).rejects.toThrow(/unknown column/);
