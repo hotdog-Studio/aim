@@ -51,6 +51,17 @@ function headingsOf(markdown) {
   return found;
 }
 
+/** The text of each heading that a Markdown file has more than once, once each, in the order of their second appearance. */
+function repeatedHeadings(markdown) {
+  const seen = new Set();
+  const repeated = [];
+  for (const { text } of headingsOf(markdown)) {
+    if (seen.has(text) && !repeated.includes(text)) repeated.push(text);
+    seen.add(text);
+  }
+  return repeated;
+}
+
 /** The anchors a Markdown file offers, in GitHub's way (a repeated heading gets `-1`, `-2`). */
 function anchorsOf(markdown) {
   const taken = new Map();
@@ -65,6 +76,11 @@ function sourceFiles(root = ROOT) {
   return listFiles(root).filter(
     (file) => /^(?:apps|packages)\//.test(file) && /\.(?:ts|tsx|mjs|js)$/.test(file) && !/\.(?:test|cy|d)\.(?:ts|tsx|mjs|js)$/.test(file) && !/(?:^|\/)test\//.test(file),
   );
+}
+
+/** The pages whose links and headings are checked: the pages of the wiki, the README and the release notes. */
+function pagesChecked() {
+  return [...new Set([...PAGES.map((page) => page.source), 'README.md', ...readdirSync(path.join(ROOT, 'docs', 'release-notes')).filter((name) => name.endsWith('.md')).map((name) => `docs/release-notes/${name}`)])];
 }
 
 /** The lines of a Markdown file that are prose: outside code fences, with the inline code marks and what they hold taken out. */
@@ -240,9 +256,22 @@ describe("the docs' own links with an anchor", () => {
   });
 
   it('holds for every page of the wiki, the README and the release notes', () => {
-    const files = [...new Set([...PAGES.map((page) => page.source), 'README.md', ...readdirSync(path.join(ROOT, 'docs', 'release-notes')).filter((name) => name.endsWith('.md')).map((name) => `docs/release-notes/${name}`)])];
+    const files = pagesChecked();
     const problems = files.flatMap((file) => linkProblems(file, read(file), (target) => (existsSync(path.join(ROOT, target)) ? read(target) : undefined)));
     assert.ok(files.length >= 13, 'the list of files lost most of its pages');
+    assert.deepEqual(problems, []);
+  });
+
+  it('finds a heading that a file has twice, which the anchors of a link cannot tell apart', () => {
+    assert.deepEqual(repeatedHeadings('# One\n\n## Two\n\n### Three\n\n## Two\n\n```sh\n# Two\n```\n\n## Three\n'), ['Two', 'Three']);
+    assert.deepEqual(repeatedHeadings('# One\n\n## Two\n\n## The `Two` row\n'), []);
+  });
+
+  it('no page of the wiki, the README or the release notes has the same heading twice: a link to the second one would open the first', () => {
+    // The changelog repeats Added, Changed and Fixed under every version, as its format says, and nothing links to one of them.
+    const problems = pagesChecked()
+      .filter((file) => file !== 'CHANGELOG.md')
+      .flatMap((file) => repeatedHeadings(read(file)).map((text) => `${file}: the heading "${text}" is there more than once`));
     assert.deepEqual(problems, []);
   });
 });
