@@ -617,7 +617,7 @@ export function startSmoke(deps: SmokeDeps): Smoke | undefined {
   /** What the page says is at `MENU_POINT`: the probe only reads, and it is given `MENU_PROBE_WAIT_MS` to answer. A page that cannot answer, or does not in time, is recorded as that, so the record is never missing for it and the smoke never waits on it. */
   async function lookAtPoint(contents: SmokeContents): Promise<MenuFacts | { error: string }> {
     try {
-      const answer = await answerWithin(new Promise<unknown>((resolve) => resolve(contents.executeJavaScript(MENU_PROBE_SCRIPT))), MENU_PROBE_WAIT_MS);
+      const answer = await answerWithin(Promise.resolve(contents.executeJavaScript(MENU_PROBE_SCRIPT)), MENU_PROBE_WAIT_MS);
       return answer === undefined ? { error: `the page did not answer within ${MENU_PROBE_WAIT_MS} ms` } : (answer.value as MenuFacts);
     } catch (error) {
       return { error: error instanceof Error ? error.message : String(error) };

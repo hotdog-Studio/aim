@@ -217,7 +217,7 @@ const plural = (count, word) => `${count} ${word}${count === 1 ? '' : 's'}`;
 /** The element the page found at the point, as a selector would write it, with whether it takes text and whether it is a link. */
 function elementText(hit) {
   const id = hit.id ? '#' + hit.id : '';
-  const classes = hit.className ? '.' + hit.className.trim().split(/\s+/).join('.') : '';
+  const classes = hit.className ? '.' + hit.className.trim().replaceAll(/\s+/g, '.') : '';
   const editable = hit.editable ? 'editable' : 'not editable';
   const link = hit.link ? 'a link' : 'no link';
   return `at the point: ${hit.tag}${id}${classes}, ${editable}, ${link}`;
