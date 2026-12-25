@@ -532,16 +532,24 @@ describe('linuxTreeOf and linuxTreeLines: where a launch that never answered was
       try {
         const seen = [];
         let started = false;
+        // the command line reader starts only when the test lets it, and the rows are judged when the progress callback has handed over every row with its wait channel read
+        const letItStart = promiseOf();
+        const rowsRead = promiseOf();
         const slow = (pids, found) =>
-          sleep(1500).then(() => {
+          letItStart.promise.then(() => {
             started = true;
             return commandLinesApart({ pids, found, proc: root });
           });
-        const reading = linuxTreeApart({ pid: 600, proc: root, progress: (rowsNow) => seen.push(rowsNow.map((row) => ({ ...row }))), readCommandLines: slow });
-        await sleep(300);
+        const progress = (rowsNow) => {
+          seen.push(rowsNow.map((row) => ({ ...row })));
+          if (rowsNow.length === KNOWN.length && rowsNow.every((row) => row.wchanRead)) rowsRead.resolve();
+        };
+        const reading = linuxTreeApart({ pid: 600, proc: root, progress, readCommandLines: slow });
+        await rowsRead.promise;
         assert.equal(started, false);
         assert.deepEqual(known(seen.at(-1)), KNOWN);
         assert.ok(seen.at(-1).every((r) => !r.commandLineRead), JSON.stringify(seen.at(-1)));
+        letItStart.resolve();
         const rows = await reading;
         assert.ok(rows.every((r) => r.commandLineRead), JSON.stringify(rows));
         assert.equal(rows[1].commandLine, 'sh -c exec unshare');
@@ -552,12 +560,29 @@ describe('linuxTreeOf and linuxTreeLines: where a launch that never answered was
 
     it('says the wait channel of a process whose command line never comes, and that its command line is not read yet', async () => {
       const seen = [];
-      void linuxTreeApart({ pid: 600, io, progress: (rowsNow) => seen.push(rowsNow.map((row) => ({ ...row }))), readCommandLines: () => new Promise(() => undefined) });
-      await sleep(100);
+      const rowsRead = promiseOf();
+      void linuxTreeApart({
+        pid: 600,
+        io,
+        progress: (rowsNow) => {
+          seen.push(rowsNow.map((row) => ({ ...row })));
+          if (rowsNow.length === KNOWN.length && rowsNow.every((row) => row.wchanRead)) rowsRead.resolve();
+        },
+        readCommandLines: () => new Promise(() => undefined),
+      });
+      await rowsRead.promise;
       assert.deepEqual(known(seen.at(-1)), KNOWN);
       const lines = [];
-      void linuxTreeLines({ pid: 600, onLines: (now) => lines.push(now), list: (progress) => linuxTreeApart({ pid: 600, io, progress, readCommandLines: () => new Promise(() => undefined) }) });
-      await sleep(100);
+      const linesGiven = promiseOf();
+      void linuxTreeLines({
+        pid: 600,
+        onLines: (now) => {
+          lines.push(now);
+          if (now.length === KNOWN.length && now.every((line) => !line.includes('wait channel and command line'))) linesGiven.resolve(); // the wait channels are read, the command lines are not
+        },
+        list: (progress) => linuxTreeApart({ pid: 600, io, progress, readCommandLines: () => new Promise(() => undefined) }),
+      });
+      await linesGiven.promise;
       assert.deepEqual(lines.at(-1), [
         'pid 600, parent 40, sleeping (S), waiting in do_wait, alive 10.5 s, program AIM-1.20.0-linux-x86_64.AppImage: command line not read yet',
         'pid 601, parent 600, sleeping (S), waiting in do_wait, alive 10.0 s, program sh: command line not read yet',
@@ -610,11 +635,35 @@ describe('linuxTreeOf and linuxTreeLines: where a launch that never answered was
   });
 });
 
+/** A promise and the function that settles it, for a case that waits on a callback instead of a clock. */
+function promiseOf() {
+  let resolve;
+  const promise = new Promise((done) => {
+    resolve = done;
+  });
+  return { promise, resolve };
+}
+
+/** The first line a stream says (without its line end); rejects when the stream ends before it has one. */
+function firstLineOf(stream) {
+  return new Promise((resolve, reject) => {
+    let text = '';
+    stream.setEncoding('utf8');
+    stream.on('data', (chunk) => {
+      text += chunk;
+      if (text.includes('\n')) resolve(text.slice(0, text.indexOf('\n')));
+    });
+    stream.once('end', () => reject(new Error('the stream ended before it said a line')));
+  });
+}
+
 describe('the real /proc', () => {
   it('lists a child of this test and its own child, and the wait channel and age through the real /proc (Linux only)', { skip: process.platform !== 'linux' && 'Linux only: it reads the /proc of this machine' }, async () => {
-    const child = spawn(process.execPath, ['-e', "require('node:child_process').spawn(process.execPath, ['-e', 'setTimeout(() => {}, 20000)']); setTimeout(() => {}, 20000)"], { stdio: 'ignore' });
+    // the child starts its own child and says its pid once it is started, so both are there when the tree is read; the test ends both
+    const child = spawn(process.execPath, ['-e', "const grand = require('node:child_process').spawn(process.execPath, ['-e', 'setTimeout(() => {}, 20000)'], { stdio: 'ignore' }); console.log(grand.pid); setTimeout(() => {}, 20000)"], { stdio: ['ignore', 'pipe', 'ignore'] });
+    let grandchild;
     try {
-      await sleep(500);
+      grandchild = Number(await firstLineOf(child.stdout));
       const rows = await linuxTreeOf({ pid: child.pid, io: linuxIo });
       assert.equal(rows[0].pid, child.pid);
       assert.equal(rows[0].ppid, process.pid);
@@ -624,8 +673,16 @@ describe('the real /proc', () => {
       const apart = await linuxTreeApart({ pid: child.pid });
       assert.deepEqual(apart.map((r) => [r.pid, r.ppid]), rows.map((r) => [r.pid, r.ppid]));
       assert.ok(apart[0].commandLine.includes('setTimeout'), apart[0].commandLine);
+      assert.ok(rows.some((r) => r.pid === grandchild && r.ppid === child.pid), 'the grandchild is in the tree');
     } finally {
       child.kill();
+      if (Number.isInteger(grandchild)) {
+        try {
+          process.kill(grandchild);
+        } catch {
+          // already gone
+        }
+      }
     }
   });
 
