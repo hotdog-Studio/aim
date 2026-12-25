@@ -133,10 +133,11 @@ async function readUpdateText(updateFile) {
 }
 
 /** One range of `Range: bytes=a-b`, `a-` or `-n`: what a request for the program asks of `size` bytes. `whole` for no Range, several ranges, or one that cannot be read; `unsatisfiable` for one past the end. */
-const SINGLE_RANGE = /^bytes=(\d*)-(\d*)$/;
+const SINGLE_RANGE = /^bytes=(\d*)-(\d*)$/i; // the unit is read in any case (RFC 9110)
 function rangeOf(header, size) {
   const parts = SINGLE_RANGE.exec(header ?? '');
   if (parts === null || (parts[1] === '' && parts[2] === '')) return { kind: 'whole' };
+  if (size === 0) return { kind: 'unsatisfiable' }; // no byte of a program with none in it can be asked for
   if (parts[1] === '') {
     const wanted = Number(parts[2]);
     return wanted === 0 ? { kind: 'unsatisfiable' } : { kind: 'range', start: Math.max(0, size - wanted), end: size - 1 };

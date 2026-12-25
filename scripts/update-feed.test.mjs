@@ -26,7 +26,7 @@ const LINUX_NAME = 'AIM-1.20.4-linux-x86_64.AppImage';
 /** The date the packager wrote into the update file (arbitrary: the feed keeps it as it is). */
 const RELEASE_DATE = "releaseDate: '2026-12-23T10:11:12.000Z'";
 
-const { fetch } = globalThis;
+const { AbortController, fetch } = globalThis;
 
 let dir;
 let feeds;
@@ -91,6 +91,20 @@ async function feedFor(version = '1.20.4', { updateFileName = 'latest.yml', byte
 
 const get = (feed, pathAndQuery, init) => fetch(`${feed.url}${pathAndQuery}`, init);
 
+/** Waits for `promise`, but not for ever: a feed that sends nothing fails the case saying what it waited for, instead of hanging the runner (which has no timeout of its own). */
+async function bounded(promise, what, ms = 10_000) {
+  const abort = new AbortController();
+  const late = pause(ms, undefined, { signal: abort.signal }).then(() => {
+    throw new Error(`${what}: nothing came within ${ms} ms`);
+  });
+  try {
+    return await Promise.race([promise, late]);
+  } finally {
+    abort.abort();
+    late.catch(() => undefined);
+  }
+}
+
 describe('the update file the feed answers', () => {
   it('is the packager\'s own Windows file with only the version raised: no size, as the installer is built without a blockmap, and every other line as it was written', async () => {
     const feed = await feedFor();
@@ -139,6 +153,18 @@ describe('the update file the feed answers', () => {
     writeFileSync(update, written);
     const feed = await feedFor('1.20.4', { update });
     assert.equal(await (await get(feed, '/latest.yml')).text(), written.replace('version: 1.20.4', 'version: 1.20.5'));
+  });
+
+  it('keeps the line endings of what the packager wrote: a file with CRLF line ends is served with CRLF on every line, the three rewritten ones too, and every other byte as it was', async () => {
+    const bytes = Buffer.alloc(900, 5);
+    const served = 'AIM-1.20.5-linux-x86_64.AppImage';
+    const written = packagerText({ name: LINUX_NAME, sha512: sha512Base64(bytes), size: 900, blockMapSize: 123 }).replaceAll('\n', '\r\n');
+    const update = path.join(dir, 'crlf.yml');
+    writeFileSync(update, written);
+    const feed = await feedFor('1.20.4', { updateFileName: 'latest-linux.yml', bytes, programName: served, packagerName: LINUX_NAME, update });
+    const text = await (await get(feed, '/latest-linux.yml')).text();
+    assert.equal(text, written.replace('version: 1.20.4\r\n', 'version: 1.20.5\r\n').replaceAll(LINUX_NAME, served));
+    assert.equal(text.split('\n').length, text.split('\r\n').length, 'every line end is a CRLF');
   });
 
   it('is asked for under the name it was given: the Linux update files of the two architectures answer too, and the Windows name then answers nothing', async () => {
@@ -231,14 +257,14 @@ describe('served once', () => {
     const { port } = new URL(feed.url);
     const socket = net.connect({ host: '127.0.0.1', port: Number(port) });
     socket.on('error', () => undefined);
-    await new Promise((resolve) => socket.once('connect', resolve));
+    await bounded(new Promise((resolve) => socket.once('connect', resolve)), 'the connection to the feed');
     socket.write(`GET /${FILE_NAME} HTTP/1.1\r\nHost: x\r\n\r\n`);
-    await new Promise((resolve) => socket.once('data', resolve));
+    await bounded(new Promise((resolve) => socket.once('data', resolve)), 'the first bytes of the download');
     // The feed opens the file before it writes the first byte, so the stream exists once data has come: wait on its own close event, never on a clock (a feed that kept it open would hang here until the runner's timeout).
     assert.equal(streams.length, 1, 'the feed opened the file for the request');
     const closed = new Promise((resolve) => streams[0].once('close', resolve));
     socket.destroy();
-    await closed;
+    await bounded(closed, 'the close of the aborted request\'s read stream');
     assert.equal(streams[0].destroyed, true, 'the read stream of the aborted request is closed');
     assert.ok((await (await get(feed, '/latest.yml')).text()).startsWith('version: 1.20.5\n'), 'a cut-off download is not a file sent');
     await (await get(feed, `/${FILE_NAME}`)).arrayBuffer();
@@ -291,12 +317,12 @@ describe('closing the feed', () => {
     const socket = net.connect({ host: '127.0.0.1', port: Number(port) });
     // The feed ends the connection by force, which the client may read as a reset.
     socket.on('error', () => undefined);
-    await new Promise((resolve) => socket.once('connect', resolve));
+    await bounded(new Promise((resolve) => socket.once('connect', resolve)), 'the connection to the feed');
     // A request the feed will never finish answering: a request line and no end of the headers.
     socket.write('GET /latest.yml HTTP/1.1\r\nHost: x\r\n');
     const ended = new Promise((resolve) => socket.once('close', resolve));
     await feed.close();
-    await ended;
+    await bounded(ended, 'the end of the held connection');
     assert.equal(socket.destroyed, true);
   });
 
@@ -413,6 +439,26 @@ describe('the program by single ranges, as GitHub serves them', () => {
     assert.equal(Buffer.from(await answer.arrayBuffer()).toString(), BYTES.subarray(22).toString());
   });
 
+  it('reads the unit of a Range in any case, as RFC 9110 has it', async () => {
+    const feed = await feedFor('1.20.4', { bytes: BYTES });
+    for (const value of ['BYTES=5-9', 'Bytes=5-9']) {
+      const answer = await range(feed, value);
+      assert.equal(answer.status, 206, value);
+      assert.equal(answer.headers.get('content-range'), 'bytes 5-9/36', value);
+      assert.equal(Buffer.from(await answer.arrayBuffer()).toString(), '56789', value);
+    }
+  });
+
+  it('answers 416 with Content-Range bytes */0 to any range of a program with no bytes in it, a suffix too', async () => {
+    const feed = await feedFor('1.20.4', { bytes: '' });
+    for (const value of ['bytes=0-', 'bytes=0-0', 'bytes=-5']) {
+      const answer = await range(feed, value);
+      assert.equal(answer.status, 416, value);
+      assert.equal(answer.headers.get('content-range'), 'bytes */0', value);
+      await answer.arrayBuffer();
+    }
+  });
+
   it('answers 416 with Content-Range bytes */size to a range that cannot be met: it starts past the end, a suffix of nothing', async () => {
     const feed = await feedFor('1.20.4', { bytes: BYTES });
     for (const value of ['bytes=36-', 'bytes=40-50', 'bytes=-0']) {
@@ -481,9 +527,9 @@ describe('when the feed stops offering the update', () => {
     const { port } = new URL(feed.url);
     const socket = net.connect({ host: '127.0.0.1', port: Number(port) });
     socket.on('error', () => undefined);
-    await new Promise((resolve) => socket.once('connect', resolve));
+    await bounded(new Promise((resolve) => socket.once('connect', resolve)), 'the connection to the feed');
     socket.write(`GET /${FILE_NAME} HTTP/1.1\r\nHost: x\r\nRange: bytes=1000-\r\n\r\n`);
-    await new Promise((resolve) => socket.once('data', resolve));
+    await bounded(new Promise((resolve) => socket.once('data', resolve)), 'the first bytes of the range');
     socket.destroy();
     for (let waited = 0; waited < 5000 && !streams[0]?.destroyed; waited += 20) await pause(20);
     assert.equal(streams[0]?.destroyed, true, 'the stream of the cut-off range is closed');
