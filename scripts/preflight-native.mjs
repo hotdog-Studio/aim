@@ -47,6 +47,7 @@ import { setTimeout as sleepMs } from 'node:timers/promises';
 import { pathToFileURL, URL } from 'node:url';
 import { promisify } from 'node:util';
 import { buildApp, findFetchedNode } from './build-app.mjs';
+import { removeWaiting } from './remove-waiting.mjs';
 import { runner } from './run.mjs';
 import { execBounded } from './bounds.mjs';
 import { missingToolsMessage, NATIVE_TOOLS } from './smoke-options.mjs';
@@ -727,7 +728,7 @@ export async function runNative(deps) {
     const leftovers = await cleanup();
     if (leftovers > 0) result ??= `${leftovers} process(es) of AIM were still running at the end of the run and were ended`;
     try {
-      d.cleanupFolders();
+      await d.cleanupFolders();
     } catch (e) {
       const why = `could not remove the temp folders: ${e instanceof Error ? e.message : String(e)}`;
       d.log(`preflight:native: ${why}`);
@@ -885,9 +886,7 @@ export async function main() {
       copyFileSync(longClip, path.join(staged, 'DCIM', '100LONG', LONG_CLIP_NAME));
       renameSync(staged, path.join(fakeDir(), 'long'));
     },
-    removeLongCard() {
-      rmSync(path.join(fakeDir(), 'long'), { recursive: true, force: true, maxRetries: 10, retryDelay: 300 });
-    },
+    removeLongCard: () => removeWaiting(path.join(fakeDir(), 'long')),
     commandLine: (pid) => commandLineOf(platform, process.env, ioOf, pid),
     programOf: (pid) => programOf(platform, process.env, ioOf, pid),
     start() {
@@ -949,9 +948,9 @@ export async function main() {
         console.log('(AIM wrote no log)');
       }
     },
-    cleanupFolders() {
+    async cleanupFolders() {
       if (logFd !== undefined) closeSync(logFd);
-      if (work !== undefined) rmSync(work, { recursive: true, force: true, maxRetries: 10, retryDelay: 300 });
+      if (work !== undefined) await removeWaiting(work);
     },
   };
   return runNative(deps);

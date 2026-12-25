@@ -217,3 +217,12 @@ describe('restoreTools', () => {
     await assert.rejects(restoreTools({ serverDir, unpackedDir, zipFile: path.join(root, 'AIM.zip'), key: KEY, ids: ['restic'], archiver: fakeArchiver({ failRun: true }) }), /7-Zip \(a\) failed/);
   });
 });
+
+// Node's rmSync ignores its retry options on Windows (it fails with EPERM after no time at all), so the archives' folder, emptied before they are made, goes through the waiting removal (scripts/remove-waiting.mjs), which is tried.
+describe('installer-tools.mjs: its removals wait for a lock', () => {
+  it('imports removeWaiting and gives no rmSync retry options', () => {
+    const source = readFileSync(path.join(import.meta.dirname, 'installer-tools.mjs'), 'utf8');
+    assert.match(source, /import \{ removeWaiting \} from '\.\/remove-waiting\.mjs';/);
+    assert.ok(!/maxRetries|retryDelay/.test(source), 'no removal of the script is given retry options');
+  });
+});

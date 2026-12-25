@@ -24,7 +24,7 @@
 // folder needs AIM's own Node (`corepack pnpm tools:fetch --only=node`) and every program the build ships (`corepack pnpm tools:fetch`, fetched already on the development PC);
 // both are looked for where `AIM_BUNDLED_TOOLS_DIR` names, else in the checkout's `vendor/tools/<platform>-<arch>`, and a build that cannot find them stops before it builds anything.
 import { createHash } from 'node:crypto';
-import { createReadStream, lstatSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { createReadStream, lstatSync, mkdirSync, readFileSync, readdirSync, statSync, writeFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import path from 'node:path';
 import process from 'node:process';
@@ -37,6 +37,7 @@ import { FLOOR, checkPath } from './elf-needs.mjs';
 import { writeComponentsInclude } from './installer-components.mjs';
 import { ARCHIVES_FOLDER, makeToolArchives, restoreTools, shippedToolIds } from './installer-tools.mjs';
 import { modulesWord, nativeModuleProblems } from './native-modules.mjs';
+import { removeWaitingSync } from './remove-waiting.mjs';
 import { toolLinkProblem } from './tool-links.mjs';
 import { MARKER, loadManifest, platformKey } from './tools-manifest.mjs';
 
@@ -518,7 +519,7 @@ export function packagerCli(app = APP) {
 export function clearOutput(outDir, root = ROOT) {
   const relative = path.relative(path.join(root, 'dist'), outDir);
   if (relative === '' || relative.startsWith('..') || path.isAbsolute(relative)) throw new Error(`${outDir} is not a folder inside this repository's dist/: it is not cleared`);
-  rmSync(outDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 300 });
+  removeWaitingSync(outDir);
 }
 
 /** A size as megabytes for the summary. */

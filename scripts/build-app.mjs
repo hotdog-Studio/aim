@@ -34,6 +34,7 @@ import { parse as parseYaml } from 'yaml';
 import { build as buildWinHelper } from './build-win-helper.mjs';
 import { modulesWord, nativeModules } from './native-modules.mjs';
 import { checkToolsFolder, describeNeeds, fixOf, programNeeds as realProgramNeeds, toolNeeds } from './pe-needs.mjs';
+import { removeWaiting } from './remove-waiting.mjs';
 import { resolveCommand, runner } from './run.mjs';
 import { toolLinkProblem } from './tool-links.mjs';
 import { fetchedToolsDir, loadManifest, MARKER, NODE_NAME, nodeOf, nodeProgramOf, platformKey, toolsOf, vendorToolsDir } from './tools-manifest.mjs';
@@ -774,7 +775,7 @@ export async function buildApp({
   // The web build first, then the worker's: one at a time, in this order.
   await buildStep(web);
   await buildStep(worker);
-  rmSync(out, { recursive: true, force: true, maxRetries: 5, retryDelay: 300 });
+  await removeWaiting(out);
   mkdirSync(out, { recursive: true });
   // The marker of a build folder goes in first, so a build that fails half way leaves a folder the next build may clear.
   writeFileSync(path.join(out, 'VERSION'), `${version}\n`);

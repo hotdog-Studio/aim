@@ -14,6 +14,7 @@ import path from 'node:path';
 import process from 'node:process';
 import { promisify } from 'node:util';
 import { describe, it } from 'node:test';
+import { removeWaiting } from './remove-waiting.mjs';
 import { lockPidOf } from './start.mjs';
 import {
   BIG_FILE_NAME,
@@ -1209,7 +1210,7 @@ describe("proveOwnNode: the build folder's own Node loads better-sqlite3", () =>
       });
       assert.match(said, new RegExp(`Node v${process.versions.node.replaceAll('.', '\\.')} \\(ABI ${process.versions.modules}\\) opened an in-memory SQLite database`));
     } finally {
-      rmSync(dir, { recursive: true, force: true, maxRetries: 5 });
+      await removeWaiting(dir);
     }
   });
 });
@@ -1367,7 +1368,7 @@ describe('what a real process runs, read from a folder with a space and a non-AS
     } finally {
       child.kill();
       await ended;
-      rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 300 });
+      await removeWaiting(dir);
     }
   });
 
@@ -1412,5 +1413,14 @@ describe('the native smoke runs without the desktop app\'s sources (it is the fo
     }
     assert.ok(seen.size >= 5, `the walk reached ${seen.size} files of scripts/: it read the import lines`);
     assert.ok(seen.has(path.join(SCRIPTS, 'start.mjs')), 'the walk saw start.mjs, a file preflight-native.mjs imports');
+  });
+});
+
+// Node's rmSync ignores its retry options on Windows (it fails with EPERM after no time at all), so the unplugged card and the temp folders of the run goes through the waiting removal (scripts/remove-waiting.mjs), which is tried.
+describe('preflight-native.mjs: its removals wait for a lock', () => {
+  it('imports removeWaiting and gives no rmSync retry options', () => {
+    const source = readFileSync(path.join(import.meta.dirname, 'preflight-native.mjs'), 'utf8');
+    assert.match(source, /import \{ removeWaiting \} from '\.\/remove-waiting\.mjs';/);
+    assert.ok(!/maxRetries|retryDelay/.test(source), 'no removal of the script is given retry options');
   });
 });

@@ -14,10 +14,11 @@
 // files: it is written at the end, so a unpacking that stopped on the way (a full disk, a write error) has not made it. `lastFileOf` reads it from the archive's own listing. (The tool's marker,
 // `.aim-tool.json`, is not that file: 7-Zip lists and unpacks it first.) A finished unpacking always has the file, whatever the order, so the check can fail a good install never.
 import { execFile } from 'node:child_process';
-import { cpSync, existsSync, mkdirSync, rmSync, statSync } from 'node:fs';
+import { cpSync, existsSync, mkdirSync, statSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import path from 'node:path';
 import { promisify } from 'node:util';
+import { removeWaiting } from './remove-waiting.mjs';
 import { MARKER, toolsOf } from './tools-manifest.mjs';
 
 const run = promisify(execFile);
@@ -96,7 +97,7 @@ export function lastFileOf(text) {
  * carry nothing for it. `archiver` is the packager's (`packagerArchiver()`), `say` gets one line for each archive.
  */
 export async function makeToolArchives({ serverDir, key, ids, outDir, archiver = packagerArchiver(), say = () => undefined }) {
-  rmSync(outDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 300 });
+  await removeWaiting(outDir);
   mkdirSync(outDir, { recursive: true });
   const made = {};
   for (const id of ids) {

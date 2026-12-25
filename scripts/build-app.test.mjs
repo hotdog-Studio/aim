@@ -12,6 +12,7 @@ import { createRequire } from 'node:module';
 import { URL } from 'node:url';
 import { afterEach, beforeEach, describe, it } from 'node:test';
 import { assertBundledCli, assertBundledHeif, assertSafeOut, buildApp, buildCommands, checkLockedVersions, copyTools, copyWebServer, findFetchedNode, findFetchedTools, clearGroupOtherWrite, findForbiddenLinks, findGroupOtherWritable, findLinks, LINK_MIN_BYTES, flattenStore, pasteable, pruneSqliteBuild, realRun, removeBinFolders, SHIPPED_FILE, versionOf } from './build-app.mjs';
+import { removeWaiting } from './remove-waiting.mjs';
 import { peBytes } from './test-pe.mjs';
 import { loadManifest } from './tools-manifest.mjs';
 
@@ -122,8 +123,8 @@ beforeEach(() => {
   helperCalls.length = 0;
   makeRepo();
 });
-afterEach(() => {
-  rmSync(dir, { recursive: true, force: true, maxRetries: 5 });
+afterEach(async () => {
+  await removeWaiting(dir);
 });
 
 describe('buildCommands', () => {
@@ -1705,5 +1706,14 @@ describe('the last step of a Linux build', () => {
     await buildApp({ root, out, platform: 'win32', run: fakeRun([]), buildHelper: fakeHelper, log: () => undefined, modes: true, ...count });
     await buildApp({ root, out, platform: 'linux', run: fakeRun([]), buildHelper: fakeHelper, log: () => undefined, modes: false, ...count });
     assert.equal(asked, 0);
+  });
+});
+
+// Node's rmSync ignores its retry options on Windows (it fails with EPERM after no time at all), so the build's own folder, emptied before a build, goes through the waiting removal (scripts/remove-waiting.mjs), which is tried.
+describe('build-app.mjs: its removals wait for a lock', () => {
+  it('imports removeWaiting and gives no rmSync retry options', () => {
+    const source = readFileSync(path.join(import.meta.dirname, 'build-app.mjs'), 'utf8');
+    assert.match(source, /import \{ removeWaiting \} from '\.\/remove-waiting\.mjs';/);
+    assert.ok(!/maxRetries|retryDelay/.test(source), 'no removal of the script is given retry options');
   });
 });

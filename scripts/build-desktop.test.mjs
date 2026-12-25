@@ -1152,3 +1152,12 @@ describe('the root package.json', () => {
     assert.equal(scripts['build:desktop'], 'node scripts/build-desktop.mjs');
   });
 });
+
+// Node's rmSync ignores its retry options on Windows (it fails with EPERM after no time at all), so the output folder emptied before a build goes through the waiting removal (scripts/remove-waiting.mjs), which is tried.
+describe('build-desktop.mjs: its removals wait for a lock', () => {
+  it('imports removeWaitingSync and gives no rmSync retry options', () => {
+    const source = readFileSync(path.join(import.meta.dirname, 'build-desktop.mjs'), 'utf8');
+    assert.match(source, /import \{ removeWaitingSync \} from '\.\/remove-waiting\.mjs';/);
+    assert.ok(!/maxRetries|retryDelay/.test(source), 'no removal of the script is given retry options');
+  });
+});
