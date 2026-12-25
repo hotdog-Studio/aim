@@ -12,6 +12,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { setTimeout as pause } from 'node:timers/promises';
 import { URL } from 'node:url';
+import { Readable } from 'node:stream';
 import { deflateRawSync } from 'node:zlib';
 import { afterEach, beforeEach, describe, it } from 'node:test';
 import { isReleaseVersion, nextPatch, serveUpdateFeed } from './update-feed.mjs';
@@ -90,6 +91,21 @@ async function feedFor(version = '1.20.4', { updateFileName = 'latest.yml', byte
 }
 
 const get = (feed, pathAndQuery, init) => fetch(`${feed.url}${pathAndQuery}`, init);
+
+/** A source for `streamOf` that gives all its bytes and then holds its end for `ms` before ending: the slow last step of a read stream (it takes one more read to find the end), made certain. */
+function holdingItsEnd(ms) {
+  return (file, range) =>
+    Readable.from(
+      (async function* () {
+        yield* createReadStream(file, range);
+        await pause(ms);
+      })(),
+      { objectMode: false },
+    );
+}
+
+/** Waits for the feed to finish with every download it has started (its flip, if any, has happened by then), but not for ever. Asked of the feed, never a pause: a download is over for the client before it is over for the feed. */
+const settled = (feed) => bounded(feed.settled(), 'the feed to finish with the download');
 
 /** Waits for `promise`, but not for ever: a feed that sends nothing fails the case saying what it waited for, instead of hanging the runner (which has no timeout of its own). */
 async function bounded(promise, what, ms = 10_000) {
@@ -228,10 +244,11 @@ describe('the file the feed answers', () => {
 
 describe('served once', () => {
   it('advertises the next patch until the file has been sent whole, then the running version, so the AIM the update starts finds nothing newer', async () => {
-    const feed = await feedFor('1.20.4');
+    const feed = await feedFor('1.20.4', { streamOf: holdingItsEnd(200) });
     assert.ok((await (await get(feed, '/latest.yml')).text()).startsWith('version: 1.20.5\n'));
     assert.ok((await (await get(feed, '/latest.yml')).text()).startsWith('version: 1.20.5\n'), 'asking again changes nothing');
     await (await get(feed, `/${FILE_NAME}`)).arrayBuffer();
+    await settled(feed);
     const after = await (await get(feed, '/latest.yml')).text();
     assert.ok(after.startsWith('version: 1.20.4\n'), after);
     // Only the version moves: the file the update file names is the same one.
@@ -239,10 +256,11 @@ describe('served once', () => {
   });
 
   it('still sends the file when it is asked for again, and says the running version for good', async () => {
-    const feed = await feedFor('1.20.4');
+    const feed = await feedFor('1.20.4', { streamOf: holdingItsEnd(200) });
     await (await get(feed, `/${FILE_NAME}`)).arrayBuffer();
     const again = await get(feed, `/${FILE_NAME}`);
     assert.equal(Buffer.from(await again.arrayBuffer()).toString(), 'abc');
+    await settled(feed);
     assert.ok((await (await get(feed, '/latest.yml')).text()).startsWith('version: 1.20.4\n'));
   });
 
@@ -266,8 +284,10 @@ describe('served once', () => {
     socket.destroy();
     await bounded(closed, 'the close of the aborted request\'s read stream');
     assert.equal(streams[0].destroyed, true, 'the read stream of the aborted request is closed');
+    await settled(feed);
     assert.ok((await (await get(feed, '/latest.yml')).text()).startsWith('version: 1.20.5\n'), 'a cut-off download is not a file sent');
     await (await get(feed, `/${FILE_NAME}`)).arrayBuffer();
+    await settled(feed);
     assert.ok((await (await get(feed, '/latest.yml')).text()).startsWith('version: 1.20.4\n'), 'the whole file, once, is');
     assert.equal(streams.every((stream) => stream.destroyed), true, 'the stream of a whole download ends too');
   }, { timeout: 20_000 });
@@ -489,28 +509,33 @@ describe('the program by single ranges, as GitHub serves them', () => {
 
 describe('when the feed stops offering the update', () => {
   const BYTES = Buffer.from('0123456789abcdefghijklmnopqrstuvwxyz');
-  const advertised = async (feed) => (await (await get(feed, '/latest.yml')).text()).split('\n')[0];
+  /** The version line the feed offers once it has finished with every download so far. */
+  const advertised = async (feed) => {
+    await settled(feed);
+    return (await (await get(feed, '/latest.yml')).text()).split('\n')[0];
+  };
+  const slow = { bytes: BYTES, streamOf: holdingItsEnd(200) };
   const ranged = async (feed, value) => (await get(feed, `/${FILE_NAME}`, { headers: { Range: value } })).arrayBuffer();
 
   it('keeps offering it through a range that does not reach the last byte (a changed block in the middle)', async () => {
-    const feed = await feedFor('1.20.4', { bytes: BYTES });
+    const feed = await feedFor('1.20.4', slow);
     await ranged(feed, 'bytes=0-9');
     await ranged(feed, 'bytes=10-20');
     assert.equal(await advertised(feed), 'version: 1.20.5');
   });
 
   it('stops offering it once a range that ends at the last byte has been sent whole: the partial download\'s read of the blockmap at the tail, which may be its only request', async () => {
-    const feed = await feedFor('1.20.4', { bytes: BYTES });
+    const feed = await feedFor('1.20.4', slow);
     assert.equal(await advertised(feed), 'version: 1.20.5');
     await ranged(feed, 'bytes=22-35');
     assert.equal(await advertised(feed), 'version: 1.20.4');
   });
 
   it('stops offering it after the whole download, as before, and after a request for several ranges (the whole file)', async () => {
-    const whole = await feedFor('1.20.4', { bytes: BYTES });
+    const whole = await feedFor('1.20.4', slow);
     await (await get(whole, `/${FILE_NAME}`)).arrayBuffer();
     assert.equal(await advertised(whole), 'version: 1.20.4');
-    const several = await feedFor('1.20.4', { bytes: BYTES });
+    const several = await feedFor('1.20.4', slow);
     await ranged(several, 'bytes=0-3,10-12');
     assert.equal(await advertised(several), 'version: 1.20.4');
   });
@@ -531,7 +556,7 @@ describe('when the feed stops offering the update', () => {
     socket.write(`GET /${FILE_NAME} HTTP/1.1\r\nHost: x\r\nRange: bytes=1000-\r\n\r\n`);
     await bounded(new Promise((resolve) => socket.once('data', resolve)), 'the first bytes of the range');
     socket.destroy();
-    for (let waited = 0; waited < 5000 && !streams[0]?.destroyed; waited += 20) await pause(20);
+    await settled(feed);
     assert.equal(streams[0]?.destroyed, true, 'the stream of the cut-off range is closed');
     assert.equal(await advertised(feed), 'version: 1.20.5');
   });
@@ -580,7 +605,7 @@ describe('the updater\'s own partial downloader, run against the feed in plain N
     const newFile = path.join(dir, 'downloaded.AppImage');
     writeFileSync(oldFile, old.bytes);
     const servedAs = 'AIM-1.20.5-linux-x86_64.AppImage';
-    const feed = await feedFor('1.20.4', { updateFileName: 'latest-linux.yml', bytes: next.bytes, programName: servedAs, packagerName: LINUX_NAME, update: { blockMapSize: next.blockMapSize } });
+    const feed = await feedFor('1.20.4', { updateFileName: 'latest-linux.yml', bytes: next.bytes, streamOf: holdingItsEnd(200), programName: servedAs, packagerName: LINUX_NAME, update: { blockMapSize: next.blockMapSize } });
     const text = await (await get(feed, '/latest-linux.yml')).text();
     const field = (key) => new RegExp(String.raw`^\s+(?:- )?${key}: (.+)$`, 'm').exec(text)?.[1];
     const info = { url: field('url'), sha512: field('sha512'), size: Number(field('size')), blockMapSize: Number(field('blockMapSize')) };
@@ -602,6 +627,7 @@ describe('the updater\'s own partial downloader, run against the feed in plain N
     const { feed, seen, result, next } = await download({ oldBlocks: same, newBlocks: same });
     assert.deepEqual(seen, [`bytes=${next.bytes.length - (next.blockMapSize + 4)}-${next.bytes.length - 1}`]);
     assert.equal(sha512Base64(result), sha512Base64(next.bytes));
+    await settled(feed);
     assert.equal((await (await get(feed, '/latest-linux.yml')).text()).split('\n')[0], 'version: 1.20.4');
   });
 

@@ -25,6 +25,10 @@
 // (it does not read it again between the download's start and its end), and AIM checks again only every six hours and not at all while an update waits to be installed (apps/desktop/src/updates.ts).
 // A response the client cut off, or one that did not reach the last byte (a changed block in the middle), is not a download that is over: the feed goes on offering the update, and a stream of such a
 // response is closed at once.
+//
+// The flip comes a little after the client has the last byte: the response ends when the read stream has found the end of the file, and its `close` follows. A caller that has just finished a download
+// in the same process (a test) and then asks for the update file must wait for that, so `settled()` resolves once no response for the program is open. It is counted from the moment the response starts,
+// before the client has any byte of it, so a client that has the whole body always finds it counted.
 import { Buffer } from 'node:buffer';
 import { createHash } from 'node:crypto';
 import { createReadStream } from 'node:fs';
@@ -150,13 +154,13 @@ function rangeOf(header, size) {
 
 /**
  * Starts the feed over `file` (the program the update installs) and resolves with `{ url, close() }`: `url` is the address to give AIM as `AIM_UPDATE_FEED` (`http://127.0.0.1:<port>`, no path),
- * `close()` ends the server and every open connection. `version` is the version the running AIM is. `updateFileName` is the file the updater asks for (`latest.yml` on Windows, `latest-linux.yml` or
+ * `close()` ends the server and every open connection; `settled()` resolves once no response for the program is open (the flip, when there is one, has happened by then). `version` is the version the running AIM is. `updateFileName` is the file the updater asks for (`latest.yml` on Windows, `latest-linux.yml` or
  * `latest-linux-arm64.yml` on Linux) and `updateFile` the path of the one the packager wrote. A program or update file that is not there, an update file that does not state the program's hash (or size),
  * or a `version` that is not three whole numbers, rejects before anything listens. `streamOf(file, range)` opens the program (the whole of it when `range` is undefined, else `{ start, end }`, inclusive)
  * for a download (for tests).
  * @param {{ file: string, version: string, updateFileName: string, updateFile: string }} o
  * @param {(file: string, range?: { start: number, end: number }) => import('node:stream').Readable} [streamOf]
- * @returns {Promise<{ url: string, close(): Promise<void> }>}
+ * @returns {Promise<{ url: string, close(): Promise<void>, settled(): Promise<void> }>}
  */
 export async function serveUpdateFeed({ file, version, updateFileName, updateFile }, streamOf = createReadStream) {
   const next = nextPatch(version);
@@ -168,6 +172,15 @@ export async function serveUpdateFeed({ file, version, updateFileName, updateFil
   checkAgainstProgram(facts, updateFile, program);
   /** Set once a response that reached the program's last byte has ended whole: from then on the feed advertises the version that runs. */
   let reachedEnd = false;
+  /** The responses for the program that have started and not yet closed, and the callers waiting for there to be none. */
+  let open = 0;
+  let waiting = [];
+  const responseClosed = () => {
+    open -= 1;
+    if (open > 0) return;
+    for (const resolve of waiting) resolve();
+    waiting = [];
+  };
 
   const sendUpdateFile = (res) => {
     const body = Buffer.from(textFor(reachedEnd ? version : next));
@@ -188,6 +201,7 @@ export async function serveUpdateFeed({ file, version, updateFileName, updateFil
     if (range === undefined) res.writeHead(200, { ...headers, 'Content-Length': size });
     else res.writeHead(206, { ...headers, 'Content-Length': range.end - range.start + 1, 'Content-Range': `bytes ${range.start}-${range.end}/${size}` });
     const source = range === undefined ? streamOf(file) : streamOf(file, range);
+    open += 1;
     // `finish` comes when the whole body has gone to the connection, `close` when the response is over whichever way: a client that gave up half way has no `finish`, does not count as having been served, and
     // its read stream is destroyed (pipe leaves it open when the destination closes first). The limit of this: `finish` means the last bytes were handed to the operating system, not that the client read them,
     // so a client that took the last of the body and then failed to read it counts as served. That is safe here: electron-updater checks the SHA-512 of what it received before it installs anything (a
@@ -199,6 +213,7 @@ export async function serveUpdateFeed({ file, version, updateFileName, updateFil
     res.on('close', () => {
       if (!finished) source.destroy();
       else if (last === size - 1) reachedEnd = true;
+      responseClosed();
     });
     source.on('error', () => res.destroy()).pipe(res);
   };
@@ -229,5 +244,6 @@ export async function serveUpdateFeed({ file, version, updateFileName, updateFil
       });
       return closed;
     },
+    settled: () => (open === 0 ? Promise.resolve() : new Promise((resolve) => waiting.push(resolve))),
   };
 }
