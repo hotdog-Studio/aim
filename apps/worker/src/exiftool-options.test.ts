@@ -99,6 +99,36 @@ describe('exiftoolOptionsFor on a Linux desktop', () => {
   });
 });
 
+describe('the ExifTool script on a Linux desktop is the one the app ships', () => {
+  it.each(['/usr/bin/exiftool', '/usr/local/bin/exiftool', '/opt/aim/worker/node_modules/exiftool-vendored.pl/bin/other', 'exiftool', ''])(
+    "refuses %j, which exiftool-vendored's last-resort lookup on PATH can give: a system script would run on the shipped Perl",
+    (script) => {
+      const { resolve } = resolverOf(perl());
+      const options = () => exiftoolOptionsFor({ platform: 'linux', desktop: true, resolve, script });
+      expect(options).toThrow(ExiftoolCannotStart);
+      expect(options).toThrow(/not the one the app ships/);
+    },
+  );
+
+  it('hands the named error over at start, with the perl judged first', async () => {
+    const handed: ExiftoolSetup[] = [];
+    await prepareExiftool({ platform: 'linux', desktop: true, resolveTool: () => Promise.resolve(perl()), script: () => Promise.resolve('/usr/bin/exiftool'), apply: (setup) => handed.push(setup) });
+    expect(handed).toHaveLength(1);
+    expect(handed[0]).toBeInstanceOf(ExiftoolCannotStart);
+    expect(handed[0]).not.toBeInstanceOf(ShippedPerlMissing);
+    const none: ExiftoolSetup[] = [];
+    await prepareExiftool({ platform: 'linux', desktop: true, resolveTool: () => Promise.resolve(undefined), script: () => Promise.resolve('/usr/bin/exiftool'), apply: (setup) => none.push(setup) });
+    expect(none[0]).toBeInstanceOf(ShippedPerlMissing);
+  });
+
+  it('takes the package script with Windows separators, and on a pnpm layout', () => {
+    const { resolve } = resolverOf(perl());
+    for (const script of ['C:\\app\\node_modules\\exiftool-vendored.pl\\bin\\exiftool', '/opt/aim/node_modules/.pnpm/exiftool-vendored.pl@13.1.0/node_modules/exiftool-vendored.pl/bin/exiftool']) {
+      expect(exiftoolOptionsFor({ platform: 'linux', desktop: true, resolve, script }).exiftoolArgs?.[0]).toBe(script);
+    }
+  });
+});
+
 describe('exiftoolOptionsFor elsewhere', () => {
   it.each([
     ['win32', true],

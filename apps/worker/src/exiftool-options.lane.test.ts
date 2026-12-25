@@ -2,11 +2,13 @@ import { existsSync, readlinkSync, realpathSync } from 'node:fs';
 import { chmod, mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import { ExifTool, exiftoolPath } from 'exiftool-vendored';
+import type { ExifTool } from 'exiftool-vendored';
+import { exiftoolPath } from 'exiftool-vendored';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { TINY_JPEG } from '../../../test/helpers/media.ts';
-import { readDates } from './dates.ts';
-import { exiftoolOptionsFor } from './exiftool-options.ts';
+import { endExiftool, getExiftool, readDates, setExiftoolDesktop, setExiftoolSetup } from './dates.ts';
+import { prepareExiftool } from './exiftool-options.ts';
+import type { ExiftoolSetup } from './exiftool-options.ts';
 import { createToolResolver } from './tools.ts';
 import type { ResolvedTool } from './tools.ts';
 
@@ -49,12 +51,28 @@ describe.skipIf(PERL === undefined)('ExifTool on the shipped Perl, with a perl t
     // The fake leads the process's own PATH too, so a lookup of perl by exiftool-vendored itself would find it and fail.
     process.env.PATH = `${bin}${path.delimiter}${savedPath ?? ''}`;
     perl = await resolverOver(FETCHED, bin).resolve('perl');
-    const options = exiftoolOptionsFor({ platform: 'linux', desktop: true, resolve: () => perl, script: await exiftoolPath() });
-    exiftool = new ExifTool({ maxProcs: 1, ...options });
+    // The worker's own start: `prepareExiftool` looks the perl and the script up and sets what `getExiftool` builds ExifTool from.
+    let handed: ExiftoolSetup | undefined;
+    await prepareExiftool({
+      platform: 'linux',
+      desktop: true,
+      resolveTool: async () => perl,
+      script: () => exiftoolPath(),
+      apply: (setup) => {
+        handed = setup;
+        setExiftoolSetup(setup);
+      },
+    });
+    expect(handed, 'the setup the worker would hand to ExifTool').toBeDefined();
+    expect(handed).not.toBeInstanceOf(Error);
+    setExiftoolDesktop(true);
+    exiftool = getExiftool();
   });
 
   afterAll(async () => {
-    await exiftool?.end();
+    await endExiftool();
+    setExiftoolSetup(undefined);
+    setExiftoolDesktop(undefined);
     process.env.PATH = savedPath ?? '';
     await rm(dir, { recursive: true, force: true });
   });
@@ -68,7 +86,7 @@ describe.skipIf(PERL === undefined)('ExifTool on the shipped Perl, with a perl t
     const file = path.join(dir, 'a.jpg');
     await writeFile(file, TINY_JPEG);
     await exiftool.write(file, { DateTimeOriginal: '2026:10:23 14:30:12' }, { writeArgs: ['-overwrite_original'] });
-    const [dates] = await readDates([{ path: file, mtime: Date.UTC(2024, 4, 1) }], { clockOffsetMs: 0, tz: 'UTC', read: (p) => exiftool.read(p, { readArgs: ['-fast'] }) });
+    const [dates] = await readDates([{ path: file, mtime: Date.UTC(2024, 4, 1) }], { clockOffsetMs: 0, tz: 'UTC' });
     expect(dates).toMatchObject({ source: 'exif', taken: { year: 2026, month: 10, day: 23, hour: 14, minute: 30, second: 12 } });
   });
 

@@ -43,11 +43,21 @@ function shippedPerl(perl: ResolvedTool | undefined): RunnableTool | string {
   return perl;
 }
 
+/** The end of the path of the script the app ships: the `bin/exiftool` of the `exiftool-vendored.pl` package. */
+const SHIPPED_SCRIPT_END = 'exiftool-vendored.pl/bin/exiftool';
+
+/**
+ * Whether `script` is the script of the `exiftool-vendored.pl` package. `exiftoolPath()` of exiftool-vendored ends in a lookup of `exiftool` on PATH
+ * when the package is not found: on a Linux desktop that would run a script of the system on the app's own Perl, so no other path is taken.
+ */
+const isShippedScript = (script: string): boolean => script.replaceAll('\\', '/').endsWith(`/${SHIPPED_SCRIPT_END}`);
+
 /**
  * The options ExifTool is built with. On a Linux desktop: the app's own perl starts the script (`script`, the `bin/exiftool` of
  * `exiftool-vendored.pl`) with ExifTool's stay-open arguments, in the environment its marker gives (its library folders, its `PATH` and `PERL5LIB`, and nothing
  * of the worker's own); ExifTool's check for a system Perl is off, since the system's is exactly what is not wanted. Elsewhere `{}`: its defaults.
- * Throws `ShippedPerlMissing` on a Linux desktop whose `resolve('perl')` is no program of the app: never `/usr/bin/perl`, never a lookup on PATH.
+ * Throws `ShippedPerlMissing` on a Linux desktop whose `resolve('perl')` is no program of the app: never `/usr/bin/perl`, never a lookup on PATH;
+ * and `ExiftoolCannotStart` when `script` is not the one the app ships, whatever program it is.
  */
 export function exiftoolOptionsFor(o: {
   platform: Platform;
@@ -58,6 +68,7 @@ export function exiftoolOptionsFor(o: {
   if (o.platform !== 'linux' || !o.desktop) return {};
   const perl = shippedPerl(o.resolve('perl'));
   if (typeof perl === 'string') throw new ShippedPerlMissing(perl);
+  if (!isShippedScript(o.script)) throw new ExiftoolCannotStart(`its script, ${o.script}, is not the one the app ships (exiftool-vendored.pl)`);
   return {
     exiftoolPath: perl.path,
     ignoreShebang: false,
