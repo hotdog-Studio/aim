@@ -261,6 +261,25 @@ export function appVariablesOf(text) {
   return { appImage: value('APPIMAGE'), appDir: appDir === undefined ? undefined : withoutTrailingSlashes(appDir) };
 }
 
+/** How many descriptor reads of one process, and how many processes' descriptors, are in flight at once when a holder is looked for. */
+const DESCRIPTOR_READS_AT_ONCE = 8;
+const PROCESS_READS_AT_ONCE = 8;
+
+/** `fn` over `items`, at most `limit` at a time, the answers in the order of the items. */
+async function mapLimited(items, limit, fn) {
+  const answers = new Array(items.length);
+  let next = 0;
+  const work = async () => {
+    while (next < items.length) {
+      const index = next;
+      next += 1;
+      answers[index] = await fn(items[index]); // NOSONAR S9382: this worker's next look, after its last
+    }
+  };
+  await Promise.all(Array.from({ length: Math.min(limit, items.length) }, work));
+  return answers;
+}
+
 /** A folder's name without the slashes at its end (the root stays). */
 function withoutTrailingSlashes(folder) {
   let end = folder.length;
@@ -654,6 +673,7 @@ export function createWorld({ env, log = console.log, trace = false }) {
   return {
     env,
     root: ROOT,
+    pid: process.pid, // the check's own process: a process that is never named as what holds something
     log,
     say,
     run,
@@ -747,25 +767,33 @@ export function createWorld({ env, log = console.log, trace = false }) {
           return undefined;
         }
       },
-      // The pipe ends a process holds: [{ inode, end: 'read' | 'write' }], from its descriptors and their flags (read-only); undefined when its descriptors cannot be read (another user's process, one that ended).
+      // The pipe ends a process holds, from its descriptors and their flags (read-only): `{ ends: [{ fd, inode, end: 'read' | 'write' }], failed }`, `failed` the descriptors whose read failed for any
+      // reason but that the descriptor was closed meanwhile (`ENOENT`, which is no failure: it is gone); undefined when the process's descriptors cannot be listed (another user's, or one that ended).
+      // The reads of one process's descriptors are limited to `DESCRIPTOR_READS_AT_ONCE` at a time.
       pipeEnds: async (pid) => {
+        let fds;
         try {
-          const fds = await readdir(`/proc/${pid}/fd`);
-          const ends = await Promise.all(
-            fds.map(async (fd) => {
-              try {
-                const inode = /^pipe:\[(\d+)\]$/.exec(await readlink(`/proc/${pid}/fd/${fd}`))?.[1];
-                const flags = inode === undefined ? undefined : /^flags:\s+([0-7]+)/m.exec(await readFile(`/proc/${pid}/fdinfo/${fd}`, 'utf8'))?.[1];
-                return inode === undefined || flags === undefined ? [] : [{ inode, end: (Number.parseInt(flags, 8) & 3) === 0 ? 'read' : 'write' }];
-              } catch {
-                return []; // the descriptor was closed meanwhile
-              }
-            }),
-          );
-          return ends.flat();
+          fds = await readdir(`/proc/${pid}/fd`);
         } catch {
           return undefined;
         }
+        let failed = 0;
+        const readOne = async (fd) => {
+          try {
+            const inode = /^pipe:\[(\d+)\]$/.exec(await readlink(`/proc/${pid}/fd/${fd}`))?.[1];
+            if (inode === undefined) return [];
+            const flags = /^flags:\s+([0-7]+)/m.exec(await readFile(`/proc/${pid}/fdinfo/${fd}`, 'utf8'))?.[1];
+            if (flags === undefined) {
+              failed += 1;
+              return [];
+            }
+            return [{ fd: Number(fd), inode, end: (Number.parseInt(flags, 8) & 3) === 0 ? 'read' : 'write' }];
+          } catch (error) {
+            if (error?.code !== 'ENOENT') failed += 1;
+            return [];
+          }
+        };
+        return { ends: (await mapLimited(fds, DESCRIPTOR_READS_AT_ONCE, readOne)).flat(), failed };
       },
       cmdline: async (pid) => {
         try {
@@ -937,6 +965,7 @@ export function createContext({ world, appImage, expectSandbox = 'off' }) {
     monitor: undefined,
     card: undefined,
     realEntries: undefined,
+    notOurs: new Map(), // the new mounts found not to be the run's, with the pids read under each (see ownMounts)
     extraCopies: [], // files the run makes later (the update's): their server and their mount are the run's too
     update: undefined,
   };
@@ -952,14 +981,25 @@ function beginStep(ctx, boundMs) {
 }
 
 /**
- * The mount points of the new AppImage mounts that are the run's (`ownMountPoints`). The environment of a process is read only for one that runs from a new mount the run has not recorded yet (a few
- * processes, and none once the mount is recorded), because that is what says an app started from one of the run's copies runs from it.
+ * The mount points of the new AppImage mounts that are the run's (`ownMountPoints`). The environment of a process is read only for a process that runs from a new mount the run has not recorded, and
+ * once for each set of processes under it: a mount found not to be the run's is remembered (`ctx.notOurs`, by its mount point, with the pids of the processes read under it), so a foreign AppImage
+ * that stays mounted is not read again at every look, only when another process appears under it or one ends. A mount whose processes could not all be read is not remembered.
  */
 async function ownMounts(ctx, list, mounts) {
   const fresh = appImageMounts(mounts, ctx.baselineMounts).map((m) => m.mountPoint).filter((point) => !ctx.mounts.has(point));
-  const candidates = list.filter((p) => p.state !== 'Z' && fresh.some((point) => isUnder(p.exe, point)));
-  const environs = new Map(await Promise.all(candidates.map(async (p) => [p.pid, appVariablesOf(await ctx.world.procs.environ(p.pid))])));
-  return ownMountPoints({ mounts, before: ctx.baselineMounts, list, roots: ctx.roots, printed: [], copies: copiesOf(ctx), environs });
+  const under = (point) => list.filter((p) => p.state !== 'Z' && isUnder(p.exe, point));
+  const signatureOf = (point) => under(point).map((p) => p.pid).sort((a, b) => a - b).join(',');
+  const unknown = fresh.filter((point) => ctx.notOurs.get(point) !== signatureOf(point));
+  const candidates = [...new Map(unknown.flatMap((point) => under(point)).map((p) => [p.pid, p])).values()];
+  const read = new Map(await Promise.all(candidates.map(async (p) => [p.pid, await ctx.world.procs.environ(p.pid)])));
+  const environs = new Map([...read].map(([pid, text]) => [pid, appVariablesOf(text)]));
+  const own = ownMountPoints({ mounts, before: ctx.baselineMounts, list, roots: ctx.roots, printed: [], copies: copiesOf(ctx), environs });
+  for (const point of unknown) {
+    const complete = under(point).every((p) => read.get(p.pid) !== undefined);
+    if (!own.includes(point) && complete) ctx.notOurs.set(point, signatureOf(point));
+  }
+  for (const point of own) ctx.notOurs.delete(point);
+  return own;
 }
 
 /** Records the run's processes and mounts (and writes the record, once the run may): what a clean-up needs if the check is cut off right after this. */
@@ -1680,17 +1720,22 @@ async function stepUpdateInstalled(ctx) {
 /**
  * The sentence for an old FUSE server that outlives the old AIM: what keeps it alive is the read end of the pipe it holds the write end of (the runtime ends the server when nobody holds that read end any more).
  * `serverPipes` are the inodes of the pipes the server writes to (undefined when its descriptors could not be read), `holders` the other processes that hold a read end of one of them (`{ pid, name, exe }`),
- * `scanned` how many processes were looked at and `unreadable` how many of those had descriptors that could not be read.
+ * `scanned` how many processes were looked at, `unreadable` how many of those had descriptors that could not be listed, and `failed` how many single descriptor reads failed (what such a read could not see
+ * may be the holder, so with any the sentence never says that nobody holds the read end).
  */
-export function keepaliveWords({ server, serverPipes, holders, unreadable, scanned }) {
+export function keepaliveWords({ server, serverPipes, holders, unreadable, scanned, failed = 0 }) {
   const head = `what keeps the old FUSE server ${server.name} (pid ${server.pid}) alive:`;
   if (serverPipes === undefined) return `${head} its descriptors could not be read`;
   if (serverPipes.length === 0) return `${head} it holds no pipe it writes to`;
   const pipes = serverPipes.map((inode) => `pipe:[${inode}]`).join(', ');
+  const reads = `${failed} descriptor read${failed === 1 ? '' : 's'} failed`;
+  const unreadNote = unreadable > 0 ? `; ${unreadable} of the ${scanned} processes could not be read` : '';
   if (holders.length > 0) {
-    const unread = unreadable > 0 ? `; ${unreadable} of the ${scanned} processes could not be read` : '';
-    return `${head} the read end of its keepalive pipe (${pipes}) is held by ${holders.map((p) => describeWithProgram(p)).join(', ')}${unread}`;
+    const failedNote = failed > 0 ? `; ${reads}` : '';
+    return `${head} the read end of its keepalive pipe (${pipes}) is held by ${holders.map((p) => describeWithProgram(p)).join(', ')}${unreadNote}${failedNote}`;
   }
+  // a failed read may hide the holder, so nobody is then said to hold nothing
+  if (failed > 0) return `${head} none of the descriptors that could be read is the read end of its keepalive pipe (${pipes})${unreadNote}; ${reads}, so a holder may be among them`;
   const readable = scanned - unreadable;
   const among = unreadable === 0 ? `among the ${scanned} that were read` : `among the ${readable} that could be read (${unreadable} of ${scanned} could not)`;
   return `${head} no process holds the read end of its keepalive pipe (${pipes}) ${among}`;
@@ -1703,12 +1748,16 @@ export function keepaliveWords({ server, serverPipes, holders, unreadable, scann
 async function keepaliveLines(ctx, alive, list) {
   const servers = alive.filter((p) => copiesOf(ctx).includes(p.exe));
   if (servers.length === 0) return [];
-  const ends = new Map(await Promise.all(list.map(async (p) => [p.pid, await ctx.world.procs.pipeEnds(p.pid)])));
-  const unreadable = [...ends.values()].filter((read) => read === undefined).length;
+  const looked = new Map(await mapLimited(list, PROCESS_READS_AT_ONCE, async (p) => [p.pid, await ctx.world.procs.pipeEnds(p.pid)]));
+  const unreadable = [...looked.values()].filter((read) => read === undefined).length;
+  const failed = [...looked.values()].reduce((sum, read) => sum + (read?.failed ?? 0), 0);
   return servers.map((server) => {
-    const serverPipes = ends.get(server.pid)?.filter((e) => e.end === 'write').map((e) => e.inode);
-    const holders = list.filter((p) => p.pid !== server.pid && (ends.get(p.pid) ?? []).some((e) => e.end === 'read' && serverPipes?.includes(e.inode)));
-    return keepaliveWords({ server, serverPipes, holders, unreadable, scanned: list.length });
+    // the runtime makes its keepalive pipe after descriptors 0 to 2 are open, so the server's own 0 to 2 (whatever its starter gave the runtime: a pipe the check reads, say) are not it
+    const serverPipes = (looked.get(server.pid)?.ends ?? []).filter((e) => e.end === 'write' && e.fd > 2).map((e) => e.inode);
+    const readable = looked.get(server.pid) !== undefined;
+    // the check's own process is never named: what it holds is its own reading of a pipe
+    const holders = list.filter((p) => p.pid !== server.pid && p.pid !== ctx.world.pid && (looked.get(p.pid)?.ends ?? []).some((e) => e.end === 'read' && serverPipes.includes(e.inode)));
+    return keepaliveWords({ server, serverPipes: readable ? [...new Set(serverPipes)] : undefined, holders, unreadable, scanned: list.length, failed });
   });
 }
 

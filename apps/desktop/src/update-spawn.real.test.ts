@@ -3,7 +3,7 @@ import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeAll, describe, expect, it } from 'vitest';
 
 // The real start, on Linux. A child of this test holds two sockets without close-on-exec, as AIM holds the AppImage runtime's keepalive read end and its mount folder
 // (the runtime's own numbers are high: the mount folder is at 1023). It starts a grandchild the way electron-updater's AppImage install does (a stand-in with
@@ -47,6 +47,21 @@ process.stdout.write(JSON.stringify(Object.fromEntries(HELD.map((fd) => [fd, rea
 await updater.spawnLog(process.execPath, ['-e', GRANDCHILD, out], { ...process.env, APPIMAGE_SILENT_INSTALL: 'true' });
 `;
 
+/** The soft limit of open files in the text of `/proc/<pid>/limits` (Infinity for "unlimited"), or undefined when the text has no such line. */
+function openFilesLimit(limits: string): number | undefined {
+  const soft = /^Max open files\s+(\S+)/m.exec(limits)?.[1];
+  if (soft === undefined) return undefined;
+  return soft === 'unlimited' ? Number.POSITIVE_INFINITY : Number(soft);
+}
+
+/** What is wrong with the soft limit of open files in that text for the real cases: it must be above the highest descriptor the child holds plus one; undefined when it is enough or cannot be read. */
+function limitProblem(limits: string): string | undefined {
+  const needed = Math.max(...HELD) + 2;
+  const limit = openFilesLimit(limits);
+  if (limit === undefined || Number.isNaN(limit) || limit >= needed) return undefined;
+  return `the soft limit of open files is ${limit}, and the real cases need more than ${needed - 1}: the start copies a descriptor at ${needed - 1} when the child holds one at ${needed - 2}`;
+}
+
 /** How long the test waits for the grandchild's file; each case's own bound is longer. */
 const WAIT_MS = 10_000;
 const CASE_MS = 20_000;
@@ -83,7 +98,33 @@ async function run(mode: 'plain' | 'clean'): Promise<{ own: Record<string, strin
   return { own: JSON.parse(own) as Record<string, string>, said, theirs: JSON.parse(readFileSync(out, 'utf8')) as Record<string, string> };
 }
 
+describe('the limit of open files the real cases need', () => {
+  const LIMITS = (soft: string, hard = 'unlimited') => `Limit                     Soft Limit           Hard Limit           Units     \nMax cpu time              unlimited            unlimited            seconds   \nMax open files            ${soft.padEnd(20)} ${hard.padEnd(20)} files     \nMax locked memory         8388608              8388608              bytes     \n`;
+
+  it('reads the soft limit of a /proc/<pid>/limits text, "unlimited" as no limit, and nothing from a text that has no such line', () => {
+    expect(openFilesLimit(LIMITS('1024'))).toBe(1024);
+    expect(openFilesLimit(LIMITS('1048576', '1048576'))).toBe(1_048_576);
+    expect(openFilesLimit(LIMITS('unlimited'))).toBe(Number.POSITIVE_INFINITY);
+    expect(openFilesLimit('Limit Soft Limit\n')).toBeUndefined();
+  });
+
+  it('says what is wrong with a limit that is too low, and nothing about one that is enough', () => {
+    expect(limitProblem(LIMITS('1024'))).toMatch(/the soft limit of open files is 1024, and the real cases need more than 1024: the start copies a descriptor at 1024 when the child holds one at 1023/);
+    expect(limitProblem(LIMITS('1025'))).toBeUndefined();
+    expect(limitProblem(LIMITS('unlimited'))).toBeUndefined();
+    expect(limitProblem('nothing here')).toBeUndefined();
+  });
+});
+
 describe.skipIf(process.platform !== 'linux')('the new AppImage\'s start, for real (Linux only: /proc/self/fd and descriptors inherited without close-on-exec)', () => {
+  // The child holds a descriptor at 1023, so the spawn of this test has a stdio array of 1024 places, and libuv then copies a descriptor it needs above the array (at 1024, `F_DUPFD_CLOEXEC`).
+  // That needs this process's soft limit of open files above 1024. Node raises its soft limit to the hard limit when it starts, so it is so wherever the hard limit is high; a lane with a low hard limit
+  // fails here with this reason, and not with a spawn error.
+  beforeAll(() => {
+    const problem = limitProblem(readFileSync('/proc/self/limits', 'utf8'));
+    if (problem !== undefined) throw new Error(problem);
+  });
+
   it('as electron-updater starts it, the grandchild holds the child\'s sockets (what kept the old AppImage mounted)', async () => {
     const { own, theirs } = await run('plain');
     for (const fd of HELD) {

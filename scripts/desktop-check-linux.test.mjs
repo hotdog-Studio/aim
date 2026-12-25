@@ -701,6 +701,8 @@ const SHELL_LOG = `${WORKSPACE}/${CHECK_FOLDER}/state/AIM/logs/shell.log`;
 const AIM_LOG = `${WORKSPACE}/${CHECK_FOLDER}/state/AIM/logs/aim.log`;
 const OLD_SHELL = 4300;
 const NEW_SHELL = 4410;
+/** The process of the check itself in the fake desktop. */
+const CHECK_PID = 9999;
 const SESSION = { HOME: '/home/agent', DISPLAY: ':0', DBUS_SESSION_BUS_ADDRESS: 'unix:path=/run/user/1000/bus', XDG_RUNTIME_DIR: '/run/user/1000', PATH: '/usr/bin' };
 
 /** The page's side of the shell's file of a right start (the shape the real one has, cut down to what the judges read). */
@@ -726,7 +728,8 @@ function fakeDesktop({ flaws = [], extra = {} } = {}) {
   const written = [];
   const procs = new Map([[1, { ppid: 0, started: '1', name: 'init', exe: '/sbin/init', state: 'S' }]]);
   const mounts = new Set();
-  const pipes = new Map(); // the pipe ends a process holds: [{ inode, end: 'read' | 'write' }]
+  const pipes = new Map(); // the pipe ends a process holds: [{ fd, inode, end: 'read' | 'write' }]
+  const environReads = new Map(); // how many times the environment of a process was read
   const otherMounts = new Map(); // another program's AppImage, mounted while the run goes: mount point to its file name
   const kills = [];
   const environs = new Map(); // the environment text of a process, where it is readable (the shell's own reads as NULs)
@@ -764,6 +767,7 @@ function fakeDesktop({ flaws = [], extra = {} } = {}) {
     otherMounts.set('/tmp/.mount_AIM-1.Elsewhere', 'AIM-1.20.4-linux-x86_64.AppImage');
     add(7001, 1, 'AIM-1.20.4-lin', '/home/other/Downloads/AIM-1.20.4-linux-x86_64.AppImage');
     add(7002, 7001, 'aim', '/tmp/.mount_AIM-1.Elsewhere/aim');
+    environs.set(7002, '\0'.repeat(300)); // its shell's own block is overwritten, as the real one's
     add(7003, 7002, 'node', '/tmp/.mount_AIM-1.Elsewhere/resources/aim/node/bin/node');
     environs.set(7003, 'APPIMAGE=/home/other/Downloads/AIM-1.20.4-linux-x86_64.AppImage\0APPDIR=/tmp/.mount_AIM-1.Elsewhere\0');
   };
@@ -880,8 +884,15 @@ function fakeDesktop({ flaws = [], extra = {} } = {}) {
     add(4310, 1, 'AIM-1.20.4-lin', FIRST_COPY);
     mounts.add(UPDATE_OLD_MOUNT);
     runtimeEnvironment(OLD_SHELL, FIRST_COPY, UPDATE_OLD_MOUNT);
-    pipes.set(4310, [{ inode: '900', end: 'write' }]); // the FUSE server's keepalive pipe: it ends when nobody holds the read end any more
-    if (has('keepalive-held')) pipes.set(OLD_SHELL + 1, [{ inode: '900', end: 'read' }]);
+    // the FUSE server's keepalive pipe (made by the runtime after 0-2 are open): it ends when nobody holds the read end any more
+    pipes.set(4310, [{ fd: 5, inode: '900', end: 'write' }]);
+    if (has('keepalive-held')) pipes.set(OLD_SHELL + 1, [{ fd: 40, inode: '900', end: 'read' }]);
+    if (has('server-stdout-pipe')) {
+      // a runtime the check started with its output in a pipe the check itself reads
+      pipes.set(4310, [{ fd: 1, inode: '777', end: 'write' }, { fd: 5, inode: '900', end: 'write' }]);
+      add(CHECK_PID, 1, 'node', '/usr/bin/node');
+      pipes.set(CHECK_PID, [{ fd: 14, inode: '777', end: 'read' }]);
+    }
     if (!has('no-download-line') && !has('download-fallback')) at(4000, () => shellSays('aim: update: updater: Full: 401,408.14 KB, To download: 0 KB (0%)'));
     if (has('download-fallback')) at(4000, () => shellSays('aim: update: updater: error: Cannot download differentially, fallback to full download: Error: the range request was answered 200'));
     if (has('no-ready-line')) return;
@@ -961,6 +972,7 @@ function fakeDesktop({ flaws = [], extra = {} } = {}) {
   const world = {
     env: { ...SESSION, ...extra },
     root: WORKSPACE,
+    pid: CHECK_PID,
     log: (line) => lines.push(line),
     say: () => undefined,
     run,
@@ -1053,6 +1065,7 @@ function fakeDesktop({ flaws = [], extra = {} } = {}) {
       stat: (pid) => Promise.resolve(procs.has(pid) ? { started: procs.get(pid).started, state: procs.get(pid).state } : undefined),
       mountinfo: () => Promise.resolve([...[...mounts].map((m) => [m, appImageNameOf(m)]), ...otherMounts].map(([m, name]) => `36 25 0:32 / ${m} ro,nosuid shared:12 - fuse.${name} ${name} ro`).join('\n')),
       environ: (pid) => {
+        environReads.set(pid, (environReads.get(pid) ?? 0) + 1);
         if (environs.has(pid)) return Promise.resolve(environs.get(pid));
         const named = has('wrong-appimage') ? SECOND_COPY : FIRST_COPY;
         // like the real browser process, whose environment block Chromium overwrites with NULs; the embedded node it started keeps its own
@@ -1065,7 +1078,8 @@ function fakeDesktop({ flaws = [], extra = {} } = {}) {
       exe: (pid) => Promise.resolve(procs.get(pid)?.exe),
       pipeEnds: (pid) => {
         if (has('keepalive-unreadable') || !procs.has(pid)) return Promise.resolve(undefined); // unreadable, or no such process
-        return Promise.resolve(pipes.get(pid) ?? []);
+        // 'keepalive-failed-reads': two descriptors of one process could not be read (neither is a descriptor that was closed meanwhile)
+        return Promise.resolve({ ends: pipes.get(pid) ?? [], failed: has('keepalive-failed-reads') && pid === OLD_SHELL + 2 ? 2 : 0 });
       },
       scan: () => Promise.resolve([...procs].map(([pid, p]) => ({ pid, ...p }))),
       kill: (pid, signal) => {
@@ -1075,7 +1089,7 @@ function fakeDesktop({ flaws = [], extra = {} } = {}) {
     },
     windows: () => Promise.resolve(windows),
   };
-  return { world, lines, seen, files, procs, folders, modes, written, add, kills, otherMounts, mounts, starts, linked, feeds, gets, fileModes };
+  return { world, lines, seen, files, procs, folders, modes, written, add, kills, otherMounts, mounts, starts, linked, feeds, gets, fileModes, environReads };
 }
 
 describe('the run, step by step, on a desktop that goes right', () => {
@@ -1764,6 +1778,24 @@ describe('the update round', () => {
     assert.match((await failing(['old-stays', 'keepalive-unreadable'])).failed[0].line, /what keeps the old FUSE server AIM-1\.20\.4-lin \(pid 4310\) alive: its descriptors could not be read/);
   });
 
+  it('says how many descriptor reads failed, and never that nobody holds the read end then', async () => {
+    const line = (await failing(['old-stays', 'keepalive-failed-reads'])).failed[0].line;
+    assert.match(line, /what keeps the old FUSE server AIM-1\.20\.4-lin \(pid 4310\) alive: none of the descriptors that could be read is the read end of its keepalive pipe \(pipe:\[900\]\); 2 descriptor reads failed, so a holder may be among them/);
+    assert.doesNotMatch(line, /no process holds/);
+  });
+
+  it('names as the keepalive pipe only a pipe the FUSE server writes above its standard descriptors, and never names the check itself: a server whose output is a pipe the check reads', async () => {
+    const line = (await failing(['old-stays', 'server-stdout-pipe'])).failed[0].line;
+    assert.match(line, /what keeps the old FUSE server AIM-1\.20\.4-lin \(pid 4310\) alive: no process holds the read end of its keepalive pipe \(pipe:\[900\]\)/);
+    assert.doesNotMatch(line, /777|pid 9999/);
+  });
+
+  it('reads the environment of a foreign AppImage\'s processes once, not at every look: a mount found not to be the run\'s is remembered with the processes read', async () => {
+    const { desktop } = await failing(['same-name-during-second']);
+    assert.ok(desktop.environReads.get(7003) >= 1, 'it was read');
+    assert.equal(desktop.environReads.get(7003), 1, 'and only once, with the same processes under the same mount');
+  });
+
   it('asks nothing of the descriptors when the old AIM ended', async () => {
     const { desktop } = await failing([]);
     assert.ok(!desktop.lines.some((line) => line.includes('keepalive')));
@@ -1876,6 +1908,14 @@ describe('what the update round judges, on its own', () => {
   it('names what keeps an old FUSE server alive: the processes that hold the read end of its keepalive pipe, each with its pid, name and program', () => {
     const words = keepaliveWords({ server, serverPipes: ['900'], holders: [{ pid: 5, name: 'node', exe: '/tmp/.mount_x/node' }, { pid: 6, name: 'sh', exe: '/usr/bin/dash' }], unreadable: 2, scanned: 40 });
     assert.equal(words, 'what keeps the old FUSE server AIM-1.20.4-linu (pid 4310) alive: the read end of its keepalive pipe (pipe:[900]) is held by node (pid 5, /tmp/.mount_x/node), sh (pid 6, /usr/bin/dash); 2 of the 40 processes could not be read');
+  });
+
+  it('never says that no process holds the read end when a read failed: it says how many reads failed and that a holder may be among them', () => {
+    const none = keepaliveWords({ server, serverPipes: ['900'], holders: [], unreadable: 0, scanned: 40, failed: 2 });
+    assert.doesNotMatch(none, /no process holds/);
+    assert.match(none, /none of the descriptors that could be read is the read end of its keepalive pipe \(pipe:\[900\]\); 2 descriptor reads failed, so a holder may be among them$/);
+    const held = keepaliveWords({ server, serverPipes: ['900'], holders: [{ pid: 5, name: 'node', exe: '/x/node' }], unreadable: 0, scanned: 40, failed: 1 });
+    assert.match(held, /is held by node \(pid 5, \/x\/node\); 1 descriptor read failed$/);
   });
 
   it('says so when nobody that could be read holds it, and when the server\'s own pipes could not be read or it has no write end', () => {
@@ -2042,12 +2082,16 @@ describe('the real parts of the update round: the page, the link and the mode', 
         sleepers = (await world.procs.scan()).filter((p) => p.ppid === shell.pid && p.name === 'sleep');
       }
       assert.equal(sleepers.length, 2, 'the two sleeps of the pipeline');
-      const ends = await Promise.all(sleepers.map((p) => world.procs.pipeEnds(p.pid)));
+      const seen = await Promise.all(sleepers.map((p) => world.procs.pipeEnds(p.pid)));
+      assert.deepEqual(seen.map((s) => s.failed), [0, 0], 'no read failed');
+      const ends = seen.map((s) => s.ends);
       const written = ends.flat().filter((e) => e.end === 'write');
       const read = ends.flat().filter((e) => e.end === 'read');
       assert.equal(written.length, 1);
       assert.equal(read.length, 1);
       assert.equal(read[0].inode, written[0].inode, 'the same pipe');
+      assert.equal(read[0].fd, 0, 'the reader has it as its standard input');
+      assert.equal(written[0].fd, 1, 'the writer as its standard output');
       assert.equal(await world.procs.pipeEnds(2 ** 22 + 1), undefined, 'a process that is not there has no descriptors to read');
     } finally {
       for (const p of sleepers) {
