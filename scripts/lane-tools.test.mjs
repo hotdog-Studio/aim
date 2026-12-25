@@ -729,8 +729,7 @@ describe('the probes only a bundled folder is asked for: gphoto2 and perl, which
   });
 
   it('may be bundle-only only where every need that names the program is Linux-only and only the Linux keys fetch it (the rule, checked for each such probe)', async () => {
-    const { allNeeds } = await import(pathToFileURL(join(ROOT, 'apps', 'worker', 'src', 'tool-needs.ts')).href);
-    const { fetchedToolsFor } = await import(pathToFileURL(join(ROOT, 'apps', 'worker', 'src', 'tool-needs.ts')).href);
+    const { allNeeds, fetchedToolsFor } = await import(pathToFileURL(join(ROOT, 'apps', 'worker', 'src', 'tool-needs.ts')).href);
     assert.ok(BUNDLE_ONLY_PROBES.size > 0);
     for (const name of BUNDLE_ONLY_PROBES) {
       const { cmd } = probesForBundle(PINS, 'linux').find((p) => p.name === name);

@@ -102,7 +102,7 @@ function main(argv) {
     console.error(USAGE);
     return 2;
   }
-  // `--allow=<list>` adds that list's cases (WINDOWS_ALLOWED_SKIPS: what cannot exist on Windows) to the lane's own allowed skips.
+  // `--allow=<list>` adds that list's cases (WINDOWS_ALLOWED_SKIPS: what cannot exist on Windows) to the lane's own allowed skips, and its whole suites (below) to the suites that may skip every case or run none.
   const lists = options.map((a) => ALLOW_LISTS[a.slice('--allow='.length)]);
   const extra = lists.flatMap((list) => allowedSkipMatchers(list.cases ?? []));
   // A whole suite: any case of it may skip, and it may run none (it skips itself for want of a Hugin program, or has no Windows form).

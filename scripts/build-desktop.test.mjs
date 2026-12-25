@@ -1142,7 +1142,7 @@ describe('the Linux build', () => {
 
   it('asks the layout check for the Linux list: a Windows file in the app is no help', async () => {
     const { input } = linuxWorld({ break: (appDir) => rmSync(path.join(appDir, 'aim')) });
-    await assert.rejects(buildDesktop({ ...input, options: optionsFor('x64') }), /aim is missing/);
+    await assert.rejects(buildDesktop({ ...input, options: optionsFor('x64') }), /\n {2}aim is missing(\n|$)/);
   });
 });
 

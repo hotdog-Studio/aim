@@ -318,7 +318,7 @@ describe('the tools manifest', () => {
     }
   });
 
-  it('fetches gphoto2 for both Linux keys and not for win32-x64, in the manifest and in the worker\'s lists, and ships no gphoto2 on a key that has no list for it', async () => {
+  it('fetches gphoto2 for both Linux keys and not for win32-x64, in the manifest and in the worker\'s lists, and is no system program', async () => {
     const needs = await import(new URL('../apps/worker/src/tool-needs.ts', import.meta.url).href);
     for (const key of ['linux-x64', 'linux-arm64']) {
       assert.deepEqual(toolsOf(manifest, key).gphoto2.provides, ['gphoto2'], key);

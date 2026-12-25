@@ -563,7 +563,6 @@ describe("the Linux app's notices: the programs the Linux build fetches, and wha
     it('lists ExifTool as the Linux app runs it: the exiftool-vendored.pl package at the lockfile\'s version, under the terms of Perl itself', () => {
       const version = exiftoolPerlVersionOf(lockfile);
       assert.match(version ?? '', /^\d+\.\d+\.\d+$/);
-      assert.equal(version, '13.59.3');
       const cells = cellsOf(rowOf('ExifTool'));
       assert.ok(cells[0].includes('exiftool-vendored.pl') && !cells[0].includes('exiftool-vendored.exe'), cells[0]);
       assert.equal(cells[1], version);

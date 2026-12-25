@@ -26,7 +26,7 @@
 //   2. the suites run on the worker project with the junit reporter, and with `LANE_RUN_ENV` set: the lane is the one run of the worker project in which a
 //      lane suite starts the fetched tools (apps/worker/test/hermetic-tools.ts), so a suite that lost its tools is a skip here and the check below fails it;
 //   3. scripts/junit-skips.mjs --lane --allow=windows fails a skipped case that is on neither the lane's list nor WINDOWS_ALLOWED_SKIPS
-//      (scripts/lane-suites.mjs: what cannot exist on Windows, each with its reason), and a suite that ran no case.
+//      (scripts/lane-suites.mjs: what cannot exist on Windows, each with its reason), and a suite that ran no case (except the whole suites of that list, which may skip every case or run none).
 //
 // The orchestration is `runNativeLane`, which takes everything that touches the system as `deps` (scripts/preflight-lane-native.test.mjs
 // drives it with a fake world); `main` wires the real ones and runs only when this file is the entry point.

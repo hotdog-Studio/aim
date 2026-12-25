@@ -675,8 +675,9 @@ export const shippedFrom = (root) =>
 export function generate(root) {
   const manifest = JSON.parse(readFileSync(path.join(root, TOOLS_MANIFEST), 'utf8'));
   const electron = electronVersionOf(JSON.parse(readFileSync(path.join(root, 'apps', 'desktop', 'package.json'), 'utf8')));
-  const exiftool = exiftoolVersionOf(readFileSync(path.join(root, LOCKFILE), 'utf8'));
-  const exiftoolPerl = exiftoolPerlVersionOf(readFileSync(path.join(root, LOCKFILE), 'utf8'));
+  const lockfile = readFileSync(path.join(root, LOCKFILE), 'utf8');
+  const exiftool = exiftoolVersionOf(lockfile);
+  const exiftoolPerl = exiftoolPerlVersionOf(lockfile);
   const linux = [...linuxFetchedToolsSection(manifest), ...linuxDesktopAppSection(manifest, electron, exiftoolPerl)];
   return render(rowsOf(shippedFrom(root), readMap(root)), fetchedToolsSection(manifest), desktopAppSection(manifest, electron, FETCHED_KEY, exiftool), linux, bundledSection(readBundledMap(root)));
 }

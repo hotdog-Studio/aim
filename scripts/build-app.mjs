@@ -534,9 +534,10 @@ export function copyTools({ root, out, platform, arch, manifest, link = linkSync
     placedEntries.push(tool);
     links.push(...done.links.map((l) => ({ tool: name, at: `${name}/${l.at}`, target: l.target })));
   }
-  if (placed.length > 0) writeFileSync(path.join(out, 'tools', key, SHIPPED_FILE), shippedText(placedEntries));
-  if (placed.length > 0) log(`build-app: tools: ${placed.map((p) => describePlaced(p, links.filter((l) => l.tool === p.name).length)).join(', ')}`);
-  else if (listed.length === 0) log(`build-app: the manifest lists no fetched tools for ${key}: the app looks for its programs on PATH and in the tools folder`);
+  if (placed.length > 0) {
+    writeFileSync(path.join(out, 'tools', key, SHIPPED_FILE), shippedText(placedEntries));
+    log(`build-app: tools: ${placed.map((p) => describePlaced(p, links.filter((l) => l.tool === p.name).length)).join(', ')}`);
+  } else if (listed.length === 0) log(`build-app: the manifest lists no fetched tools for ${key}: the app looks for its programs on PATH and in the tools folder`);
   else {
     const variable = env.AIM_BUNDLED_TOOLS_DIR ? `; AIM_BUNDLED_TOOLS_DIR is set (${env.AIM_BUNDLED_TOOLS_DIR}), so a run from this folder finds them there and this folder carries none of its own` : '';
     log(`build-app: no fetched tools in ${path.join('vendor', 'tools', key)} (run corepack pnpm tools:fetch): the app looks for its programs on PATH and in the tools folder${variable}`);

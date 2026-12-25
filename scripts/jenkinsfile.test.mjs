@@ -13,6 +13,7 @@ import path from 'node:path';
 import { describe, it } from 'node:test';
 
 import { DESKTOP_FOLDER, RECORD_FILE, runCommand as runDesktopCommand } from './ci-desktop.mjs';
+import { smokeImageTag } from './appimage-build.mjs';
 import { CHECK_MINUTES } from './desktop-check-linux.mjs';
 import { PLATFORMS, imageTags } from './ci-images.mjs';
 import { CLEAN_MINUTES as CHECK_CLEAN_MINUTES, INSTALL_CHECK_MINUTES } from './install-check.mjs';
@@ -839,7 +840,7 @@ describe('the x64 AppImage lane (on main or on request, beside the tests, never 
     assert.deepEqual([...order].sort((a, b) => a - b), order);
   });
 
-  it('has three stages in this order, each under its own named bound and no bare timeout: the build (45 minutes), the check with the stash (15) and the desktop check (checkout 5, install 15, check 15)', () => {
+  it('has three stages in this order, each under its own named bound and no bare timeout: the build (45 minutes), the check with the stash (15) and the desktop check (checkout 5, install 15, and the check\'s own minutes)', () => {
     inOrder(appImageText, ["stage('AppImage: x64') {", "stage('AppImage anywhere: x64') {", "stage('AppImage desktop: x64') {"]);
     assert.deepEqual([...appImageText.matchAll(/stage\('([^']+)'\) \{/g)].map((m) => m[1]), ['AppImage: x64', 'AppImage anywhere: x64', 'AppImage desktop: x64', 'x64 AppImage lane failed']);
     assert.ok(stageText('AppImage: x64').includes(`stageTimeout('AppImage: x64', ${APPIMAGE_BUILD_MINUTES}) {`));
@@ -855,6 +856,14 @@ describe('the x64 AppImage lane (on main or on request, beside the tests, never 
     assert.ok(!/--pull/.test(build), 'the build\'s script has no such flag');
   });
 
+  it('first sweeps what an earlier build left behind when it died with the controller, as the arm64 lane does: the build\'s containers, then its smoke images, by name filter, each ending in || true, before the build\'s bound opens', () => {
+    const build = stageText('AppImage: x64');
+    const sweep = build.slice(0, build.indexOf('try {'));
+    assert.match(sweep, /^stage\('AppImage: x64'\) \{\s+sh 'docker ps -aq --filter name=aim-appimage-x64- \| xargs -r docker rm -f \|\| true'\s+sh 'docker image ls -q --filter "reference=aim-appimage-smoke:aim-appimage-x64-\*" \| xargs -r docker image rm -f \|\| true'\s+$/);
+    assert.ok(build.indexOf('docker image ls') < build.indexOf('node scripts/appimage-build.mjs'), 'before the build');
+    assert.equal(smokeImageTag('aim-appimage-x64-7'), 'aim-appimage-smoke:aim-appimage-x64-7', 'the script\'s own image tag is the one the filter names');
+  });
+
   it('starts right after Version: the build stage waits for nothing, and runs no install of its own (the lane shares the controller\'s workspace)', () => {
     assert.ok(!/waitUntil/.test(stageText('AppImage: x64')), 'nothing is waited for before the build');
     assert.ok(nodeLaneText.length > 0 && nodeLaneText.includes("stage('AppImage anywhere: x64')"), 'the slice holds both stages of the node\'s work');
@@ -867,7 +876,7 @@ describe('the x64 AppImage lane (on main or on request, beside the tests, never 
     assert.match(build, /\} finally \{\s+archiveSmokeLogs\(\)\s+sh "docker rm -f \$\{name\}-smoke-on \|\| true"\s+sh "docker rm -f \$\{name\}-smoke-off \|\| true"\s+sh "docker rm -f \$\{name\}-copy \|\| true"\s+sh "docker image rm -f aim-appimage-smoke:\$\{name\} \|\| true"\s+sh "docker rm -f \$\{name\} \|\| true"\s+\}/);
     assert.ok(build.indexOf('node scripts/appimage-build.mjs') < build.indexOf('} finally {'));
     assert.ok(!/prune|docker rmi|aim-appimage-build|aim-appimage-(pnpm|tools|packager)/.test(appImageText), 'the caches are what makes the next build fast');
-    assert.deepEqual([...appImageText.matchAll(/\bdocker\b[^\n'"|]*/g)].map((m) => m[0].trim()), ['docker rm -f ${name}-smoke-on', 'docker rm -f ${name}-smoke-off', 'docker rm -f ${name}-copy', 'docker image rm -f aim-appimage-smoke:${name}', 'docker rm -f ${name}', 'docker ps -aq --filter name=aim-anywhere-x64-', 'docker rm -f', 'docker volume ls -q --filter name=aim-anywhere-x64-', 'docker volume rm -f'], 'docker is named by the removals of the two stages only');
+    assert.deepEqual([...appImageText.matchAll(/\bdocker\b[^\n'"|]*/g)].map((m) => m[0].trim()), ['docker ps -aq --filter name=aim-appimage-x64-', 'docker rm -f', 'docker image ls -q --filter', 'docker image rm -f', 'docker rm -f ${name}-smoke-on', 'docker rm -f ${name}-smoke-off', 'docker rm -f ${name}-copy', 'docker image rm -f aim-appimage-smoke:${name}', 'docker rm -f ${name}', 'docker ps -aq --filter name=aim-anywhere-x64-', 'docker rm -f', 'docker volume ls -q --filter name=aim-anywhere-x64-', 'docker volume rm -f'], 'docker is named by the removals of the two stages only');
   });
 
   it('archives the logs a red smoke left (smoke-logs-* in the out folder) on the build page through one helper, first in the finally of each build stage, with an empty archive allowed (a green build has none), and archives nothing else of the AppImage lanes', () => {
