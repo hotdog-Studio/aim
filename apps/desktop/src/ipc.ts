@@ -62,6 +62,9 @@ export function isTrustedCall(event: InvokeEventLike, rule: CallerRule): boolean
 export const SETTINGS_NOT_READ = 'AIM could not read its settings';
 export const SETTINGS_NOT_SAVED = 'AIM could not save its settings';
 
+/** What the page is told when the updater's state cannot be read. */
+export const UPDATE_STATE_NOT_READ = 'AIM could not read where its updater is';
+
 /**
  * A change of the settings that the system refused (the start entry): its message is a fixed sentence of the shell's own for the page, so the handler passes it on
  * as it is. Any other failure of a settings call stays `SETTINGS_NOT_SAVED`.
@@ -267,7 +270,11 @@ export function createHandlers(parts: HandlerParts): Record<ChannelName, Handler
     [CHANNELS.getUpdateState]: (event) => {
       if (!isTrustedCall(event, rule)) return Promise.reject(new Error(REFUSED));
       // Read inside the promise: a state that cannot be read rejects the call, as the other calls' failures do.
-      return Promise.resolve().then(() => updates.state());
+      return Promise.resolve()
+        .then(() => updates.state())
+        .catch((error: unknown) => {
+          throw failed(error, UPDATE_STATE_NOT_READ);
+        });
     },
     [CHANNELS.checkForUpdates]: (event) => starting(event, () => updates.check()),
     [CHANNELS.updateAction]: (event) => starting(event, () => updates.act()),

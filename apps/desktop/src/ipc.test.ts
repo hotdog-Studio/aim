@@ -2,7 +2,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { CHANNELS, PAGE_SETTINGS } from './bridge.ts';
 import { LOG_FOLDER_FAILED, OTHER_DEVICES_FAILED, START_ENTRY_REFUSED } from './texts.ts';
 import type { PageSettings, PageSettingsPatch } from './bridge.ts';
-import { NO_UPDATES, PICKER_FAILED, REFUSED, SETTINGS_NOT_READ, SETTINGS_NOT_SAVED, SettingsRefusedError, createHandlers, isTrustedCall, registerHandlers, validatePatch } from './ipc.ts';
+import { NO_UPDATES, PICKER_FAILED, REFUSED, SETTINGS_NOT_READ, SETTINGS_NOT_SAVED, UPDATE_STATE_NOT_READ, SettingsRefusedError, createHandlers, isTrustedCall, registerHandlers, validatePatch } from './ipc.ts';
 import type { CallerRule, Handler, InvokeEventLike, UpdatesAccess } from './ipc.ts';
 import { NO_OTHER_DEVICES, OtherDevicesError } from './network.ts';
 import type { UpdateState } from './updates.ts';
@@ -251,8 +251,9 @@ describe('the updater\'s calls', () => {
     await expect(handlersOf(access)[CHANNELS.getUpdateState]?.(good)).resolves.toEqual(READY);
   });
 
-  it('rejects the call when the state cannot be read, as the other calls\' failures are (a throw inside the handler is a rejection, not a throw)', async () => {
-    const failure = new Error('the updater is gone');
+  it('rejects the call with a fixed sentence and logs the failure when the state cannot be read, as the other calls\' failures are (a throw inside the handler is a rejection, not a throw)', async () => {
+    const failure = new Error('the updater is gone at /home/anna/.cache/aim-updater');
+    const logged: unknown[] = [];
     const access: UpdatesAccess = {
       state: () => {
         throw failure;
@@ -260,9 +261,11 @@ describe('the updater\'s calls', () => {
       check: () => Promise.resolve(),
       act: () => Promise.resolve(),
     };
-    const call = handlersOf(access)[CHANNELS.getUpdateState]?.(good);
+    const call = handlersOf(access, { log: (error) => logged.push(error) })[CHANNELS.getUpdateState]?.(good);
     expect(call).toBeInstanceOf(Promise);
-    await expect(call).rejects.toBe(failure);
+    await expect(call).rejects.toThrow(new Error(UPDATE_STATE_NOT_READ));
+    expect(UPDATE_STATE_NOT_READ).not.toMatch(/home|updater is gone/);
+    expect(logged).toEqual([failure]);
   });
 
   it('starts the check and the action and answers at once, without waiting for either (a download or a stop would never answer)', async () => {
