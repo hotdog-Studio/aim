@@ -317,9 +317,15 @@ function startShell(plan: Extract<BootPlan, { ok: true }>, parts: StartParts): v
         // In smoke mode the menu is only recorded (the labels of its items): a native menu waits for a person, and nobody is there.
         // The frame and the source of the menu are handed on as Electron's popup asks (`context`). Smoke mode builds the menu (so Electron's own check of the template runs) but never pops it up.
         popupMenu: (template, context) => {
-          const menu = Menu.buildFromTemplate(template);
-          if (smoke === undefined) menu.popup({ window: win, ...context });
-          else smoke.menuPopped(template.flatMap((one) => (one.label === undefined ? [] : [one.label])));
+          try {
+            const menu = Menu.buildFromTemplate(template);
+            if (smoke === undefined) menu.popup({ window: win, ...context });
+            else smoke.menuPopped(template.flatMap((one) => (one.label === undefined ? [] : [one.label])));
+          } catch (error) {
+            // Smoke mode keeps the message for the right-click's record; the error goes on to the window's handler, which logs it as it did.
+            smoke?.menuFailed(error instanceof Error ? error.message : String(error));
+            throw error;
+          }
         },
         writeText: (text) => clipboard.writeText(text),
         ipc: ipcMain,

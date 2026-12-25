@@ -864,29 +864,38 @@ describe('the x64 AppImage lane (on main or on request, beside the tests, never 
 
   it('removes in a finally, by name, whatever the script did: both smoke containers, the copy-out container, the smoke image, then the build container (the script\'s own order), each docker command ending in || true; the cache volumes and the build image stay', () => {
     const build = stageText('AppImage: x64');
-    assert.match(build, /\} finally \{\s+archiveArtifacts artifacts: 'aim-appimage\/smoke-logs-\*\/\*\*', allowEmptyArchive: true\s+sh "docker rm -f \$\{name\}-smoke-on \|\| true"\s+sh "docker rm -f \$\{name\}-smoke-off \|\| true"\s+sh "docker rm -f \$\{name\}-copy \|\| true"\s+sh "docker image rm -f aim-appimage-smoke:\$\{name\} \|\| true"\s+sh "docker rm -f \$\{name\} \|\| true"\s+\}/);
+    assert.match(build, /\} finally \{\s+archiveSmokeLogs\(\)\s+sh "docker rm -f \$\{name\}-smoke-on \|\| true"\s+sh "docker rm -f \$\{name\}-smoke-off \|\| true"\s+sh "docker rm -f \$\{name\}-copy \|\| true"\s+sh "docker image rm -f aim-appimage-smoke:\$\{name\} \|\| true"\s+sh "docker rm -f \$\{name\} \|\| true"\s+\}/);
     assert.ok(build.indexOf('node scripts/appimage-build.mjs') < build.indexOf('} finally {'));
     assert.ok(!/prune|docker rmi|aim-appimage-build|aim-appimage-(pnpm|tools|packager)/.test(appImageText), 'the caches are what makes the next build fast');
     assert.deepEqual([...appImageText.matchAll(/\bdocker\b[^\n'"|]*/g)].map((m) => m[0].trim()), ['docker rm -f ${name}-smoke-on', 'docker rm -f ${name}-smoke-off', 'docker rm -f ${name}-copy', 'docker image rm -f aim-appimage-smoke:${name}', 'docker rm -f ${name}', 'docker ps -aq --filter name=aim-anywhere-x64-', 'docker rm -f', 'docker volume ls -q --filter name=aim-anywhere-x64-', 'docker volume rm -f'], 'docker is named by the removals of the two stages only');
   });
 
-  it('archives the logs a red smoke left (smoke-logs-* in the out folder) on the build page, first in the finally of each build stage, with an empty archive allowed (a green build has none), and archives nothing else of the AppImage lanes', () => {
-    const line = "archiveArtifacts artifacts: 'aim-appimage/smoke-logs-*/**', allowEmptyArchive: true";
+  it('archives the logs a red smoke left (smoke-logs-* in the out folder) on the build page through one helper, first in the finally of each build stage, with an empty archive allowed (a green build has none), and archives nothing else of the AppImage lanes', () => {
+    const helper = code.slice(at('def archiveSmokeLogs() {'), at('def onAgent(') > at('def archiveSmokeLogs() {') ? at('def onAgent(') : code.length);
+    assert.match(helper, /^def archiveSmokeLogs\(\) \{\s+try \{\s+archiveArtifacts artifacts: 'aim-appimage\/smoke-logs-\*\/\*\*', allowEmptyArchive: true\s+\} catch \(e\) \{/);
+    assert.equal(code.split('archiveArtifacts artifacts: \'aim-appimage/smoke-logs').length - 1, 1, 'the one archive step of the logs is the helper\'s');
     for (const name of ['AppImage: x64', 'AppImage: arm64']) {
       const build = stageText(name);
-      assert.equal(build.split('archiveArtifacts').length - 1, 1, `${name}: one archive step`);
-      assert.ok(build.includes(line), `${name}: the smoke logs`);
-      assert.ok(build.indexOf('node scripts/appimage-build.mjs') < build.indexOf(line), 'after the build, so after the script copied the logs out');
+      assert.equal(build.split('archiveSmokeLogs()').length - 1, 1, `${name}: one call`);
+      assert.ok(!build.includes('archiveArtifacts'), `${name}: the archive step is the helper's`);
       const closing = build.indexOf('} finally {');
-      assert.ok(closing >= 0 && closing < build.indexOf(line) && build.indexOf(line) < build.indexOf('sh "docker rm -f', closing), 'first in the finally, before any container is removed: nothing the finally does can lose the logs');
+      assert.ok(build.indexOf('node scripts/appimage-build.mjs') < closing, 'the build is inside the try');
+      assert.ok(closing >= 0 && closing < build.indexOf('archiveSmokeLogs()') && build.indexOf('archiveSmokeLogs()') < build.indexOf('sh "docker rm -f', closing), 'first in the finally, before any container is removed');
     }
-    assert.equal(appImageText.split('archiveArtifacts').length - 1, 1, 'the x64 lane archives the logs only');
-    assert.equal(armText.split('archiveArtifacts').length - 1, 1, 'the arm64 lane archives the logs only');
-    assert.ok(!/allowEmptyArchive: false/.test(appImageText + armText), 'a green build has no logs, and must not fail for it');
+    assert.ok(!appImageText.includes('archiveArtifacts') && !armText.includes('archiveArtifacts'), 'the lanes archive the logs only through the helper');
+    assert.ok(!/allowEmptyArchive: false/.test(helper), 'a green build has no logs, and must not fail for it');
+  });
+
+  it('says so when the archive of the logs fails and changes nothing else: the helper catches the failure and echoes it, throws an abort again, so the stage\'s own error stays the one reported and the removals after it still run', () => {
+    const start = at('def archiveSmokeLogs() {');
+    const helper = code.slice(start, code.indexOf('\n}\n', start) + 2);
+    assert.match(helper, /\} catch \(e\) \{\s+if \(e instanceof org\.jenkinsci\.plugins\.workflow\.steps\.FlowInterruptedException\) \{\s+throw e\s+\}\s+echo "the logs of the smoke could not be archived: \$\{e\}"\s+\}\s+\}$/);
+    assert.ok(!/\berror\b|currentBuild|unstable/.test(helper), 'it neither fails the build nor marks it');
   });
 
   it('keeps its comment on the AppImage stages true about the archive: it says the logs of a red smoke are archived on the build page', () => {
     assert.equal(raw.split('the logs of a red smoke are archived on the build page').length - 1, 2, 'one sentence in the comment of each lane');
+    assert.ok(raw.includes('A failure of the archive step itself is said and nothing else'), 'the helper\'s comment says what a failed archive does');
   });
 
   it('sets the flag the code analysis waits for true before the build starts and clears it in a finally that closes the whole lane: after the check and its stash, and on any failure or abort', () => {
@@ -1117,7 +1126,7 @@ describe('the arm64 AppImage (built on the arm64 agent after its image, the firs
 
   it('removes in a finally, by name, what the build made: the one smoke container, the copy-out container, the smoke image, then the build container (the script\'s own order); the build image and the cache volumes stay', () => {
     const build = stageText('AppImage: arm64');
-    assert.match(build, /\} finally \{\s+archiveArtifacts artifacts: 'aim-appimage\/smoke-logs-\*\/\*\*', allowEmptyArchive: true\s+sh "docker rm -f \$\{name\}-smoke-off \|\| true"\s+sh "docker rm -f \$\{name\}-copy \|\| true"\s+sh "docker image rm -f aim-appimage-smoke:\$\{name\} \|\| true"\s+sh "docker rm -f \$\{name\} \|\| true"\s+\}\s+\}$/);
+    assert.match(build, /\} finally \{\s+archiveSmokeLogs\(\)\s+sh "docker rm -f \$\{name\}-smoke-off \|\| true"\s+sh "docker rm -f \$\{name\}-copy \|\| true"\s+sh "docker image rm -f aim-appimage-smoke:\$\{name\} \|\| true"\s+sh "docker rm -f \$\{name\} \|\| true"\s+\}\s+\}$/);
     assert.ok(!/smoke-on/.test(build.slice(build.indexOf('finally'))), 'no sandbox-on run is made, so none is removed');
     assert.ok(build.indexOf('node scripts/appimage-build.mjs') < build.indexOf('} finally {'));
     assert.ok(!/docker rmi|aim-appimage-build|aim-appimage-(pnpm|tools|packager)/.test(armText), 'the caches are what makes the next build short');

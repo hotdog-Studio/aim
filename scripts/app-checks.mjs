@@ -223,9 +223,8 @@ function elementText(hit) {
   return `at the point: ${hit.tag}${id}${classes}, ${editable}, ${link}`;
 }
 
-/** What the file says is at the point the right-click landed on, in words (the page's own answer, or why it gave none). */
+/** What the page said was at the point the right-click landed on, in words (its own answer, or why it gave none). */
 function underText(under) {
-  if (under === undefined) return 'nothing recorded of the point';
   if (typeof under.error === 'string') return `the page could not say what is at the point: ${under.error}`;
   const at = under.element === null ? 'nothing at the point' : elementText(under.element);
   const [width, height] = under.viewport ?? [0, 0];
@@ -233,16 +232,34 @@ function underText(under) {
   return `${at}; the window ${width}x${height}, ${under.visibility}, ${focus}; the page ${under.ready}; ${plural(under.selection ?? 0, 'character')} selected`;
 }
 
-/** What the file records of the right-click, in words: the clicks and when each was sent, whether a menu came, and what is at the point. */
+/** How many `context-menu` events the window heard and when (a file of an older shape holds no count). */
+function eventsText(events) {
+  if (events === undefined) return 'no count of context-menu events recorded';
+  if (events.length === 0) return 'the window heard no context-menu event';
+  return `the window heard ${plural(events.length, 'context-menu event')}, at ${events.join(', ')} ms`;
+}
+
+/** What the window heard of the right-click, and the error of a menu the shell could not make. */
+function heardText(menu) {
+  const heard = eventsText(menu.events);
+  const failures = menu.popupErrors;
+  if (failures === undefined) return heard;
+  const failed = failures.length === 0 ? 'no menu error' : 'the menu failed: ' + failures.join('; ');
+  return heard + '; ' + failed;
+}
+
+/** What the file records of the right-click, in words: the clicks and when each was sent, whether a menu came, what the window heard, and what the page said was at the point before each click. */
 function menuRecord(menu) {
   const clicks = menu.clicks ?? [];
   const sent = clicks.length === 0 ? 'no clicks recorded' : `${plural(clicks.length, 'click')} sent, at ${clicks.join(', ')} ms`;
   const came = (menu.popups ?? []).length === 0 ? 'no menu came' : `menus came at ${(menu.menuMs ?? []).join(', ')} ms`;
-  return `${sent}; ${came}; ${underText(menu.under)}`;
+  const looks = menu.under === undefined ? [] : [menu.under].flat();
+  const under = looks.length === 0 ? 'nothing recorded of the point' : looks.map((look, index) => `before click ${index + 1}, ${underText(look)}`).join('; ');
+  return `${sent}; ${came}; ${heardText(menu)}; ${under}`;
 }
 
 /**
- * The line a run prints about the right-click, on a pass too: when the first menu came, counted from the first click, and how many clicks were sent. Nothing when the file holds no right-click.
+ * The line a run prints about the right-click, on a pass too: when the first menu came, counted from the first click, how many clicks were sent and which one raised it. Nothing when the file holds no right-click.
  */
 export function menuLine(report) {
   const menu = report.contextMenu;
@@ -252,13 +269,15 @@ export function menuLine(report) {
   if (first === undefined) return 'the right-click: a menu came (the file holds no time for it)';
   const clicks = menu.clicks ?? [];
   if (clicks.length <= 1) return `the right-click: the first menu came ${first} ms after the click (${plural(Math.max(clicks.length, 1), 'click')} sent)`;
-  return `the right-click: the first menu came ${first} ms after the first click (${plural(clicks.length, 'click')} sent, the second at ${clicks[1]} ms)`;
+  if (menu.raisedBy === undefined) return `the right-click: the first menu came ${first} ms after the first click (${plural(clicks.length, 'click')} sent, the second at ${clicks[1]} ms)`;
+  return `the right-click: the first menu came ${first} ms after the first click, raised by click ${menu.raisedBy} of ${clicks.length} (the second was sent at ${clicks[1]} ms)`;
 }
 
 /**
  * The problems of the right-click the smoke sent the app's page: the click raised at least one menu, and any menu it raised holds the menu's own items only. Judged apart from the file (like `navigationProblems`): a red here is one finding and
  * does not stop the checks that follow. That the click raises a menu at all is a demand since 1.19.26: release builds showed the menu on the Windows agent. A missing menu is reported with what the file recorded
- * (the clicks, and what the page said is at the point), because the same red can be a click the page never took or a menu that came too late, and the record is what tells them apart.
+ * (the clicks, the context-menu events the window heard, the error of a menu that could not be made, and what the page said was at the point before each click), because the same red can be a click the page never took, a menu that came too late
+ * or one that could not be made, and the record is what tells them apart.
  */
 export function contextMenuProblems(report) {
   const menu = report.contextMenu;

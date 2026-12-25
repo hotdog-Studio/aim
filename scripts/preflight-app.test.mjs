@@ -264,7 +264,7 @@ function shellFile(run, over = {}) {
     menuIsNull: true,
     windowTitle: 'AIM',
     inputs: { delivered: ['f5', 'ctrl+r', 'ctrl+shift+i'], devToolsOpened: false, loadsBefore: 2, loadsAfter: 2, loadStartsBefore: 1, loadStartsAfter: 1 },
-    contextMenu: { at: [470, 470], popups: [['Back', 'Forward', 'Reload']], clicks: [0], menuMs: [40], under: { element: { tag: 'DIV', id: 'root', className: 'page', editable: false, link: false }, viewport: [1280, 721], visibility: 'visible', focused: true, ready: 'complete', selection: 0 } },
+    contextMenu: { at: [470, 470], popups: [['Back', 'Forward', 'Reload']], clicks: [0], menuMs: [40], under: [{ element: { tag: 'DIV', id: 'root', className: 'page', editable: false, link: false }, viewport: [1280, 721], visibility: 'visible', focused: true, ready: 'complete', selection: 0 }], events: [], popupErrors: [], raisedBy: 1 },
     navigation: {
       actions: [
         { name: 'location to an https address', opened: ['https://example.com/aim-smoke-location'], events: [{ event: 'will-frame-navigate', url: 'https://example.com/aim-smoke-location' }], url: `${run.origin}/` },
@@ -710,13 +710,13 @@ describe('runApp', () => {
     const seen = fakeWorld();
     assert.equal(await runApp(seen.world), 0, seen.logLines.join('\n'));
     assert.ok(seen.logLines.includes('preflight:app: the right-click: the first menu came 40 ms after the click (1 click sent)'), seen.logLines.join('\n'));
-    const slow = fakeWorld({ report: { contextMenu: { at: [470, 470], popups: [['Reload']], clicks: [0, 5000], menuMs: [5230], under: { error: 'busy' } } } });
+    const slow = fakeWorld({ report: { contextMenu: { at: [470, 470], popups: [['Reload']], clicks: [0, 5000], menuMs: [5230], under: [{ error: 'busy' }, { error: 'busy' }], events: [5001], popupErrors: [], raisedBy: 2 } } });
     assert.equal(await runApp(slow.world), 0, slow.logLines.join('\n'));
-    assert.ok(slow.logLines.includes('preflight:app: the right-click: the first menu came 5230 ms after the first click (2 clicks sent, the second at 5000 ms)'), slow.logLines.join('\n'));
-    const none = fakeWorld({ report: { contextMenu: { at: [470, 470], popups: [], clicks: [0, 5000], menuMs: [], under: { error: 'busy' } } } });
+    assert.ok(slow.logLines.includes('preflight:app: the right-click: the first menu came 5230 ms after the first click, raised by click 2 of 2 (the second was sent at 5000 ms)'), slow.logLines.join('\n'));
+    const none = fakeWorld({ report: { contextMenu: { at: [470, 470], popups: [], clicks: [0, 5000], menuMs: [], under: [{ error: 'busy' }, { error: 'busy' }], events: [], popupErrors: ['no template'] } } });
     assert.equal(await runApp(none.world), 1);
     assert.ok(none.logLines.includes('preflight:app: the right-click: no menu came'), none.logLines.join('\n'));
-    assert.match(none.logLines.find((l) => l.includes('FAILED')), /observed 0 \(2 clicks sent, at 0, 5000 ms; no menu came; the page could not say what is at the point: busy\)/);
+    assert.match(none.logLines.find((l) => l.includes('FAILED')), /observed 0 \(2 clicks sent, at 0, 5000 ms; no menu came; the window heard no context-menu event; the menu failed: no template; before click 1, the page could not say what is at the point: busy; before click 2, the page could not say what is at the point: busy\)/);
   });
 
   it('passes when every step is right, in the order of the design, and cleans up', async () => {

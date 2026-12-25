@@ -76,7 +76,7 @@ function goodReport() {
     menuIsNull: true,
     windowTitle: 'Dashboard · AIM',
     inputs: { delivered: ['f5', 'ctrl+r', 'ctrl+shift+i'], devToolsOpened: false, loadsBefore: 2, loadsAfter: 2, loadStartsBefore: 1, loadStartsAfter: 1 },
-    contextMenu: { at: [470, 470], popups: [['Back', 'Forward', 'Reload']], clicks: [0], menuMs: [40], under: MENU_UNDER },
+    contextMenu: { at: [470, 470], popups: [['Back', 'Forward', 'Reload']], clicks: [0], menuMs: [40], under: [MENU_UNDER], events: [], popupErrors: [], raisedBy: 1 },
     navigation: {
       actions: [
         { name: 'location to an https address', opened: ['https://example.com/aim-smoke-location'], events: [{ event: 'will-frame-navigate', url: 'https://example.com/aim-smoke-location' }], url: `${ORIGIN}/` },
@@ -124,7 +124,13 @@ describe('menuLine', () => {
     const slow = goodReport();
     slow.contextMenu.clicks = [0, 5000];
     slow.contextMenu.menuMs = [5230, 5400];
-    assert.equal(menuLine(slow), 'the right-click: the first menu came 5230 ms after the first click (2 clicks sent, the second at 5000 ms)');
+    slow.contextMenu.raisedBy = 2;
+    assert.equal(menuLine(slow), 'the right-click: the first menu came 5230 ms after the first click, raised by click 2 of 2 (the second was sent at 5000 ms)');
+    slow.contextMenu.menuMs = [300];
+    slow.contextMenu.raisedBy = 1;
+    assert.equal(menuLine(slow), 'the right-click: the first menu came 300 ms after the first click, raised by click 1 of 2 (the second was sent at 5000 ms)');
+    delete slow.contextMenu.raisedBy;
+    assert.equal(menuLine(slow), 'the right-click: the first menu came 300 ms after the first click (2 clicks sent, the second at 5000 ms)');
   });
 
   it('says so when no menu came, and when the file does not hold the times', () => {
@@ -173,7 +179,10 @@ describe('reportProblems', () => {
     assert.equal(problems.length, 1, problems.join('\n'));
     assert.match(problems[0], /menus the right click raised: expected at least one menu, observed 0/);
     // The red line says what was recorded: the clicks and when they were sent, that no menu came, and what is at the point.
-    assert.match(problems[0], /observed 0 \(2 clicks sent, at 0, 5000 ms; no menu came; at the point: DIV#root\.page, not editable, no link; the window 1280x721, visible, focused; the page complete; 0 characters selected\)$/);
+    report.contextMenu.under = [MENU_UNDER, MENU_UNDER];
+    const red = contextMenuProblems(report)[0];
+    assert.match(red, /observed 0 \(2 clicks sent, at 0, 5000 ms; no menu came; the window heard no context-menu event; no menu error; before click 1, at the point: DIV#root\.page, not editable, no link; the window 1280x721, visible, focused; the page complete; 0 characters selected; before click 2, at the point: DIV#root\.page/);
+    assert.ok(red.endsWith('0 characters selected)'), red);
     report.contextMenu.popups = [['Back', 'Forward', 'Reload']];
     assert.deepEqual(contextMenuProblems(report), []);
     delete report.contextMenu.popups;
@@ -183,13 +192,28 @@ describe('reportProblems', () => {
   it('says what the file holds when the point could not be looked at, or held nothing, or the file has no record at all', () => {
     const report = goodReport();
     report.contextMenu.popups = [];
-    report.contextMenu.under = { error: 'the page is busy' };
-    assert.match(contextMenuProblems(report)[0], /observed 0 \(1 click sent, at 0 ms; no menu came; the page could not say what is at the point: the page is busy\)$/);
-    report.contextMenu.under = { ...MENU_UNDER, element: null, visibility: 'hidden', focused: false, ready: 'loading', selection: 12 };
-    assert.match(contextMenuProblems(report)[0], /nothing at the point; the window 1280x721, hidden, not focused; the page loading; 12 characters selected\)$/);
+    report.contextMenu.under = [{ error: 'the page is busy' }];
+    assert.match(contextMenuProblems(report)[0], /observed 0 \(1 click sent, at 0 ms; no menu came; the window heard no context-menu event; no menu error; before click 1, the page could not say what is at the point: the page is busy\)$/);
+    report.contextMenu.under = [{ ...MENU_UNDER, element: null, visibility: 'hidden', focused: false, ready: 'loading', selection: 12 }];
+    assert.match(contextMenuProblems(report)[0], /before click 1, nothing at the point; the window 1280x721, hidden, not focused; the page loading; 12 characters selected\)$/);
     delete report.contextMenu.under;
     delete report.contextMenu.clicks;
-    assert.match(contextMenuProblems(report)[0], /observed 0 \(no clicks recorded; no menu came; nothing recorded of the point\)$/);
+    delete report.contextMenu.events;
+    delete report.contextMenu.popupErrors;
+    assert.match(contextMenuProblems(report)[0], /observed 0 \(no clicks recorded; no menu came; no count of context-menu events recorded; nothing recorded of the point\)$/);
+  });
+
+  it('says what the window heard and what its menu did: the context-menu events with their times, and the error of a menu that could not be made', () => {
+    const report = goodReport();
+    report.contextMenu.popups = [];
+    report.contextMenu.events = [12, 5030];
+    report.contextMenu.popupErrors = ['Invalid template for MenuItem: missing label'];
+    assert.match(contextMenuProblems(report)[0], /no menu came; the window heard 2 context-menu events, at 12, 5030 ms; the menu failed: Invalid template for MenuItem: missing label; before click 1,/);
+    report.contextMenu.events = [12];
+    report.contextMenu.popupErrors = [];
+    assert.match(contextMenuProblems(report)[0], /the window heard 1 context-menu event, at 12 ms; no menu error;/);
+    report.contextMenu.under = MENU_UNDER;
+    assert.match(contextMenuProblems(report)[0], /; before click 1, at the point: DIV#root/, 'a file with the one look of the older shape is read too');
   });
 
   it('keeps a menu with an item that is not the window\'s own red, whatever else was seen', () => {

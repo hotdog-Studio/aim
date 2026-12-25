@@ -151,10 +151,11 @@ export interface SmokeReport {
   /** Ctrl+R, F5 and Ctrl+Shift+I sent to the page: what the page saw arrive, whether DevTools opened, and how many loads the window made meanwhile. */
   inputs?: { delivered: string[]; devToolsOpened: boolean; loadsBefore: number; loadsAfter: number; loadStartsBefore: number; loadStartsAfter: number };
   /**
-   * A right-click sent to the app's page: where, and the menus the window made for it (each as its item labels; the smoke shows none). With them what a slow or missed menu needs to be told apart:
-   * `clicks` is when each click was sent and `menuMs` when each menu came, both in milliseconds after the first click, and `under` is what the page said was at the point just before the first click.
+   * A right-click sent to the app's page: where, and the menus the window made for it (each as its item labels; the smoke shows none). With them what a missing or slow menu needs to be told apart by, every time in milliseconds after the first click:
+   * `clicks` (when each click was sent), `menuMs` (when each menu came), `raisedBy` (which click the first menu is credited to: the last one sent before it came), `events` (when the window heard a `context-menu` event: an event with no menu after it is a menu the shell
+   * did not make, no event is a click the page never took), `popupErrors` (the menus the shell could not make, with the error Electron gave), and `under` (what the page said was at the point just before each click, or why it said nothing).
    */
-  contextMenu?: { at: [number, number]; popups: string[][]; clicks: number[]; menuMs: number[]; under?: MenuFacts | { error: string } };
+  contextMenu?: { at: [number, number]; popups: string[][]; clicks: number[]; menuMs: number[]; raisedBy?: number; events: number[]; popupErrors: string[]; under: Array<MenuFacts | { error: string }> };
   /** The links the shell would have opened in the system's browser (the smoke opens none). */
   openedExternal: string[];
   /** How often a second launch reached this instance. */
@@ -179,7 +180,7 @@ export interface SmokeContents {
   executeJavaScript: (code: string, userGesture?: boolean) => Promise<unknown>;
   isDevToolsOpened: () => boolean;
   sendInputEvent: (event: { type: 'keyDown' | 'keyUp'; keyCode: string; modifiers?: Array<'control' | 'shift'> } | { type: 'mouseDown' | 'mouseUp'; button: 'right'; x: number; y: number; clickCount: number }) => void;
-  on(event: 'did-finish-load' | 'did-start-loading', listener: () => void): unknown;
+  on(event: 'did-finish-load' | 'did-start-loading' | 'context-menu', listener: () => void): unknown;
   on(event: NavigationEventName, listener: (details: { url: string }) => void): unknown;
 }
 
@@ -276,6 +277,8 @@ export interface Smoke {
   openExternal: (url: string) => void;
   /** Stands in for the native right-click menu: records the labels of its items (the smoke shows none, which would wait for a person). */
   menuPopped: (labels: string[]) => void;
+  /** The native menu could not be made (Electron refused the template, or the popup threw): the error's message, kept for the right-click's record. The error itself goes on to the window's own handler. */
+  menuFailed: (message: string) => void;
   /** The report as it stands now (for a test). */
   report: () => SmokeReport;
 }
@@ -607,11 +610,15 @@ export function startSmoke(deps: SmokeDeps): Smoke | undefined {
   /** The menus the window made, as the labels of their items, in order, and the time each came (the clock's milliseconds). */
   const popups: string[][] = [];
   const popupTimes: number[] = [];
+  /** When the window heard a `context-menu` event (the clock's milliseconds), and the messages of the menus the shell could not make. */
+  const eventTimes: number[] = [];
+  const popupFailures: string[] = [];
 
-  /** What the page says is at `MENU_POINT`: the probe only reads. A page that cannot answer is recorded as what it said, so the record is never missing for that. */
+  /** What the page says is at `MENU_POINT`: the probe only reads, and it is given `MENU_PROBE_WAIT_MS` to answer. A page that cannot answer, or does not in time, is recorded as that, so the record is never missing for it and the smoke never waits on it. */
   async function lookAtPoint(contents: SmokeContents): Promise<MenuFacts | { error: string }> {
     try {
-      return (await contents.executeJavaScript(MENU_PROBE_SCRIPT)) as MenuFacts;
+      const answer = await answerWithin(new Promise<unknown>((resolve) => resolve(contents.executeJavaScript(MENU_PROBE_SCRIPT))), MENU_PROBE_WAIT_MS);
+      return answer === undefined ? { error: `the page did not answer within ${MENU_PROBE_WAIT_MS} ms` } : (answer.value as MenuFacts);
     } catch (error) {
       return { error: error instanceof Error ? error.message : String(error) };
     }
@@ -619,21 +626,27 @@ export function startSmoke(deps: SmokeDeps): Smoke | undefined {
 
   /**
    * Right-clicks the app's page at `MENU_POINT` and records the menus the window made for it. A click is given `MENU_WAIT_MS` to make its first menu and the wait ends at once on the menu, so a pass costs the menu's own time;
-   * a click that made none is sent once more (`MENU_ATTEMPTS` clicks at most), because a slow machine can lose a click that arrives while the page is still busy. The record holds when each click was sent and each menu came.
+   * a click that made none is sent once more (`MENU_ATTEMPTS` clicks at most). What is known of a right-click that raised no menu on a slow board is only that none came inside the first bound; whether the click was lost or the menu was late is
+   * not known, and the record is there to decide it: when each click was sent, when the window heard a `context-menu` event and when each menu came, what the shell's menu failed with, and what the page said was at the point before each click.
    */
   async function rightClick(contents: SmokeContents): Promise<NonNullable<SmokeReport['contextMenu']>> {
     const before = popups.length;
     const [x, y] = MENU_POINT;
-    const under = await lookAtPoint(contents);
+    const under = [await lookAtPoint(contents)];
     const start = deps.now().getTime();
+    const eventsFrom = eventTimes.length;
+    const failuresFrom = popupFailures.length;
     const clicks: number[] = [];
     for (let attempt = 0; attempt < MENU_ATTEMPTS && popups.length === before; attempt++) {
+      if (attempt > 0) under.push(await lookAtPoint(contents)); // NOSONAR S9382: one look before each click
       clicks.push(deps.now().getTime() - start);
       for (const type of ['mouseDown', 'mouseUp'] as const) contents.sendInputEvent({ type, button: 'right', x, y, clickCount: 1 });
       const end = deps.now().getTime() + MENU_WAIT_MS;
       while (popups.length === before && deps.now().getTime() < end) await deps.sleep(NAV_POLL_MS); // NOSONAR S9382: a poll
     }
-    return { at: [x, y], popups: popups.slice(before), clicks, menuMs: popupTimes.slice(before).map((time) => time - start), under };
+    const menuMs = popupTimes.slice(before).map((time) => time - start);
+    const raisedBy = menuMs.length === 0 ? undefined : clicks.filter((sent) => sent <= menuMs[0]).length || 1;
+    return { at: [x, y], popups: popups.slice(before), clicks, menuMs, ...(raisedBy === undefined ? {} : { raisedBy }), events: eventTimes.slice(eventsFrom).map((time) => time - start), popupErrors: popupFailures.slice(failuresFrom), under };
   }
 
   /** Runs each of `NAV_ACTIONS` in the app's page and records what the shell did about it. */
@@ -678,6 +691,10 @@ export function startSmoke(deps: SmokeDeps): Smoke | undefined {
       contents.on('did-start-loading', () => {
         loadStarts += 1;
       });
+      // Only counted (the window's own handler makes the menu): how often the window heard a right-click is part of the right-click's record.
+      contents.on('context-menu', () => {
+        eventTimes.push(deps.now().getTime());
+      });
       contents.on('did-finish-load', () => {
         loaded(contents).catch((error: unknown) => fail('the window\'s page could not be asked', error));
       });
@@ -701,8 +718,24 @@ export function startSmoke(deps: SmokeDeps): Smoke | undefined {
       popups.push(labels);
       popupTimes.push(deps.now().getTime());
     },
+    menuFailed: (message) => {
+      popupFailures.push(message);
+    },
     report: () => report,
   };
+}
+
+/** What a question to the page answered, or nothing when it had not answered in `ms` (the timer is cleared either way: nothing is left running). The question itself is left to settle by itself. */
+async function answerWithin(question: Promise<unknown>, ms: number): Promise<{ value: unknown } | undefined> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const late = new Promise<undefined>((resolve) => {
+    timer = setTimeout(resolve, ms, undefined);
+  });
+  try {
+    return await Promise.race([question.then((value) => ({ value })), late]);
+  } finally {
+    clearTimeout(timer);
+  }
 }
 
 // ── The navigation probes ─────────────────────────────────────────────────────────────────────────────────────────────────────────
@@ -740,13 +773,16 @@ const KEYS: ReadonlyArray<{ keyCode: string; modifiers: Array<'control' | 'shift
 export const MENU_POINT: readonly [number, number] = [470, 470];
 
 /**
- * How long one right-click is given to make a menu, and how many clicks are sent when it made none. The wait ends on the menu, so a machine that is quick pays nothing for the bound; it is set for the slowest one: a slow board can
- * be busy with the page for seconds after the keys, and a menu that comes later than this is a menu that the click did not make. The second click is for a click that arrived while the page could not take it.
+ * How long one right-click is given to make a menu, and how many clicks are sent when it made none. The wait ends on the menu, so a machine that is quick pays nothing for the bound; it is set for a slow one: a slow board did not make a menu inside
+ * 1.5 seconds, and whether that click was lost or its menu was late is not known (the record says which next time). The second click is for a click that was lost.
  */
 export const MENU_WAIT_MS = 5000;
 export const MENU_ATTEMPTS = 2;
 
-/** What the page says of the point the right-click lands on, asked before the click (it reads the page and changes nothing). */
+/** How long the page is given to answer the look at the point, before each click: a page that does not answer is recorded as that and the click is sent all the same. */
+export const MENU_PROBE_WAIT_MS = 3000;
+
+/** What the page says of the point the right-click lands on, asked before each click (it reads the page and changes nothing). */
 export const MENU_PROBE_SCRIPT = `(() => { const hit = document.elementFromPoint(${MENU_POINT[0]}, ${MENU_POINT[1]}); const element = hit === null ? null : { tag: hit.tagName, id: String(hit.id).slice(0, 40), className: (typeof hit.className === 'string' ? hit.className : '').slice(0, 80), editable: hit.isContentEditable === true || /^(INPUT|TEXTAREA|SELECT)$/.test(hit.tagName), link: hit.closest('a[href]') !== null }; return { element, viewport: [window.innerWidth, window.innerHeight], visibility: document.visibilityState, focused: document.hasFocus(), ready: document.readyState, selection: String(window.getSelection()).length }; })()`;
 
 /** How long the keys are given to show an effect (a reload would add a load; DevTools would open). */

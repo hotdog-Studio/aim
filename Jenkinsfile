@@ -178,6 +178,19 @@ def stopIfFailed(String what) {
     }
 }
 
+// The logs a red AppImage smoke left (scripts/appimage-build.mjs copies them out of the stopped container into aim-appimage/smoke-logs-*), kept on the build page. The first step of the build stages' finally. A green build has none,
+// so an empty archive is allowed. A failure of the archive step itself is said and nothing else: it must not take the place of the stage's own error, nor stop the removals that follow it in the finally. A build that is aborted stays aborted.
+def archiveSmokeLogs() {
+    try {
+        archiveArtifacts artifacts: 'aim-appimage/smoke-logs-*/**', allowEmptyArchive: true
+    } catch (e) {
+        if (e instanceof org.jenkinsci.plugins.workflow.steps.FlowInterruptedException) {
+            throw e
+        }
+        echo "the logs of the smoke could not be archived: ${e}"
+    }
+}
+
 // A stage on a build agent: the node is waited for AND used inside one timeout of `minutes`, so a stage that fails or hangs on an agent cannot hold a
 // release for ever. It does NOT fail an offline agent quickly: Jenkins queues the `node(label)` request ("Still waiting to schedule task ... is offline") until the agent
 // is back, and that wait counts against the same `minutes`; an offline agent holds the build for up to `minutes`. What it caught is thrown again (an abort stays an abort).
@@ -420,7 +433,7 @@ def appImageStages() {
                         sh "node scripts/appimage-build.mjs --arch x64 --version ${version} --out aim-appimage --memory 3g --name ${name}"
                     }
                 } finally {
-                    archiveArtifacts artifacts: 'aim-appimage/smoke-logs-*/**', allowEmptyArchive: true
+                    archiveSmokeLogs()
                     sh "docker rm -f ${name}-smoke-on || true"
                     sh "docker rm -f ${name}-smoke-off || true"
                     sh "docker rm -f ${name}-copy || true"
@@ -987,7 +1000,7 @@ def platformStages() {
                         sh "node scripts/appimage-build.mjs --arch arm64 --version ${version} --out aim-appimage --memory 2500m --name ${name} --headless-start --min-free 10g --min-free-cached 9g --remove-older-images"
                     }
                 } finally {
-                    archiveArtifacts artifacts: 'aim-appimage/smoke-logs-*/**', allowEmptyArchive: true
+                    archiveSmokeLogs()
                     sh "docker rm -f ${name}-smoke-off || true"
                     sh "docker rm -f ${name}-copy || true"
                     sh "docker image rm -f aim-appimage-smoke:${name} || true"
