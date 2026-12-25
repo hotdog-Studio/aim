@@ -478,7 +478,7 @@ describe('tools:fetch for a Linux key, from a folder of downloads, with no netwo
     assert.match(text, /ffmpeg 1\.0: .* the system's tar and xz/);
     assert.match(text, /restic 1\.0: .* the system's bzip2/);
     assert.match(text, /dnglab 1\.0: .* the system's dpkg-deb -x, the named members only/);
-    assert.match(text, /hugin 1\.0: 3 Debian packages from snapshot\.debian\.org \(.* MB, the system's dpkg-deb -x on each package, merged into one folder, set identity SHA-256 [0-9a-f]{12}\.\.\.\)/);
+    assert.match(text, /hugin 1\.0: 3 packages from snapshot\.debian\.org \(.* MB, the system's dpkg-deb -x on each package, merged into one folder, set identity SHA-256 [0-9a-f]{12}\.\.\.\)/);
     assert.match(text, /total download: up to /);
     assert.equal(existsSync(platformDir()), false);
   });
