@@ -391,32 +391,49 @@ export function createShell(deps: ShellDeps): Shell {
     attempt(() => deps.onEnded?.());
   }
 
-  /** Asks the updater to install, and says whether it took over the quit; an install that throws is logged and counts as none. */
-  function installed(restart: boolean): boolean {
+  /**
+   * Asks the updater to install. The answer is whether it took over the quit, at once or (an update that is still being put next to the AppImage) when that is done; an install that
+   * throws or rejects is logged and counts as none.
+   */
+  function installed(restart: boolean): boolean | Promise<boolean> {
     if (deps.installUpdate === undefined) return false;
     try {
-      return deps.installUpdate(restart);
+      const answer = deps.installUpdate(restart);
+      if (typeof answer === 'boolean') return answer;
+      return answer.catch((error: unknown) => {
+        attempt(() => deps.log(error));
+        return false;
+      });
     } catch (error) {
       attempt(() => deps.log(error));
       return false;
     }
   }
 
-  /**
-   * No server is left and the app is to quit. A stop for an update, or the person's own quit, first installs the update that is ready; the updater then quits the app on its own,
-   * and the shell quits after `INSTALL_QUIT_WAIT_MS` only if that did not happen. Any other stop (the session ending, a signal) installs nothing: an installer cut off halfway
-   * could break the install, and the downloaded update waits for the next quit.
-   */
-  function quitAfterStop(): void {
-    const restart = stopReason === undefined ? undefined : INSTALL_FOR[stopReason];
-    if (restart === undefined || !installed(restart)) {
-      attempt(() => deps.quit());
-      return;
-    }
+  /** After an install that took over the quit: the shell quits after `INSTALL_QUIT_WAIT_MS` only if the updater did not do it. */
+  function quitIfInstallStays(): void {
     void deps.clock.sleep(INSTALL_QUIT_WAIT_MS).then(() => {
       attempt(() => deps.note?.(`aim: update: the app is still running after ${INSTALL_QUIT_WAIT_MS / 1000} s: the install did not go ahead, so AIM quits as usual`));
       attempt(() => deps.quit());
     }, () => undefined);
+  }
+
+  /**
+   * No server is left and the app is to quit. A stop for an update, or the person's own quit, first installs the update that is ready; the updater then quits the app on its own,
+   * and the shell quits after `INSTALL_QUIT_WAIT_MS` only if that did not happen. Any other stop (the session ending, a signal) installs nothing: an installer cut off halfway
+   * could break the install, and the downloaded update waits for the next quit. An update that is still being put next to the AppImage is waited for (the main process goes on
+   * answering meanwhile); when that fails, the app quits as usual.
+   */
+  function quitAfterStop(): void {
+    const restart = stopReason === undefined ? undefined : INSTALL_FOR[stopReason];
+    const answer = restart === undefined ? false : installed(restart);
+    if (answer === true) {
+      quitIfInstallStays();
+    } else if (answer === false) {
+      attempt(() => deps.quit());
+    } else {
+      void answer.then((took) => (took ? quitIfInstallStays() : attempt(() => deps.quit())));
+    }
   }
 
   /** Shows the window and opens the app at `path` when it is loaded; otherwise the window is only shown. */

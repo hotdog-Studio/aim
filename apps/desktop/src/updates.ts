@@ -64,6 +64,8 @@ export type UpdateState =
   | { kind: 'checking' }
   | { kind: 'available'; version: string; canInstall: boolean }
   | { kind: 'downloading'; version: string; percent: number }
+  /** The new AppImage is being put next to the old one (a copy of ~400 MB can take a minute on a memory card); nothing can be done until it is. */
+  | { kind: 'preparing'; version: string }
   | { kind: 'ready'; version: string }
   | { kind: 'failed'; what: FailedWhat; message: string };
 
@@ -110,10 +112,11 @@ export interface Updates {
   state: () => UpdateState;
   /**
    * The server has stopped: installs the ready update. `restart` is a restart the person asked for (the new program starts); without it, a quit (installs only when
-   * `autoUpdate` is on, and starts nothing). True when the updater took over the quit; false when nothing was installed and the app quits as usual.
+   * `autoUpdate` is on, and starts nothing). True when the updater took over the quit; false when nothing was installed and the app quits as usual. An AppImage update that is still
+   * being put next to the old file (a press of "Restart to update" began that) is waited for, so the answer is then a promise; that staging is the only one, shared with the press.
    */
-  installAfterStop: (restart: boolean) => boolean;
-  /** Cancels the timers and takes the listeners off. */
+  installAfterStop: (restart: boolean) => boolean | Promise<boolean>;
+  /** Cancels the timers and takes the listeners off; a staging that is running finishes first and the staged file is removed after it (and after an install that waits for it). */
   dispose: () => void;
 }
 
@@ -213,6 +216,10 @@ export function createUpdates(deps: UpdatesDeps): Updates {
   let started = false;
   let disposed = false;
   let installing = false;
+  /** The one staging that runs (the copy can take a minute): every path that needs the staged file awaits this, none starts a second one. */
+  let staging: Promise<boolean> | undefined;
+  /** A quit's install that waits for the staging. */
+  let installPending: Promise<boolean> | undefined;
   let testActed = false;
   /** A failed check has been tried again once since the last one that worked. */
   let retried = false;
@@ -354,7 +361,7 @@ export function createUpdates(deps: UpdatesDeps): Updates {
     const state = held.state;
     const version = memberOf(info, 'version');
     if (state.kind === 'downloading') becomeReady(state.version);
-    else if (typeof version === 'string' && state.kind !== 'ready') becomeReady(version);
+    else if (typeof version === 'string' && state.kind !== 'ready' && state.kind !== 'preparing') becomeReady(version);
   }
 
   function onRenamed(newPath: unknown): void {
@@ -405,7 +412,7 @@ export function createUpdates(deps: UpdatesDeps): Updates {
   function check(): Promise<void> {
     if (live === undefined || disposed) return Promise.resolve();
     if (running !== undefined) return running;
-    if (held.state.kind === 'ready') return Promise.resolve();
+    if (held.state.kind === 'ready' || held.state.kind === 'preparing') return Promise.resolve();
     if (held.state.kind === 'downloading') {
       say('no check: an update is being downloaded');
       scheduleNext(CHECK_EVERY_MS);
@@ -426,43 +433,78 @@ export function createUpdates(deps: UpdatesDeps): Updates {
   }
 
   /**
-   * Whether an AppImage update that is ready can be installed now, looked at before anything is stopped, and made ready for it: the AppImage and its folder can be written, and the
-   * downloaded file is there with its size and has been put in the AppImage's own folder (by a rename, or by a whole copy: `stageAppImage`), where the updater's move cannot fail
-   * for room or leave a mount. An update staged already (by "Restart to update", before the stop) is only looked at again. When it cannot, the state says so and this answers false.
-   * The installer has no file of its own to replace and is not asked.
+   * What an update that is ready needs before it can be installed, looked at before anything is stopped: `ready` (an installer, or an AppImage that is staged already: by "Restart to update",
+   * before the stop, and still whole), `stage` (the AppImage and its folder can be written and the updater can be told which file to move, so the downloaded file is to be put in the
+   * AppImage's own folder) or `refused` (the state says why, and nothing is touched). The installer has no file of its own to replace and is not asked.
    */
-  function installPossible(version: string): boolean {
+  function lookBeforeInstall(version: string): 'ready' | 'stage' | 'refused' {
     const appImage = deps.env.APPIMAGE;
-    if (deps.kind !== 'appimage' || appImage === undefined) return true;
+    if (deps.kind !== 'appimage' || appImage === undefined) return 'ready';
     // The AppImage or its folder may have been locked since the download: the updater would delete the file and then fail to put the new one there.
     if (!appImageReplaceable()) {
       dropStaged();
       setState({ kind: 'available', version, canInstall: false });
       say(`this copy cannot install ${version} itself: the AppImage or its folder is not writable now, so nothing is installed and the release page is the way`);
-      return false;
+      return 'refused';
     }
     if (staged !== undefined) {
-      if (stagedIntact(deps.files, staged)) return true;
+      if (stagedIntact(deps.files, staged)) return 'ready';
       refuseInstall(version, { reason: 'the downloaded file is gone.', detail: 'the staged file is not there any more' });
-      return false;
+      return 'refused';
     }
     if (live?.installFrom === undefined) {
       refuseInstall(version, { reason: 'this copy of AIM cannot be told which file to move, so it cannot install the new version.', detail: 'the updater cannot be told to move another file' });
-      return false;
+      return 'refused';
     }
-    const result = stageAppImage(deps.files, appImage, downloaded);
+    return 'stage';
+  }
+
+  /**
+   * Puts the downloaded AppImage in the AppImage's own folder (by a rename, or by a whole copy: `stageAppImage`), where the updater's move cannot fail for room or leave a mount. The
+   * copy is asynchronous, so the main process goes on answering; the state is `preparing` meanwhile. True when it is staged and the state is `ready` again; false when it failed (the
+   * state says why) or the update was given up meanwhile (the new file is then removed). Never rejects.
+   */
+  async function stageNow(version: string, appImage: string): Promise<boolean> {
+    setState({ kind: 'preparing', version });
+    say(`getting ${version} ready next to the AppImage`);
+    const began = deps.now();
+    let result: Awaited<ReturnType<typeof stageAppImage>>;
+    try {
+      result = await stageAppImage(deps.files, appImage, downloaded);
+    } catch (error) {
+      result = { ok: false, reason: 'the new version could not be put next to this AppImage.', detail: `staging failed: ${firstLine(error)}` };
+    }
     if (!result.ok) {
       refuseInstall(version, result);
       return false;
     }
+    if (held.state.kind !== 'preparing') {
+      // An updater error came meanwhile: the update was given up, and the new file is not wanted.
+      result.cleanup();
+      return false;
+    }
     staged = result;
+    setState({ kind: 'ready', version });
+    say(`${version} is ready next to the AppImage: ${result.how === 'copy' ? 'copied' : 'moved'} in ${deps.now() - began} ms`);
     return true;
+  }
+
+  /** The staging that runs, or a new one: there is never a second at once. */
+  function ensureStaged(version: string, appImage: string): Promise<boolean> {
+    staging ??= stageNow(version, appImage).finally(() => {
+      staging = undefined;
+    });
+    return staging;
   }
 
   async function act(): Promise<void> {
     const state = held.state;
     if (state.kind === 'ready') {
-      if (!installPossible(state.version)) return;
+      const look = lookBeforeInstall(state.version);
+      if (look === 'refused') return;
+      if (look === 'stage' && deps.env.APPIMAGE !== undefined && !(await ensureStaged(state.version, deps.env.APPIMAGE))) return;
+      // The app was quit or ended while the copy ran: that path installs (or not) on its own.
+      if (disposed || installing || installPending !== undefined || held.state.kind !== 'ready') return;
       say(`restarting to install ${state.version}: AIM stops first`);
       deps.requestStop('update-restart');
     } else if (state.kind === 'available' && state.canInstall) {
@@ -471,6 +513,7 @@ export function createUpdates(deps: UpdatesDeps): Updates {
       say(`opening the release page for ${state.version}`);
       deps.openExternal(RELEASES_PAGE);
     }
+    // `preparing`: the update is being put in place already, a second press starts nothing.
   }
 
   function applyFeedOverride(): void {
@@ -501,26 +544,20 @@ export function createUpdates(deps: UpdatesDeps): Updates {
     void check();
   }
 
-  function installAfterStop(restart: boolean): boolean {
-    const state = held.state;
-    if (live === undefined || installing || state.kind !== 'ready') return false;
-    if (!restart && !deps.settings().autoUpdate) {
-      say(`${state.version} stays ready: automatic updates are off, so a quit installs nothing`);
-      return false;
-    }
-    // An AppImage update is installed only from a file that is staged in the AppImage's own folder: the updater deletes the old AppImage before it moves the new one in.
-    if (!installPossible(state.version)) return false;
+  /** Hands the staged file to the updater and lets it quit the app; `looked` is that the caller has just looked (`lookBeforeInstall`), so it is not done again. True when it took over. */
+  function installNow(version: string, restart: boolean, looked: boolean): boolean {
+    if (live === undefined || installing || held.state.kind !== 'ready' || (!looked && lookBeforeInstall(version) !== 'ready')) return false;
     const moving = staged;
     if (moving !== undefined) live.installFrom?.(moving.file);
     installing = true;
     // The program the installer or the new AppImage starts waits for this process to be gone (entry.ts).
     deps.env.AIM_UPDATE_RESTART_PID = String(deps.pid);
-    say(`installing ${state.version}${restart ? ' and starting it' : ''}`);
+    say(`installing ${version}${restart ? ' and starting it' : ''}`);
     try {
       live.quitAndInstall(true, restart);
     } catch (error) {
       delete deps.env.AIM_UPDATE_RESTART_PID;
-      say(`install of ${state.version} failed: ${firstLine(error)}`);
+      say(`install of ${version} failed: ${firstLine(error)}`);
       return false;
     } finally {
       if (moving !== undefined) {
@@ -531,13 +568,40 @@ export function createUpdates(deps: UpdatesDeps): Updates {
     return true;
   }
 
+  function installAfterStop(restart: boolean): boolean | Promise<boolean> {
+    const state = held.state;
+    if (live === undefined || installing || installPending !== undefined) return false;
+    if (state.kind !== 'ready' && state.kind !== 'preparing') return false;
+    if (!restart && !deps.settings().autoUpdate) {
+      say(`${state.version} stays ready: automatic updates are off, so a quit installs nothing`);
+      return false;
+    }
+    // An AppImage update is installed only from a file that is staged in the AppImage's own folder: the updater deletes the old AppImage before it moves the new one in.
+    const appImage = deps.env.APPIMAGE;
+    const look = staging === undefined ? lookBeforeInstall(state.version) : 'stage';
+    if (look === 'refused') return false;
+    if (look === 'ready') return installNow(state.version, restart, true);
+    if (appImage === undefined) return false;
+    // The copy runs (a press of "Restart to update" began it) or is to begin: this quit waits for the one staging, and uses it. A failed staging leaves the old file whole and the quit goes on.
+    const pending = ensureStaged(state.version, appImage)
+      .then((wasStaged) => wasStaged && installNow(state.version, restart, false))
+      .finally(() => {
+        installPending = undefined;
+      });
+    installPending = pending;
+    return pending;
+  }
+
   function dispose(): void {
     disposed = true;
-    dropStaged();
     cancelNext?.();
     cancelNext = undefined;
     for (const [event, listener] of listeners) live?.removeListener?.(event, listener);
     listeners.clear();
+    // What is staged is removed when nothing is using it any more: a copy that runs finishes first (it cannot be stopped), and so does an install that waits for it.
+    const busy = [staging, installPending].filter((one): one is Promise<boolean> => one !== undefined);
+    if (busy.length === 0) dropStaged();
+    else void Promise.allSettled(busy).then(dropStaged);
   }
 
   return { start, check, act, state: () => held.state, installAfterStop, dispose };

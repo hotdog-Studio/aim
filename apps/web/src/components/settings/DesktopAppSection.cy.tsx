@@ -630,6 +630,15 @@ describe('<DesktopAppSection> the part "Updates"', () => {
       part().contains('button', 'Update to AIM').should('not.exist');
     });
 
+    it('says the update is being got ready while the new file is put next to the old one, with no button to press', () => {
+      installBridge({ update: { kind: 'preparing', version: '1.20.4' } });
+      mount();
+      cy.contains('h3', 'Updates').should('be.visible');
+      part().contains('p[role="status"]', 'Getting AIM 1.20.4 ready…').should('be.visible');
+      part().contains('button', 'Restart to update').should('not.exist');
+      part().contains('button', 'Check for updates').should('be.disabled');
+    });
+
     it('says the update is ready, and has the button that restarts', () => {
       installBridge({ update: READY });
       mount();
@@ -650,7 +659,7 @@ describe('<DesktopAppSection> the part "Updates"', () => {
       const shell = installBridge({ platform: 'linux', update: { kind: 'idle', lastCheck: AT } });
       mount();
       cy.contains('h3', 'Updates').should('be.visible');
-      for (const state of [{ kind: 'checking' }, OFFERED, { kind: 'available', version: '1.20.4', canInstall: false }, { kind: 'downloading', version: '1.20.4', percent: 3 }, READY, { kind: 'failed', what: 'check', message: 'no network' }] as UpdateState[]) {
+      for (const state of [{ kind: 'checking' }, OFFERED, { kind: 'available', version: '1.20.4', canInstall: false }, { kind: 'downloading', version: '1.20.4', percent: 3 }, { kind: 'preparing', version: '1.20.4' }, READY, { kind: 'failed', what: 'check', message: 'no network' }] as UpdateState[]) {
         cy.then(() => shell.updates.push(state));
         part().invoke('text').should('not.match', /Windows|firewall|OneDrive/i);
       }
@@ -672,6 +681,7 @@ describe('<DesktopAppSection> the part "Updates"', () => {
       ['a failure', { kind: 'failed', what: 'check', message: 'x' }, true],
       ['a check that runs', { kind: 'checking' }, false],
       ['a download', { kind: 'downloading', version: '1.20.4', percent: 5 }, false],
+      ['an update being got ready', { kind: 'preparing', version: '1.20.4' }, false],
       ['a ready update', READY, false],
     ];
     for (const [name, update, enabled] of CHECKABLE) {

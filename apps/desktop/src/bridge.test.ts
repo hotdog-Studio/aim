@@ -473,6 +473,7 @@ describe('the subscription to the updater\'s state', () => {
     { kind: 'available', version: '1.20.4', canInstall: true },
     { kind: 'available', version: '1.20.4', canInstall: false },
     { kind: 'downloading', version: '1.20.4', percent: 41 },
+    { kind: 'preparing', version: '1.20.4' },
     { kind: 'ready', version: '1.20.4' },
     { kind: 'failed', what: 'check', message: 'no network' },
   ];
@@ -500,7 +501,7 @@ describe('the subscription to the updater\'s state', () => {
       { kind: 'idle', lastCheck: 'now' }, { kind: 'idle', lastCheck: Number.NaN }, { kind: 'idle', lastCheck: Number.POSITIVE_INFINITY },
       { kind: 'available', version: '1' }, { kind: 'available', version: 1, canInstall: true }, { kind: 'available', version: '1', canInstall: 'yes' },
       { kind: 'downloading', version: '1' }, { kind: 'downloading', version: '1', percent: '3' }, { kind: 'downloading', version: '1', percent: Number.NaN }, { kind: 'downloading', percent: 3 },
-      { kind: 'ready' }, { kind: 'ready', version: null }, { kind: 'failed' }, { kind: 'failed', what: 'check', message: 4 }, { kind: 'failed', message: 'no network' }, { kind: 'failed', what: 'restart', message: 'x' }, { kind: 'failed', what: 7, message: 'x' },
+      { kind: 'ready' }, { kind: 'ready', version: null }, { kind: 'preparing' }, { kind: 'preparing', version: 4 }, { kind: 'failed' }, { kind: 'failed', what: 'check', message: 4 }, { kind: 'failed', message: 'no network' }, { kind: 'failed', what: 'restart', message: 'x' }, { kind: 'failed', what: 7, message: 'x' },
       // A percent is a whole number from 0 to 100, a time a whole number from 0 up.
       { kind: 'downloading', version: '1', percent: -1 }, { kind: 'downloading', version: '1', percent: 101 }, { kind: 'downloading', version: '1', percent: 41.5 },
       { kind: 'downloading', version: '1', percent: Number.POSITIVE_INFINITY }, { kind: 'idle', lastCheck: -1 }, { kind: 'idle', lastCheck: 1.5 },

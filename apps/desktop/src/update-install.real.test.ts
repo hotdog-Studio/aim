@@ -36,28 +36,28 @@ function oldAppImageIn(parent: string): string {
 }
 
 describe('the refusals of the staging, and the real calls it makes', () => {
-  it('a file that is gone, one of another size and a folder are each refused, and nothing is touched', () => {
+  it('a file that is gone, one of another size and a folder are each refused, and nothing is touched', async () => {
     const download = downloadIn(tmpdir());
     const appImage = oldAppImageIn(tmpdir());
-    expect(stageAppImage(nodeInstallFiles, appImage, { path: download, size: SIZE + 1 })).toMatchObject({ ok: false, reason: expect.stringMatching(/not the size/) });
-    expect(stageAppImage(nodeInstallFiles, appImage, { path: path.dirname(download), size: undefined })).toMatchObject({ ok: false, reason: expect.stringMatching(/not a file/) });
+    expect(await stageAppImage(nodeInstallFiles, appImage, { path: download, size: SIZE + 1 })).toMatchObject({ ok: false, reason: expect.stringMatching(/not the size/) });
+    expect(await stageAppImage(nodeInstallFiles, appImage, { path: path.dirname(download), size: undefined })).toMatchObject({ ok: false, reason: expect.stringMatching(/not a file/) });
     expect(existsSync(download)).toBe(true);
     rmSync(download);
-    expect(stageAppImage(nodeInstallFiles, appImage, { path: download, size: SIZE })).toMatchObject({ ok: false, reason: expect.stringMatching(/is gone/) });
+    expect(await stageAppImage(nodeInstallFiles, appImage, { path: download, size: SIZE })).toMatchObject({ ok: false, reason: expect.stringMatching(/is gone/) });
     expect(readdirSync(path.dirname(appImage))).toEqual([path.basename(appImage)]);
   });
 
-  it('reads the free room of a real folder, and nothing of a folder that is not there', () => {
+  it('reads the free room of a real folder, and nothing of a folder that is not there', async () => {
     expect(nodeInstallFiles.freeBytes(tmpdir())).toBeGreaterThan(0);
     expect(nodeInstallFiles.freeBytes(path.join(tmpdir(), 'aim-no-such-folder'))).toBeUndefined();
   });
 
-  it('makes a folder only once, renames and copies a file whole, and removes a folder with what is in it', () => {
+  it('makes a folder only once, renames and copies a file whole, and removes a folder with what is in it', async () => {
     const folder = path.join(folderIn(tmpdir()), 'copy');
     nodeInstallFiles.makeFolder(folder);
     expect(() => nodeInstallFiles.makeFolder(folder)).toThrow(/EEXIST/);
     const download = downloadIn(tmpdir());
-    nodeInstallFiles.copy(download, path.join(folder, 'AIM.AppImage'));
+    await nodeInstallFiles.copy(download, path.join(folder, 'AIM.AppImage'));
     expect(nodeInstallFiles.stat(path.join(folder, 'AIM.AppImage'))).toMatchObject({ size: SIZE, regular: true });
     nodeInstallFiles.rename(path.join(folder, 'AIM.AppImage'), path.join(folder, 'Moved.AppImage'));
     expect(nodeInstallFiles.stat(path.join(folder, 'AIM.AppImage'))).toBeUndefined();
@@ -70,10 +70,10 @@ describe('the refusals of the staging, and the real calls it makes', () => {
 
 // Linux only: the mode bits (the copy runs as a program) and two real file systems (/dev/shm is a memory file system of its own beside the temp folder, in the lane container too).
 describe.skipIf(process.platform !== 'linux')('the staging next to the old AppImage, over real files (Linux only: mode bits, and /dev/shm as a second file system)', () => {
-  it('on one mount the file is renamed into the staging folder next to the old AppImage: nothing is copied, the cache no longer has it, and the cleanup removes the folder', () => {
+  it('on one mount the file is renamed into the staging folder next to the old AppImage: nothing is copied, the cache no longer has it, and the cleanup removes the folder', async () => {
     const download = downloadIn(tmpdir());
     const appImage = oldAppImageIn(tmpdir());
-    const plan = stageAppImage(nodeInstallFiles, appImage, { path: download, size: SIZE });
+    const plan = await stageAppImage(nodeInstallFiles, appImage, { path: download, size: SIZE });
     if (!plan.ok) throw new Error(`not staged: ${plan.detail}`);
     const staged = path.join(path.dirname(appImage), COPY_FOLDER, 'AIM-1.20.5-x86_64.AppImage');
     expect(plan.file).toBe(staged);
@@ -86,11 +86,11 @@ describe.skipIf(process.platform !== 'linux')('the staging next to the old AppIm
     expect(stagedIntact(nodeInstallFiles, plan)).toBe(false);
   });
 
-  it('copies the new file whole into the staging folder when the rename cannot cross to the old AppImage\'s file system, and renames it when it can', () => {
+  it('copies the new file whole into the staging folder when the rename cannot cross to the old AppImage\'s file system, and renames it when it can', async () => {
     const download = downloadIn(tmpdir());
     const appImage = oldAppImageIn('/dev/shm');
     const otherSystem = statSync(download).dev !== statSync(path.dirname(appImage)).dev;
-    const plan = stageAppImage(nodeInstallFiles, appImage, { path: download, size: SIZE });
+    const plan = await stageAppImage(nodeInstallFiles, appImage, { path: download, size: SIZE });
     if (!plan.ok) throw new Error(`not staged: ${plan.detail}`);
     const staged = path.join(path.dirname(appImage), COPY_FOLDER, 'AIM-1.20.5-x86_64.AppImage');
     expect(plan.file).toBe(staged);
@@ -104,13 +104,13 @@ describe.skipIf(process.platform !== 'linux')('the staging next to the old AppIm
     expect(existsSync(appImage)).toBe(true);
   });
 
-  it('a stale staging folder from an earlier try is removed first, not mixed in', () => {
+  it('a stale staging folder from an earlier try is removed first, not mixed in', async () => {
     const download = downloadIn(tmpdir());
     const appImage = oldAppImageIn('/dev/shm');
     const stale = path.join(path.dirname(appImage), COPY_FOLDER);
     mkdirSync(stale);
     writeFileSync(path.join(stale, 'left-over'), 'x');
-    const plan = stageAppImage(nodeInstallFiles, appImage, { path: download, size: SIZE });
+    const plan = await stageAppImage(nodeInstallFiles, appImage, { path: download, size: SIZE });
     if (!plan.ok) throw new Error(`not staged: ${plan.detail}`);
     expect(existsSync(path.join(stale, 'left-over'))).toBe(false);
     plan.cleanup();

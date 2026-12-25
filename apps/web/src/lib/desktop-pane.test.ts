@@ -14,6 +14,7 @@ describe('the line that says where the updater is', () => {
     [{ kind: 'downloading', version: '1.20.4', percent: 41 }, 'Downloading AIM 1.20.4: 40%'],
     [{ kind: 'downloading', version: '1.20.4', percent: 49 }, 'Downloading AIM 1.20.4: 40%'],
     [{ kind: 'downloading', version: '1.20.4', percent: 100 }, 'Downloading AIM 1.20.4: 100%'],
+    [{ kind: 'preparing', version: '1.20.4' }, 'Getting AIM 1.20.4 ready…'],
     [{ kind: 'ready', version: '1.20.4' }, 'AIM 1.20.4 is ready.'],
     [{ kind: 'failed', what: 'check', message: 'the release could not be read.' }, 'AIM could not check for updates: the release could not be read.'],
     [{ kind: 'failed', what: 'download', message: 'the new version did not download.' }, 'AIM could not download the update: the new version did not download.'],

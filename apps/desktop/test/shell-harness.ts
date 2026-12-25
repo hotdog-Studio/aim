@@ -119,9 +119,10 @@ export interface Options {
   rearmRefused?: boolean;
   /**
    * The shell is given the updater's three calls (`ShellDeps.installUpdate`, `onRunning`, `onEnded`; default: none, as for a run that never updates).
-   * `installs` is what the install answers: true (the updater takes over the quit), false (nothing was installed), or `throws`.
+   * `installs` is what the install answers: true (the updater takes over the quit), false (nothing was installed), or `throws`. `later` answers with a promise that the test settles
+   * with `settleInstall` (an AppImage still being put in place): `later`, `later-false` and `later-rejects` say how it ends.
    */
-  update?: { installs: boolean | 'throws' };
+  update?: { installs: boolean | 'throws' | 'later' | 'later-false' | 'later-rejects' };
   /**
    * The shell is given an updater to show (`ShellDeps.updates`; default: none, as for a shell that never updates): `state` is where it stands at the start (default `idle`).
    * `check` and `act` are never settled until the test says: a download and a stop do not end where they were asked.
@@ -274,11 +275,20 @@ export function harness(options: Options = {}) {
   const notify = vi.fn();
   const settingsSaved = vi.fn();
   const windowOptions: Array<{ hidden: boolean }> = [];
-  const installUpdate = vi.fn((restart: boolean): boolean => {
+  const installLater = Promise.withResolvers<boolean>();
+  const installUpdate = vi.fn((restart: boolean): boolean | Promise<boolean> => {
     events.push(`install:${restart}`);
-    if (options.update?.installs === 'throws') throw new Error('spawn EACCES');
-    return options.update?.installs === true;
+    const installs = options.update?.installs;
+    if (installs === 'throws') throw new Error('spawn EACCES');
+    if (typeof installs === 'string' && installs.startsWith('later')) return installLater.promise;
+    return installs === true;
   });
+  /** Ends the install that was answered with a promise, the way the option said. */
+  const settleInstall = (): void => {
+    const installs = options.update?.installs;
+    if (installs === 'later-rejects') installLater.reject(new Error('the copy failed'));
+    else installLater.resolve(installs === 'later');
+  };
   const onRunning = vi.fn(() => void events.push('onRunning'));
   const onEnded = vi.fn(() => void events.push('onEnded'));
   /** The updater as the shell is given it: its state is what the test last pushed, and each listener is one the shell holds. */
@@ -413,6 +423,7 @@ export function harness(options: Options = {}) {
     settingsSaved,
     /** The updater's calls, when the shell was given them (`Options.update`). */
     installUpdate,
+    settleInstall,
     onRunning,
     onEnded,
     autostart,

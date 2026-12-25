@@ -135,6 +135,8 @@ describe('the web\'s mirror of the bridge', () => {
       'an install kind with a fifth kind': real.replace("'installer' | 'zip' | 'appimage' | 'unpacked';", "'installer' | 'zip' | 'appimage' | 'unpacked' | 'deb';"),
       'an install kind that lost one': real.replace("'installer' | 'zip' | 'appimage' | 'unpacked';", "'installer' | 'zip' | 'appimage';"),
       'a state with no download percent': real.replace('  | { kind: \'downloading\'; version: string; percent: number }', "  | { kind: 'downloading'; version: string }"),
+      'a state that lost the preparing kind': real.replace("  | { kind: 'preparing'; version: string }\n", ''),
+      'a preparing state without its version': real.replace("{ kind: 'preparing'; version: string }", "{ kind: 'preparing' }"),
       'a state that may not install': real.replace('canInstall: boolean }', 'canInstall?: boolean }'),
       'a state with a kind more': real.replace("  | { kind: 'checking' }\n", "  | { kind: 'checking' }\n  | { kind: 'paused' }\n"),
       'a failed state without its cause': real.replace("| { kind: 'failed'; what: FailedWhat; message: string };", "| { kind: 'failed'; message: string };"),
@@ -235,6 +237,7 @@ const STATES: UpdateState[] = [
   { kind: 'available', version: '1.20.4', canInstall: true },
   { kind: 'available', version: '1.20.4', canInstall: false },
   { kind: 'downloading', version: '1.20.4', percent: 40 },
+  { kind: 'preparing', version: '1.20.4' },
   { kind: 'ready', version: '1.20.4' },
   { kind: 'failed', what: 'check', message: 'no network' },
 ];

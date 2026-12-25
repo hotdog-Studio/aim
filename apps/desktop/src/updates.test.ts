@@ -104,6 +104,8 @@ interface DiskOptions {
   copyFails?: Error;
   /** The copy ends with this many bytes, without an error. */
   copyBytes?: number;
+  /** The copy stays pending until the test lets it go (`disk.finishCopy()`) or fails it (`disk.failCopy(error)`). */
+  holdCopy?: boolean;
 }
 
 /** A file system in memory: the downloaded file, the AppImage's folder, and what AIM adds. */
@@ -113,6 +115,7 @@ function memoryDisk(options: DiskOptions = {}) {
   entries.set(FOLDER, { size: 4096, regular: false });
   entries.set(APPIMAGE, { size: 140_000_000, regular: true });
   const calls: string[] = [];
+  const gate = Promise.withResolvers<void>();
   const files: InstallFiles = {
     stat: (target) => entries.get(target),
     freeBytes: () => options.free,
@@ -128,8 +131,9 @@ function memoryDisk(options: DiskOptions = {}) {
       entries.delete(from);
       entries.set(to, source);
     },
-    copy: (from, to) => {
+    copy: async (from, to) => {
       calls.push(`copy ${from} ${to}`);
+      if (options.holdCopy === true) await gate.promise;
       const source = entries.get(from);
       if (options.copyFails !== undefined) {
         entries.set(to, { size: 1000, regular: true });
@@ -142,7 +146,7 @@ function memoryDisk(options: DiskOptions = {}) {
       for (const key of entries.keys()) if (key === target || key.startsWith(`${target}/`)) entries.delete(key);
     },
   };
-  return { files, entries, calls };
+  return { files, entries, calls, finishCopy: () => gate.resolve(), failCopy: (error: Error) => gate.reject(error) };
 }
 
 function setup(options: Options = {}) {
@@ -264,7 +268,7 @@ describe('what makes the updater off', () => {
     const h = setup({ kind: 'unpacked' });
     await h.updates.check();
     await h.updates.act();
-    expect(h.updates.installAfterStop(true)).toBe(false);
+    expect(await h.updates.installAfterStop(true)).toBe(false);
     expect(h.updater.checkForUpdates).not.toHaveBeenCalled();
     expect(h.updater.quitAndInstall).not.toHaveBeenCalled();
     expect(h.requestStop).not.toHaveBeenCalled();
@@ -572,11 +576,11 @@ describe('the install after the stop', () => {
     const h = await ready();
     await h.updates.act();
     expect(h.updater.quitAndInstall).not.toHaveBeenCalled();
-    expect(h.updates.installAfterStop(true)).toBe(true);
+    expect(await h.updates.installAfterStop(true)).toBe(true);
     expect(h.updater.quitAndInstall).toHaveBeenCalledExactlyOnceWith(true, true);
     expect(h.env.AIM_UPDATE_RESTART_PID).toBe('4242');
-    expect(h.updates.installAfterStop(true)).toBe(false);
-    expect(h.updates.installAfterStop(false)).toBe(false);
+    expect(await h.updates.installAfterStop(true)).toBe(false);
+    expect(await h.updates.installAfterStop(false)).toBe(false);
     expect(h.updater.quitAndInstall).toHaveBeenCalledTimes(1);
   });
 
@@ -585,20 +589,20 @@ describe('the install after the stop', () => {
     h.updater.quitAndInstall.mockImplementation(() => {
       expect(h.env.AIM_UPDATE_RESTART_PID).toBe('4242');
     });
-    expect(h.updates.installAfterStop(true)).toBe(true);
+    expect(await h.updates.installAfterStop(true)).toBe(true);
     expect.hasAssertions();
   });
 
   it('after a quit the person asked for installs without starting the new program, when automatic updates are on', async () => {
     const h = await ready();
-    expect(h.updates.installAfterStop(false)).toBe(true);
+    expect(await h.updates.installAfterStop(false)).toBe(true);
     expect(h.updater.quitAndInstall).toHaveBeenCalledExactlyOnceWith(true, false);
   });
 
   it('after a quit installs nothing when automatic updates are off, and the update stays ready', async () => {
     const h = await ready();
     h.setAutoUpdate(false);
-    expect(h.updates.installAfterStop(false)).toBe(false);
+    expect(await h.updates.installAfterStop(false)).toBe(false);
     expect(h.updater.quitAndInstall).not.toHaveBeenCalled();
     expect(h.env.AIM_UPDATE_RESTART_PID).toBeUndefined();
     expect(h.updates.state().kind).toBe('ready');
@@ -607,7 +611,7 @@ describe('the install after the stop', () => {
   it('a restart the person asked for installs even when automatic updates are off', async () => {
     const h = await ready();
     h.setAutoUpdate(false);
-    expect(h.updates.installAfterStop(true)).toBe(true);
+    expect(await h.updates.installAfterStop(true)).toBe(true);
     expect(h.updater.quitAndInstall).toHaveBeenCalledExactlyOnceWith(true, true);
   });
 
@@ -619,8 +623,8 @@ describe('the install after the stop', () => {
   ])('in %s installs nothing', async (_name, options: Partial<Options>) => {
     const h = setup(options);
     await h.begin();
-    expect(h.updates.installAfterStop(true)).toBe(false);
-    expect(h.updates.installAfterStop(false)).toBe(false);
+    expect(await h.updates.installAfterStop(true)).toBe(false);
+    expect(await h.updates.installAfterStop(false)).toBe(false);
     expect(h.updater.quitAndInstall).not.toHaveBeenCalled();
     expect(h.env.AIM_UPDATE_RESTART_PID).toBeUndefined();
   });
@@ -630,7 +634,7 @@ describe('the install after the stop', () => {
     h.updater.downloadUpdate.mockImplementationOnce(() => new Promise<void>(() => undefined));
     await h.begin();
     expect(h.updates.state().kind).toBe('downloading');
-    expect(h.updates.installAfterStop(true)).toBe(false);
+    expect(await h.updates.installAfterStop(true)).toBe(false);
     expect(h.updater.quitAndInstall).not.toHaveBeenCalled();
   });
 
@@ -642,25 +646,26 @@ describe('the install after the stop', () => {
       let writes = true;
       const h = await ready({ kind: 'appimage', writable: (target) => writes || readOnly(target) });
       writes = false;
-      expect(h.updates.installAfterStop(true)).toBe(false);
+      expect(await h.updates.installAfterStop(true)).toBe(false);
       expect(h.updater.quitAndInstall).not.toHaveBeenCalled();
       expect(h.env.AIM_UPDATE_RESTART_PID).toBeUndefined();
       expect(h.updates.state()).toEqual({ kind: 'available', version: '1.20.4', canInstall: false });
       expect(h.lines.join('\n')).toMatch(/cannot install 1\.20\.4 itself.*not writable|not writable.*cannot install 1\.20\.4/);
-      expect(h.updates.installAfterStop(false)).toBe(false);
+      expect(await h.updates.installAfterStop(false)).toBe(false);
     });
 
     it('is looked at right before the install: a copy that is still replaceable installs', async () => {
       const h = await ready({ kind: 'appimage' });
       h.writable.mockClear();
-      expect(h.updates.installAfterStop(true)).toBe(true);
-      expect(h.writable.mock.calls.map(([target]) => target).sort()).toEqual([APPIMAGE, FOLDER].sort());
+      expect(await h.updates.installAfterStop(true)).toBe(true);
+      // Looked at before the file is put in place and again right before the install, since a copy takes time: only the AppImage and its folder, each time.
+      expect([...new Set(h.writable.mock.calls.map(([target]) => target))].sort()).toEqual([APPIMAGE, FOLDER].sort());
       expect(h.updater.quitAndInstall).toHaveBeenCalledTimes(1);
     });
 
     it('is not asked of the installer, which has no file of its own to replace', async () => {
       const h = await ready({ kind: 'installer' });
-      expect(h.updates.installAfterStop(true)).toBe(true);
+      expect(await h.updates.installAfterStop(true)).toBe(true);
       expect(h.writable).not.toHaveBeenCalled();
     });
   });
@@ -670,14 +675,14 @@ describe('the install after the stop', () => {
     h.updater.quitAndInstall.mockImplementation(() => {
       throw new Error('spawn EACCES');
     });
-    expect(h.updates.installAfterStop(true)).toBe(false);
+    expect(await h.updates.installAfterStop(true)).toBe(false);
     expect(h.env.AIM_UPDATE_RESTART_PID).toBeUndefined();
     expect(h.lines.join('\n')).toMatch(/install.*failed.*spawn EACCES/);
   });
 
   it('an error the updater reports while it installs is only logged: no retry is planned for an app that is quitting', async () => {
     const h = await ready();
-    h.updates.installAfterStop(true);
+    await h.updates.installAfterStop(true);
     const timers = h.timers.length;
     h.emit('error', new Error('no downloaded file'));
     expect(h.updates.state()).toEqual({ kind: 'ready', version: '1.20.4' });
@@ -690,8 +695,8 @@ describe('the install after the stop', () => {
     h.updater.quitAndInstall.mockImplementationOnce(() => {
       throw new Error('spawn EACCES');
     });
-    h.updates.installAfterStop(true);
-    expect(h.updates.installAfterStop(true)).toBe(false);
+    await h.updates.installAfterStop(true);
+    expect(await h.updates.installAfterStop(true)).toBe(false);
     expect(h.updater.quitAndInstall).toHaveBeenCalledTimes(1);
   });
 });
@@ -723,7 +728,7 @@ describe('an AppImage update that cannot be moved into place safely', () => {
   it('a downloaded file that is gone at the stop: the old file stays, no install starts, the person is told, the next check tries again', async () => {
     const h = await readyAppImage();
     h.disk.entries.delete(DOWNLOADED);
-    expect(h.updates.installAfterStop(true)).toBe(false);
+    expect(await h.updates.installAfterStop(true)).toBe(false);
     expectRefused(h, /downloaded file is gone/);
     expect(h.lines.join('\n')).toMatch(/1\.20\.4 is not installed: .*not there any more/);
     h.script.check = { version: '1.20.4' };
@@ -735,7 +740,7 @@ describe('an AppImage update that cannot be moved into place safely', () => {
   it('a downloaded file of the wrong size is not installed either, and is not moved', async () => {
     const h = await readyAppImage();
     h.disk.entries.set(DOWNLOADED, { size: SIZE - 1, regular: true });
-    expect(h.updates.installAfterStop(false)).toBe(false);
+    expect(await h.updates.installAfterStop(false)).toBe(false);
     expectRefused(h, /not the size it should be/);
     expect(h.disk.calls).toEqual([]);
   });
@@ -743,7 +748,7 @@ describe('an AppImage update that cannot be moved into place safely', () => {
   it('a download that is not a file is not installed', async () => {
     const h = await readyAppImage();
     h.disk.entries.set(DOWNLOADED, { size: SIZE, regular: false });
-    expect(h.updates.installAfterStop(true)).toBe(false);
+    expect(await h.updates.installAfterStop(true)).toBe(false);
     expectRefused(h, /not a file/);
   });
 
@@ -755,7 +760,7 @@ describe('an AppImage update that cannot be moved into place safely', () => {
     });
     await h.begin();
     expect(h.updates.state().kind).toBe('ready');
-    expect(h.updates.installAfterStop(true)).toBe(false);
+    expect(await h.updates.installAfterStop(true)).toBe(false);
     expectRefused(h, /lost track/);
   });
 
@@ -765,7 +770,7 @@ describe('an AppImage update that cannot be moved into place safely', () => {
     h.updater.quitAndInstall.mockImplementation(() => {
       seen = { file: h.moving.file, staged: h.disk.entries.get(h.moving.file), cache: h.disk.entries.has(DOWNLOADED), oldFile: h.disk.entries.has(APPIMAGE) };
     });
-    expect(h.updates.installAfterStop(true)).toBe(true);
+    expect(await h.updates.installAfterStop(true)).toBe(true);
     expect(seen).toEqual({ file: STAGED, staged: { size: SIZE, regular: true }, cache: false, oldFile: true });
     expect(h.disk.calls.filter((call) => call.startsWith('copy'))).toEqual([]);
     expect(h.disk.calls).toContain(`rename ${DOWNLOADED} ${STAGED}`);
@@ -780,7 +785,7 @@ describe('an AppImage update that cannot be moved into place safely', () => {
     h.updater.quitAndInstall.mockImplementation(() => {
       seen = { file: h.moving.file, staged: h.disk.entries.get(h.moving.file), oldFile: h.disk.entries.has(APPIMAGE) };
     });
-    expect(h.updates.installAfterStop(true)).toBe(true);
+    expect(await h.updates.installAfterStop(true)).toBe(true);
     expect(h.disk.calls).toContain(`copy ${DOWNLOADED} ${STAGED}`);
     expect(seen).toEqual({ file: STAGED, staged: { size: SIZE, regular: true }, oldFile: true });
     expect(h.disk.entries.has(COPY)).toBe(false);
@@ -789,14 +794,14 @@ describe('an AppImage update that cannot be moved into place safely', () => {
 
   it('a rename that fails with EXDEV and too little room: the copy is not tried, nothing is installed, the person is told', async () => {
     const h = await readyAppImage({ renameFails: 'EXDEV', free: SIZE - 1 });
-    expect(h.updates.installAfterStop(true)).toBe(false);
+    expect(await h.updates.installAfterStop(true)).toBe(false);
     expectRefused(h, /no room/);
     expect(h.disk.calls.filter((call) => call.startsWith('copy'))).toEqual([]);
   });
 
   it('a copy that fails for lack of space: the old file stays, the staging folder is gone, no install starts, the person is told', async () => {
     const h = await readyAppImage({ renameFails: 'EXDEV', copyFails: ENOSPC });
-    expect(h.updates.installAfterStop(true)).toBe(false);
+    expect(await h.updates.installAfterStop(true)).toBe(false);
     expectRefused(h, /no room/);
     expect(h.disk.calls).toContain(`remove ${COPY}`);
     expect(h.updater.installFrom).not.toHaveBeenCalled();
@@ -805,26 +810,26 @@ describe('an AppImage update that cannot be moved into place safely', () => {
 
   it('a copy that is refused for want of permission: the old file stays and the person is told', async () => {
     const h = await readyAppImage({ renameFails: 'EXDEV', copyFails: Object.assign(new Error('EACCES: permission denied, copyfile'), { code: 'EACCES' }) });
-    expect(h.updates.installAfterStop(false)).toBe(false);
+    expect(await h.updates.installAfterStop(false)).toBe(false);
     expectRefused(h, /may not write/);
   });
 
   it('a rename that is refused for want of permission is not retried as a copy', async () => {
     const h = await readyAppImage({ renameFails: 'EACCES' });
-    expect(h.updates.installAfterStop(false)).toBe(false);
+    expect(await h.updates.installAfterStop(false)).toBe(false);
     expectRefused(h, /may not write/);
     expect(h.disk.calls.filter((call) => call.startsWith('copy'))).toEqual([]);
   });
 
   it('a copy that is cut short without an error: not installed, the staging folder is removed', async () => {
     const h = await readyAppImage({ renameFails: 'EXDEV', free: SIZE * 2, copyBytes: SIZE - 5 });
-    expect(h.updates.installAfterStop(true)).toBe(false);
+    expect(await h.updates.installAfterStop(true)).toBe(false);
     expectRefused(h, /could not copy/);
   });
 
   it('an updater that cannot be pointed at another file: nothing is moved, nothing is installed, the person is told', async () => {
     const h = await readyAppImage({}, { noInstallFrom: true });
-    expect(h.updates.installAfterStop(true)).toBe(false);
+    expect(await h.updates.installAfterStop(true)).toBe(false);
     expectRefused(h, /cannot be told which file/);
     expect(h.disk.calls).toEqual([]);
     expect(h.disk.entries.has(DOWNLOADED)).toBe(true);
@@ -833,7 +838,7 @@ describe('an AppImage update that cannot be moved into place safely', () => {
   it('the installer has no file of its own to replace: the file is not asked about', async () => {
     const h = setup({ kind: 'installer', script: { check: { version: '1.20.4' } }, disk: { download: false } });
     await h.begin();
-    expect(h.updates.installAfterStop(true)).toBe(true);
+    expect(await h.updates.installAfterStop(true)).toBe(true);
     expect(h.updater.quitAndInstall).toHaveBeenCalledTimes(1);
     expect(h.disk.calls).toEqual([]);
   });
@@ -883,7 +888,7 @@ describe('an AppImage update that cannot be moved into place safely', () => {
       h.updater.quitAndInstall.mockImplementation(() => {
         moved = h.moving.file;
       });
-      expect(h.updates.installAfterStop(true)).toBe(true);
+      expect(await h.updates.installAfterStop(true)).toBe(true);
       expect(moved).toBe(STAGED);
       expect(h.disk.calls.slice(staged)).toEqual([`remove ${COPY}`]);
       expect(h.updater.quitAndInstall).toHaveBeenCalledExactlyOnceWith(true, true);
@@ -893,7 +898,7 @@ describe('an AppImage update that cannot be moved into place safely', () => {
       const h = await readyAppImage();
       await h.updates.act();
       h.disk.entries.delete(STAGED);
-      expect(h.updates.installAfterStop(true)).toBe(false);
+      expect(await h.updates.installAfterStop(true)).toBe(false);
       expectRefused(h, /downloaded file is gone/);
     });
 
@@ -908,10 +913,119 @@ describe('an AppImage update that cannot be moved into place safely', () => {
     });
   });
 
+  describe('while the copy runs (the main process goes on answering)', () => {
+    const held = () => readyAppImage({ renameFails: 'EXDEV', free: SIZE * 2, holdCopy: true });
+    const copies = (h: Awaited<ReturnType<typeof held>>): string[] => h.disk.calls.filter((call) => call.startsWith('copy'));
+
+    it('says the update is being prepared, logs when the copy began and ended with the time it took, and is ready again, with the stop asked for only then', async () => {
+      const h = await held();
+      const pressed = h.updates.act();
+      expect(h.updates.state()).toEqual({ kind: 'preparing', version: '1.20.4' });
+      expect(h.requestStop).not.toHaveBeenCalled();
+      h.advance(7000);
+      h.disk.finishCopy();
+      await pressed;
+      expect(h.updates.state()).toEqual({ kind: 'ready', version: '1.20.4' });
+      expect(h.requestStop).toHaveBeenCalledExactlyOnceWith('update-restart');
+      const log = h.lines.join('\n');
+      expect(log).toMatch(/getting 1\.20\.4 ready next to the AppImage/);
+      expect(log).toMatch(/1\.20\.4 is ready next to the AppImage: copied in 7000 ms/);
+    });
+
+    it('a second press while the copy is pending resolves at once and starts nothing', async () => {
+      const h = await held();
+      const first = h.updates.act();
+      await h.updates.act();
+      expect(copies(h)).toHaveLength(1);
+      expect(h.requestStop).not.toHaveBeenCalled();
+      h.disk.finishCopy();
+      await first;
+      expect(h.requestStop).toHaveBeenCalledExactlyOnceWith('update-restart');
+      expect(copies(h)).toHaveLength(1);
+    });
+
+    it('a check that comes while the copy is pending starts nothing', async () => {
+      const h = await held();
+      const pressed = h.updates.act();
+      await h.updates.check();
+      expect(h.updater.checkForUpdates).toHaveBeenCalledTimes(1);
+      h.disk.finishCopy();
+      await pressed;
+    });
+
+    it('a quit while the copy is pending waits for that copy and installs from the staged file, with no second staging', async () => {
+      const h = await held();
+      let moved = '';
+      h.updater.quitAndInstall.mockImplementation(() => {
+        moved = h.moving.file;
+      });
+      const pressed = h.updates.act();
+      const quit = h.updates.installAfterStop(false);
+      expect(quit).toBeInstanceOf(Promise);
+      expect(h.updater.quitAndInstall).not.toHaveBeenCalled();
+      h.disk.finishCopy();
+      expect(await quit).toBe(true);
+      await pressed;
+      expect(moved).toBe(STAGED);
+      // The press that began the staging does not ask for a stop of its own once the quit has taken the staged file.
+      expect(h.requestStop).not.toHaveBeenCalled();
+      expect(copies(h)).toHaveLength(1);
+      expect(h.disk.calls.filter((call) => call.startsWith('makeFolder'))).toHaveLength(1);
+      expect(h.updater.quitAndInstall).toHaveBeenCalledExactlyOnceWith(true, false);
+      expect(h.disk.entries.has(COPY)).toBe(false);
+    });
+
+    it('a copy that rejects while a quit waits: the quit goes on with no install, and the old file stays', async () => {
+      const h = await held();
+      const pressed = h.updates.act();
+      const quit = h.updates.installAfterStop(false);
+      h.disk.failCopy(ENOSPC);
+      expect(await quit).toBe(false);
+      await pressed;
+      expectRefused(h, /no room/);
+      expect(h.requestStop).not.toHaveBeenCalled();
+    });
+
+    it('the end of the app while the copy is pending waits for it, then removes the staging folder', async () => {
+      const h = await held();
+      const pressed = h.updates.act();
+      h.updates.dispose();
+      expect(h.disk.entries.has(COPY)).toBe(true);
+      h.disk.finishCopy();
+      await pressed;
+      await flush();
+      expect(h.disk.entries.has(COPY)).toBe(false);
+      expect(h.disk.entries.has(APPIMAGE)).toBe(true);
+      expect(h.requestStop).not.toHaveBeenCalled();
+    });
+
+    it('the end of the app that comes while a quit waits for the copy does not take the staged file from the install', async () => {
+      const h = await held();
+      const quit = h.updates.installAfterStop(false);
+      h.updates.dispose();
+      h.disk.finishCopy();
+      expect(await quit).toBe(true);
+      await flush();
+      expect(h.updater.quitAndInstall).toHaveBeenCalledTimes(1);
+      expect(h.disk.entries.has(COPY)).toBe(false);
+    });
+
+    it('an error the updater reports while the copy runs is a failure, and the finished copy is removed', async () => {
+      const h = await held();
+      const pressed = h.updates.act();
+      h.emit('error', new Error('boom'));
+      h.disk.finishCopy();
+      await pressed;
+      expect(h.updates.state()).toMatchObject({ kind: 'failed' });
+      expect(h.disk.entries.has(COPY)).toBe(false);
+      expect(h.requestStop).not.toHaveBeenCalled();
+    });
+  });
+
   describe('a quit that installs', () => {
     it('stages after the stop, and a failure there quits with the old file whole', async () => {
       const h = await readyAppImage({ renameFails: 'EXDEV', copyFails: ENOSPC });
-      expect(h.updates.installAfterStop(false)).toBe(false);
+      expect(await h.updates.installAfterStop(false)).toBe(false);
       expectRefused(h, /no room/);
     });
   });
@@ -1022,7 +1136,7 @@ describe('the test switch that acts once', () => {
     it('then installs without a restart when automatic updates are on', async () => {
       const h = setup({ env: { AIM_UPDATE_TEST_ACT: 'quit' }, script: { check: { version: '1.20.4' } } });
       await h.begin();
-      expect(h.updates.installAfterStop(false)).toBe(true);
+      expect(await h.updates.installAfterStop(false)).toBe(true);
       expect(h.updater.quitAndInstall).toHaveBeenCalledExactlyOnceWith(true, false);
     });
 
@@ -1033,7 +1147,7 @@ describe('the test switch that acts once', () => {
       await h.updates.act();
       expect(h.updates.state().kind).toBe('ready');
       expect(h.requestStop).toHaveBeenCalledExactlyOnceWith('quit');
-      expect(h.updates.installAfterStop(false)).toBe(false);
+      expect(await h.updates.installAfterStop(false)).toBe(false);
       expect(h.updater.quitAndInstall).not.toHaveBeenCalled();
     });
 
@@ -1114,7 +1228,7 @@ describe('the log', () => {
     const h = setup({ kind: 'appimage', script: { check: { version: '1.20.4' }, download: { progress: [50, 100] } } });
     await h.begin();
     await h.updates.act();
-    h.updates.installAfterStop(true);
+    await h.updates.installAfterStop(true);
     expect(h.lines.every((line) => line.startsWith('aim: update: '))).toBe(true);
     const text = h.lines.join('\n');
     expect(text).toMatch(/appimage/);

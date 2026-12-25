@@ -104,8 +104,8 @@ describe('the words of the updates in the tray and the notification', () => {
     expect(texts.updateItemText({ kind: 'available', version: '1.20.4', canInstall: false })).toBe('Get AIM 1.20.4');
   });
 
-  it('has no update item when there is nothing to do: off, idle, checking, downloading and failed', () => {
-    const states: UpdateState[] = [{ kind: 'off' }, { kind: 'idle' }, { kind: 'idle', lastCheck: 5 }, { kind: 'checking' }, { kind: 'downloading', version: '1.20.4', percent: 40 }, { kind: 'failed', what: 'check', message: 'no network' }];
+  it('has no update item when there is nothing to do: off, idle, checking, downloading, preparing and failed', () => {
+    const states: UpdateState[] = [{ kind: 'off' }, { kind: 'idle' }, { kind: 'idle', lastCheck: 5 }, { kind: 'checking' }, { kind: 'downloading', version: '1.20.4', percent: 40 }, { kind: 'preparing', version: '1.20.4' }, { kind: 'failed', what: 'check', message: 'no network' }];
     for (const state of states) expect(texts.updateItemText(state), state.kind).toBeUndefined();
   });
 

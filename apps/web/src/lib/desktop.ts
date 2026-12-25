@@ -95,6 +95,7 @@ export type UpdateState =
   | { kind: 'checking' }
   | { kind: 'available'; version: string; canInstall: boolean }
   | { kind: 'downloading'; version: string; percent: number }
+  | { kind: 'preparing'; version: string }
   | { kind: 'ready'; version: string }
   | { kind: 'failed'; what: FailedWhat; message: string };
 

@@ -147,7 +147,7 @@ describe('the notification that an update is ready', () => {
   it('comes for no other state', async () => {
     const h = await running({ tray: true, updates: {} });
     h.notify.mockClear();
-    for (const state of [{ kind: 'off' }, { kind: 'idle' }, { kind: 'checking' }, OFFERED, { kind: 'downloading', version: '1.20.4', percent: 99 }, { kind: 'failed', what: 'check', message: 'x' }] as UpdateState[]) h.pushUpdate(state);
+    for (const state of [{ kind: 'off' }, { kind: 'idle' }, { kind: 'checking' }, OFFERED, { kind: 'downloading', version: '1.20.4', percent: 99 }, { kind: 'preparing', version: '1.20.4' }, { kind: 'failed', what: 'check', message: 'x' }] as UpdateState[]) h.pushUpdate(state);
     expect(h.notify).not.toHaveBeenCalled();
   });
 

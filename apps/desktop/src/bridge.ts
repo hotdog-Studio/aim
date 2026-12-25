@@ -183,6 +183,7 @@ const UPDATE_STATES = new Map<unknown, (value: Record<string, unknown>) => Updat
   ],
   ['available', ({ version, canInstall }) => (isText(version) && typeof canInstall === 'boolean' ? { kind: 'available', version, canInstall } : undefined)],
   ['downloading', ({ version, percent }) => (isText(version) && isPercent(percent) ? { kind: 'downloading', version, percent } : undefined)],
+  ['preparing', ({ version }) => (isText(version) ? { kind: 'preparing', version } : undefined)],
   ['ready', ({ version }) => (isText(version) ? { kind: 'ready', version } : undefined)],
   ['failed', ({ what, message }) => (isFailedWhat(what) && isText(message) ? { kind: 'failed', what, message } : undefined)],
 ]);

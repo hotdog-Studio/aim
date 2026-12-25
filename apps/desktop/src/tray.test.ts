@@ -176,7 +176,7 @@ describe('the menu', () => {
     expect(tail({ kind: 'available', version: '1.20.4', canInstall: true })).toEqual(['Check for updates', '---', 'Update to AIM 1.20.4', 'Quit AIM']);
     expect(tail({ kind: 'available', version: '1.20.4', canInstall: false })).toEqual(['Check for updates', '---', 'Get AIM 1.20.4', 'Quit AIM']);
     // Every other state has the same menu as no update at all: two separators, no item.
-    for (const update of [{ kind: 'off' }, { kind: 'idle', lastCheck: 7 }, { kind: 'checking' }, { kind: 'downloading', version: '1.20.4', percent: 3 }, { kind: 'failed', what: 'check', message: 'x' }] as const) {
+    for (const update of [{ kind: 'off' }, { kind: 'idle', lastCheck: 7 }, { kind: 'checking' }, { kind: 'downloading', version: '1.20.4', percent: 3 }, { kind: 'preparing', version: '1.20.4' }, { kind: 'failed', what: 'check', message: 'x' }] as const) {
       expect(labels(update), update.kind).toEqual(labels({ kind: 'idle' }));
     }
   });
@@ -195,12 +195,13 @@ describe('the menu', () => {
     expect(enabled({ kind: 'off' })).toBe(false);
     expect(enabled({ kind: 'checking' })).toBe(false);
     expect(enabled({ kind: 'downloading', version: '1.20.4', percent: 50 })).toBe(false);
+    expect(enabled({ kind: 'preparing', version: '1.20.4' })).toBe(false);
     expect(enabled({ kind: 'ready', version: '1.20.4' })).toBe(false);
   });
 
   it('names the same rule as a function of the state, for each kind', () => {
     const rule = (update: UpdateState): boolean => canCheckForUpdates(update);
-    expect([{ kind: 'off' }, { kind: 'idle' }, { kind: 'checking' }, { kind: 'available', version: 'v', canInstall: false }, { kind: 'downloading', version: 'v', percent: 0 }, { kind: 'ready', version: 'v' }, { kind: 'failed', what: 'check', message: 'm' }].map((state) => rule(state as UpdateState))).toEqual([false, true, false, true, false, false, true]);
+    expect([{ kind: 'off' }, { kind: 'idle' }, { kind: 'checking' }, { kind: 'available', version: 'v', canInstall: false }, { kind: 'downloading', version: 'v', percent: 0 }, { kind: 'preparing', version: 'v' }, { kind: 'ready', version: 'v' }, { kind: 'failed', what: 'check', message: 'm' }].map((state) => rule(state as UpdateState))).toEqual([false, true, false, true, false, false, false, true]);
   });
 
   it('a click on "Check for updates" asks the check, and a click on the update item asks the one action, each once', async () => {

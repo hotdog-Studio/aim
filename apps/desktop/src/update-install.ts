@@ -4,7 +4,8 @@
 // install starts only from a file that AIM has already put in the AppImage's own folder, in a folder of its own: renamed there from the updater's cache when that is one mount, else
 // copied there whole (room checked, size checked). The updater is then pointed at that file, and its move is a rename inside one folder, which cannot run out of room or leave a mount.
 // Plain logic: every file system call is a parameter (`InstallFiles`), so each path runs on a fake; nothing here loads Electron.
-import { chmodSync, copyFileSync, mkdirSync, renameSync, rmSync, statSync, statfsSync } from 'node:fs';
+import { mkdirSync, renameSync, rmSync, statSync, statfsSync } from 'node:fs';
+import { chmod, copyFile } from 'node:fs/promises';
 import path from 'node:path';
 
 /** What the file system says of a path. */
@@ -24,8 +25,8 @@ export interface InstallFiles {
   makeFolder: (folder: string) => void;
   /** Moves a file by a rename; it fails with `EXDEV` when the two places are not one mount. */
   rename: (from: string, to: string) => void;
-  /** Copies a file whole, with the mode an AppImage needs (it runs); it fails when it cannot. */
-  copy: (from: string, to: string) => void;
+  /** Copies a file whole, with the mode an AppImage needs (it runs); it rejects when it cannot. It is asynchronous: a copy to a slow card takes seconds, and the main process must go on answering. */
+  copy: (from: string, to: string) => Promise<void>;
   /** Removes a file or a folder with what is in it; nothing is said when it is not there. */
   remove: (target: string) => void;
 }
@@ -45,7 +46,7 @@ export interface Refusal {
 }
 
 /** What staging gave: the file the updater must move (in the AppImage's folder), its size, and what removes the staging folder. */
-export type Staged = { ok: true; file: string; size: number; cleanup: () => void } | ({ ok: false } & Refusal);
+export type Staged = { ok: true; file: string; size: number; how: 'rename' | 'copy'; cleanup: () => void } | ({ ok: false } & Refusal);
 
 /** The folder inside the AppImage's own folder that holds the staged file: the updater names the new AppImage after the file it moves, so the file keeps its name in a folder of its own. */
 export const COPY_FOLDER = '.aim-update-copy';
@@ -84,7 +85,7 @@ function checkDownloaded(files: InstallFiles, appImage: string, downloaded: Down
  * (one mount: nothing is copied, the cache no longer has it); a rename that fails with `EXDEV` is the whole copy instead, after a look at the room, and its size is checked. A refusal
  * leaves the staging folder removed and the old AppImage untouched.
  */
-export function stageAppImage(files: InstallFiles, appImage: string, downloaded: DownloadedFile): Staged {
+export async function stageAppImage(files: InstallFiles, appImage: string, downloaded: DownloadedFile): Promise<Staged> {
   const checked = checkDownloaded(files, appImage, downloaded);
   if (!checked.ok) return checked;
   const folder = path.posix.join(path.posix.dirname(appImage), COPY_FOLDER);
@@ -106,6 +107,7 @@ export function stageAppImage(files: InstallFiles, appImage: string, downloaded:
   } catch (error) {
     return failed(moveRefusal(error, 'staging folder'));
   }
+  let how: 'rename' | 'copy' = 'rename';
   try {
     files.rename(checked.file, target);
   } catch (error) {
@@ -114,8 +116,9 @@ export function stageAppImage(files: InstallFiles, appImage: string, downloaded:
     if (free !== undefined && free < checked.facts.size) {
       return failed(refusal('the disk that holds the AppImage has no room for the new version.', `the new file needs ${checked.facts.size} bytes beside the AppImage and the disk has ${free}`));
     }
+    how = 'copy';
     try {
-      files.copy(checked.file, target);
+      await files.copy(checked.file, target);
     } catch (copyError) {
       return failed(moveRefusal(copyError, 'copy'));
     }
@@ -124,7 +127,7 @@ export function stageAppImage(files: InstallFiles, appImage: string, downloaded:
   if (staged?.regular !== true || staged.size !== checked.facts.size) {
     return failed(refusal('AIM could not copy the new version next to its AppImage.', `the staged file has ${staged?.size ?? 0} bytes, the downloaded file ${checked.facts.size}`));
   }
-  return { ok: true, file: target, size: checked.facts.size, cleanup };
+  return { ok: true, file: target, size: checked.facts.size, how, cleanup };
 }
 
 /** Whether the staged file is still there with the size it had (it can be taken away between the staging and the install). */
@@ -153,9 +156,9 @@ export const nodeInstallFiles: InstallFiles = {
   },
   makeFolder: (folder) => mkdirSync(folder),
   rename: (from, to) => renameSync(from, to),
-  copy: (from, to) => {
-    copyFileSync(from, to);
-    chmodSync(to, 0o755);
+  copy: async (from, to) => {
+    await copyFile(from, to);
+    await chmod(to, 0o755);
   },
   remove: (target) => rmSync(target, { recursive: true, force: true }),
 };

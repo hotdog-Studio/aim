@@ -114,6 +114,8 @@ export function updateLine(state: UpdateState, tz: string): string | undefined {
     case 'downloading':
       // Whole tens only: the line is a live region, and a reader would speak each percent. The exact percent is in the bar (`downloadPercent`).
       return `Downloading AIM ${state.version}: ${Math.floor(state.percent / 10) * 10}%`;
+    case 'preparing':
+      return `Getting AIM ${state.version} ready…`;
     case 'ready':
       return `AIM ${state.version} is ready.`;
     case 'failed':

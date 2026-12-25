@@ -263,6 +263,43 @@ describe('the install and the quit', () => {
     expect(h.note).toHaveBeenCalledWith(expect.stringMatching(/^aim: update: .*still running after .*10 s/));
   });
 
+  it('waits for an install that answers with a promise (an update still being put next to the AppImage), and leaves the quit to the updater when it took over', async () => {
+    const h = await updating({ update: { installs: 'later' } });
+    await h.shell.restartToUpdate();
+    h.server.exit(0);
+    await flush();
+    expect(h.installUpdate).toHaveBeenCalledTimes(1);
+    expect(h.quits()).toBe(0);
+    expect(h.sleeps).toEqual([]);
+    h.settleInstall();
+    await flush();
+    expect(h.quits()).toBe(0);
+    expect(h.sleeps.map((pause) => pause.ms)).toEqual([INSTALL_QUIT_WAIT_MS]);
+  });
+
+  it('quits as always when the awaited install says nothing was installed', async () => {
+    const h = await updating({ update: { installs: 'later-false' } });
+    await h.shell.restartToUpdate();
+    h.server.exit(0);
+    await flush();
+    expect(h.quits()).toBe(0);
+    h.settleInstall();
+    await flush();
+    expect(h.quits()).toBe(1);
+    expect(h.sleeps).toEqual([]);
+  });
+
+  it('quits as always, and logs it, when the awaited install rejects', async () => {
+    const h = await updating({ update: { installs: 'later-rejects' } });
+    await h.shell.restartToUpdate();
+    h.server.exit(0);
+    await flush();
+    h.settleInstall();
+    await flush();
+    expect(h.quits()).toBe(1);
+    expect(h.log).toHaveBeenCalledWith(expect.objectContaining({ message: 'the copy failed' }));
+  });
+
   it('a stop does not ask the server again once the install has begun', async () => {
     const h = await updating();
     await h.shell.restartToUpdate();

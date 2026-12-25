@@ -156,9 +156,10 @@ export interface ShellDeps {
   launchWait?: (event: LaunchWaitEvent) => void;
   /**
    * Installs the update that is ready, now that the server has stopped (`updates.installAfterStop`): `restart` is a restart the person asked for, which starts the new program.
-   * True when the updater took over the quit (it quits the app itself a moment later); false when nothing was installed. May throw. Absent: nothing is ever installed.
+   * True when the updater took over the quit (it quits the app itself a moment later); false when nothing was installed. May throw. An AppImage update that is still being put next to
+   * the AppImage answers with a promise of that, which the shell waits for. Absent: nothing is ever installed.
    */
-  installUpdate?: (restart: boolean) => boolean;
+  installUpdate?: (restart: boolean) => boolean | Promise<boolean>;
   /** The app is running (the first time): the updater makes its first check. Absent: nothing happens. */
   onRunning?: () => void;
   /** The shell has ended (the app quits or exits): the updater lets go of its timers and listeners. Absent: nothing happens. */
