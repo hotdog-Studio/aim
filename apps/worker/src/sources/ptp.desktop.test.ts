@@ -22,7 +22,7 @@ function runnerOf(answer: (args: string[]) => string | Error) {
   const calls: Array<{ cmd: string; args: string[] }> = [];
   const run: Runner = (cmd, args): Promise<RunResult> => {
     calls.push({ cmd, args });
-    if (cmd === 'gio') return Promise.resolve({ stdout: args[1] === '-l' ? 'Mount(0): Nikon -> gphoto2://Nikon_Z/\n' : '', stderr: '', code: 0 });
+    if (cmd === 'gio') return Promise.resolve({ stdout: args[1] === '-li' ? 'Mount(0): Nikon -> gphoto2://[usb:001,004]/\n' : '', stderr: '', code: 0 });
     const result = args[0] === '--auto-detect' ? fixture('auto-detect') : answer(args);
     return result instanceof Error ? Promise.reject(result) : Promise.resolve({ stdout: result, stderr: '', code: 0 });
   };

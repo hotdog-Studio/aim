@@ -21,12 +21,12 @@ interface Call {
 }
 
 /** A recording runner: gphoto2's answers come from `gphoto2`, in order (a string is stdout, an Error is thrown), and `gio` answers `mounts`. */
-function world(gphoto2: Array<string | Error>, mounts = 'Mount(0): Nikon -> gphoto2://Nikon_Z/\n') {
+function world(gphoto2: Array<string | Error>, mounts = 'Mount(0): Nikon -> gphoto2://[usb:001,004]/\n') {
   const calls: Call[] = [];
   let next = 0;
   const run: Runner = (cmd, args, opts): Promise<RunResult> => {
     calls.push({ cmd, args, opts });
-    if (cmd === 'gio') return Promise.resolve({ stdout: args[1] === '-l' ? mounts : '', stderr: '', code: 0 });
+    if (cmd === 'gio') return Promise.resolve({ stdout: args[1] === '-li' ? mounts : '', stderr: '', code: 0 });
     const answer = gphoto2[next++];
     if (answer === undefined) return Promise.reject(new Error(`unexpected gphoto2 ${args.join(' ')}`));
     return answer instanceof Error ? Promise.reject(answer) : Promise.resolve({ stdout: answer, stderr: '', code: 0 });
@@ -69,7 +69,7 @@ describe('the gphoto2 transport on a Linux desktop (a release is given)', () => 
       ['--port', 'usb:001,004', '--summary'],
       ['--port', 'usb:001,004', '--summary'],
     ]);
-    expect(calls.filter((c) => c.cmd === 'gio').map((c) => c.args)).toEqual([['mount', '-l'], ['mount', '-u', 'gphoto2://Nikon_Z/']]);
+    expect(calls.filter((c) => c.cmd === 'gio').map((c) => c.args)).toEqual([['mount', '-li'], ['mount', '-u', 'gphoto2://[usb:001,004]/']]);
   });
 
   it('lists again the same way: --list-files that found the camera busy is retried after the release', async () => {

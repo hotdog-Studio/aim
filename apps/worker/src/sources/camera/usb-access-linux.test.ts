@@ -14,15 +14,32 @@ const PORT = 'usb:001,004';
 
 const errno = (code: string): NodeJS.ErrnoException => Object.assign(new Error(code), { code });
 
-/** What `gio mount -l` prints for a desktop with a camera, a phone, a card and a share mounted. */
+/**
+ * What `gio mount -li` prints (written from gvfs's own output, not captured): the camera's volume carries the `unix-device` of its USB node, the
+ * mount nests under its volume, and a mount with no volume stands at the left edge.
+ */
+const volumeOf = (index: number, name: string, device: string, uri: string): string[] => [
+  `Volume(${index}): ${name}`,
+  '  Type: GProxyVolume (GProxyVolumeMonitorGPhoto2)',
+  '  ids:',
+  `   unix-device: '${device}'`,
+  '  can_mount=1',
+  `  activation_root=${uri}`,
+  `  Mount(${index}): ${name} -> ${uri}`,
+  '    Type: GDaemonMount',
+];
+
+/** A desktop with two cameras (the Nikon on 001/004, a Canon on 001/009) and a phone (001/007) mounted, and a card and a share. */
 const MOUNTS = [
   'Drive(0): SanDisk Ultra',
   '  Type: GProxyDrive (GProxyVolumeMonitorUDisks2)',
-  'Mount(0): Nikon Z 6_2 -> gphoto2://Nikon_Corporation_Z_6_2_6012345/',
-  '  Type: GDaemonMount',
-  'Mount(1): Pixel 8 -> mtp://Google_Pixel_8_4A2B/',
-  'Mount(2): SD card -> file:///media/user/SD',
-  'Mount(3): share -> smb://nas/photos',
+  '  ids:',
+  "   unix-device: '/dev/sdb'",
+  ...volumeOf(0, 'Nikon Z 6_2', '/dev/bus/usb/001/004', 'gphoto2://Nikon_Corporation_Z_6_2_6012345/'),
+  ...volumeOf(1, 'Canon EOS R', '/dev/bus/usb/001/009', 'gphoto2://Canon_Inc._Canon_Digital_Camera_77/'),
+  ...volumeOf(2, 'Pixel 8', '/dev/bus/usb/001/007', 'mtp://Google_Pixel_8_4A2B/'),
+  'Mount(3): SD card -> file:///media/user/SD',
+  'Mount(4): share -> smb://nas/photos',
   '',
 ].join('\n');
 
@@ -137,20 +154,21 @@ describe('the access check of a camera\'s node', () => {
 });
 
 describe('letting the desktop go of the camera', () => {
-  it('lists the desktop\'s mounts and unmounts each gphoto2:// and mtp:// one, and no other', async () => {
-    const { calls, run } = runner((cmd, args) => (args.join(' ') === 'mount -l' ? MOUNTS : ''));
+  it('lists the desktop\'s mounts and unmounts each gphoto2:// and mtp:// one of that camera, and no other', async () => {
+    const both = [...volumeOf(0, 'Nikon (PTP)', NODE, 'gphoto2://Nikon_PTP/'), ...volumeOf(1, 'Nikon (MTP)', NODE, 'mtp://Nikon_MTP/'), ...volumeOf(2, 'Pixel', '/dev/bus/usb/001/007', 'mtp://Pixel/'), 'Mount(3): SD -> file:///media/user/SD', ''].join('\n');
+    const { calls, run } = runner((cmd, args) => (args.join(' ') === 'mount -li' ? both : ''));
     const release = new UsbRelease(depsOf({ run }));
-    expect(await release.letGo()).toBe(true);
+    expect(await release.letGo(NODE)).toBe(true);
     expect(calls.map((c) => [c.cmd, ...c.args])).toEqual([
-      ['gio', 'mount', '-l'],
-      ['gio', 'mount', '-u', 'gphoto2://Nikon_Corporation_Z_6_2_6012345/'],
-      ['gio', 'mount', '-u', 'mtp://Google_Pixel_8_4A2B/'],
+      ['gio', 'mount', '-li'],
+      ['gio', 'mount', '-u', 'gphoto2://Nikon_PTP/'],
+      ['gio', 'mount', '-u', 'mtp://Nikon_MTP/'],
     ]);
   });
 
   it('runs gio in the C locale, with a bound on every call', async () => {
-    const { calls, run } = runner((cmd, args) => (args.join(' ') === 'mount -l' ? MOUNTS : ''));
-    await new UsbRelease(depsOf({ run })).letGo();
+    const { calls, run } = runner((cmd, args) => (args.join(' ') === 'mount -li' ? MOUNTS : ''));
+    await new UsbRelease(depsOf({ run })).letGo(NODE);
     for (const call of calls) {
       expect(call.opts?.env).toEqual({ LC_ALL: 'C' });
       expect(call.opts?.timeoutMs).toBeGreaterThan(0);
@@ -159,41 +177,84 @@ describe('letting the desktop go of the camera', () => {
 
   it('with no gio found runs nothing and asks for no second try', async () => {
     const { calls, run } = runner(() => MOUNTS);
-    expect(await new UsbRelease(depsOf({ run, gioFound: () => Promise.resolve(false) })).letGo()).toBe(false);
+    expect(await new UsbRelease(depsOf({ run, gioFound: () => Promise.resolve(false) })).letGo(NODE)).toBe(false);
     expect(calls).toEqual([]);
   });
 
   it('with nothing of the camera mounted unmounts nothing, and still asks for the second try', async () => {
     const { calls, run } = runner(() => 'Mount(0): SD card -> file:///media/user/SD\n');
-    expect(await new UsbRelease(depsOf({ run })).letGo()).toBe(true);
-    expect(calls.map((c) => c.args)).toEqual([['mount', '-l']]);
+    expect(await new UsbRelease(depsOf({ run })).letGo(NODE)).toBe(true);
+    expect(calls.map((c) => c.args)).toEqual([['mount', '-li']]);
   });
 
   it('logs an unmount that failed, tries the others, and never throws', async () => {
     const lines: string[] = [];
     const { calls, run } = runner((cmd, args) => {
-      if (args[1] === '-l') return MOUNTS;
+      if (args[1] === '-li') return [...volumeOf(0, 'Nikon (PTP)', NODE, 'gphoto2://Nikon_PTP/'), ...volumeOf(1, 'Nikon (MTP)', NODE, 'mtp://Nikon_MTP/'), ''].join('\n');
       return args[2]?.startsWith('gphoto2://') === true ? new SysError('gio', args, 1, 'Operation not supported') : '';
     });
-    expect(await new UsbRelease(depsOf({ run, log: (line) => lines.push(line) })).letGo()).toBe(true);
-    expect(calls.map((c) => c.args[2])).toEqual([undefined, 'gphoto2://Nikon_Corporation_Z_6_2_6012345/', 'mtp://Google_Pixel_8_4A2B/']);
+    expect(await new UsbRelease(depsOf({ run, log: (line) => lines.push(line) })).letGo(NODE)).toBe(true);
+    expect(calls.map((c) => c.args[2])).toEqual([undefined, 'gphoto2://Nikon_PTP/', 'mtp://Nikon_MTP/']);
     expect(lines).toHaveLength(1);
-    expect(lines[0]).toContain('gphoto2://Nikon_Corporation_Z_6_2_6012345/');
+    expect(lines[0]).toContain('gphoto2://Nikon_PTP/');
     expect(lines[0]).toContain('Operation not supported');
   });
 
   it('logs a listing that failed and unmounts nothing', async () => {
     const lines: string[] = [];
-    const { calls, run } = runner(() => new SysError('gio', ['mount', '-l'], 1, 'boom'));
-    expect(await new UsbRelease(depsOf({ run, log: (line) => lines.push(line) })).letGo()).toBe(true);
+    const { calls, run } = runner(() => new SysError('gio', ['mount', '-li'], 1, 'boom'));
+    expect(await new UsbRelease(depsOf({ run, log: (line) => lines.push(line) })).letGo(NODE)).toBe(true);
     expect(calls).toHaveLength(1);
     expect(lines).toHaveLength(1);
   });
 
   it('leaves out a mount whose address has blanks or starts oddly, so no argument could be read as an option', async () => {
-    const { calls, run } = runner((cmd, args) => (args[1] === '-l' ? 'Mount(0): x -> gphoto2://a b/\nMount(1): y -> mtp://ok/\nMount(2): z -> -u mtp://x\n' : ''));
-    await new UsbRelease(depsOf({ run })).letGo();
-    expect(calls.map((c) => c.args)).toEqual([['mount', '-l'], ['mount', '-u', 'mtp://ok/']]);
+    const { calls, run } = runner((cmd, args) => (args[1] === '-li' ? 'Mount(0): x -> gphoto2://a b/\nMount(1): y -> mtp://[usb:001,004]/\nMount(2): z -> -u mtp://x\n' : ''));
+    await new UsbRelease(depsOf({ run })).letGo(NODE);
+    expect(calls.map((c) => c.args)).toEqual([['mount', '-li'], ['mount', '-u', 'mtp://[usb:001,004]/']]);
+  });
+});
+
+describe('letting go of only the camera that is claimed (the desktop\'s other cameras and phones stay mounted)', () => {
+  const unmounted = (calls: Array<{ args: string[] }>): string[] => calls.filter((c) => c.args[1] === '-u').map((c) => c.args[2]!);
+
+  it('unmounts the mount of the camera on that node, and neither the other camera nor the phone', async () => {
+    const { calls, run } = runner((cmd, args) => (args.join(' ') === 'mount -li' ? MOUNTS : ''));
+    expect(await new UsbRelease(depsOf({ run })).letGo(NODE)).toBe(true);
+    expect(calls.map((c) => c.args)).toEqual([['mount', '-li'], ['mount', '-u', 'gphoto2://Nikon_Corporation_Z_6_2_6012345/']]);
+    const other = runner((cmd, args) => (args.join(' ') === 'mount -li' ? MOUNTS : ''));
+    await new UsbRelease(depsOf({ run: other.run })).letGo('/dev/bus/usb/001/007');
+    expect(unmounted(other.calls)).toEqual(['mtp://Google_Pixel_8_4A2B/']);
+  });
+
+  it('takes a mount by the bus and device in its address when the listing has no device for it', async () => {
+    const listing = 'Mount(0): Nikon -> gphoto2://[usb:001,004]/\nMount(1): Pixel -> mtp://[usb:001,007]/\nMount(2): Canon -> gphoto2://[usb:1,9]/\n';
+    const { calls, run } = runner((cmd, args) => (args[1] === '-li' ? listing : ''));
+    await new UsbRelease(depsOf({ run })).letGo(NODE);
+    expect(unmounted(calls)).toEqual(['gphoto2://[usb:001,004]/']);
+    const short = runner((cmd, args) => (args[1] === '-li' ? listing : ''));
+    await new UsbRelease(depsOf({ run: short.run })).letGo('/dev/bus/usb/001/009');
+    expect(unmounted(short.calls)).toEqual(['gphoto2://[usb:1,9]/']);
+  });
+
+  it('unmounts nothing when the camera is not among the desktop\'s mounts, and still asks for the second try', async () => {
+    const { calls, run } = runner((cmd, args) => (args[1] === '-li' ? MOUNTS : ''));
+    expect(await new UsbRelease(depsOf({ run })).letGo('/dev/bus/usb/002/002')).toBe(true);
+    expect(calls.map((c) => c.args)).toEqual([['mount', '-li']]);
+  });
+
+  it('leaves a mount whose device cannot be told alone, and says so once, by its address, however often it asks', async () => {
+    const lines: string[] = [];
+    const listing = 'Mount(0): Nikon -> gphoto2://Nikon_Z/\nMount(1): Pixel -> mtp://Google_Pixel_8_4A2B/\n' + volumeOf(1, 'Canon', '/dev/bus/usb/001/004', 'gphoto2://Canon_77/').join('\n') + '\n';
+    const { calls, run } = runner((cmd, args) => (args[1] === '-li' ? listing : ''));
+    const release = new UsbRelease(depsOf({ run, log: (line) => lines.push(line) }));
+    await release.letGo(NODE);
+    await release.letGo(NODE);
+    expect(unmounted(calls)).toEqual(['gphoto2://Canon_77/', 'gphoto2://Canon_77/']);
+    expect(lines).toHaveLength(2);
+    expect(lines[0]).toContain('gphoto2://Nikon_Z/');
+    expect(lines[1]).toContain('mtp://Google_Pixel_8_4A2B/');
+    expect(lines.join('\n')).toMatch(/left alone/);
   });
 });
 
@@ -267,7 +328,7 @@ describe('a claim that fails, on a camera the desktop may hold', () => {
     const order: string[] = [];
     const { calls, run } = runner((cmd, args) => {
       order.push(`gio ${args.join(' ')}`);
-      return args[1] === '-l' ? MOUNTS : '';
+      return args[1] === '-li' ? MOUNTS : '';
     });
     const release = new UsbRelease(
       depsOf({
@@ -296,7 +357,7 @@ describe('a claim that fails, on a camera the desktop may hold', () => {
     const claim = claimOf([busy()]);
     expect(await release.claim(PORT, claim.call, isBusy)).toBe('summary');
     expect(claim.attempts).toHaveLength(2);
-    expect(order).toEqual(['access', 'gio mount -l', 'gio mount -u gphoto2://Nikon_Corporation_Z_6_2_6012345/', 'gio mount -u mtp://Google_Pixel_8_4A2B/']);
+    expect(order).toEqual(['access', 'gio mount -li', 'gio mount -u gphoto2://Nikon_Corporation_Z_6_2_6012345/']);
   });
 
   it('names the holder when the camera is still refused after the second try', async () => {

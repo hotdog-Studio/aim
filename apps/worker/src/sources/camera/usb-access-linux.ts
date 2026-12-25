@@ -47,15 +47,44 @@ const STILL_HELD_MS = 30_000;
 /** `gio` may be slow to answer while the desktop's volume service starts: a bound, so a stuck one cannot stall a poll. */
 const GIO_TIMEOUT_MS = 15_000;
 
-/** What `gio mount -l` printed, as the addresses of the camera mounts: each `Mount(N): <name> -> <uri>` line whose address is a camera's and is one word. */
-function cameraMountsOf(listing: string): string[] {
-  const uris = listing
-    .split(/\r?\n/)
-    .filter((line) => line.startsWith('Mount(') && line.includes(' -> '))
-    .map((line) => line.slice(line.lastIndexOf(' -> ') + 4).trim())
-    .filter((uri) => CAMERA_MOUNTS.some((scheme) => uri.startsWith(scheme)) && !/[\s\p{Cc}]/u.test(uri));
-  return [...new Set(uris)];
+/** A camera mount the desktop has: its address, and the USB node its volume names when `gio mount -li` printed one. */
+interface CameraMount {
+  uri: string;
+  device: string | undefined;
 }
+
+/** The bus and device of a mount's address in gvfs's older form, `gphoto2://[usb:001,004]/`. */
+const USB_IN_ADDRESS = /\[(usb:\d{1,3},\d{1,3})\]/;
+
+/** The `unix-device: '/dev/bus/usb/001/004'` line of a volume's ids. */
+const UNIX_DEVICE = /^unix-device:\s*'([^']*)'/;
+
+/**
+ * What `gio mount -li` printed, as the camera mounts: each `Mount(N): <name> -> <uri>` line whose address is a camera's and is one word, with the
+ * `unix-device` of the volume it is nested under (an indented `Mount` line belongs to the volume above it; a `Mount` line at the left edge has none).
+ */
+function cameraMountsOf(listing: string): CameraMount[] {
+  const mounts = new Map<string, CameraMount>();
+  let device: string | undefined;
+  for (const raw of listing.split(/\r?\n/)) {
+    const line = raw.trimStart();
+    if (line.startsWith('Drive(') || line.startsWith('Volume(')) device = undefined;
+    const named = UNIX_DEVICE.exec(line)?.[1];
+    if (named !== undefined) device = named;
+    if (!line.startsWith('Mount(') || !line.includes(' -> ')) continue;
+    const uri = line.slice(line.lastIndexOf(' -> ') + 4).trim();
+    if (!CAMERA_MOUNTS.some((scheme) => uri.startsWith(scheme)) || /[\s\p{Cc}]/u.test(uri)) continue;
+    if (!mounts.has(uri)) mounts.set(uri, { uri, device: raw.length > line.length ? device : undefined });
+  }
+  return [...mounts.values()];
+}
+
+/** The USB node a camera mount is on, or undefined when neither its volume nor its address says: then it cannot be told which camera it is. */
+const nodeOfMount = (mount: CameraMount): string | undefined => {
+  if (mount.device !== undefined) return mount.device;
+  const port = USB_IN_ADDRESS.exec(mount.uri)?.[1];
+  return port === undefined ? undefined : usbNodeOf(port);
+};
 
 /** What the camera's recovery reads and runs: every real thing behind a seam, so a test gives it written answers. */
 export interface UsbDeps {
@@ -81,6 +110,8 @@ export class UsbRelease {
   private readonly deps: UsbDeps;
   /** By node: when a camera was last found still held after the desktop let go, and the error that was given then. */
   private readonly stillHeld = new Map<string, { at: number; error: unknown }>();
+  /** The mounts already said to be left alone, so a camera that stays held says each once. */
+  private readonly unmatchedSaid = new Set<string>();
 
   constructor(deps: UsbDeps) {
     this.deps = deps;
@@ -111,7 +142,7 @@ export class UsbRelease {
     const recent = this.stillHeld.get(node);
     if (recent !== undefined && (this.deps.now ?? Date.now)() - recent.at < STILL_HELD_MS) throw recent.error ?? first;
     // With no `gio` there is nothing to let go of and no second try: the first failure is the one still refused.
-    if (!(await this.letGo())) throw await this.stillHeldBy(node, first, busy);
+    if (!(await this.letGo(node))) throw await this.stillHeldBy(node, first, busy);
     try {
       const answer = await call();
       this.stillHeld.delete(node);
@@ -142,19 +173,29 @@ export class UsbRelease {
   }
 
   /**
-   * Asks the desktop to let go of its camera mounts: `gio mount -l` lists them and `gio mount -u <uri>` unmounts each `gphoto2://` and `mtp://` one. A failure of
-   * `gio` is logged, never thrown. Resolves to whether a second try is worth making: only when `gio` was found.
+   * Asks the desktop to let go of the camera on `node`, and of no other: `gio mount -li` lists the mounts with the USB node of each one's volume, and
+   * `gio mount -u <uri>` unmounts the `gphoto2://` and `mtp://` ones that are on `node` (by the volume's `unix-device`, else by the `[usb:BBB,DDD]` of the
+   * address). A phone or another camera the desktop has open stays open. A camera mount whose node cannot be told either way is left alone and said once
+   * in the log. A failure of `gio` is logged, never thrown. Resolves to whether a second try is worth making: only when `gio` was found.
    */
-  async letGo(): Promise<boolean> {
+  async letGo(node: string): Promise<boolean> {
     if (!(await this.deps.gioFound())) return false;
-    const uris = await this.mounted();
-    await Promise.all(uris.map((uri) => this.unmount(uri)));
+    const mounts = await this.mounted();
+    const mine = mounts.filter((mount) => nodeOfMount(mount) === node);
+    for (const mount of mounts.filter((m) => nodeOfMount(m) === undefined)) this.sayLeftAlone(mount.uri);
+    await Promise.all(mine.map((mount) => this.unmount(mount.uri)));
     return true;
   }
 
-  private async mounted(): Promise<string[]> {
+  private sayLeftAlone(uri: string): void {
+    if (this.unmatchedSaid.has(uri)) return;
+    this.unmatchedSaid.add(uri);
+    this.deps.log?.(`ptp: the desktop has ${uri} mounted and AIM cannot tell which camera it is, so it is left alone`);
+  }
+
+  private async mounted(): Promise<CameraMount[]> {
     try {
-      return cameraMountsOf((await this.deps.run('gio', ['mount', '-l'], { env: { LC_ALL: 'C' }, timeoutMs: GIO_TIMEOUT_MS })).stdout);
+      return cameraMountsOf((await this.deps.run('gio', ['mount', '-li'], { env: { LC_ALL: 'C' }, timeoutMs: GIO_TIMEOUT_MS })).stdout);
     } catch (e) {
       this.deps.log?.(`ptp: gio could not list the desktop's mounts: ${messageOf(e)}`);
       return [];
