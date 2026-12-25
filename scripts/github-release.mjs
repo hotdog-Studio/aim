@@ -42,6 +42,7 @@ export const FIRST_PREVIOUS_TAG = 'v1.18.6';
 export const BODY_LIMIT = 125000;
 const BODY_BUDGET = 120000;
 const VERSION_FORM = /^(\d+)\.(\d+)\.(\d+)$/;
+const SHA256_FORM = /^[0-9a-f]{64}$/;
 export const EXIT_PUBLISHED = 0;
 export const EXIT_FAILED = 1;
 export const EXIT_USAGE = 2;
@@ -301,9 +302,9 @@ export function tableFilesOfPublished({ published, files }) {
       continue;
     }
     const row = rows.find((line) => line.startsWith(`| [${file.name}](`));
-    const sha256 = row === undefined ? null : /`([0-9a-f]{64})`\s*\|\s*$/.exec(row)?.[1];
+    const sha256 = row?.split('`')[1]; // the row's one code span is the SHA-256
     const bytes = held.get(file.name);
-    if (!sha256 || !Number.isSafeInteger(bytes) || bytes <= 0) return null;
+    if (!SHA256_FORM.test(sha256 ?? '') || !Number.isSafeInteger(bytes) || bytes <= 0) return null;
     result.push({ name: file.name, bytes, sha256 });
   }
   return result;
