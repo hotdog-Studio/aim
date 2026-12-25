@@ -87,11 +87,11 @@ export function appImageImageTag(arch, manifest = loadManifest()) {
   return `aim-appimage-build:${arch}-${hash.slice(0, 12)}`;
 }
 
-/** Resolves with the exit code of `child` when it closes; a child that could not start is code 1, with its message in the log. */
-export function exitCodeOf(child, log) {
+/** Resolves with the exit code of `child` when it closes; a child that could not start is code 1, with its message in the log, said as `<label> could not start` (the program's name; docker by default). */
+export function exitCodeOf(child, log, label = 'docker') {
   return new Promise((resolve) => {
     child.on('error', (error) => {
-      log(`docker could not start: ${error.message}`);
+      log(`${label} could not start: ${error.message}`);
       resolve(1);
     });
     child.on('close', (code) => resolve(code ?? 1));

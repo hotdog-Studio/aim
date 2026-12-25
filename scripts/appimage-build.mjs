@@ -307,7 +307,7 @@ function failureText(code, { arch, version, memory }) {
 }
 
 /**
- * Runs the build container: `git archive HEAD` into `docker run -i`. Resolves with `{ code, archiveCode }`, the exit codes of the container and of git (a container that
+ * Runs the build container: `git archive HEAD` into `docker run -i`. Resolves with `{ code, archiveCode, startError }`, the exit codes of the container and of git, and why git could not start (undefined when it did) (a container that
  * ended early makes git fail on its pipe, so the container's code is read first).
  */
 async function runContainer({ tag, o, deps }) {
@@ -315,9 +315,15 @@ async function runContainer({ tag, o, deps }) {
   const docker = deps.start('docker', runArgs({ tag, ...o }), { stdio: ['pipe', 'inherit', 'inherit'] });
   docker.stdin.on('error', () => undefined); // a container that ended before it read the archive says why through its exit code
   archive.stdout.pipe(docker.stdin);
-  const archiveDone = exitCodeOf(archive, (line) => deps.log(`git could not start: ${line.replace(/^docker could not start: /, '')}`));
+  // git that cannot start sends nothing and ends nothing: the container's stdin is ended here, or `tar -xf -` in it would wait for an archive until the stage's own bound
+  let startError;
+  archive.on('error', (error) => {
+    startError = error.message;
+    docker.stdin.end();
+  });
+  const archiveDone = exitCodeOf(archive, deps.log, 'git');
   const [code, archiveCode] = await Promise.all([exitCodeOf(docker, deps.log), archiveDone]);
-  return { code, archiveCode };
+  return { code, archiveCode, startError };
 }
 
 /** `docker cp` of one file of the copy-out container into `out`: the path it was copied to, or undefined with docker's words in `reason` when it could not. */
@@ -381,7 +387,8 @@ export async function buildAppImage(o, deps) {
   const made = { smokes: [], copy: false, image: false };
   try {
     deps.log(`building AIM ${o.version} for ${o.arch} in container ${o.name} (memory and swap ${o.memory})`);
-    const { code, archiveCode } = await runContainer({ tag, o, deps });
+    const { code, archiveCode, startError } = await runContainer({ tag, o, deps });
+    if (startError !== undefined) throw new Error(`AppImage build failed: git could not start: ${startError}`); // the container's own code is then only the empty archive
     if (code !== 0) throw new Error(`AppImage build failed: ${failureText(code, o)}`);
     if (archiveCode !== 0) throw new Error(`AppImage build failed: git archive ended with exit ${archiveCode}`);
     await runSmokes({ o, out, made, deps });

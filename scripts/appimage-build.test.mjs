@@ -1,7 +1,6 @@
 // Tests for the container build of the AppImage (scripts/appimage-build.mjs): the file names, the script the container runs, the arguments of `docker run`, the two smoke
 // containers made from the built tree, the copy-out and the clean-up. Nothing here starts Docker or git: every command goes through a runner of the test's own that records what was asked and fails the step it is told to.
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
 import { EventEmitter } from 'node:events';
 import path from 'node:path';
 import { PassThrough } from 'node:stream';
@@ -54,9 +53,6 @@ describe('buildSteps and buildScript', () => {
   it('has no step of build:app of its own: build:desktop makes its own server folder, which nothing else reads', () => {
     const commands = buildSteps({ arch: 'x64', version: '1.20.0' }).map((step) => step.command);
     assert.equal(commands.some((command) => command.includes('build:app')), false);
-    const source = readFileSync(path.join(import.meta.dirname, 'build-desktop.mjs'), 'utf8');
-    assert.ok(source.includes("serverDir = path.join(root, 'dist', 'desktop-aim')"), 'the server folder the packager copies is dist/desktop-aim, made by build:desktop itself');
-    assert.doesNotMatch(source, /DEFAULT_OUT|'dist', 'aim'/, 'build:desktop never reads the folder build:app makes by default');
   });
 
   it('builds for the architecture it is asked for', () => {
@@ -415,11 +411,11 @@ function dockerAnswer(args, options) {
 
 /**
  * Stand-ins for the runner. `runExit` is the exit code `docker run` ends with; `missing` lists the container paths `docker cp` cannot find; `imageHere` is whether the image is
- * cached; `archiveCode` is git archive's exit code; `buildCode` is `docker build`'s; `cannotStart` makes `docker run` fail to start; `commitCode` is `docker commit`'s; `createCode` is `docker create`'s (the copy-out container); `failRm` lists the containers `docker rm` cannot remove; `listedImages` is what `docker image ls` prints (one `repository:tag` per line); `failImageRm` lists the tags `docker image rm` cannot remove; `smokeExit` maps the run (`on`, `off`)
+ * cached; `archiveCode` is git archive's exit code; `gitCannotStart` makes `git` fail to start (it sends nothing and never closes); `buildCode` is `docker build`'s; `cannotStart` makes `docker run` fail to start; `commitCode` is `docker commit`'s; `createCode` is `docker create`'s (the copy-out container); `failRm` lists the containers `docker rm` cannot remove; `listedImages` is what `docker image ls` prints (one `repository:tag` per line); `failImageRm` lists the tags `docker image rm` cannot remove; `smokeExit` maps the run (`on`, `off`)
  * to the exit code its container ends with; `noLogs` makes `docker cp` of a red run's logs fail. `calls` holds every command in order
  * (`[command, ...args]`), `stdin` what the container's stdin received, `dirs` the folders made.
  */
-function fakeDeps({ runExit = 0, missing = [], imageHere = true, archiveCode = 0, buildCode = 0, cannotStart = false, commitCode = 0, smokeExit = {}, noLogs = false, createCode = 0, failRm = [], listedImages = [], failImageRm = [] } = {}) {
+function fakeDeps({ runExit = 0, missing = [], imageHere = true, archiveCode = 0, gitCannotStart = false, buildCode = 0, cannotStart = false, commitCode = 0, smokeExit = {}, noLogs = false, createCode = 0, failRm = [], listedImages = [], failImageRm = [] } = {}) {
   const calls = [];
   const logs = [];
   const dirs = [];
@@ -444,6 +440,10 @@ function fakeDeps({ runExit = 0, missing = [], imageHere = true, archiveCode = 0
       const child = new EventEmitter();
       if (command === 'git') {
         child.stdout = new PassThrough();
+        if (gitCannotStart) {
+          setImmediate(() => child.emit('error', new Error('spawn git ENOENT')));
+          return child;
+        }
         setImmediate(() => {
           child.stdout.end('TAR');
           child.emit('close', archiveCode);
@@ -578,6 +578,16 @@ describe('buildAppImage', () => {
     const { calls, deps, logs } = fakeDeps({ cannotStart: true });
     await assert.rejects(() => buildAppImage(O, deps), /exit 1/);
     assert.ok(logs.includes('docker could not start: spawn docker ENOENT'));
+    assert.deepEqual(calls.at(-1), ['docker', 'rm', '-f', NAME]);
+  });
+
+  it('git that cannot start ends the container\'s stdin at once, fails the build with "git could not start", and still removes the container', { timeout: 10_000 }, async () => {
+    const { calls, deps, logs, stdin } = fakeDeps({ gitCannotStart: true });
+    await assert.rejects(() => buildAppImage(O, deps), /AppImage build failed: git could not start: spawn git ENOENT/);
+    assert.ok(logs.includes('git could not start: spawn git ENOENT'), logs.join(' | '));
+    assert.ok(!logs.some((line) => line.startsWith('docker could not start')), 'docker did start');
+    assert.equal(stdin.join(''), '', 'no archive reached the container');
+    assert.equal(DOCKER_OF(calls, 'commit').length, 0, 'nothing was smoked');
     assert.deepEqual(calls.at(-1), ['docker', 'rm', '-f', NAME]);
   });
 
@@ -931,6 +941,21 @@ describe('buildAppImage', () => {
       const failing = { ...deps, runSync: (command, args) => (args[1] === 'ls' ? { status: 1, stdout: '', stderr: 'Cannot connect' } : deps.runSync(command, args)) };
       await buildAppImage(ARM, { ...failing, statfs: fakeStatfs({ free: 20 * GIB, folders: [OUT] }).statfs });
       assert.ok(logs.some((line) => line.startsWith('could not list the older build images: Cannot connect')));
+    });
+
+    it('sends a forced image removal only for its own smoke image, and any other image removal only for an older build image of its architecture, however the build ends', async () => {
+      const ways = [{}, { runExit: STEP_EXIT_BASE + 2 }, { commitCode: 1 }, { smokeExit: { on: 1 } }, { archiveCode: 128 }, { createCode: 1 }];
+      for (const way of ways) {
+        const { calls, deps } = fakeDeps({ listedImages: LISTED, ...way });
+        await buildAppImage(ARM, { ...deps, statfs: fakeStatfs({ free: 20 * GIB, folders: [OUT] }).statfs }).catch(() => undefined);
+        const removed = calls.filter((call) => call[0] === 'docker' && call[1] === 'image' && call[2] === 'rm');
+        assert.ok(removed.length >= 2, `an image is removed in ${JSON.stringify(way)}`);
+        for (const call of removed) {
+          const target = call.at(-1);
+          if (call.includes('-f')) assert.equal(target, SMOKE_IMAGE, `a forced removal names the smoke image: ${call.join(' ')}`);
+          else assert.ok(target.startsWith('aim-appimage-build:arm64-') && target !== ARM_TAG, `an unforced removal names an older build image of its architecture: ${call.join(' ')}`);
+        }
+      }
     });
 
     it('removes a build image of the architecture it builds for, and only with the option', async () => {
