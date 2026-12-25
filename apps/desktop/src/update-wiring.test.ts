@@ -6,6 +6,7 @@ import { makeUpdater, wireUpdates } from './update-wiring.ts';
 import type { UpdateShell, UpdaterMakers } from './update-wiring.ts';
 import type { UpdaterLike, UpdaterLogger } from './updates.ts';
 import { nodeInstallFiles } from './update-install.ts';
+import type { InstallFiles } from './update-install.ts';
 
 type Listener = (...args: unknown[]) => void;
 
@@ -181,8 +182,9 @@ describe('the updater as it is made', () => {
 });
 
 describe('the chain from the updater to the shell and back', () => {
-  function chain(options: { kind?: InstallKind; env?: NodeJS.ProcessEnv; entries?: Array<{ repoint?: (appImage: string) => void } | undefined>; autoUpdate?: boolean } = {}) {
+  function chain(options: { kind?: InstallKind; env?: NodeJS.ProcessEnv; entries?: Array<{ repoint?: (appImage: string) => void } | undefined>; autoUpdate?: boolean; files?: InstallFiles; installFrom?: boolean } = {}) {
     const fake = fakeUpdater();
+    if (options.installFrom === true) Object.assign(fake.updater, { installFrom: vi.fn() });
     const kind = options.kind ?? 'installer';
     const env = options.env ?? {};
     const lines: string[] = [];
@@ -193,7 +195,7 @@ describe('the chain from the updater to the shell and back', () => {
       updater: makeUpdater(kind, { appImage: () => fake.updater, installer: () => fake.updater }, (line) => lines.push(line)),
       settings: () => ({ autoUpdate: options.autoUpdate ?? true }),
       writable: () => true,
-      files: nodeInstallFiles,
+      files: options.files ?? nodeInstallFiles,
       entries: options.entries ?? [],
       shell: () => {
         if (holder.shell === undefined) throw new Error('the shell is not made yet');
@@ -208,13 +210,11 @@ describe('the chain from the updater to the shell and back', () => {
       pid: 4242,
     });
     // The shell: a stop asked for ends, once its server has stopped, in the shell's call of `installUpdate` for that reason.
-    const restartToUpdate = vi.fn(() => {
-      wiring.shellDeps.installUpdate(true);
-      return Promise.resolve();
+    const restartToUpdate = vi.fn(async () => {
+      await wiring.shellDeps.installUpdate(true);
     });
-    const quit = vi.fn(() => {
-      wiring.shellDeps.installUpdate(false);
-      return Promise.resolve();
+    const quit = vi.fn(async () => {
+      await wiring.shellDeps.installUpdate(false);
     });
     holder.shell = { restartToUpdate, quit };
     return { ...fake, wiring, env, lines, errors, restartToUpdate, quit };
@@ -344,6 +344,52 @@ describe('the chain from the updater to the shell and back', () => {
       expect(menu).toHaveBeenCalledExactlyOnceWith(NEW);
       expect(start).toHaveBeenCalledExactlyOnceWith(NEW);
       expect(c.errors).toEqual([]);
+    });
+
+    it('is followed by both entries when the update is installed on a quit, in the real order: the shell ends the updater right after asking, the copy is still running, and the new name comes last', async () => {
+      const APPIMAGE = '/home/anna/Apps/AIM.AppImage';
+      const CACHED = '/home/anna/.cache/aim-updater/pending/AIM-1.20.4-x86_64.AppImage';
+      const SIZE = 1000;
+      const present = new Map<string, number>([[CACHED, SIZE], [APPIMAGE, 10], ['/home/anna/Apps', 0]]);
+      let finishCopy: () => void = () => undefined;
+      const files: InstallFiles = {
+        stat: (target) => (present.has(target) ? { size: present.get(target) ?? 0, regular: target !== '/home/anna/Apps' } : undefined),
+        freeBytes: () => SIZE * 10,
+        makeFolder: (folder) => void present.set(folder, 0),
+        rename: () => {
+          throw Object.assign(new Error('cross-device link'), { code: 'EXDEV' });
+        },
+        copy: async (from, to) => {
+          await new Promise<void>((resolve) => {
+            finishCopy = resolve;
+          });
+          present.set(to, present.get(from) ?? 0);
+        },
+        remove: (target) => {
+          for (const key of present.keys()) if (key === target || key.startsWith(`${target}/`)) present.delete(key);
+        },
+      };
+      const menu = vi.fn<(appImage: string) => void>();
+      const start = vi.fn<(appImage: string) => void>();
+      const c = chain({ kind: 'appimage', files, installFrom: true, env: { APPIMAGE }, entries: [{ repoint: menu }, { repoint: start }] });
+      c.updater.quitAndInstall.mockImplementation(() => c.emit('appimage-filename-updated', NEW));
+      c.wiring.shellDeps.onRunning();
+      await flush();
+      c.emit('update-downloaded', { version: '1.20.4', downloadedFile: CACHED, files: [{ url: 'AIM-1.20.4-x86_64.AppImage', size: SIZE }] });
+      // The shell: the server has stopped, the install is asked, and the shell ends the updater at once.
+      const quit = c.quit();
+      c.wiring.shellDeps.onEnded();
+      await flush();
+      expect(c.updater.quitAndInstall).not.toHaveBeenCalled();
+      finishCopy();
+      await quit;
+      await flush();
+      expect(c.updater.quitAndInstall).toHaveBeenCalledTimes(1);
+      expect(menu).toHaveBeenCalledExactlyOnceWith(NEW);
+      expect(start).toHaveBeenCalledExactlyOnceWith(NEW);
+      expect(c.errors).toEqual([]);
+      expect(c.listenerCount()).toBe(0);
+      expect([...present.keys()].some((key) => key.includes('.aim-update-copy'))).toBe(false);
     });
 
     it('is followed by the second entry when the first fails, and the failure is logged', () => {

@@ -1010,6 +1010,66 @@ describe('an AppImage update that cannot be moved into place safely', () => {
       expect(h.disk.entries.has(COPY)).toBe(false);
     });
 
+    // The order of a real quit: the server stops, the install is asked, the shell ends (and tells the updater so) at once, the copy finishes, the updater installs and reports the new
+    // name of the AppImage, and only then is the updater let go. The menu entry and the start entry must still follow that name.
+    it('a quit that waited for the copy: the new name the updater reports after the end of the app still moves the entries, and the updater is let go after', async () => {
+      const h = await held();
+      const renamed = `${FOLDER}/AIM-1.20.4-x86_64.AppImage`;
+      h.updater.quitAndInstall.mockImplementation(() => h.emit('appimage-filename-updated', renamed));
+      const quit = h.updates.installAfterStop(false);
+      h.updates.dispose();
+      h.disk.finishCopy();
+      expect(await quit).toBe(true);
+      await flush();
+      expect(h.repoint).toHaveBeenCalledExactlyOnceWith(renamed);
+      // Let go once the install was asked: nothing is heard any more.
+      h.emit('appimage-filename-updated', `${FOLDER}/other.AppImage`);
+      h.emit('error', new Error('late'));
+      expect(h.repoint).toHaveBeenCalledTimes(1);
+      expect(h.updates.state().kind).toBe('ready');
+    });
+
+    it('a quit that finds the update staged already (nothing to wait for): the new name still moves the entries, and the updater is let go at once', async () => {
+      const h = await held();
+      const renamed = `${FOLDER}/AIM-1.20.4-x86_64.AppImage`;
+      h.updater.quitAndInstall.mockImplementation(() => h.emit('appimage-filename-updated', renamed));
+      const pressed = h.updates.act();
+      h.disk.finishCopy();
+      await pressed;
+      expect(await h.updates.installAfterStop(false)).toBe(true);
+      h.updates.dispose();
+      expect(h.repoint).toHaveBeenCalledExactlyOnceWith(renamed);
+      h.emit('appimage-filename-updated', `${FOLDER}/other.AppImage`);
+      expect(h.repoint).toHaveBeenCalledTimes(1);
+    });
+
+    it('a quit with automatic updates off while a restart\'s copy runs waits for the copy and removes it: no partial file is left on the card, and nothing is installed', async () => {
+      const h = await held();
+      h.setAutoUpdate(false);
+      const pressed = h.updates.act();
+      const quit = h.updates.installAfterStop(false);
+      expect(quit).toBeInstanceOf(Promise);
+      expect(h.disk.entries.has(COPY)).toBe(true);
+      h.disk.finishCopy();
+      expect(await quit).toBe(false);
+      await pressed;
+      expect(h.disk.entries.has(COPY)).toBe(false);
+      expect(h.disk.entries.has(APPIMAGE)).toBe(true);
+      expect(h.updater.quitAndInstall).not.toHaveBeenCalled();
+      expect(h.lines.join('\n')).toMatch(/stays ready: automatic updates are off/);
+    });
+
+    it('the same quit when the copy fails: the quit goes on, and nothing is left', async () => {
+      const h = await held();
+      h.setAutoUpdate(false);
+      const pressed = h.updates.act();
+      const quit = h.updates.installAfterStop(false);
+      h.disk.failCopy(ENOSPC);
+      expect(await quit).toBe(false);
+      await pressed;
+      expect(h.disk.entries.has(COPY)).toBe(false);
+    });
+
     it('an error the updater reports while the copy runs is a failure, and the finished copy is removed', async () => {
       const h = await held();
       const pressed = h.updates.act();

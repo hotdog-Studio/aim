@@ -139,6 +139,9 @@ const FAILED_MESSAGES: Record<FailedWhat, string> = {
 /** What an updater error that comes with no rejection of its own is, by the step the state is in. */
 const STEP_FAILING: Partial<Record<UpdateState['kind'], FailedWhat>> = { checking: 'check', downloading: 'download' };
 
+/** What is still heard from the updater after the app has ended, while a staging or an install that waits for it runs: the install reports the AppImage's new name, and an error. */
+const HEARD_AFTER_END: ReadonlySet<string> = new Set(['appimage-filename-updated', 'error']);
+
 /** What the log calls each kind of failure. */
 const FAILED_LABELS: Record<FailedWhat, string> = { check: 'check', download: 'download', update: 'the update' };
 
@@ -574,7 +577,13 @@ export function createUpdates(deps: UpdatesDeps): Updates {
     if (state.kind !== 'ready' && state.kind !== 'preparing') return false;
     if (!restart && !deps.settings().autoUpdate) {
       say(`${state.version} stays ready: automatic updates are off, so a quit installs nothing`);
-      return false;
+      // A copy that a press of "Restart to update" began is waited for, then removed: the app must not end in the middle of it and leave a partial file on the card.
+      return (
+        staging?.then(() => {
+          dropStaged();
+          return false;
+        }) ?? false
+      );
     }
     // An AppImage update is installed only from a file that is staged in the AppImage's own folder: the updater deletes the old AppImage before it moves the new one in.
     const appImage = deps.env.APPIMAGE;
@@ -596,12 +605,27 @@ export function createUpdates(deps: UpdatesDeps): Updates {
     disposed = true;
     cancelNext?.();
     cancelNext = undefined;
-    for (const [event, listener] of listeners) live?.removeListener?.(event, listener);
-    listeners.clear();
-    // What is staged is removed when nothing is using it any more: a copy that runs finishes first (it cannot be stopped), and so does an install that waits for it.
+    // A copy that runs finishes first (it cannot be stopped), and so does an install that waits for it. The updater is still heard until then: it reports the new name of the AppImage while
+    // it installs (the menu entry and the start entry follow it), and an error. What is staged is removed when nothing is using it any more.
     const busy = [staging, installPending].filter((one): one is Promise<boolean> => one !== undefined);
-    if (busy.length === 0) dropStaged();
-    else void Promise.allSettled(busy).then(dropStaged);
+    letGo(busy.length === 0 ? () => true : (event) => !HEARD_AFTER_END.has(event));
+    if (busy.length === 0) {
+      dropStaged();
+      return;
+    }
+    void Promise.allSettled(busy).then(() => {
+      letGo(() => true);
+      dropStaged();
+    });
+  }
+
+  /** Takes the listeners of the events `which` picks off the updater. */
+  function letGo(which: (event: string) => boolean): void {
+    for (const [event, listener] of listeners) {
+      if (!which(event)) continue;
+      live?.removeListener?.(event, listener);
+      listeners.delete(event);
+    }
   }
 
   return { start, check, act, state: () => held.state, installAfterStop, dispose };
