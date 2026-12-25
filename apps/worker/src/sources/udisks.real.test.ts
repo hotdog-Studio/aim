@@ -18,7 +18,7 @@ const ANSWERS: UdisksFailure[] = ['daemon', 'not-allowed', 'other'];
  * throws. It runs on Linux only, and only where udisksctl is installed (the lane image has no udisks, so it runs on a Linux desktop); every
  * outcome of the mount and the unmount runs on both machines over written answers in udisks.test.ts.
  */
-describe.skipIf(process.platform !== 'linux' || !HAS_UDISKS)('the real udisksctl (Linux only: udisksctl is a Linux program, and it needs to be installed)', () => {
+describe.skipIf(!HAS_UDISKS)('the real udisksctl (Linux only: udisksctl is a Linux program, and it needs to be installed)', () => {
   it('a mount and an unmount of a node that does not exist are refused in this machine\'s own words, and never throw', async () => {
     const mount = await udisksMount(run, NO_SUCH_NODE);
     const unmount = await udisksUnmount(run, NO_SUCH_NODE);
@@ -32,6 +32,7 @@ describe.skipIf(process.platform !== 'linux' || !HAS_UDISKS)('the real udisksctl
     const lister = linuxLister({ run, log: () => {} });
     const volume = { id: 'x', devPath: NO_SUCH_NODE, mount: '', removable: true, hasMedia: true };
     await expect(lister.mount(volume)).rejects.toThrow(mountRefusal(mount));
-    expect(await lister.eject('', volume)).toEqual({ ejected: false, reason: 'in_use', message: unmountRefusal(unmount) });
+    // A node that is not in lsblk's listing is already ejected: the lister asks lsblk first and runs no udisksctl for it.
+    expect(await lister.eject('', volume)).toEqual({ ejected: true });
   });
 });

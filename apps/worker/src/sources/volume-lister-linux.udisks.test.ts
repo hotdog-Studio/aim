@@ -295,6 +295,59 @@ describe('eject: unmount that one filesystem, never power anything off', () => {
       expect(d.udisksCalls()).toEqual([]);
     });
 
+    it('a card that is mounted where the process cannot read is still unmounted: one unmount is asked and its answer is returned', async () => {
+      const d = desktopOf(unmountedCard());
+      const state = { readable: true };
+      const lister = listerOver(d, () => state.readable);
+      d.node('/dev/sdb1').mountpoints = ['/media/alice/CARD'];
+      const volume = await sdb1(lister);
+      state.readable = false;
+      expect(await lister.eject(volume.mount, volume)).toEqual({ ejected: true });
+      expect(d.udisksCalls().map((c) => c.args)).toEqual([['unmount', '--block-device', '/dev/sdb1', '--no-user-interaction']]);
+      expect(d.node('/dev/sdb1').mountpoints).toEqual([null]);
+      d.node('/dev/sdb1').mountpoints = ['/media/alice/CARD'];
+      d.unmountAnswer = BUSY;
+      expect(await lister.eject(volume.mount, volume)).toEqual({ ejected: false, reason: 'in_use', message: unmountRefusal({ failure: 'busy', detail: '' }) });
+    });
+
+    it('a mount that does not answer at the eject is still unmounted: the eject does not wait for the mount to be opened', async () => {
+      const d = desktopOf(unmountedCard());
+      const state = { hang: false };
+      const lister = linuxLister({
+        run: d.run,
+        log: (line) => log.push(line),
+        readable: (dir) => (state.hang ? new Promise<boolean>(() => undefined) : Promise.resolve(dir !== '')),
+      });
+      d.node('/dev/sdb1').mountpoints = ['/media/alice/CARD'];
+      const volume = await sdb1(lister);
+      state.hang = true;
+      expect(await lister.eject(volume.mount, volume)).toEqual({ ejected: true });
+      expect(d.udisksCalls().map((c) => c.args[0])).toEqual(['unmount']);
+    });
+
+    it('a node that is still there but is no longer a card AIM offers is refused as a changed card, and nothing is unmounted', async () => {
+      const d = desktopOf(unmountedCard());
+      const { lister, volume } = await mountedCard(d);
+      d.node('/dev/sdb1').fstype = 'ext4';
+      expect(await lister.eject(volume.mount, volume)).toEqual({ ejected: false, reason: 'in_use', message: EJECT_CHANGED_MESSAGE });
+      expect(d.udisksCalls()).toEqual([]);
+    });
+
+    it('an lsblk without a mount column cannot say what is mounted: the eject is refused as not checked, and nothing is unmounted', async () => {
+      const d = desktopOf(unmountedCard());
+      const { lister, volume } = await mountedCard(d);
+      const strip = (nodes: Array<Record<string, unknown>>): void => {
+        for (const node of nodes) {
+          delete node.mountpoints;
+          delete node.mountpoint;
+          strip((node.children as Array<Record<string, unknown>> | undefined) ?? []);
+        }
+      };
+      strip(d.tree.blockdevices);
+      expect(await lister.eject(volume.mount, volume)).toEqual({ ejected: false, reason: 'in_use', message: EJECT_NO_ANSWER_MESSAGE_LINUX });
+      expect(d.udisksCalls()).toEqual([]);
+    });
+
     it('forgets the mount AIM made only when the eject goes ahead: a refused one leaves the record, so the close still undoes it', async () => {
       const d = desktopOf(unmountedCard());
       const lister = listerOver(d);
@@ -412,6 +465,19 @@ describe('release after the card in the node changed (only a mount AIM made, of 
     expect(d.udisksCalls().map((c) => c.args)).toEqual([['unmount', '--block-device', '/dev/sdb1', '--no-user-interaction']]);
     await lister.release(volume);
     expect(d.udisksCalls()).toHaveLength(1);
+  });
+
+  it('the same card whose mount the process can no longer read is still unmounted at the close', async () => {
+    const d = desktopOf(unmountedCard());
+    const state = { readable: true };
+    const lister = listerOver(d, () => state.readable);
+    const volume = await sdb1(lister);
+    await lister.mount(volume);
+    d.calls.length = 0;
+    state.readable = false;
+    await lister.release(volume);
+    expect(d.udisksCalls().map((c) => c.args)).toEqual([['unmount', '--block-device', '/dev/sdb1', '--no-user-interaction']]);
+    expect(d.node('/dev/sdb1').mountpoints).toEqual([null]);
   });
 
   it('a card that is no longer mounted (the desktop ejected it) is forgotten without an unmount', async () => {

@@ -74,6 +74,15 @@ function factsOf(blockdevices: unknown[]): Map<string, Facts> {
   return facts;
 }
 
+/** One lsblk listing as the lister reads it: the nodes that can be cards, and the facts of every node by device node. */
+interface Snapshot {
+  candidates: BlockCandidate[];
+  facts: Map<string, Facts>;
+}
+
+/** What one device node is now: not in the listing, there but not a card AIM offers, or a card (its id, and whether anything has it mounted). */
+type NodeStanding = { kind: 'absent' } | { kind: 'other' } | { kind: 'card'; id: string | undefined; mounted: boolean };
+
 /** The part of `fs.promises.opendir` the folder check needs. */
 type OpenDir = (dir: string) => Promise<{ close(): Promise<void> }>;
 
@@ -156,16 +165,40 @@ class LinuxLister implements Required<VolumeLister> {
    * device manager keeps the cards it has).
    */
   async list(): Promise<VolumeInfo[]> {
-    const blockdevices = blockdevicesOf(await this.lsblk());
-    // A lsblk with no mount column cannot say which disk is the system's, nor what is mounted: nothing is offered.
-    if (blockdevices.length > 0 && !hasMountField(blockdevices)) {
-      this.say('nomounts', 'volumes: lsblk lists no mount points (util-linux older than 2.37?), so a disk the system uses cannot be told from a card and no card is offered');
-      return [];
-    }
-    const candidates = parseLsblk({ blockdevices }, { mountRoot: EVERY_MOUNT, builtInSlots: true });
-    const facts = factsOf(blockdevices);
+    const snapshot = await this.snapshot();
+    if (snapshot === undefined) return [];
+    const { candidates, facts } = snapshot;
     const volumes = await Promise.all(candidates.map((candidate) => this.volumeOf(candidate, facts.get(candidate.devPath))));
     return volumes.filter((volume): volume is VolumeInfo => volume !== undefined);
+  }
+
+  /**
+   * One lsblk listing read as a tree: the nodes that can be cards, and the facts of every node. It is the part of `list` that does not ask whether a
+   * mount can be read, so `eject` and `release` can decide from what is mounted, not from what AIM can open just now. Undefined when lsblk lists no
+   * mount points: it cannot say which disk is the system's, nor what is mounted, so nothing is offered. Throws what `lsblk` threw.
+   */
+  private async snapshot(): Promise<Snapshot | undefined> {
+    const blockdevices = blockdevicesOf(await this.lsblk());
+    if (blockdevices.length > 0 && !hasMountField(blockdevices)) {
+      this.say('nomounts', 'volumes: lsblk lists no mount points (util-linux older than 2.37?), so a disk the system uses cannot be told from a card and no card is offered');
+      return undefined;
+    }
+    return { candidates: parseLsblk({ blockdevices }, { mountRoot: EVERY_MOUNT, builtInSlots: true }), facts: factsOf(blockdevices) };
+  }
+
+  /**
+   * What the node `node` is now, from the raw listing and not from the offered list (which leaves out a card that is mounted where AIM cannot
+   * read it just now): not there at all, there but not a card AIM offers, or a card with its id and whether anything has it mounted. Undefined when
+   * lsblk cannot say; throws what `lsblk` threw.
+   */
+  private async standingOf(node: string): Promise<NodeStanding | undefined> {
+    const snapshot = await this.snapshot();
+    if (snapshot === undefined) return undefined;
+    const facts = snapshot.facts.get(node);
+    if (facts === undefined) return { kind: 'absent' };
+    const candidate = snapshot.candidates.find((c) => c.devPath === node);
+    if (candidate === undefined || !this.offerable(candidate, facts)) return { kind: 'other' };
+    return { kind: 'card', id: volumeIdFor(candidate), mounted: facts.mounts.length > 0 };
   }
 
   /**
@@ -219,31 +252,37 @@ class LinuxLister implements Required<VolumeLister> {
     const id = node === undefined ? undefined : this.madeByAim.get(node);
     if (node === undefined || id === undefined) return;
     this.madeByAim.delete(node);
-    const found = await this.nodeNow(node);
-    if (found?.id === id && found.mount !== '') await this.undo(node);
+    let standing: NodeStanding | undefined;
+    try {
+      standing = await this.standingOf(node);
+    } catch {
+      return;
+    }
+    if (standing?.kind === 'card' && standing.id === id && standing.mounted) await this.undo(node);
   }
 
   /**
    * Eject is an unmount of this one filesystem, whoever mounted it, and never a power-off: the other cards of a multi-slot reader stay. The
-   * volume `listed` can be a poll old, so a fresh listing of the node is taken first and decides, as `confirm` does: if the listing fails nothing
-   * is unmounted and the answer says the slot could not be checked; a node that is gone from the listing, or that holds the same card not
-   * mounted, is already ejected and nothing is run; a node that holds another card is refused as a changed card and that card is never
-   * unmounted; only the same card, mounted, is unmounted. AIM forgets its own mount only when the eject goes ahead. It never rejects: a
-   * rejection would read as another system's wording.
+   * volume `listed` can be a poll old, so a fresh listing of the node is taken first and decides, as `confirm` does, from what is mounted and
+   * not from what AIM can open: if the listing fails, or cannot say what is mounted, nothing is unmounted and the answer says the slot could not
+   * be checked; a node that is gone from the listing, or that holds the same card not mounted, is already ejected and nothing is run; a node
+   * that holds another card, or no card AIM offers any more, is refused as a changed card and is never unmounted; the same card, mounted
+   * anywhere (readable by AIM or not), is unmounted. AIM forgets its own mount only when the eject goes ahead. It never rejects: a rejection
+   * would read as another system's wording.
    */
   async eject(_mount: string, listed?: VolumeInfo): Promise<EjectResult> {
-    const node = listed?.devPath;
-    if (node === undefined) return { ejected: false, reason: 'in_use', message: CANNOT_FIND_MESSAGE };
-    let now: VolumeInfo[];
+    if (listed?.devPath === undefined) return { ejected: false, reason: 'in_use', message: CANNOT_FIND_MESSAGE };
+    const node = listed.devPath;
+    let standing: NodeStanding | undefined;
     try {
-      now = await this.list();
+      standing = await this.standingOf(node);
     } catch {
-      return { ejected: false, reason: 'in_use', message: EJECT_NO_ANSWER_MESSAGE_LINUX };
+      standing = undefined;
     }
-    const found = now.find((volume) => volume.devPath === node);
-    if (found !== undefined && found.id !== listed?.id) return { ejected: false, reason: 'in_use', message: EJECT_CHANGED_MESSAGE };
+    if (standing === undefined) return { ejected: false, reason: 'in_use', message: EJECT_NO_ANSWER_MESSAGE_LINUX };
+    if (standing.kind === 'other' || (standing.kind === 'card' && standing.id !== listed.id)) return { ejected: false, reason: 'in_use', message: EJECT_CHANGED_MESSAGE };
     this.madeByAim.delete(node);
-    if (found === undefined || found.mount === '') return { ejected: true };
+    if (standing.kind === 'absent' || !standing.mounted) return { ejected: true };
     const outcome = await udisksUnmount(this.deps.run, node);
     return outcome.ok ? { ejected: true } : { ejected: false, reason: 'in_use', message: unmountRefusal(outcome) };
   }
@@ -266,18 +305,8 @@ class LinuxLister implements Required<VolumeLister> {
 
   /** The record of one candidate, or undefined when it is never offered. */
   private async volumeOf(candidate: BlockCandidate, facts: Facts | undefined): Promise<VolumeInfo | undefined> {
-    const { devPath, fstype } = candidate;
-    if (facts === undefined || facts.system) return undefined;
-    if (fstype === ENCRYPTED_FSTYPE) {
-      this.say(`${devPath}|luks`, `volumes: ${devPath} is encrypted; AIM does not read an encrypted volume, so it is not offered as a card`);
-      return undefined;
-    }
-    // Only a file system AIM may mount, whether the desktop mounted it or not: the block source takes no other, and a Linux disk (the ext4 games
-    // card of a handheld) is never a card, however its slot reports itself.
-    if (fstype === undefined || !MOUNTABLE_FSTYPES.has(fstype)) {
-      if (facts.mounts.length > 0) this.say(`${devPath}|fstype`, `volumes: ${devPath} holds ${describeFstype(fstype)}, which AIM does not read, so it is not offered as a card`);
-      return undefined;
-    }
+    const { devPath } = candidate;
+    if (facts === undefined || !this.offerable(candidate, facts)) return undefined;
     const record = { ...this.recordOf(candidate), ...(facts.diskMounts.length === 0 ? {} : { diskMounts: facts.diskMounts }) };
     if (facts.mounts.length === 0) return { ...record, mountable: true };
     const mount = await this.firstReadable(facts.mounts);
@@ -287,6 +316,25 @@ class LinuxLister implements Required<VolumeLister> {
     }
     const others = facts.mounts.filter((other) => other !== mount);
     return { ...record, mount, ...(others.length === 0 ? {} : { otherMounts: others }) };
+  }
+
+  /**
+   * Whether a candidate passes every rule of the offer but the readability of its mounts: not on a system disk, not encrypted, and a file system
+   * AIM may mount, whether the desktop mounted it or not (the block source takes no other, and a Linux disk, the ext4 games card of a handheld, is
+   * never a card, however its slot reports itself). A node left out because of what it holds is said once in the log.
+   */
+  private offerable(candidate: BlockCandidate, facts: Facts): boolean {
+    const { devPath, fstype } = candidate;
+    if (facts.system) return false;
+    if (fstype === ENCRYPTED_FSTYPE) {
+      this.say(`${devPath}|luks`, `volumes: ${devPath} is encrypted; AIM does not read an encrypted volume, so it is not offered as a card`);
+      return false;
+    }
+    if (fstype === undefined || !MOUNTABLE_FSTYPES.has(fstype)) {
+      if (facts.mounts.length > 0) this.say(`${devPath}|fstype`, `volumes: ${devPath} holds ${describeFstype(fstype)}, which AIM does not read, so it is not offered as a card`);
+      return false;
+    }
+    return true;
   }
 
   /**
@@ -329,7 +377,7 @@ class LinuxLister implements Required<VolumeLister> {
 }
 
 /** How a log line names the file system of a node it leaves out. */
-const describeFstype = (fstype: string | undefined): string => (fstype === undefined ? 'a file system lsblk could not name' : `a ${fstype} file system`);
+const describeFstype = (fstype: string | undefined): string => (fstype === undefined ? 'a file system lsblk could not name' : fstype);
 
 /** The lister of the volumes a Linux desktop mounted: it lists them and the cards present that nobody mounted, mounts the latter read-only, and ejects. */
 export function linuxLister(deps: LinuxListerDeps): Required<VolumeLister> {
