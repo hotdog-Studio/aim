@@ -5,18 +5,25 @@ import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { afterEach, describe, expect, it } from 'vitest';
 
-// The real start, on Linux. A child of this test holds two sockets at 3 and 9 without close-on-exec, as AIM holds the AppImage runtime's keepalive read end and its
-// mount folder. It starts a grandchild the way electron-updater's AppImage install does (a stand-in with `BaseUpdater.spawnLog`'s own spawn call: stdio "ignore", the
-// environment, detached), once as it is and once through `startWithoutInherited`, and the grandchild writes what its own /proc/self/fd holds.
+// The real start, on Linux. A child of this test holds two sockets without close-on-exec, as AIM holds the AppImage runtime's keepalive read end and its mount folder
+// (the runtime's own numbers are high: the mount folder is at 1023). It starts a grandchild the way electron-updater's AppImage install does (a stand-in with
+// `BaseUpdater.spawnLog`'s own spawn call: stdio "ignore", the environment, detached), once as it is and once through `startWithoutInherited`, and the grandchild writes
+// what its own /proc/self/fd holds.
+//
+// Why the sockets are at 64 and 1023 and descriptor 16 is closed: a plain Node program marks the descriptors 0 to 15 close-on-exec when it starts (libuv's
+// `uv_disable_stdio_inheritance`, which goes on above 15 only while the descriptors are open), so sockets at 3 and 9 are already closed on exec before this test's code runs
+// and the start would find nothing to replace. Electron's main process does not do that, so in AIM the runtime's descriptors stay inheritable. Holding the sockets above 15, with 16
+// closed, leaves them as they came. The child checks that before it starts anything, so the case cannot pass for nothing if a later Node marks them too.
+const HELD = [64, 1023];
 const MODULE = pathToFileURL(path.join(import.meta.dirname, 'update-spawn.ts')).href;
 
 /**
- * The child: its own links of 3 and 9 on stdout, then the grandchild's start; `clean` says whether the start goes through `startWithoutInherited`.
+ * The child: its own links of the held descriptors on stdout, then the grandchild's start; `clean` says whether the start goes through `startWithoutInherited`.
  * A program run with `-e` has its first argument at `process.argv[1]`.
  */
 const CHILD = `
 import { spawn } from 'node:child_process';
-import { readlinkSync } from 'node:fs';
+import { readFileSync, readlinkSync } from 'node:fs';
 import { nodeCleanStart, startWithoutInherited } from ${JSON.stringify(MODULE)};
 const [mode, out] = process.argv.slice(1);
 const updater = {
@@ -29,9 +36,14 @@ const updater = {
     });
   },
 };
+const HELD = ${JSON.stringify(HELD)};
+for (const fd of HELD) {
+  const flags = Number.parseInt(/^flags:\\s*([0-7]+)/m.exec(readFileSync('/proc/self/fdinfo/' + fd, 'utf8'))?.[1] ?? 'x', 8);
+  if (Number.isNaN(flags) || (flags & 0o2000000) !== 0) throw new Error('descriptor ' + fd + ' is not inheritable before anything is started (flags ' + flags.toString(8) + ')');
+}
 if (mode === 'clean') startWithoutInherited(updater, nodeCleanStart((line) => process.stderr.write(line + '\\n')));
 const GRANDCHILD = "const fs = require('node:fs'); const links = {}; for (const fd of fs.readdirSync('/proc/self/fd')) { try { links[fd] = fs.readlinkSync('/proc/self/fd/' + fd); } catch {} } fs.writeFileSync(process.argv[1] + '.part', JSON.stringify(links)); fs.renameSync(process.argv[1] + '.part', process.argv[1]);";
-process.stdout.write(JSON.stringify({ 3: readlinkSync('/proc/self/fd/3'), 9: readlinkSync('/proc/self/fd/9') }));
+process.stdout.write(JSON.stringify(Object.fromEntries(HELD.map((fd) => [fd, readlinkSync('/proc/self/fd/' + fd)]))));
 await updater.spawnLog(process.execPath, ['-e', GRANDCHILD, out], { ...process.env, APPIMAGE_SILENT_INSTALL: 'true' });
 `;
 
@@ -44,13 +56,17 @@ afterEach(() => {
   for (const folder of folders.splice(0)) rmSync(folder, { recursive: true, force: true });
 });
 
-/** Runs the child in `mode`: its own links of 3 and 9, what it said on stderr, and the grandchild's links. */
+/** Runs the child in `mode`: its own links of the held descriptors, what it said on stderr, and the grandchild's links. */
 async function run(mode: 'plain' | 'clean'): Promise<{ own: Record<string, string>; said: string; theirs: Record<string, string> }> {
   const folder = mkdtempSync(path.join(tmpdir(), 'aim-update-spawn-'));
   folders.push(folder);
   const out = path.join(folder, 'links.json');
-  // 3 and 9 are sockets the child inherits without close-on-exec (Node gives a child's extra stdio places that way).
-  const child = spawn(process.execPath, ['--input-type=module', '-e', CHILD, mode, out], { stdio: ['ignore', 'pipe', 'pipe', 'pipe', 'ignore', 'ignore', 'ignore', 'ignore', 'ignore', 'pipe'] });
+  // The held descriptors are sockets the child inherits without close-on-exec (Node gives a child's extra stdio places that way); the places between are left closed.
+  const stdio: ('ignore' | 'pipe')[] = Array.from({ length: Math.max(...HELD) + 1 }, () => 'ignore');
+  stdio[1] = 'pipe';
+  stdio[2] = 'pipe';
+  for (const fd of HELD) stdio[fd] = 'pipe';
+  const child = spawn(process.execPath, ['--input-type=module', '-e', CHILD, mode, out], { stdio });
   let own = '';
   let said = '';
   child.stdout?.on('data', (chunk: Buffer) => {
@@ -70,20 +86,21 @@ async function run(mode: 'plain' | 'clean'): Promise<{ own: Record<string, strin
 describe.skipIf(process.platform !== 'linux')('the new AppImage\'s start, for real (Linux only: /proc/self/fd and descriptors inherited without close-on-exec)', () => {
   it('as electron-updater starts it, the grandchild holds the child\'s sockets (what kept the old AppImage mounted)', async () => {
     const { own, theirs } = await run('plain');
-    expect(own['3']).toMatch(/^socket:\[\d+\]$/);
-    expect(theirs['3']).toBe(own['3']);
-    expect(theirs['9']).toBe(own['9']);
+    for (const fd of HELD) {
+      expect(own[String(fd)]).toMatch(/^socket:\[\d+\]$/);
+      expect(theirs[String(fd)]).toBe(own[String(fd)]);
+    }
   }, CASE_MS);
 
-  it('through startWithoutInherited, the grandchild holds /dev/null at 3 and 9 and none of the child\'s sockets; 0-2 are /dev/null as before', async () => {
+  it('through startWithoutInherited, the grandchild holds /dev/null where the child held its sockets, and none of them; 0-2 are /dev/null as before', async () => {
     const { own, said, theirs } = await run('clean');
-    expect(theirs['3']).toBe('/dev/null');
-    expect(theirs['9']).toBe('/dev/null');
-    expect(Object.values(theirs)).not.toContain(own['3']);
-    expect(Object.values(theirs)).not.toContain(own['9']);
+    for (const fd of HELD) {
+      expect(theirs[String(fd)]).toBe('/dev/null');
+      expect(Object.values(theirs)).not.toContain(own[String(fd)]);
+    }
     expect([theirs['0'], theirs['1'], theirs['2']]).toEqual(['/dev/null', '/dev/null', '/dev/null']);
-    // (the child may hold more that it inherited from this test's own process; 3 and 9 are among them)
+    // (the child may hold more that it inherited from this test's own process; the held ones are among them)
     const listed = /aim: update: the new AppImage gets \/dev\/null in place of this AIM's descriptors ([\d, ]+), so it does not keep this AppImage mounted/.exec(said)?.[1].split(', ').map(Number);
-    expect(listed, said).toEqual(expect.arrayContaining([3, 9]));
+    expect(listed, said).toEqual(expect.arrayContaining(HELD));
   }, CASE_MS);
 });
