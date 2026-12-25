@@ -428,6 +428,9 @@ def appImageStages() {
         try {
             appImageRunning = true
             stage('AppImage: x64') {
+                // what an earlier build left when it died with the controller: its containers, then its smoke images (names carry the build number, the node has one executor, and no other job uses these names)
+                sh 'docker ps -aq --filter name=aim-appimage-x64- | xargs -r docker rm -f || true'
+                sh 'docker image ls -q --filter "reference=aim-appimage-smoke:aim-appimage-x64-*" | xargs -r docker image rm -f || true'
                 try {
                     stageTimeout('AppImage: x64', 45) {
                         sh "node scripts/appimage-build.mjs --arch x64 --version ${version} --out aim-appimage --memory 3g --name ${name}"
