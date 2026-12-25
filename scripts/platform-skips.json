@@ -38,7 +38,7 @@
     "linux-real-udisks": {
       "skippedOn": "either",
       "titleNote": true,
-      "reason": "The case runs the machine's own udisksctl for a device node that does not exist, and checks that the Linux card lister turns whatever the machine answers into its plain-words refusal and throws nothing. udisksctl is a Linux program, and the lane image has no udisks, so the case runs on a Linux desktop that has it. Every outcome of the mount and the unmount runs on both machines over written answers in udisks.test.ts."
+      "reason": "The case runs the machine's own udisksctl for a device node that does not exist, and checks that the Linux card lister turns whatever the machine answers into its plain-words refusal and throws nothing. udisksctl is a Linux program, and no build stage has it (the lane image has no udisks, and the Linux desktop stage runs only the desktop check), so the case runs where a person runs it on a Linux machine that has udisksctl. Every outcome of the mount and the unmount runs on both machines over written answers in udisks.test.ts."
     },
     "linux-real-elf": {
       "skippedOn": "windows",

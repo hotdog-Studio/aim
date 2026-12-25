@@ -15,8 +15,9 @@ const ANSWERS: UdisksFailure[] = ['daemon', 'not-allowed', 'other'];
 /**
  * The real udisksctl, asked about a node that does not exist, so nothing on the machine is touched. The source's refusal must agree with what the
  * program really says: whatever this machine answers (no disk service, not allowed, or no such device) is a refusal in plain words, and nothing
- * throws. It runs on Linux only, and only where udisksctl is installed (the lane image has no udisks, so it runs on a Linux desktop); every
- * outcome of the mount and the unmount runs on both machines over written answers in udisks.test.ts.
+ * throws. It runs on Linux only, and only where udisksctl is installed: no build stage has it (the lane image has no udisks, and the Linux desktop stage
+ * runs only the desktop check), so it runs where a person runs it on a Linux machine that has udisksctl; every outcome of the mount and the unmount runs on
+ * both machines over written answers in udisks.test.ts.
  */
 describe.skipIf(!HAS_UDISKS)('the real udisksctl (Linux only: udisksctl is a Linux program, and it needs to be installed)', () => {
   it('a mount and an unmount of a node that does not exist are refused in this machine\'s own words, and never throw', async () => {

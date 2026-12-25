@@ -216,6 +216,18 @@ describe('reportProblems', () => {
     assert.match(contextMenuProblems(report)[0], /; before click 1, at the point: DIV#root/, 'a file with the one look of the older shape is read too');
   });
 
+  it('keeps the error of a menu that could not be made to its first line, whatever line end the file has in it: the red line is never split and never carries a stack with this machine\'s paths', () => {
+    const report = goodReport();
+    report.contextMenu.popups = [];
+    for (const lineEnd of ['\n', '\r\n', '\r', '\u2028']) {
+      report.contextMenu.popupErrors = [`Invalid template for MenuItem: missing label${lineEnd}    at Menu.buildFromTemplate (C:\\Users\\someone\\app.asar\\main.js:1:1)`, `${lineEnd}  second error${lineEnd}  stack`];
+      const [problem] = contextMenuProblems(report);
+      assert.doesNotMatch(problem, /[\r\n\u2028\u2029]/, JSON.stringify(lineEnd));
+      assert.match(problem, /the menu failed: Invalid template for MenuItem: missing label; second error; before click 1,/, JSON.stringify(lineEnd));
+      assert.ok(!problem.includes('someone'), 'no stack');
+    }
+  });
+
   it('keeps a menu with an item that is not the window\'s own red, whatever else was seen', () => {
     const report = goodReport();
     report.contextMenu.popups = [['Back'], ['Inspect']];

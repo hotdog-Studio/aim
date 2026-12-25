@@ -239,12 +239,15 @@ function eventsText(events) {
   return `the window heard ${plural(events.length, 'context-menu event')}, at ${events.join(', ')} ms`;
 }
 
-/** What the window heard of the right-click, and the error of a menu the shell could not make. */
+/** The first line of an error's text, whatever line end it has (the later lines are a stack, with the paths of the machine it came from): a line of the red report is never split. */
+const firstLineOf = (text) => String(text).split(/[\r\n\u2028\u2029]/).find((line) => line.trim() !== '')?.trim() ?? '';
+
+/** What the window heard of the right-click, and the error of a menu the shell could not make (each error to its first line). */
 function heardText(menu) {
   const heard = eventsText(menu.events);
   const failures = menu.popupErrors;
   if (failures === undefined) return heard;
-  const failed = failures.length === 0 ? 'no menu error' : 'the menu failed: ' + failures.join('; ');
+  const failed = failures.length === 0 ? 'no menu error' : 'the menu failed: ' + failures.map((failure) => firstLineOf(failure)).join('; ');
   return heard + '; ' + failed;
 }
 
