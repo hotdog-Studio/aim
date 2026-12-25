@@ -102,6 +102,9 @@ function fakeContents(answers: { states?: unknown[]; page?: unknown; bridge?: un
   return { contents, asked, emit, sent, mouse, load, hearsContextMenu, listenersOf: (event: string) => listeners.get(event) ?? [] };
 }
 
+/** `vi.waitFor` with a bound that a loaded machine does not reach: its default of one second is the first thing to give. */
+const eventually = <T>(check: () => T | Promise<T>): Promise<T> => vi.waitFor(check, { timeout: 5000 });
+
 /** Lets every promise that is ready run, and the ones they make. */
 const flush = async (): Promise<void> => {
   for (let round = 0; round < 10; round++) await new Promise<void>((resolve) => setImmediate(resolve));
@@ -247,7 +250,7 @@ describe('what the shell records', () => {
     const page = fakeContents();
     smoke?.watch(page.contents, WINDOW);
     await page.load(APP_URL);
-    await vi.waitFor(() => expect(h.last().stage).toBe('checked'));
+    await eventually(() => expect(h.last().stage).toBe('checked'));
     const report = h.last();
     expect(report.page).toEqual(PAGE);
     // The figures that change at every look are left out; what says how a process is confined stays.
@@ -268,7 +271,7 @@ describe('what the shell records', () => {
       const page = fakeContents({ page: late(), states: [{ stateStatus: 503, serviceOk: false }, { stateStatus: 200, serviceOk: false }, up] });
       smoke?.watch(page.contents, WINDOW);
       await page.load(APP_URL);
-      await vi.waitFor(() => expect(h.last().stage).toBe('checked'));
+      await eventually(() => expect(h.last().stage).toBe('checked'));
       const report = h.last();
       expect(report.page).toMatchObject({ stateStatus: 200, serviceOk: true, tools: up.tools, stateAsks: 3 });
       expect(report.page?.stateWaitedMs).toBeGreaterThan(0);
@@ -282,7 +285,7 @@ describe('what the shell records', () => {
       const page = fakeContents();
       smoke?.watch(page.contents, WINDOW);
       await page.load(APP_URL);
-      await vi.waitFor(() => expect(h.last().stage).toBe('checked'));
+      await eventually(() => expect(h.last().stage).toBe('checked'));
       expect(page.asked).not.toContain(STATE_SCRIPT);
       expect(h.last().page).not.toHaveProperty('stateAsks');
     });
@@ -293,7 +296,7 @@ describe('what the shell records', () => {
       const page = fakeContents({ page: late(), states: [{ stateStatus: 503, serviceOk: false }] });
       smoke?.watch(page.contents, WINDOW);
       await page.load(APP_URL);
-      await vi.waitFor(() => expect(h.last().stage).toBe('checked'));
+      await eventually(() => expect(h.last().stage).toBe('checked'));
       const report = h.last();
       expect(report.page).toMatchObject({ stateStatus: 503, serviceOk: false });
       expect(report.page?.tools).toBeUndefined();
@@ -310,7 +313,7 @@ describe('what the shell records', () => {
         const page = fakeContents({ page: { ...PAGE, tools: [] }, states: [none, none, up] });
         smoke?.watch(page.contents, WINDOW);
         await page.load(APP_URL);
-        await vi.waitFor(() => expect(h.last().stage).toBe('checked'));
+        await eventually(() => expect(h.last().stage).toBe('checked'));
         const report = h.last();
         expect(report.page).toMatchObject({ stateStatus: 200, serviceOk: true, tools: up.tools, stateAsks: 3, toolsReportCame: true });
         expect(page.asked.slice(0, 4)).toEqual([PAGE_SCRIPT, STATE_SCRIPT, STATE_SCRIPT, STATE_SCRIPT]);
@@ -322,7 +325,7 @@ describe('what the shell records', () => {
         const page = fakeContents({ page: { ...PAGE, tools: [] }, states: [none] });
         smoke?.watch(page.contents, WINDOW);
         await page.load(APP_URL);
-        await vi.waitFor(() => expect(h.last().stage).toBe('checked'));
+        await eventually(() => expect(h.last().stage).toBe('checked'));
         const report = h.last();
         expect(report.page).toMatchObject({ stateStatus: 200, serviceOk: true, tools: [], toolsReportCame: false });
       });
@@ -333,7 +336,7 @@ describe('what the shell records', () => {
         const page = fakeContents();
         smoke?.watch(page.contents, WINDOW);
         await page.load(APP_URL);
-        await vi.waitFor(() => expect(h.last().stage).toBe('checked'));
+        await eventually(() => expect(h.last().stage).toBe('checked'));
         expect(h.last().page).toMatchObject({ toolsReportCame: true });
         expect(h.last().page).not.toHaveProperty('stateAsks');
       });
@@ -344,7 +347,7 @@ describe('what the shell records', () => {
         const page = fakeContents({ page: { ...PAGE, stateStatus: 503, serviceOk: false, tools: undefined }, states: [{ stateStatus: 503, serviceOk: false }] });
         smoke?.watch(page.contents, WINDOW);
         await page.load(APP_URL);
-        await vi.waitFor(() => expect(h.last().stage).toBe('checked'));
+        await eventually(() => expect(h.last().stage).toBe('checked'));
         expect(h.last().page).toMatchObject({ stateStatus: 503, toolsReportCame: false });
       });
     });
@@ -355,7 +358,7 @@ describe('what the shell records', () => {
       const page = fakeContents({ page: { ...PAGE, serviceOk: false }, states: [{ ...up, serviceOk: false }] });
       smoke?.watch(page.contents, WINDOW);
       await page.load(APP_URL);
-      await vi.waitFor(() => expect(h.last().stage).toBe('checked'));
+      await eventually(() => expect(h.last().stage).toBe('checked'));
       expect(h.last().page).toMatchObject({ stateStatus: 200, serviceOk: false });
     });
 
@@ -389,7 +392,7 @@ describe('what the shell records', () => {
     });
     smoke?.watch(page.contents, WINDOW);
     await page.load(APP_URL);
-    await vi.waitFor(() => expect(h.last().stage).toBe('checked'));
+    await eventually(() => expect(h.last().stage).toBe('checked'));
     const navigation = h.last().navigation;
     expect(navigation?.actions.map((a) => [a.name, a.opened])).toEqual([
       ['location to an https address', ['https://example.com/aim-smoke-location']],
@@ -424,7 +427,7 @@ describe('what the shell records', () => {
     });
     smoke?.watch(page.contents, WINDOW);
     await page.load(APP_URL);
-    await vi.waitFor(() => expect(h.last().stage).toBe('checked'));
+    await eventually(() => expect(h.last().stage).toBe('checked'));
     const waited = sleeps.reduce((sum, ms) => sum + ms, 0);
     // Three attempts open nothing here (window.open, the form, the frame) and wait the whole bound; the first opens at once and waits for nothing.
     expect(waited).toBeGreaterThanOrEqual(3 * NAV_SETTLE_MS);
@@ -438,7 +441,7 @@ describe('what the shell records', () => {
     smoke?.watch(page.contents, WINDOW);
     await page.load(STARTING);
     await page.load(APP_URL);
-    await vi.waitFor(() => expect(h.last().stage).toBe('checked'));
+    await eventually(() => expect(h.last().stage).toBe('checked'));
     expect(h.last().navigation?.events).toEqual([]);
   });
 
@@ -448,7 +451,7 @@ describe('what the shell records', () => {
     const page = fakeContents();
     smoke?.watch(page.contents, WINDOW);
     await page.load(APP_URL);
-    await vi.waitFor(() => expect(h.last().stage).toBe('checked'));
+    await eventually(() => expect(h.last().stage).toBe('checked'));
     await page.load(`${APP_URL}jobs`);
     await page.load('http://localhost:8123/');
     await page.load('https://example.com/');
@@ -473,7 +476,7 @@ describe('what the shell records', () => {
     const page = fakeContents();
     smoke?.watch(page.contents, WINDOW);
     await page.load(APP_URL);
-    await vi.waitFor(() => expect(h.last().stage).toBe('checked'));
+    await eventually(() => expect(h.last().stage).toBe('checked'));
     const text = h.written.at(-1)?.text ?? '';
     expect(text).not.toContain('cd'.repeat(32));
     expect(text).not.toContain('hunter2');
@@ -786,7 +789,7 @@ describe('the reads of the shell\'s own window', () => {
     const page = fakeContents();
     smoke?.watch(page.contents, { getTitle: () => 'AIM' });
     await page.load(APP_URL);
-    await vi.waitFor(() => expect(h.last().stage).toBe('checked'));
+    await eventually(() => expect(h.last().stage).toBe('checked'));
     const report = h.last();
     expect(report.menuIsNull).toBe(true);
     expect(report.windowTitle).toBe('AIM');
@@ -803,7 +806,7 @@ describe('the reads of the shell\'s own window', () => {
     const page = fakeContents({ reloadsOnKeys: true, devTools: true });
     smoke?.watch(page.contents, WINDOW);
     await page.load(APP_URL);
-    await vi.waitFor(() => expect(h.last().stage).toBe('checked'));
+    await eventually(() => expect(h.last().stage).toBe('checked'));
     expect(h.last().menuIsNull).toBe(false);
     expect(h.last().inputs).toMatchObject({ devToolsOpened: true, loadStartsBefore: 0, loadStartsAfter: 3 });
   });
@@ -814,7 +817,7 @@ describe('the reads of the shell\'s own window', () => {
     const page = fakeContents({ reloadsOnKeys: true, wipesKeys: true });
     smoke?.watch(page.contents, WINDOW);
     await page.load(APP_URL);
-    await vi.waitFor(() => expect(h.last().stage).toBe('checked'));
+    await eventually(() => expect(h.last().stage).toBe('checked'));
     expect(h.last().inputs).toMatchObject({ delivered: [], loadStartsAfter: 3 });
     expect(h.last().errors).toEqual([]);
   });
@@ -829,7 +832,7 @@ describe('the reads of the shell\'s own window', () => {
     });
     smoke?.watch(page.contents, WINDOW);
     await page.load(APP_URL);
-    await vi.waitFor(() => expect(h.last().stage).toBe('checked'));
+    await eventually(() => expect(h.last().stage).toBe('checked'));
     const inputs = h.last().inputs;
     expect(inputs?.loadStartsBefore).toBeGreaterThan(0);
     expect(inputs?.loadStartsAfter).toBe(inputs?.loadStartsBefore);
@@ -843,7 +846,7 @@ describe('the right-click menu check of the shell\'s own window', () => {
     const page = fakeContents({ onRightClick: () => smoke?.menuPopped(['Back', 'Forward', 'Reload']) });
     smoke?.watch(page.contents, WINDOW);
     await page.load(APP_URL);
-    await vi.waitFor(() => expect(h.last().stage).toBe('checked'));
+    await eventually(() => expect(h.last().stage).toBe('checked'));
     expect(page.mouse).toEqual([
       { type: 'mouseDown', button: 'right', x: 470, y: 470, clickCount: 1 },
       { type: 'mouseUp', button: 'right', x: 470, y: 470, clickCount: 1 },
@@ -870,7 +873,7 @@ describe('the right-click menu check of the shell\'s own window', () => {
     const page = fakeContents({ onRightClick: () => { clicked = true; } });
     smoke?.watch(page.contents, WINDOW);
     await page.load(APP_URL);
-    await vi.waitFor(() => expect(h.last().stage).toBe('checked'));
+    await eventually(() => expect(h.last().stage).toBe('checked'));
     expect(MENU_WAIT_MS).toBeGreaterThan(3000);
     expect(page.mouse).toHaveLength(2);
     expect(h.last().contextMenu).toMatchObject({ popups: [['Back', 'Forward', 'Reload']], clicks: [0], menuMs: [3000] });
@@ -889,7 +892,7 @@ describe('the right-click menu check of the shell\'s own window', () => {
     });
     smoke?.watch(page.contents, WINDOW);
     await page.load(APP_URL);
-    await vi.waitFor(() => expect(h.last().stage).toBe('checked'));
+    await eventually(() => expect(h.last().stage).toBe('checked'));
     expect(page.mouse.map((event) => event.type)).toEqual(['mouseDown', 'mouseUp', 'mouseDown', 'mouseUp']);
     expect(h.last().contextMenu).toMatchObject({ popups: [['Back', 'Forward', 'Reload']], clicks: [0, MENU_WAIT_MS], menuMs: [MENU_WAIT_MS], raisedBy: 2 });
     expect(page.asked.filter((code) => code === MENU_PROBE_SCRIPT)).toHaveLength(2);
@@ -913,7 +916,7 @@ describe('the right-click menu check of the shell\'s own window', () => {
     const page = fakeContents({ onRightClick: () => { clicks += 1; } });
     smoke?.watch(page.contents, WINDOW);
     await page.load(APP_URL);
-    await vi.waitFor(() => expect(h.last().stage).toBe('checked'));
+    await eventually(() => expect(h.last().stage).toBe('checked'));
     expect(h.last().contextMenu).toMatchObject({ clicks: [0, MENU_WAIT_MS], menuMs: [MENU_WAIT_MS + 200], raisedBy: 2 });
   });
 
@@ -932,10 +935,49 @@ describe('the right-click menu check of the shell\'s own window', () => {
     });
     smoke?.watch(page.contents, WINDOW);
     await page.load(APP_URL);
-    await vi.waitFor(() => expect(h.last().stage).toBe('checked'));
+    await eventually(() => expect(h.last().stage).toBe('checked'));
     expect(clicks).toBe(2);
     expect(h.last().contextMenu).toMatchObject({ popups: [], events: [0, MENU_WAIT_MS], popupErrors: ['the template is not one Electron takes', 'the template is not one Electron takes'] });
     expect(h.last().contextMenu?.raisedBy).toBeUndefined();
+  });
+
+  it('sends no second click when the menu came during the look that comes before it', async () => {
+    const h = harness();
+    const smoke = startSmoke(h.deps);
+    let clicks = 0;
+    let looks = 0;
+    const page = fakeContents({
+      onScript: (code) => {
+        if (code === KEY_LISTENER) page.hearsContextMenu();
+        // The first look is before the first click; the menu of that click is late, and comes while the second look is made.
+        if (code === MENU_PROBE_SCRIPT && ++looks === 2) smoke?.menuPopped(['Copy']);
+      },
+      onRightClick: () => {
+        clicks += 1;
+      },
+    });
+    smoke?.watch(page.contents, WINDOW);
+    await page.load(APP_URL);
+    await eventually(() => expect(h.last().stage).toBe('checked'));
+    expect(looks).toBe(2);
+    expect(clicks).toBe(1);
+    expect(h.last().contextMenu).toMatchObject({ popups: [['Copy']], clicks: [0] });
+  });
+
+  it('keeps only the first line of a menu error, so a stack the shell failed with is not in the record', async () => {
+    const h = harness();
+    const smoke = startSmoke(h.deps);
+    const page = fakeContents({
+      onScript: (code) => { if (code === KEY_LISTENER) page.hearsContextMenu(); },
+      onRightClick: () => {
+        page.hearsContextMenu();
+        smoke?.menuFailed('Invalid template for MenuItem: missing label\n    at Menu.buildFromTemplate (node:electron/js2c/browser_init:2:1)\n    at /home/node/aim/main.js:1:1');
+      },
+    });
+    smoke?.watch(page.contents, WINDOW);
+    await page.load(APP_URL);
+    await eventually(() => expect(h.last().stage).toBe('checked'));
+    expect(h.last().contextMenu?.popupErrors).toEqual(['Invalid template for MenuItem: missing label', 'Invalid template for MenuItem: missing label']);
   });
 
   it('is given the same number of clicks and the same wait each time, and a right click that never raises a menu stays without one, with both clicks and the whole wait recorded', async () => {
@@ -946,7 +988,7 @@ describe('the right-click menu check of the shell\'s own window', () => {
     const page = fakeContents();
     smoke?.watch(page.contents, WINDOW);
     await page.load(APP_URL);
-    await vi.waitFor(() => expect(h.last().stage).toBe('checked'));
+    await eventually(() => expect(h.last().stage).toBe('checked'));
     expect(page.mouse).toHaveLength(2 * MENU_ATTEMPTS);
     expect(h.last().contextMenu).toEqual({ at: [470, 470], popups: [], clicks: [0, MENU_WAIT_MS], menuMs: [], under: [MENU_FACTS, MENU_FACTS], events: [], popupErrors: [] });
   });
@@ -957,7 +999,7 @@ describe('the right-click menu check of the shell\'s own window', () => {
     const page = fakeContents({ onScript: (code) => { if (code === MENU_PROBE_SCRIPT) throw new Error('the page is busy'); } });
     smoke?.watch(page.contents, WINDOW);
     await page.load(APP_URL);
-    await vi.waitFor(() => expect(h.last().stage).toBe('checked'));
+    await eventually(() => expect(h.last().stage).toBe('checked'));
     expect(h.last().contextMenu?.under).toEqual([{ error: 'the page is busy' }, { error: 'the page is busy' }]);
   });
 
@@ -972,7 +1014,7 @@ describe('the right-click menu check of the shell\'s own window', () => {
     });
     smoke?.watch(page.contents, WINDOW);
     await page.load(APP_URL);
-    await vi.waitFor(() => expect(h.last().stage).toBe('checked'));
+    await eventually(() => expect(h.last().stage).toBe('checked'));
     expect(h.last().contextMenu?.under).toEqual([{ error: 'the page is busy' }]);
     expect(h.last().contextMenu?.popups).toEqual([['Reload']]);
     const script = MENU_PROBE_SCRIPT;
@@ -1006,7 +1048,7 @@ describe('the right-click menu check of the shell\'s own window', () => {
     const page = fakeContents();
     smoke?.watch(page.contents, WINDOW);
     await page.load(APP_URL);
-    await vi.waitFor(() => expect(h.last().stage).toBe('checked'));
+    await eventually(() => expect(h.last().stage).toBe('checked'));
     expect(h.last().contextMenu).toMatchObject({ at: [470, 470], popups: [] });
   });
 
@@ -1017,7 +1059,7 @@ describe('the right-click menu check of the shell\'s own window', () => {
     const page = fakeContents();
     smoke?.watch(page.contents, WINDOW);
     await page.load(APP_URL);
-    await vi.waitFor(() => expect(h.last().stage).toBe('checked'));
+    await eventually(() => expect(h.last().stage).toBe('checked'));
     expect(h.last().contextMenu?.popups).toEqual([]);
   });
 });
@@ -1276,7 +1318,7 @@ describe('the sandbox and the tray, which the Linux smoke judges', () => {
       const page = fakeContents({ page: { ...PAGE, bridge: { ...PAGE.bridge, sandboxOff: said } } });
       smoke?.watch(page.contents, WINDOW);
       await page.load(APP_URL);
-      await vi.waitFor(() => expect(h.last().stage).toBe('checked'));
+      await eventually(() => expect(h.last().stage).toBe('checked'));
       expect(h.last().sandboxOff).toBe(kept);
     }
   });

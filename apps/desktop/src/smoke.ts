@@ -277,7 +277,7 @@ export interface Smoke {
   openExternal: (url: string) => void;
   /** Stands in for the native right-click menu: records the labels of its items (the smoke shows none, which would wait for a person). */
   menuPopped: (labels: string[]) => void;
-  /** The native menu could not be made (Electron refused the template, or the popup threw): the error's message, kept for the right-click's record. The error itself goes on to the window's own handler. */
+  /** The native menu could not be made (Electron refused the template, or the popup threw): the first line of the error's message, kept for the right-click's record. The error itself goes on to the window's own handler. */
   menuFailed: (message: string) => void;
   /** The report as it stands now (for a test). */
   report: () => SmokeReport;
@@ -638,7 +638,11 @@ export function startSmoke(deps: SmokeDeps): Smoke | undefined {
     const failuresFrom = popupFailures.length;
     const clicks: number[] = [];
     for (let attempt = 0; attempt < MENU_ATTEMPTS && popups.length === before; attempt++) {
-      if (attempt > 0) under.push(await lookAtPoint(contents)); // NOSONAR S9382: one look before each click
+      if (attempt > 0) {
+        under.push(await lookAtPoint(contents)); // NOSONAR S9382: one look before each click
+        // The menu of the click before may come while the page is looked at: no second click is sent for a menu that is there.
+        if (popups.length !== before) break;
+      }
       clicks.push(deps.now().getTime() - start);
       for (const type of ['mouseDown', 'mouseUp'] as const) contents.sendInputEvent({ type, button: 'right', x, y, clickCount: 1 });
       const end = deps.now().getTime() + MENU_WAIT_MS;
@@ -719,7 +723,8 @@ export function startSmoke(deps: SmokeDeps): Smoke | undefined {
       popupTimes.push(deps.now().getTime());
     },
     menuFailed: (message) => {
-      popupFailures.push(message);
+      // The first line only: an error's later lines are its stack, with the paths of this machine.
+      popupFailures.push(message.split(/\r?\n/).find((line) => line.trim() !== '')?.trim() ?? '');
     },
     report: () => report,
   };
