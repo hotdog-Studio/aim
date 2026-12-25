@@ -63,7 +63,8 @@ export interface CleanStartDeps {
 /**
  * Makes `updater` start the new AppImage with nothing of this process's but its standard input, output and error. Only the form electron-updater's AppImage install uses is
  * changed (stdio left to its default, "ignore"); the program, its arguments, its environment (`APPIMAGE_SILENT_INSTALL` and the restart variable), the detached child and the
- * updater's own line are as before. A table that cannot be read, or a /dev/null that cannot be opened, is said and the start goes on as before.
+ * updater's own line are as before. A table that cannot be read, or a /dev/null that cannot be opened, is said and the start goes on as before; so does a clean start that
+ * fails (it throws, or its promise rejects): it is said and the start is made again with the caller's own stdio, and only that second failure is passed on.
  */
 export function startWithoutInherited<T extends StartsPrograms>(updater: T, deps: CleanStartDeps): T {
   const original = updater.spawnLog.bind(updater);
@@ -79,16 +80,29 @@ export function startWithoutInherited<T extends StartsPrograms>(updater: T, deps
       return original(cmd, args, env, stdio);
     }
     deps.note(`aim: update: the new AppImage gets /dev/null in place of this AIM's descriptors ${inherited.join(', ')}, so it does not keep this AppImage mounted`);
-    try {
-      // The spawn happens inside this call (the updater's promise starts it at once), so /dev/null is closed here once the child has its copies.
-      return original(cmd, args, env, stdioWithout(inherited, devNull));
-    } finally {
+    // A start that cannot be made with that many descriptors (the limit of open files is low) is made once more the plain way: the old AIM would otherwise quit with no new one
+    // started. The failure of a spawn arrives as the promise's rejection, on the next tick, before the updater's own quit.
+    const plain = (error: unknown): Promise<boolean> => {
+      deps.note(`aim: update: the clean start failed (${error instanceof Error ? error.message : String(error)}): starting the new AppImage the plain way`);
+      return original(cmd, args, env, stdio);
+    };
+    const closeDevNull = (): void => {
       try {
         deps.close(devNull);
       } catch {
         // A descriptor that will not close changes nothing for the child.
       }
+    };
+    let started: Promise<boolean>;
+    try {
+      // The spawn happens inside this call (the updater's promise starts it at once), so /dev/null is closed here once the child has its copies.
+      started = original(cmd, args, env, stdioWithout(inherited, devNull));
+    } catch (error) {
+      closeDevNull();
+      return plain(error);
     }
+    closeDevNull();
+    return started.catch(plain);
   };
   return updater;
 }

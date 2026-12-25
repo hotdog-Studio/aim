@@ -137,6 +137,56 @@ describe('the start of the new AppImage', () => {
     expect(close).toHaveBeenCalledExactlyOnceWith(77);
   });
 
+  describe('a clean start that does not start', () => {
+    /** An updater whose first start fails the way `failWith` says (rejects, or throws at once) and whose later ones start. */
+    function failingFirst(order: string[], how: 'rejects' | 'throws', second: 'starts' | Error = 'starts') {
+      const stdios: unknown[] = [];
+      const error = new Error('spawn E2BIG');
+      const updater = {
+        spawnLog(cmd: string, args: string[] = [], env: unknown = undefined, stdio: unknown = 'ignore'): Promise<boolean> {
+          order.push('spawn');
+          stdios.push(stdio);
+          expect([args, env]).toEqual([[], ENV]);
+          if (stdios.length === 1) {
+            if (how === 'throws') throw error;
+            return Promise.reject(error);
+          }
+          return second === 'starts' ? Promise.resolve(cmd !== '') : Promise.reject(second);
+        },
+      };
+      return { updater, stdios, error };
+    }
+
+    it.each(['rejects', 'throws'] as const)('when the first start %s, the new AppImage is started once more the plain way, with the caller\'s own stdio, and /dev/null is closed', async (how) => {
+      const order: string[] = [];
+      const { updater, stdios } = failingFirst(order, how);
+      const { deps: made, lines } = deps(order);
+      startWithoutInherited(updater, made);
+      await expect(updater.spawnLog(NEW_FILE, [], ENV)).resolves.toBe(true);
+      expect(stdios).toEqual([stdioWithout([4, 1023], 77), 'ignore']);
+      expect(order).toEqual(['open', 'spawn', 'close 77', 'spawn']);
+      expect(lines).toHaveLength(2);
+      expect(lines[1]).toBe('aim: update: the clean start failed (spawn E2BIG): starting the new AppImage the plain way');
+    });
+
+    it('a plain start that fails too is passed on unchanged, and nothing is tried a third time', async () => {
+      const order: string[] = [];
+      const refused = new Error('spawn EACCES');
+      const { updater, stdios } = failingFirst(order, 'rejects', refused);
+      startWithoutInherited(updater, deps(order).deps);
+      await expect(updater.spawnLog(NEW_FILE, [], ENV)).rejects.toBe(refused);
+      expect(stdios).toHaveLength(2);
+    });
+
+    it('a clean start that works is not started twice', async () => {
+      const order: string[] = [];
+      const { updater, spawns } = fakeUpdater(order);
+      startWithoutInherited(updater, deps(order).deps);
+      await updater.spawnLog(NEW_FILE, [], ENV);
+      expect(spawns).toHaveLength(1);
+    });
+  });
+
   it('reads the table at the start, not when the updater is made (descriptors change while AIM runs)', async () => {
     const order: string[] = [];
     const { updater, spawns } = fakeUpdater(order);
