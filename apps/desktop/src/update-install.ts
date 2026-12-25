@@ -1,10 +1,10 @@
 // What AIM looks at, and does, before it lets electron-updater install an AppImage update. The updater's install deletes the running AppImage first and only then moves the
-// downloaded file into its place (`mv -f`), and it never looks whether that file is still there or whether the move can finish. A downloaded file that was cleaned away, or a
-// move across file systems onto a nearly full one, would leave no AIM at all. So the install starts only when the move cannot fail for a reason that can be checked first:
-//   - the downloaded file is there, is a file, and has the size the update file named;
-//   - and it is on the same file system as the AppImage's folder (the move is then a rename), or it has been copied whole into that folder first and the install moves the copy.
+// downloaded file into its folder (`mv -f`), never looking whether the file is still there or whether the move can finish. A downloaded file that was cleaned away, or a move that
+// has to copy (another file system, or a bind mount of the same one, which a rename refuses whatever the device numbers say) onto a nearly full disk, would leave no AIM at all. So the
+// install starts only from a file that AIM has already put in the AppImage's own folder, in a folder of its own: renamed there from the updater's cache when that is one mount, else
+// copied there whole (room checked, size checked). The updater is then pointed at that file, and its move is a rename inside one folder, which cannot run out of room or leave a mount.
 // Plain logic: every file system call is a parameter (`InstallFiles`), so each path runs on a fake; nothing here loads Electron.
-import { chmodSync, copyFileSync, mkdirSync, rmSync, statSync, statfsSync } from 'node:fs';
+import { chmodSync, copyFileSync, mkdirSync, renameSync, rmSync, statSync, statfsSync } from 'node:fs';
 import path from 'node:path';
 
 /** What the file system says of a path. */
@@ -12,11 +12,9 @@ export interface FileFacts {
   size: number;
   /** A regular file (not a folder, not a link to nothing). */
   regular: boolean;
-  /** The id of the file system it is on. */
-  device: number;
 }
 
-/** The calls the checks and the copy make. */
+/** The calls the checks and the staging make. */
 export interface InstallFiles {
   /** The facts of a path, or undefined when there is nothing there (or it cannot be looked at). */
   stat: (target: string) => FileFacts | undefined;
@@ -24,6 +22,8 @@ export interface InstallFiles {
   freeBytes: (folder: string) => number | undefined;
   /** Makes one new folder; it fails when it is there already. */
   makeFolder: (folder: string) => void;
+  /** Moves a file by a rename; it fails with `EXDEV` when the two places are not one mount. */
+  rename: (from: string, to: string) => void;
   /** Copies a file whole, with the mode an AppImage needs (it runs); it fails when it cannot. */
   copy: (from: string, to: string) => void;
   /** Removes a file or a folder with what is in it; nothing is said when it is not there. */
@@ -44,13 +44,10 @@ export interface Refusal {
   detail: string;
 }
 
-/** What the check found: the file and its facts, and whether the install's move is a plain rename. */
-export type Checked = { ok: true; file: string; facts: FileFacts; rename: boolean } | ({ ok: false } & Refusal);
+/** What staging gave: the file the updater must move (in the AppImage's folder), its size, and what removes the staging folder. */
+export type Staged = { ok: true; file: string; size: number; cleanup: () => void } | ({ ok: false } & Refusal);
 
-/** What the install may go on with: the file the updater must move, and what removes the temporary copy afterwards. */
-export type InstallPlan = { ok: true; file: string; cleanup: () => void } | ({ ok: false } & Refusal);
-
-/** The folder inside the AppImage's own folder that holds the copy: the updater names the new file after the one it moves, so the copy keeps that name in a folder of its own. */
+/** The folder inside the AppImage's own folder that holds the staged file: the updater names the new AppImage after the file it moves, so the file keeps its name in a folder of its own. */
 export const COPY_FOLDER = '.aim-update-copy';
 
 const refusal = (reason: string, detail: string): { ok: false } & Refusal => ({ ok: false, reason, detail });
@@ -60,20 +57,17 @@ const codeOf = (error: unknown): string | undefined => (typeof error === 'object
 
 const messageOf = (error: unknown): string => (error instanceof Error ? error.message : String(error));
 
-/** The refusal for a copy that failed, by what the system said. */
-function copyRefusal(error: unknown): { ok: false } & Refusal {
+/** The refusal for a rename or a copy that failed, by what the system said. */
+function moveRefusal(error: unknown, what: string): { ok: false } & Refusal {
   const code = codeOf(error);
-  const detail = `the copy next to the AppImage failed: ${messageOf(error)}`;
+  const detail = `the ${what} next to the AppImage failed: ${messageOf(error)}`;
   if (code === 'ENOSPC' || code === 'EDQUOT') return refusal('the disk that holds the AppImage has no room for the new version.', detail);
   if (code === 'EACCES' || code === 'EPERM' || code === 'EROFS') return refusal('AIM may not write next to its AppImage.', detail);
   return refusal('AIM could not copy the new version next to its AppImage.', detail);
 }
 
-/**
- * Looks at everything that can be looked at without writing: the downloaded file is there, is a file and has its size, the AppImage's folder is there, and (when the file is on
- * another file system than that folder) the folder's file system has room for a whole copy.
- */
-export function checkAppImageInstall(files: InstallFiles, appImage: string, downloaded: DownloadedFile): Checked {
+/** The downloaded file is there, is a file and has its size, and the AppImage's folder can be looked at: its facts, or the refusal. */
+function checkDownloaded(files: InstallFiles, appImage: string, downloaded: DownloadedFile): { ok: true; file: string; facts: FileFacts } | ({ ok: false } & Refusal) {
   if (downloaded.path === undefined || downloaded.path === '') return refusal('AIM lost track of the downloaded file.', 'the update-downloaded event named no file');
   const facts = files.stat(downloaded.path);
   if (facts === undefined) return refusal('the downloaded file is gone.', 'the downloaded file is not there any more');
@@ -81,50 +75,62 @@ export function checkAppImageInstall(files: InstallFiles, appImage: string, down
   if (facts.size <= 0 || (downloaded.size !== undefined && facts.size !== downloaded.size)) {
     return refusal('the downloaded file is not the size it should be.', `the downloaded file has ${facts.size} bytes, the update file names ${downloaded.size ?? 'a size above 0'}`);
   }
-  const folder = path.posix.dirname(appImage);
-  const folderFacts = files.stat(folder);
-  if (folderFacts === undefined) return refusal("AIM cannot look at the AppImage's folder.", 'the AppImage folder cannot be looked at');
-  const rename = folderFacts.device === facts.device;
-  if (!rename) {
-    const free = files.freeBytes(folder);
-    if (free !== undefined && free < facts.size) {
-      return refusal('the disk that holds the AppImage has no room for the new version.', `the new file needs ${facts.size} bytes beside the AppImage and the disk has ${free}`);
-    }
-  }
-  return { ok: true, file: downloaded.path, facts, rename };
+  if (files.stat(path.posix.dirname(appImage)) === undefined) return refusal("AIM cannot look at the AppImage's folder.", 'the AppImage folder cannot be looked at');
+  return { ok: true, file: downloaded.path, facts };
 }
 
 /**
- * The check, and then what the install needs: the downloaded file itself when the move is a rename, else a whole copy of it inside a folder of its own next to the AppImage (the
- * install moves the copy, and `cleanup` removes the folder). A copy that fails or is not whole is removed at once and the answer is a refusal.
+ * Puts the downloaded file in the AppImage's own folder, in a folder of its own, and answers where it is. The checks come first and touch nothing. Then the file is renamed there
+ * (one mount: nothing is copied, the cache no longer has it); a rename that fails with `EXDEV` is the whole copy instead, after a look at the room, and its size is checked. A refusal
+ * leaves the staging folder removed and the old AppImage untouched.
  */
-export function prepareAppImageInstall(files: InstallFiles, appImage: string, downloaded: DownloadedFile): InstallPlan {
-  const checked = checkAppImageInstall(files, appImage, downloaded);
+export function stageAppImage(files: InstallFiles, appImage: string, downloaded: DownloadedFile): Staged {
+  const checked = checkDownloaded(files, appImage, downloaded);
   if (!checked.ok) return checked;
-  if (checked.rename) return { ok: true, file: checked.file, cleanup: () => undefined };
   const folder = path.posix.join(path.posix.dirname(appImage), COPY_FOLDER);
-  const copy = path.posix.join(folder, path.posix.basename(checked.file));
+  const target = path.posix.join(folder, path.posix.basename(checked.file));
   const cleanup = (): void => {
     try {
       files.remove(folder);
     } catch {
-      // A folder that will not go changes nothing for the install; the next attempt removes it first.
+      // A folder that will not go changes nothing for the install; the next staging removes it first.
     }
+  };
+  const failed = (why: { ok: false } & Refusal): Staged => {
+    cleanup();
+    return why;
   };
   try {
     files.remove(folder);
     files.makeFolder(folder);
-    files.copy(checked.file, copy);
   } catch (error) {
-    cleanup();
-    return copyRefusal(error);
+    return failed(moveRefusal(error, 'staging folder'));
   }
-  const copied = files.stat(copy);
-  if (copied?.regular !== true || copied.size !== checked.facts.size) {
-    cleanup();
-    return refusal('AIM could not copy the new version next to its AppImage.', `the copy has ${copied?.size ?? 0} bytes, the downloaded file ${checked.facts.size}`);
+  try {
+    files.rename(checked.file, target);
+  } catch (error) {
+    if (codeOf(error) !== 'EXDEV') return failed(moveRefusal(error, 'move'));
+    const free = files.freeBytes(folder);
+    if (free !== undefined && free < checked.facts.size) {
+      return failed(refusal('the disk that holds the AppImage has no room for the new version.', `the new file needs ${checked.facts.size} bytes beside the AppImage and the disk has ${free}`));
+    }
+    try {
+      files.copy(checked.file, target);
+    } catch (copyError) {
+      return failed(moveRefusal(copyError, 'copy'));
+    }
   }
-  return { ok: true, file: copy, cleanup };
+  const staged = files.stat(target);
+  if (staged?.regular !== true || staged.size !== checked.facts.size) {
+    return failed(refusal('AIM could not copy the new version next to its AppImage.', `the staged file has ${staged?.size ?? 0} bytes, the downloaded file ${checked.facts.size}`));
+  }
+  return { ok: true, file: target, size: checked.facts.size, cleanup };
+}
+
+/** Whether the staged file is still there with the size it had (it can be taken away between the staging and the install). */
+export function stagedIntact(files: InstallFiles, staged: { file: string; size: number }): boolean {
+  const facts = files.stat(staged.file);
+  return facts?.regular === true && facts.size === staged.size;
 }
 
 /** The real calls. */
@@ -132,7 +138,7 @@ export const nodeInstallFiles: InstallFiles = {
   stat: (target) => {
     try {
       const found = statSync(target);
-      return { size: found.size, regular: found.isFile(), device: found.dev };
+      return { size: found.size, regular: found.isFile() };
     } catch {
       return undefined;
     }
@@ -146,6 +152,7 @@ export const nodeInstallFiles: InstallFiles = {
     }
   },
   makeFolder: (folder) => mkdirSync(folder),
+  rename: (from, to) => renameSync(from, to),
   copy: (from, to) => {
     copyFileSync(from, to);
     chmodSync(to, 0o755);

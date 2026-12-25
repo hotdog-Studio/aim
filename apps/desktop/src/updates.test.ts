@@ -96,8 +96,8 @@ interface Options {
 interface DiskOptions {
   /** The downloaded file: its facts, or false when it is gone. */
   download?: Partial<FileFacts> | false;
-  /** The id of the file system the AppImage's folder is on. */
-  folderDevice?: number;
+  /** The rename into the AppImage's folder fails with this code (`EXDEV`: another mount, whatever the device numbers say). */
+  renameFails?: string;
   /** Room left on the folder's file system. */
   free?: number;
   /** The copy fails with this error (after writing part of the file). */
@@ -109,25 +109,33 @@ interface DiskOptions {
 /** A file system in memory: the downloaded file, the AppImage's folder, and what AIM adds. */
 function memoryDisk(options: DiskOptions = {}) {
   const entries = new Map<string, FileFacts>();
-  if (options.download !== false) entries.set(DOWNLOADED, { size: SIZE, regular: true, device: 1, ...options.download });
-  entries.set(FOLDER, { size: 4096, regular: false, device: options.folderDevice ?? 1 });
-  entries.set(APPIMAGE, { size: 140_000_000, regular: true, device: options.folderDevice ?? 1 });
+  if (options.download !== false) entries.set(DOWNLOADED, { size: SIZE, regular: true, ...options.download });
+  entries.set(FOLDER, { size: 4096, regular: false });
+  entries.set(APPIMAGE, { size: 140_000_000, regular: true });
   const calls: string[] = [];
   const files: InstallFiles = {
     stat: (target) => entries.get(target),
     freeBytes: () => options.free,
     makeFolder: (folder) => {
       calls.push(`makeFolder ${folder}`);
-      entries.set(folder, { size: 4096, regular: false, device: options.folderDevice ?? 1 });
+      entries.set(folder, { size: 4096, regular: false });
+    },
+    rename: (from, to) => {
+      calls.push(`rename ${from} ${to}`);
+      if (options.renameFails !== undefined) throw Object.assign(new Error(`${options.renameFails}: cross-device link not permitted, rename`), { code: options.renameFails });
+      const source = entries.get(from);
+      if (source === undefined) throw Object.assign(new Error('ENOENT: no such file'), { code: 'ENOENT' });
+      entries.delete(from);
+      entries.set(to, source);
     },
     copy: (from, to) => {
       calls.push(`copy ${from} ${to}`);
       const source = entries.get(from);
       if (options.copyFails !== undefined) {
-        entries.set(to, { size: 1000, regular: true, device: options.folderDevice ?? 1 });
+        entries.set(to, { size: 1000, regular: true });
         throw options.copyFails;
       }
-      entries.set(to, { size: options.copyBytes ?? source?.size ?? 0, regular: true, device: options.folderDevice ?? 1 });
+      entries.set(to, { size: options.copyBytes ?? source?.size ?? 0, regular: true });
     },
     remove: (target) => {
       calls.push(`remove ${target}`);
@@ -689,6 +697,9 @@ describe('the install after the stop', () => {
 });
 
 describe('an AppImage update that cannot be moved into place safely', () => {
+  const STAGED = `${COPY}/AIM-1.20.4-x86_64.AppImage`;
+  const ENOSPC = Object.assign(new Error('ENOSPC: no space left on device, copyfile'), { code: 'ENOSPC' });
+
   /** An update that is downloaded on an AppImage, with the disk as `disk` says. */
   async function readyAppImage(disk: DiskOptions = {}, options: Options = {}) {
     const h = setup({ kind: 'appimage', script: { check: { version: '1.20.4' } }, disk, ...options });
@@ -697,7 +708,7 @@ describe('an AppImage update that cannot be moved into place safely', () => {
     return h;
   }
 
-  /** What the person is told, and the one thing AIM does about it: the old file is not touched, nothing is installed, the state leaves ready and a new check is planned. */
+  /** What the person is told, and the one thing AIM does about it: the old file is not touched, nothing is installed, the state leaves ready, the staging folder is gone and a new check is planned. */
   function expectRefused(h: Awaited<ReturnType<typeof readyAppImage>>, reason: RegExp): void {
     expect(h.updater.quitAndInstall).not.toHaveBeenCalled();
     expect(h.env.AIM_UPDATE_RESTART_PID).toBeUndefined();
@@ -716,21 +727,22 @@ describe('an AppImage update that cannot be moved into place safely', () => {
     expectRefused(h, /downloaded file is gone/);
     expect(h.lines.join('\n')).toMatch(/1\.20\.4 is not installed: .*not there any more/);
     h.script.check = { version: '1.20.4' };
-    h.disk.entries.set(DOWNLOADED, { size: SIZE, regular: true, device: 1 });
+    h.disk.entries.set(DOWNLOADED, { size: SIZE, regular: true });
     await h.fire();
     expect(h.updates.state()).toEqual({ kind: 'ready', version: '1.20.4' });
   });
 
-  it('a downloaded file of the wrong size is not installed either', async () => {
+  it('a downloaded file of the wrong size is not installed either, and is not moved', async () => {
     const h = await readyAppImage();
-    h.disk.entries.set(DOWNLOADED, { size: SIZE - 1, regular: true, device: 1 });
+    h.disk.entries.set(DOWNLOADED, { size: SIZE - 1, regular: true });
     expect(h.updates.installAfterStop(false)).toBe(false);
     expectRefused(h, /not the size it should be/);
+    expect(h.disk.calls).toEqual([]);
   });
 
   it('a download that is not a file is not installed', async () => {
     const h = await readyAppImage();
-    h.disk.entries.set(DOWNLOADED, { size: SIZE, regular: false, device: 1 });
+    h.disk.entries.set(DOWNLOADED, { size: SIZE, regular: false });
     expect(h.updates.installAfterStop(true)).toBe(false);
     expectRefused(h, /not a file/);
   });
@@ -747,15 +759,43 @@ describe('an AppImage update that cannot be moved into place safely', () => {
     expectRefused(h, /lost track/);
   });
 
-  it('another file system with too little room: the copy is not tried, nothing is installed, the person is told', async () => {
-    const h = await readyAppImage({ folderDevice: 2, free: SIZE - 1 });
+  it('a rename that works moves nothing but the one file: nothing is copied, the updater is given the staged file, and the folder is removed after the install', async () => {
+    const h = await readyAppImage();
+    let seen: { file: string; staged: FileFacts | undefined; cache: boolean; oldFile: boolean } | undefined;
+    h.updater.quitAndInstall.mockImplementation(() => {
+      seen = { file: h.moving.file, staged: h.disk.entries.get(h.moving.file), cache: h.disk.entries.has(DOWNLOADED), oldFile: h.disk.entries.has(APPIMAGE) };
+    });
+    expect(h.updates.installAfterStop(true)).toBe(true);
+    expect(seen).toEqual({ file: STAGED, staged: { size: SIZE, regular: true }, cache: false, oldFile: true });
+    expect(h.disk.calls.filter((call) => call.startsWith('copy'))).toEqual([]);
+    expect(h.disk.calls).toContain(`rename ${DOWNLOADED} ${STAGED}`);
+    expect(h.updater.quitAndInstall).toHaveBeenCalledExactlyOnceWith(true, true);
+    expect(h.env.AIM_UPDATE_RESTART_PID).toBe('4242');
+    expect(h.disk.entries.has(COPY)).toBe(false);
+  });
+
+  it('a rename that fails with EXDEV (another mount, even with one device number): the whole file is copied instead, and the updater is given the copy', async () => {
+    const h = await readyAppImage({ renameFails: 'EXDEV', free: SIZE * 2 });
+    let seen: { file: string; staged: FileFacts | undefined; oldFile: boolean } | undefined;
+    h.updater.quitAndInstall.mockImplementation(() => {
+      seen = { file: h.moving.file, staged: h.disk.entries.get(h.moving.file), oldFile: h.disk.entries.has(APPIMAGE) };
+    });
+    expect(h.updates.installAfterStop(true)).toBe(true);
+    expect(h.disk.calls).toContain(`copy ${DOWNLOADED} ${STAGED}`);
+    expect(seen).toEqual({ file: STAGED, staged: { size: SIZE, regular: true }, oldFile: true });
+    expect(h.disk.entries.has(COPY)).toBe(false);
+    expect(h.disk.entries.has(DOWNLOADED)).toBe(true);
+  });
+
+  it('a rename that fails with EXDEV and too little room: the copy is not tried, nothing is installed, the person is told', async () => {
+    const h = await readyAppImage({ renameFails: 'EXDEV', free: SIZE - 1 });
     expect(h.updates.installAfterStop(true)).toBe(false);
     expectRefused(h, /no room/);
     expect(h.disk.calls.filter((call) => call.startsWith('copy'))).toEqual([]);
   });
 
-  it('another file system where the copy fails for lack of space: the old file stays, the temporary copy is gone, no install starts, the person is told', async () => {
-    const h = await readyAppImage({ folderDevice: 2, free: undefined, copyFails: Object.assign(new Error('ENOSPC: no space left on device, copyfile'), { code: 'ENOSPC' }) });
+  it('a copy that fails for lack of space: the old file stays, the staging folder is gone, no install starts, the person is told', async () => {
+    const h = await readyAppImage({ renameFails: 'EXDEV', copyFails: ENOSPC });
     expect(h.updates.installAfterStop(true)).toBe(false);
     expectRefused(h, /no room/);
     expect(h.disk.calls).toContain(`remove ${COPY}`);
@@ -763,55 +803,39 @@ describe('an AppImage update that cannot be moved into place safely', () => {
     expect(h.lines.join('\n')).toMatch(/ENOSPC/);
   });
 
-  it('another file system where the copy is refused for want of permission: the old file stays and the person is told', async () => {
-    const h = await readyAppImage({ folderDevice: 2, copyFails: Object.assign(new Error('EACCES: permission denied, copyfile'), { code: 'EACCES' }) });
+  it('a copy that is refused for want of permission: the old file stays and the person is told', async () => {
+    const h = await readyAppImage({ renameFails: 'EXDEV', copyFails: Object.assign(new Error('EACCES: permission denied, copyfile'), { code: 'EACCES' }) });
     expect(h.updates.installAfterStop(false)).toBe(false);
     expectRefused(h, /may not write/);
   });
 
-  it('another file system where the copy is cut short without an error: not installed, the copy is removed', async () => {
-    const h = await readyAppImage({ folderDevice: 2, free: SIZE * 2, copyBytes: SIZE - 5 });
+  it('a rename that is refused for want of permission is not retried as a copy', async () => {
+    const h = await readyAppImage({ renameFails: 'EACCES' });
+    expect(h.updates.installAfterStop(false)).toBe(false);
+    expectRefused(h, /may not write/);
+    expect(h.disk.calls.filter((call) => call.startsWith('copy'))).toEqual([]);
+  });
+
+  it('a copy that is cut short without an error: not installed, the staging folder is removed', async () => {
+    const h = await readyAppImage({ renameFails: 'EXDEV', free: SIZE * 2, copyBytes: SIZE - 5 });
     expect(h.updates.installAfterStop(true)).toBe(false);
     expectRefused(h, /could not copy/);
   });
 
-  it('another file system with enough room: the copy is whole before the install starts, the install moves the copy, and the copy folder is removed after it', async () => {
-    const h = await readyAppImage({ folderDevice: 2, free: SIZE * 2 });
-    let seen: { file: string; copy: FileFacts | undefined; oldFile: boolean } | undefined;
-    h.updater.quitAndInstall.mockImplementation(() => {
-      seen = { file: h.moving.file, copy: h.disk.entries.get(h.moving.file), oldFile: h.disk.entries.has(APPIMAGE) };
-    });
-    expect(h.updates.installAfterStop(true)).toBe(true);
-    expect(seen).toEqual({ file: `${COPY}/AIM-1.20.4-x86_64.AppImage`, copy: { size: SIZE, regular: true, device: 2 }, oldFile: true });
-    expect(h.updater.quitAndInstall).toHaveBeenCalledExactlyOnceWith(true, true);
-    expect(h.env.AIM_UPDATE_RESTART_PID).toBe('4242');
-    expect(h.disk.entries.has(COPY)).toBe(false);
+  it('an updater that cannot be pointed at another file: nothing is moved, nothing is installed, the person is told', async () => {
+    const h = await readyAppImage({}, { noInstallFrom: true });
+    expect(h.updates.installAfterStop(true)).toBe(false);
+    expectRefused(h, /cannot be told which file/);
+    expect(h.disk.calls).toEqual([]);
     expect(h.disk.entries.has(DOWNLOADED)).toBe(true);
   });
 
-  it('another file system with an updater that cannot move another file: nothing is installed and the person is told', async () => {
-    const h = await readyAppImage({ folderDevice: 2, free: SIZE * 2 }, { noInstallFrom: true });
-    expect(h.updates.installAfterStop(true)).toBe(false);
-    expectRefused(h, /another disk/);
-  });
-
-  it('the same file system: the install moves the downloaded file as it did, and nothing is copied', async () => {
-    const h = await readyAppImage();
-    h.updater.quitAndInstall.mockImplementation(() => {
-      expect(h.moving.file).toBe(DOWNLOADED);
-    });
-    expect(h.updates.installAfterStop(true)).toBe(true);
-    expect(h.updater.quitAndInstall).toHaveBeenCalledExactlyOnceWith(true, true);
-    expect(h.disk.calls).toEqual([]);
-    expect(h.updater.installFrom).not.toHaveBeenCalled();
-    expect.hasAssertions();
-  });
-
-  it('the file is not asked about for the installer, which has no file of its own to replace', async () => {
+  it('the installer has no file of its own to replace: the file is not asked about', async () => {
     const h = setup({ kind: 'installer', script: { check: { version: '1.20.4' } }, disk: { download: false } });
     await h.begin();
     expect(h.updates.installAfterStop(true)).toBe(true);
     expect(h.updater.quitAndInstall).toHaveBeenCalledTimes(1);
+    expect(h.disk.calls).toEqual([]);
   });
 
   describe('Restart to update', () => {
@@ -830,23 +854,69 @@ describe('an AppImage update that cannot be moved into place safely', () => {
       await h.updates.act();
       expect(h.requestStop).not.toHaveBeenCalled();
       expect(h.updates.state()).toEqual({ kind: 'available', version: '1.20.4', canInstall: false });
+      expect(h.disk.calls).toEqual([]);
     });
 
-    it('another file system with too little room: AIM is not stopped', async () => {
-      const h = await readyAppImage({ folderDevice: 2, free: 10 });
+    it('a copy that fails: AIM is never stopped, says why, and the staging folder is gone', async () => {
+      const h = await readyAppImage({ renameFails: 'EXDEV', copyFails: ENOSPC });
+      await h.updates.act();
+      expect(h.requestStop).not.toHaveBeenCalled();
+      expectRefused(h, /no room/);
+      expect(h.disk.calls).toContain(`remove ${COPY}`);
+    });
+
+    it('too little room for the copy: AIM is not stopped', async () => {
+      const h = await readyAppImage({ renameFails: 'EXDEV', free: 10 });
       await h.updates.act();
       expect(h.requestStop).not.toHaveBeenCalled();
       expectRefused(h, /no room/);
     });
 
-    it('everything in order: AIM is asked to stop, and nothing is copied before it has', async () => {
-      const h = await readyAppImage({ folderDevice: 2, free: SIZE * 2 });
+    it('a staging that works: AIM is asked to stop, and the install after the stop moves the staged file without staging again', async () => {
+      const h = await readyAppImage({ renameFails: 'EXDEV', free: SIZE * 2 });
       await h.updates.act();
       expect(h.requestStop).toHaveBeenCalledExactlyOnceWith('update-restart');
-      expect(h.disk.calls).toEqual([]);
+      expect(h.updater.quitAndInstall).not.toHaveBeenCalled();
+      const staged = h.disk.calls.length;
+      expect(h.disk.entries.get(STAGED)).toEqual({ size: SIZE, regular: true });
+      let moved = '';
+      h.updater.quitAndInstall.mockImplementation(() => {
+        moved = h.moving.file;
+      });
+      expect(h.updates.installAfterStop(true)).toBe(true);
+      expect(moved).toBe(STAGED);
+      expect(h.disk.calls.slice(staged)).toEqual([`remove ${COPY}`]);
+      expect(h.updater.quitAndInstall).toHaveBeenCalledExactlyOnceWith(true, true);
+    });
+
+    it('a staged file that has gone by the time AIM has stopped: not installed, the person is told', async () => {
+      const h = await readyAppImage();
+      await h.updates.act();
+      h.disk.entries.delete(STAGED);
+      expect(h.updates.installAfterStop(true)).toBe(false);
+      expectRefused(h, /downloaded file is gone/);
+    });
+
+    it('a stop that was cancelled leaves the staged file for the next try, and the end of the app removes it', async () => {
+      const h = await readyAppImage();
+      await h.updates.act();
+      await h.updates.act();
+      expect(h.disk.calls.filter((call) => call.startsWith('rename'))).toHaveLength(1);
+      expect(h.disk.entries.has(STAGED)).toBe(true);
+      h.updates.dispose();
+      expect(h.disk.entries.has(COPY)).toBe(false);
+    });
+  });
+
+  describe('a quit that installs', () => {
+    it('stages after the stop, and a failure there quits with the old file whole', async () => {
+      const h = await readyAppImage({ renameFails: 'EXDEV', copyFails: ENOSPC });
+      expect(h.updates.installAfterStop(false)).toBe(false);
+      expectRefused(h, /no room/);
     });
   });
 });
+
 
 describe('the feed override of a test', () => {
   const accepted = ['http://127.0.0.1:8123/feed', 'http://localhost:8123/', 'http://[::1]:8123/feed/', 'http://127.0.0.1/'];

@@ -12,7 +12,7 @@
 import path from 'node:path';
 import type { InstallKind } from './install-kind.ts';
 import { smokeIsOn } from './smoke.ts';
-import { checkAppImageInstall, prepareAppImageInstall } from './update-install.ts';
+import { stageAppImage, stagedIntact } from './update-install.ts';
 import type { DownloadedFile, InstallFiles, Refusal } from './update-install.ts';
 
 /** How long after a check ended the next one is made. */
@@ -254,6 +254,7 @@ export function createUpdates(deps: UpdatesDeps): Updates {
       return;
     }
     if (held.state.kind === 'failed') return;
+    dropStaged();
     say(`${FAILED_LABELS[what]} failed: ${detail}`);
     setState({ kind: 'failed', what, message });
     scheduleNext(retried ? CHECK_EVERY_MS : RETRY_AFTER_MS);
@@ -273,6 +274,13 @@ export function createUpdates(deps: UpdatesDeps): Updates {
 
   /** The update file as the updater's last `update-downloaded` named it. */
   let downloaded: DownloadedFile = { path: undefined, size: undefined };
+  /** The update file as AIM put it in the AppImage's own folder (`stageAppImage`): made when "Restart to update" is pressed (or at the install on a quit), used by the install, removed after it or when the update is given up. */
+  let staged: { file: string; size: number; cleanup: () => void } | undefined;
+
+  const dropStaged = (): void => {
+    staged?.cleanup();
+    staged = undefined;
+  };
 
   const canInstall = (): boolean => deps.kind === 'installer' || (deps.kind === 'appimage' && appImageReplaceable());
 
@@ -410,30 +418,44 @@ export function createUpdates(deps: UpdatesDeps): Updates {
     return run;
   }
 
-  /** The update was not installed because of its file: the old AIM stays untouched, the person is told why, and the next check tries again. */
+  /** The update was not installed because of its file: the old AIM stays untouched, what was staged is removed, the person is told why, and the next check tries again. */
   function refuseInstall(version: string, refusal: Refusal): void {
+    dropStaged();
     say(`${version} is not installed: ${refusal.detail}. The AppImage is not touched`);
     fail('update', refusal.detail, `${refusal.reason}${REFUSED_TAIL}`);
   }
 
   /**
-   * Whether an AppImage update that is ready can be installed now, looked at before anything is stopped: the AppImage and its folder can be written, and the downloaded file is there
-   * with its size and fits next to the AppImage. When it cannot, the state says so and this answers false. The installer has no file of its own to replace and is not asked.
+   * Whether an AppImage update that is ready can be installed now, looked at before anything is stopped, and made ready for it: the AppImage and its folder can be written, and the
+   * downloaded file is there with its size and has been put in the AppImage's own folder (by a rename, or by a whole copy: `stageAppImage`), where the updater's move cannot fail
+   * for room or leave a mount. An update staged already (by "Restart to update", before the stop) is only looked at again. When it cannot, the state says so and this answers false.
+   * The installer has no file of its own to replace and is not asked.
    */
   function installPossible(version: string): boolean {
     const appImage = deps.env.APPIMAGE;
     if (deps.kind !== 'appimage' || appImage === undefined) return true;
     // The AppImage or its folder may have been locked since the download: the updater would delete the file and then fail to put the new one there.
     if (!appImageReplaceable()) {
+      dropStaged();
       setState({ kind: 'available', version, canInstall: false });
       say(`this copy cannot install ${version} itself: the AppImage or its folder is not writable now, so nothing is installed and the release page is the way`);
       return false;
     }
-    const checked = checkAppImageInstall(deps.files, appImage, downloaded);
-    if (!checked.ok) {
-      refuseInstall(version, checked);
+    if (staged !== undefined) {
+      if (stagedIntact(deps.files, staged)) return true;
+      refuseInstall(version, { reason: 'the downloaded file is gone.', detail: 'the staged file is not there any more' });
       return false;
     }
+    if (live?.installFrom === undefined) {
+      refuseInstall(version, { reason: 'this copy of AIM cannot be told which file to move, so it cannot install the new version.', detail: 'the updater cannot be told to move another file' });
+      return false;
+    }
+    const result = stageAppImage(deps.files, appImage, downloaded);
+    if (!result.ok) {
+      refuseInstall(version, result);
+      return false;
+    }
+    staged = result;
     return true;
   }
 
@@ -479,34 +501,6 @@ export function createUpdates(deps: UpdatesDeps): Updates {
     void check();
   }
 
-  /**
-   * What the install needs before it starts: nothing for the installer; for an AppImage the checks, and the whole copy beside the old file when the new one is on another
-   * file system, with the updater pointed at the copy. Undefined when the install must not start (said, and the state changed).
-   */
-  function planInstall(version: string): { cleanup: () => void } | undefined {
-    const appImage = deps.env.APPIMAGE;
-    if (deps.kind !== 'appimage' || appImage === undefined) return { cleanup: () => undefined };
-    if (!installPossible(version)) return undefined;
-    const plan = prepareAppImageInstall(deps.files, appImage, downloaded);
-    if (!plan.ok) {
-      refuseInstall(version, plan);
-      return undefined;
-    }
-    const redirect = plan.file !== downloaded.path;
-    if (redirect && live?.installFrom === undefined) {
-      plan.cleanup();
-      refuseInstall(version, { reason: 'the new version is on another disk than the AppImage and this copy of AIM cannot move it across.', detail: 'the updater cannot be told to move another file' });
-      return undefined;
-    }
-    if (redirect) live?.installFrom?.(plan.file);
-    return {
-      cleanup: () => {
-        if (redirect) live?.installFrom?.(undefined);
-        plan.cleanup();
-      },
-    };
-  }
-
   function installAfterStop(restart: boolean): boolean {
     const state = held.state;
     if (live === undefined || installing || state.kind !== 'ready') return false;
@@ -514,9 +508,10 @@ export function createUpdates(deps: UpdatesDeps): Updates {
       say(`${state.version} stays ready: automatic updates are off, so a quit installs nothing`);
       return false;
     }
-    // An AppImage update is installed only when its file is there and can be put in place: the updater deletes the old AppImage before it moves the new one in.
-    const plan = planInstall(state.version);
-    if (plan === undefined) return false;
+    // An AppImage update is installed only from a file that is staged in the AppImage's own folder: the updater deletes the old AppImage before it moves the new one in.
+    if (!installPossible(state.version)) return false;
+    const moving = staged;
+    if (moving !== undefined) live.installFrom?.(moving.file);
     installing = true;
     // The program the installer or the new AppImage starts waits for this process to be gone (entry.ts).
     deps.env.AIM_UPDATE_RESTART_PID = String(deps.pid);
@@ -528,13 +523,17 @@ export function createUpdates(deps: UpdatesDeps): Updates {
       say(`install of ${state.version} failed: ${firstLine(error)}`);
       return false;
     } finally {
-      plan.cleanup();
+      if (moving !== undefined) {
+        live.installFrom?.(undefined);
+        dropStaged();
+      }
     }
     return true;
   }
 
   function dispose(): void {
     disposed = true;
+    dropStaged();
     cancelNext?.();
     cancelNext = undefined;
     for (const [event, listener] of listeners) live?.removeListener?.(event, listener);

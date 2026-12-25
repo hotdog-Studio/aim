@@ -175,7 +175,7 @@ export function createLinuxPortHolders(deps: LinuxPortHolderDeps, endBoundMs = E
   /**
    * The parent as the judge sees it: its program is the one word when it is a live AIM of this install, as it is when its file was replaced since it started. A server whose
    * environment does not say which install it belongs to, or says this config folder while its program is not this install's Node by its own APPDIR, is not told apart from this
- * install's: its program is left out, as an unreadable one is (fail closed).
+   * install's: its program is left out, as an unreadable one is (fail closed).
    */
   function parentView(parent: NonNullable<PortHolder['parent']>): NonNullable<PortHolder['parent']> {
     if (parent.path === undefined) return parent;
