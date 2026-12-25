@@ -4,9 +4,11 @@
 // install starts only from a file that AIM has already put in the AppImage's own folder, in a folder of its own: renamed there from the updater's cache when that is one mount, else
 // copied there whole (room checked, size checked). The updater is then pointed at that file, and its move is a rename inside one folder, which cannot run out of room or leave a mount.
 // Plain logic: every file system call is a parameter (`InstallFiles`), so each path runs on a fake; nothing here loads Electron.
-import { mkdirSync, renameSync, rmSync, statSync, statfsSync } from 'node:fs';
+import { mkdirSync, rmSync, statSync, statfsSync } from 'node:fs';
 import { chmod, copyFile } from 'node:fs/promises';
 import path from 'node:path';
+import { renameRetry } from './rename-retry.ts';
+import type { RenameRetryDeps } from './rename-retry.ts';
 
 /** What the file system says of a path. */
 export interface FileFacts {
@@ -23,8 +25,11 @@ export interface InstallFiles {
   freeBytes: (folder: string) => number | undefined;
   /** Makes one new folder; it fails when it is there already. */
   makeFolder: (folder: string) => void;
-  /** Moves a file by a rename; it fails with `EXDEV` when the two places are not one mount. */
-  rename: (from: string, to: string) => void;
+  /**
+   * Moves a file into place in one step (a finished file, so a refusal that a scanner or an indexer causes for a moment is retried, as everywhere in the shell: `rename-retry.ts`);
+   * it rejects with `EXDEV`, at once, when the two places are not one mount.
+   */
+  move: (from: string, to: string) => Promise<void>;
   /** Copies a file whole, with the mode an AppImage needs (it runs); it rejects when it cannot. It is asynchronous: a copy to a slow card takes seconds, and the main process must go on answering. */
   copy: (from: string, to: string) => Promise<void>;
   /** Removes a file or a folder with what is in it; nothing is said when it is not there. */
@@ -109,7 +114,7 @@ export async function stageAppImage(files: InstallFiles, appImage: string, downl
   }
   let how: 'rename' | 'copy' = 'rename';
   try {
-    files.rename(checked.file, target);
+    await files.move(checked.file, target);
   } catch (error) {
     if (codeOf(error) !== 'EXDEV') return failed(moveRefusal(error, 'move'));
     const free = files.freeBytes(folder);
@@ -136,8 +141,9 @@ export function stagedIntact(files: InstallFiles, staged: { file: string; size: 
   return facts?.regular === true && facts.size === staged.size;
 }
 
-/** The real calls. */
-export const nodeInstallFiles: InstallFiles = {
+/** The real calls; `retry` replaces the seams of the move's retry (a test refuses a rename and skips the waits). */
+export const installFilesWith = (retry: RenameRetryDeps = {}): InstallFiles => ({
+  move: (from, to) => renameRetry(from, to, retry),
   stat: (target) => {
     try {
       const found = statSync(target);
@@ -155,10 +161,12 @@ export const nodeInstallFiles: InstallFiles = {
     }
   },
   makeFolder: (folder) => mkdirSync(folder),
-  rename: (from, to) => renameSync(from, to),
   copy: async (from, to) => {
     await copyFile(from, to);
     await chmod(to, 0o755);
   },
   remove: (target) => rmSync(target, { recursive: true, force: true }),
-};
+});
+
+/** The real calls. */
+export const nodeInstallFiles: InstallFiles = installFilesWith();

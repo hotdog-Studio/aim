@@ -123,7 +123,7 @@ function memoryDisk(options: DiskOptions = {}) {
       calls.push(`makeFolder ${folder}`);
       entries.set(folder, { size: 4096, regular: false });
     },
-    rename: (from, to) => {
+    move: async (from, to) => {
       calls.push(`rename ${from} ${to}`);
       if (options.renameFails !== undefined) throw Object.assign(new Error(`${options.renameFails}: cross-device link not permitted, rename`), { code: options.renameFails });
       const source = entries.get(from);

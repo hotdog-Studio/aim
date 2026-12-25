@@ -59,7 +59,7 @@ describe('the refusals of the staging, and the real calls it makes', () => {
     const download = downloadIn(tmpdir());
     await nodeInstallFiles.copy(download, path.join(folder, 'AIM.AppImage'));
     expect(nodeInstallFiles.stat(path.join(folder, 'AIM.AppImage'))).toMatchObject({ size: SIZE, regular: true });
-    nodeInstallFiles.rename(path.join(folder, 'AIM.AppImage'), path.join(folder, 'Moved.AppImage'));
+    await nodeInstallFiles.move(path.join(folder, 'AIM.AppImage'), path.join(folder, 'Moved.AppImage'));
     expect(nodeInstallFiles.stat(path.join(folder, 'AIM.AppImage'))).toBeUndefined();
     expect(nodeInstallFiles.stat(path.join(folder, 'Moved.AppImage'))).toMatchObject({ size: SIZE });
     nodeInstallFiles.remove(folder);

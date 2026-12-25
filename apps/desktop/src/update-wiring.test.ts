@@ -356,9 +356,7 @@ describe('the chain from the updater to the shell and back', () => {
         stat: (target) => (present.has(target) ? { size: present.get(target) ?? 0, regular: target !== '/home/anna/Apps' } : undefined),
         freeBytes: () => SIZE * 10,
         makeFolder: (folder) => void present.set(folder, 0),
-        rename: () => {
-          throw Object.assign(new Error('cross-device link'), { code: 'EXDEV' });
-        },
+        move: () => Promise.reject(Object.assign(new Error('cross-device link'), { code: 'EXDEV' })),
         copy: async (from, to) => {
           await new Promise<void>((resolve) => {
             finishCopy = resolve;
