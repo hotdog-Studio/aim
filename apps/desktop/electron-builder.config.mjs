@@ -186,8 +186,8 @@ export function createConfig({ version = releaseVersion(), serverDir = SERVER_BU
     // here); a `beforeBuild` that answers false is the packager's own way to say "node_modules are handled outside": no rebuild, no collection, no pnpm.
     beforeBuild: () => false,
     // The server folder, the notice and the licence beside the archive. A program cannot be started from inside an archive, so `aim/` (Node, the helper, the tools) is plain files.
-    // The five optional tools are left out of the app's archive: the installer carries each as an archive of its own and unpacks the ticked ones after the app (installer.nsh), and the
-    // build puts them back into the unpacked app and the zip (scripts/build-desktop.mjs), which stay whole.
+    // The server folder is copied whole, except on Windows (`toolIds`): there the five optional tools are left out of the app's archive, because the installer carries each as an archive of
+    // its own and unpacks the ticked ones after the app (installer.nsh); the build puts them back into the unpacked app and the zip (scripts/build-desktop.mjs), which stay whole.
     extraResources: [
       { from: serverDir, to: SERVER_FOLDER, filter: serverFilter(toolIds, platformKey(platform, arch)) },
       { from: path.join(ROOT, 'THIRD-PARTY-NOTICES.md'), to: 'THIRD-PARTY-NOTICES.md' },

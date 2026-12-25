@@ -128,7 +128,7 @@ describe('lockIsHeld on Linux: the boot id and the two start times (the worker\'
     expect(await held(answering, { ...boot('boot-a'), ...started('777'), pipeAnswers: () => Promise.resolve(false) })).toBe(false);
   });
 
-  it('a boot id or a start time that cannot be read at all is held, never free', async () => {
+  it('a lock that names a boot id and a start time is held when the boot id cannot be read, and held when the start time cannot be read, never free', async () => {
     const timed = lockOf({ proof: undefined, bootId: 'boot-a', procStart: '777' });
     expect(await held(timed, { bootId: () => Promise.reject(new Error('EACCES')) })).toBe(true);
     expect(await held(timed, { ...boot('boot-a'), startTimeOf: () => Promise.reject(new Error('EACCES')) })).toBe(true);

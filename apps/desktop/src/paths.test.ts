@@ -186,4 +186,3 @@ describe('desktopPaths and the core: one rule for the config folder', () => {
     expect(desktopPaths('linux', { HOME: '/home/anna' }, known).importRoot).toBe(core.importRoot);
   });
 });
-

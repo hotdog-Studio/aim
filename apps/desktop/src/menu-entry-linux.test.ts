@@ -386,6 +386,15 @@ describe('the switch: set', () => {
     expect(run).toHaveBeenCalledExactlyOnceWith(UPDATE_DATABASE, [APPLICATIONS], 10_000);
   });
 
+  it('off with the icons there and no entry removes the icons and does not run the database refresh (nothing about the menu changed)', async () => {
+    const files = Object.fromEntries(ICON_FILES.map((file) => [file, 'png']));
+    const { control, calls, held, run } = menuOf({ files });
+    await control.set(false);
+    expect(changes(calls)).toEqual([`remove ${ENTRY}`, ...ICON_FILES.map((file) => `remove ${file}`)]);
+    expect(held.size).toBe(0);
+    expect(run).not.toHaveBeenCalled();
+  });
+
   it('off when nothing is there is no error', async () => {
     const { control } = menuOf();
     await expect(control.set(false)).resolves.toBeUndefined();

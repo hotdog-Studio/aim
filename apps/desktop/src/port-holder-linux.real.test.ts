@@ -3,6 +3,7 @@
 // function that records.
 import { spawn } from 'node:child_process';
 import type { ChildProcess } from 'node:child_process';
+import { readFileSync } from 'node:fs';
 import { mkdtemp, realpath, rm, symlink } from 'node:fs/promises';
 import net from 'node:net';
 import { tmpdir } from 'node:os';
@@ -18,16 +19,19 @@ const SECRET = 'window-sign-in-secret-7d21';
 /** A program that listens on a loopback port of the kernel's choosing, says which one on its first line, and runs until it is ended. */
 const LISTENER = "const server = require('node:net').createServer(); server.listen(0, '127.0.0.1', () => { console.log(server.address().port); }); setInterval(() => {}, 1000);";
 
+/** The start time (clock ticks since boot) in the text of a /proc/<pid>/stat. */
+const startTicksOf = (stat: string): number | undefined => parseStat(stat)?.startTicks;
+
 const children: ChildProcess[] = [];
-/** Pids of grandchildren that this test made (orphans); each is ended in the clean-up. */
-const orphans: number[] = [];
+/** Grandchildren that this test made (orphans), each with the start time it had when it was recorded; each is ended in the clean-up if it is still that process (a pid can be reused). */
+const orphans: Array<{ pid: number; started: number | undefined }> = [];
 const folders: string[] = [];
 
 afterEach(async () => {
   for (const child of children.splice(0)) child.kill('SIGKILL');
-  for (const pid of orphans.splice(0)) {
+  for (const { pid, started } of orphans.splice(0)) {
     try {
-      process.kill(pid, 'SIGKILL');
+      if (startTicksOf(readFileSync(`/proc/${pid}/stat`, 'utf8')) === started) process.kill(pid, 'SIGKILL');
     } catch {
       // Already gone.
     }
@@ -65,7 +69,7 @@ async function startOrphan(): Promise<{ port: number; pid: number }> {
     intermediate.once('close', () => resolve(all));
   });
   const [port, pid] = text.trim().split('\n').map(Number) as [number, number];
-  orphans.push(pid);
+  orphans.push({ pid, started: startTicksOf(readFileSync(`/proc/${pid}/stat`, 'utf8')) });
   return { port, pid };
 }
 

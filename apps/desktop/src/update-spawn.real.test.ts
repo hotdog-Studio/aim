@@ -90,7 +90,17 @@ async function run(mode: 'plain' | 'clean'): Promise<{ own: Record<string, strin
   child.stderr?.on('data', (chunk: Buffer) => {
     said += chunk.toString('utf8');
   });
-  const code = await new Promise<number | null>((resolve) => child.on('close', resolve));
+  // The wait for the child's end has a bound of its own: a child that hangs is killed and named, and does not outlive the case.
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const hung = new Promise<'hung'>((resolve) => {
+    timer = setTimeout(() => resolve('hung'), WAIT_MS);
+  });
+  const code = await Promise.race([new Promise<number | null>((resolve) => child.on('close', resolve)), hung]);
+  clearTimeout(timer);
+  if (code === 'hung') {
+    child.kill('SIGKILL');
+    throw new Error(`the child did not end within ${WAIT_MS} ms: ${said}`);
+  }
   expect(code, said).toBe(0);
   const until = Date.now() + WAIT_MS;
   while (!existsSync(out) && Date.now() < until) await new Promise((resolve) => setTimeout(resolve, 50));

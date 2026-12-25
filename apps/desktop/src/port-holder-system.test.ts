@@ -266,10 +266,13 @@ describe('signalProcess and sleepMs (the real signal and pause behind the Linux 
       child.once('spawn', resolve);
       child.once('error', reject);
     });
-    signalProcess(child.pid ?? 0, 'SIGTERM');
+    // A child that started has a process id; none would be pid 0, which is the whole process group of this test.
+    const { pid } = child;
+    if (pid === undefined) throw new Error('the child has no process id');
+    signalProcess(pid, 'SIGTERM');
     await exited;
     expect(child.exitCode !== null || child.signalCode !== null).toBe(true);
-    expect(() => signalProcess(child.pid ?? 0, 'SIGKILL')).toThrow();
+    expect(() => signalProcess(pid, 'SIGKILL')).toThrow();
   }, 20_000);
 
   it('sleepMs resolves after the pause', async () => {
