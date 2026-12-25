@@ -12,7 +12,9 @@ const SKIPPED_NAMES = new Set(['.git', 'node_modules', '.aim', '.next', 'dist', 
 
 /** Directories skipped by their path from the root (the .gitignore entries that name a place). */
 const SKIPPED_PATHS = new Set(['config', 'e2e/camera', 'e2e/config', 'e2e/drop', 'e2e/fake', 'e2e/import', 'apps/web/cypress/screenshots', 'apps/web/cypress/videos',
-  'vendor', 'aim-desktop', 'aim-appimage', 'docs/superpowers', 'scripts/sdd', 'apps/desktop/build/icons']);
+  'vendor', 'aim-desktop', 'aim-appimage', 'docs/superpowers', 'scripts/sdd', 'apps/desktop/build/icons',
+  // what the Linux desktop check leaves in the folder it is run from (CHECK_FOLDER and DOWNLOADS of scripts/desktop-check-linux.mjs)
+  'desktop-check', 'Téléchargements']);
 
 /** Folders whose subdirectories are generated and ignored while the files directly in them are tracked (test/fixtures/cards/README.md). */
 const SKIPPED_SUBDIRECTORIES_OF = new Set(['test/fixtures/cards']);

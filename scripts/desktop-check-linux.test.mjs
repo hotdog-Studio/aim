@@ -2,7 +2,7 @@
 // which processes are the run's and which the clean-up may end. Pure and on fakes: no desktop, no app, no process of the system is touched. The run on a real desktop is the lane's.
 import assert from 'node:assert/strict';
 import { execFileSync, spawn } from 'node:child_process';
-import { chmodSync, existsSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
@@ -17,6 +17,7 @@ import { SANDBOX_OFF_LINE } from '../apps/desktop/src/texts.ts';
 import { NO_TRAY_HOST_LINE, TRAY_HOST_ANSWERED_LINE } from '../apps/desktop/src/tray-host-linux.ts';
 import { REFUSED } from '../apps/desktop/src/ipc.ts';
 import { BRIDGE_KEYS, QUIT_LOG } from './app-checks.mjs';
+import { walkFiles } from './list-files.mjs';
 import {
   BOUNDS_MS, CHECK_FOLDER, CHECK_MINUTES, DOWNLOADS, FIRST_FOLDER, NOTIFICATIONS_NAME, OLD_END_MS, RECORD_FOLDER, RESTART_PAGE_MS, SECOND_FOLDER, STEPS, StepFailure, USAGE, WATCHER_NAME,
   appEnvironment, appVariablesOf, archOfFile, keepaliveWords, partialDownloadProblems, updateEnvironment, updateInstalledProblems, updateRestartedProblems, appImageMounts, ownMountPoints, recordObject, cleanUp, cleanUpPlan, cleanUpRecorded, cleanUpReport, desktopJsonText, earlierRunProcesses, endProcesses, entryTextProblems, failedLine, hiddenWindowProblems, isAlive,
@@ -143,6 +144,21 @@ describe('the plan of steps', () => {
       assert.ok(places[key].startsWith(`${WORKSPACE}/${CHECK_FOLDER}/`), `${key} is below the check folder`);
     }
     assert.equal(places.stateFile, undefined, 'the run\'s record is not in the workspace');
+  });
+
+  it('keeps the two folders the check makes in the workspace out of git and out of the file lister\'s walk, so a run in a checkout leaves nothing untracked behind', () => {
+    const ignored = readFileSync(path.join(import.meta.dirname, '..', '.gitignore'), 'utf8').split('\n').map((line) => line.trim());
+    for (const folder of [CHECK_FOLDER, DOWNLOADS]) assert.ok(ignored.includes(`/${folder}/`), `.gitignore names ${folder}, from the root`);
+    const root = mkdtempSync(path.join(tmpdir(), 'aim-check-folders-'));
+    try {
+      for (const folder of [CHECK_FOLDER, DOWNLOADS, 'kept']) {
+        mkdirSync(path.join(root, folder), { recursive: true });
+        writeFileSync(path.join(root, folder, 'x.txt'), 'x\n');
+      }
+      assert.deepEqual(walkFiles(root), ['kept/x.txt']);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
   });
 
   it('keeps the run\'s record in the session\'s runtime folder, and has none when the session has no such folder', () => {
@@ -722,6 +738,8 @@ const OLD_SHELL = 4300;
 const NEW_SHELL = 4410;
 /** The process of the check itself in the fake desktop. */
 const CHECK_PID = 9999;
+/** The FUSE server of the first step's mount, in the fake desktop where it outlives its parent. */
+const MOUNT_SERVER = 6900;
 const SESSION = { HOME: '/home/agent', DISPLAY: ':0', DBUS_SESSION_BUS_ADDRESS: 'unix:path=/run/user/1000/bus', XDG_RUNTIME_DIR: '/run/user/1000', PATH: '/usr/bin' };
 
 /** The page's side of the shell's file of a right start (the shape the real one has, cut down to what the judges read). */
@@ -906,6 +924,12 @@ function fakeDesktop({ flaws = [], extra = {} } = {}) {
     // the FUSE server's keepalive pipe (made by the runtime after 0-2 are open): it ends when nobody holds the read end any more
     pipes.set(4310, [{ fd: 5, inode: '900', end: 'write' }]);
     if (has('keepalive-held')) pipes.set(OLD_SHELL + 1, [{ fd: 40, inode: '900', end: 'read' }]);
+    if (has('check-holds-keepalive')) {
+      add(CHECK_PID, 1, 'node', '/usr/bin/node');
+      pipes.set(CHECK_PID, [{ fd: 900, inode: '900', end: 'read' }]);
+    }
+    if (has('server-only-standard')) pipes.set(4310, [{ fd: 1, inode: '777', end: 'write' }]);
+    if (has('server-reads-failed')) pipes.delete(4310);
     if (has('server-stdout-pipe')) {
       // a runtime the check started with its output in a pipe the check itself reads
       pipes.set(4310, [{ fd: 1, inode: '777', end: 'write' }, { fd: 5, inode: '900', end: 'write' }]);
@@ -958,6 +982,8 @@ function fakeDesktop({ flaws = [], extra = {} } = {}) {
     }
     if (args.includes('--appimage-mount')) {
       add(pid, 1, 'AIM-1.20.4-lin', file);
+      // the runtime's FUSE server detaches from its parent: nobody started it, and it runs the file the stage gave
+      if (has('mount-server-outlives')) add(MOUNT_SERVER, 1, 'AIM-1.20.4-lin', file);
       files.set(outFile, `${MOUNT}\n`);
       mounts.add(MOUNT);
     } else if (path.posix.basename(file) === 'dbus-monitor') {
@@ -1093,6 +1119,8 @@ function fakeDesktop({ flaws = [], extra = {} } = {}) {
       mountinfo: () => Promise.resolve([...[...mounts].map((m) => [m, appImageNameOf(m)]), ...otherMounts].map(([m, name]) => `36 25 0:32 / ${m} ro,nosuid shared:12 - fuse.${name} ${name} ro`).join('\n')),
       environ: (pid) => {
         environReads.set(pid, (environReads.get(pid) ?? 0) + 1);
+        // 'environ-empty-once': the servers of the new AIM are read while they exec, and the first read of each is empty
+        if (has('environ-empty-once') && pid > NEW_SHELL && pid <= NEW_SHELL + 3 && environReads.get(pid) === 1) return Promise.resolve('');
         if (environs.has(pid)) return Promise.resolve(environs.get(pid));
         const named = has('wrong-appimage') ? SECOND_COPY : FIRST_COPY;
         // like the real browser process, whose environment block Chromium overwrites with NULs; the embedded node it started keeps its own
@@ -1106,7 +1134,9 @@ function fakeDesktop({ flaws = [], extra = {} } = {}) {
       pipeEnds: (pid) => {
         if (has('keepalive-unreadable') || !procs.has(pid)) return Promise.resolve(undefined); // unreadable, or no such process
         // 'keepalive-failed-reads': two descriptors of one process could not be read (neither is a descriptor that was closed meanwhile)
-        return Promise.resolve({ ends: pipes.get(pid) ?? [], failed: has('keepalive-failed-reads') && pid === OLD_SHELL + 2 ? 2 : 0 });
+        // 'server-reads-failed': one descriptor read of the old FUSE server itself failed
+        const failed = (has('keepalive-failed-reads') && pid === OLD_SHELL + 2 ? 2 : 0) + (has('server-reads-failed') && pid === 4310 ? 1 : 0);
+        return Promise.resolve({ ends: pipes.get(pid) ?? [], failed });
       },
       scan: () => Promise.resolve([...procs].map(([pid, p]) => ({ pid, ...p }))),
       kill: (pid, signal) => {
@@ -1150,7 +1180,7 @@ describe('the run, step by step, on a desktop that goes right', () => {
     const desktop = fakeDesktop();
     await runCheck({ world: desktop.world, appImage: GIVEN });
     const state = parseState(desktop.written.at(-1));
-    assert.deepEqual(state.copies, [FIRST_COPY, SECOND_COPY, NEW_FILE], 'the file the update will make is one of the run\'s copies');
+    assert.deepEqual(state.copies, [GIVEN, FIRST_COPY, SECOND_COPY, NEW_FILE], 'the file the check was given (the first step\'s mount is its) and the file the update will make are among the run\'s copies');
     assert.ok(state.processes.some((p) => p.pid === SHELL && p.started === String(SHELL * 10)));
     assert.deepEqual(state.mounts, [MOUNT, UPDATE_OLD_MOUNT, NEW_MOUNT]);
     assert.equal(desktop.modes.get(RECORD_DIR), 0o700, 'the folder is the user\'s alone');
@@ -1163,6 +1193,69 @@ describe('the run, step by step, on a desktop that goes right', () => {
     desktop.world.procs.kill = () => undefined; // nothing ends
     await runCheck({ world: desktop.world, appImage: GIVEN });
     assert.ok(desktop.files.has(RECORD_FILE));
+  });
+});
+
+describe('the folders of the run in the workspace, once it has ended', () => {
+  const CHECK_PATH = `${WORKSPACE}/${CHECK_FOLDER}`;
+  const DOWNLOADS_PATH = `${WORKSPACE}/${DOWNLOADS}`;
+  const under = (desktop, folder) => [...desktop.files.keys()].filter((file) => file.startsWith(`${folder}/`));
+
+  it('removes the check folder and the downloads folder after a pass: about 0.8 GB of AppImages and caches are not left on the desktop until the next build of the branch', async () => {
+    const desktop = fakeDesktop();
+    const outcome = await runCheck({ world: desktop.world, appImage: GIVEN });
+    assert.equal(outcome.ok, true);
+    assert.deepEqual(under(desktop, CHECK_PATH), []);
+    assert.deepEqual(under(desktop, DOWNLOADS_PATH), []);
+    assert.ok(desktop.files.has(GIVEN), 'the file the stage gave is the build\'s and stays');
+  });
+
+  it('keeps the check folder of a run that failed, for the person who reads its logs, and removes the downloads folder', async () => {
+    const desktop = fakeDesktop({ flaws: ['no-tray'] });
+    const outcome = await runCheck({ world: desktop.world, appImage: GIVEN });
+    assert.equal(outcome.ok, false);
+    assert.ok(under(desktop, CHECK_PATH).length > 0, 'the logs are there');
+    assert.deepEqual(under(desktop, DOWNLOADS_PATH), []);
+  });
+
+  it('keeps both when a process of the run would not end, as the record is kept for the stage\'s clean-up', async () => {
+    const desktop = fakeDesktop({ flaws: ['survivor'] });
+    desktop.world.procs.kill = () => undefined; // nothing ends
+    await runCheck({ world: desktop.world, appImage: GIVEN });
+    assert.ok(under(desktop, CHECK_PATH).length > 0);
+    assert.ok(under(desktop, DOWNLOADS_PATH).length > 0);
+  });
+
+  it('keeps the check folder when the run passed but its clean-up had to end something', async () => {
+    const desktop = fakeDesktop({ flaws: ['mount-server-outlives'] });
+    const outcome = await runCheck({ world: desktop.world, appImage: GIVEN });
+    assert.equal(outcome.ok, false);
+    assert.ok(under(desktop, CHECK_PATH).length > 0);
+    assert.deepEqual(under(desktop, DOWNLOADS_PATH), []);
+  });
+
+  it('touches nothing of an earlier run\'s when the first step failed on its leftovers', async () => {
+    const desktop = fakeDesktop();
+    desktop.add(5002, 1, 'AIM-1.20.4-lin', FIRST_COPY);
+    desktop.files.set(FIRST_COPY, 'appimage');
+    desktop.files.set(`${CHECK_PATH}/state/AIM/logs/shell.log`, 'an earlier run\'s');
+    const outcome = await runCheck({ world: desktop.world, appImage: GIVEN });
+    assert.deepEqual(outcome.results.map((r) => r.id), ['preconditions']);
+    assert.ok(desktop.files.has(FIRST_COPY) && desktop.files.has(`${CHECK_PATH}/state/AIM/logs/shell.log`));
+  });
+
+  it('says on one line what it could not remove and leaves the verdict as it was', async () => {
+    const desktop = fakeDesktop();
+    const remove = desktop.world.fs.rm;
+    let removals = 0;
+    desktop.world.fs.rm = (target) => {
+      // the check folder is removed once at the start (to make it fresh) and once at the end
+      if (target === CHECK_PATH && (removals += 1) === 2) return Promise.reject(new Error('EBUSY: resource busy'));
+      return remove(target);
+    };
+    const outcome = await runCheck({ world: desktop.world, appImage: GIVEN });
+    assert.equal(outcome.ok, true);
+    assert.ok(desktop.lines.includes(`desktop-check: could not remove ${CHECK_PATH}: EBUSY: resource busy`), desktop.lines.slice(-3).join('\n'));
   });
 });
 
@@ -1658,10 +1751,17 @@ describe('the update round', () => {
   });
 
   it('copies the file instead when it cannot be linked, and says so', async () => {
-    const { desktop, outcome } = await failing(['link-fails']);
+    const desktop = fakeDesktop({ flaws: ['link-fails'] });
+    const copied = [];
+    const copy = desktop.world.fs.copy;
+    desktop.world.fs.copy = (from, to) => {
+      copied.push([from, to]); // the folder is removed when the run passes, so the copy is seen as it is made
+      return copy(from, to);
+    };
+    const outcome = await runCheck({ world: desktop.world, appImage: GIVEN });
     assert.equal(outcome.ok, true);
     assert.deepEqual(desktop.linked, []);
-    assert.equal(desktop.files.get(FEED_LINK), 'appimage', 'the same bytes, as a copy');
+    assert.ok(copied.some(([from, to]) => from === GIVEN && to === FEED_LINK), 'the same bytes, as a copy');
     assert.match(desktop.lines[11], /a copy \(the file could not be linked: EXDEV\)/);
   });
 
@@ -1768,6 +1868,47 @@ describe('the update round', () => {
     // a second run of the new file is still two AIMs, however quickly the first came
     const two = await failing(['install-at-ready', 'two-aims']);
     assert.match(two.failed[0].line, /the run's new FUSE mounts: expected exactly one, observed 2:/);
+  });
+
+  it('counts the file the stage gave among the run\'s copies: the FUSE server of the first step\'s mount is recorded and ended even when it outlives the process that started it', async () => {
+    const { desktop, outcome } = await failing(['mount-server-outlives']);
+    const record = desktop.written.map((text) => parseState(text)).find((state) => state.processes.some((p) => p.pid === MOUNT_SERVER));
+    assert.ok(record, 'a record names the server');
+    assert.ok(record.copies.includes(GIVEN));
+    assert.ok(outcome.cleanUp.ended.some((e) => e.pid === MOUNT_SERVER), 'the check\'s own clean-up ends it');
+    assert.deepEqual([...desktop.procs.keys()], [1], 'nothing of the run is left');
+  });
+
+  it('ends the FUSE server of the first step\'s mount from the record when the run could not end it, as the stage\'s clean-up does', async () => {
+    const desktop = fakeDesktop({ flaws: ['mount-server-outlives'] });
+    desktop.world.procs.kill = (pid) => {
+      if (pid !== MOUNT_SERVER) desktop.procs.delete(pid);
+    };
+    await runCheck({ world: desktop.world, appImage: GIVEN }); // the server stays: its record stays with it
+    assert.ok(desktop.procs.has(MOUNT_SERVER));
+    assert.ok(desktop.files.has(RECORD_FILE));
+    desktop.world.procs.kill = (pid) => desktop.procs.delete(pid);
+    const report = await cleanUpRecorded({ world: desktop.world });
+    assert.equal(report.code, 1);
+    assert.match(report.lines.join('\n'), new RegExp(String.raw`AIM-1\.20\.4-lin \(pid ${MOUNT_SERVER}, TERM\)`));
+    assert.equal(desktop.procs.has(MOUNT_SERVER), false);
+  });
+
+  it('reads the environment of a mount\'s processes again when the first read was empty (a read during an exec): such a mount is not remembered as another program\'s', async () => {
+    const { desktop, outcome } = await failing(['environ-empty-once']);
+    assert.equal(outcome.ok, true, desktop.lines.join('\n'));
+    assert.ok(desktop.environReads.get(NEW_SHELL + 1) >= 2, 'it was read again');
+  });
+
+  it('never names the check\'s own process as what holds the keepalive pipe, though it holds the read end at a high descriptor', async () => {
+    const line = (await failing(['old-stays', 'check-holds-keepalive'])).failed[0].line;
+    assert.match(line, /what keeps the old FUSE server AIM-1\.20\.4-lin \(pid 4310\) alive: no process holds the read end of its keepalive pipe \(pipe:\[900\]\)/);
+    assert.doesNotMatch(line, /pid 9999/);
+  });
+
+  it('says the server\'s own descriptor reads failed, and that its only pipe is at a standard descriptor, where each is the case', async () => {
+    assert.match((await failing(['old-stays', 'server-reads-failed'])).failed[0].line, /what keeps the old FUSE server AIM-1\.20\.4-lin \(pid 4310\) alive: 1 descriptor read of its own failed, so its keepalive pipe may be the one that could not be read/);
+    assert.match((await failing(['old-stays', 'server-only-standard'])).failed[0].line, /what keeps the old FUSE server AIM-1\.20\.4-lin \(pid 4310\) alive: no pipe above its standard descriptors \(its only pipes are at 0 to 2\)/);
   });
 
   it('fails step 13 when the old file is left, naming it', async () => {
@@ -1965,6 +2106,8 @@ describe('what the update round judges, on its own', () => {
     assert.match(keepaliveWords({ server, serverPipes: ['900'], holders: [], unreadable: 3, scanned: 40 }), /no process holds the read end .* among the 37 that could be read \(3 of 40 could not\)$/);
     assert.match(keepaliveWords({ server, serverPipes: undefined, holders: [], unreadable: 0, scanned: 0 }), /its descriptors could not be read$/);
     assert.match(keepaliveWords({ server, serverPipes: [], holders: [], unreadable: 0, scanned: 0 }), /it holds no pipe it writes to$/);
+    assert.match(keepaliveWords({ server, serverPipes: [], holders: [], unreadable: 0, scanned: 0, serverFailed: 2 }), /2 descriptor reads of its own failed, so its keepalive pipe may be the one that could not be read$/);
+    assert.match(keepaliveWords({ server, serverPipes: [], holders: [], unreadable: 0, scanned: 0, standardOnly: true }), /no pipe above its standard descriptors \(its only pipes are at 0 to 2\)$/);
   });
 
   const downloaded = 'aim: update: updater: Full: 401,408.14 KB, To download: 12.5 KB (0%)';

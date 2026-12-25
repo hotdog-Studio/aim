@@ -66,7 +66,7 @@ import { configHome, dataHome, desktopEntryText, readDesktopEntry } from '../app
 import { appImageFileName, updateFileName } from './appimage-names.mjs';
 import { ackedLaunchProblems, appImageProblems, loadedAppProblems, logProblems, QUIT_LOG, sandboxRunProblems, splitSmokeOutput, trayProblems } from './app-checks.mjs';
 import { decodeXString, isViewable, parseEnviron, parseWindowIds, parseWindowProperties } from './app-inspect.mjs';
-import { parseProcStat } from './preflight-native.mjs';
+import { parseProcStat, withoutDeletedMark } from './preflight-native.mjs';
 import { nextPatch, serveUpdateFeed } from './update-feed.mjs';
 
 const { AbortSignal, fetch } = globalThis;
@@ -810,7 +810,7 @@ export function createWorld({ env, log = console.log, trace = false }) {
       },
       exe: async (pid) => {
         try {
-          return (await readlink(`/proc/${pid}/exe`)).replace(/ \(deleted\)$/, '');
+          return withoutDeletedMark(await readlink(`/proc/${pid}/exe`));
         } catch {
           return undefined;
         }
@@ -821,10 +821,7 @@ export function createWorld({ env, log = console.log, trace = false }) {
           names.map(async (name) => {
             try {
               const parsed = parseProcStat(await readFile(`/proc/${name}/stat`, 'utf8'));
-              const exe = await readlink(`/proc/${name}/exe`).then(
-                (link) => link.replace(/ \(deleted\)$/, ''),
-                () => undefined,
-              );
+              const exe = await readlink(`/proc/${name}/exe`).then(withoutDeletedMark, () => undefined);
               return parsed === undefined ? [] : [{ pid: Number(name), ppid: parsed.ppid, started: parsed.started, name: parsed.name, state: parsed.state, exe }];
             } catch {
               return [];
@@ -978,8 +975,8 @@ export function createContext({ world, appImage, expectSandbox = 'off' }) {
   return ctx;
 }
 
-/** Every file whose FUSE server is the run's: the two copies and the file an update makes. */
-const copiesOf = (ctx) => [...ctx.places.copies, ...ctx.extraCopies];
+/** Every file whose FUSE server is the run's: the file the stage gave (the first step's mount is of it), the two copies and the file an update makes. */
+const copiesOf = (ctx) => [ctx.appImage, ...ctx.places.copies, ...ctx.extraCopies];
 
 /** Starts the bound of a step: every wait of the step ends at this deadline. */
 function beginStep(ctx, boundMs) {
@@ -1001,7 +998,7 @@ async function ownMounts(ctx, list, mounts) {
   const environs = new Map([...read].map(([pid, text]) => [pid, appVariablesOf(text)]));
   const own = ownMountPoints({ mounts, before: ctx.baselineMounts, list, roots: ctx.roots, printed: [], copies: copiesOf(ctx), environs });
   for (const point of unknown) {
-    const complete = under(point).every((p) => read.get(p.pid) !== undefined);
+    const complete = under(point).every((p) => (read.get(p.pid) ?? '') !== ''); // an empty environment is a read during an exec, not a read
     if (!own.includes(point) && complete) ctx.notOurs.set(point, signatureOf(point));
   }
   for (const point of own) ctx.notOurs.delete(point);
@@ -1732,16 +1729,23 @@ async function stepUpdateInstalled(ctx) {
   return `the log says it is installing ${u.next} and starting it and that the AppImage is now ${u.newFile}; the old file is gone, and the new one is there and executable (mode ${((await world.fs.mode(u.newFile)) ?? 0).toString(8)})`;
 }
 
+/** What to say of a server that holds no pipe it writes to above descriptors 0 to 2: that some of its own descriptor reads failed, that its pipes are only the standard ones, or that it has none. */
+function noPipeWords({ serverFailed, standardOnly }) {
+  if (serverFailed > 0) return `${serverFailed} descriptor read${serverFailed === 1 ? '' : 's'} of its own failed, so its keepalive pipe may be the one that could not be read`;
+  return standardOnly ? 'no pipe above its standard descriptors (its only pipes are at 0 to 2)' : 'it holds no pipe it writes to';
+}
+
 /**
  * The sentence for an old FUSE server that outlives the old AIM: what keeps it alive is the read end of the pipe it holds the write end of (the runtime ends the server when nobody holds that read end any more).
  * `serverPipes` are the inodes of the pipes the server writes to (undefined when its descriptors could not be read), `holders` the other processes that hold a read end of one of them (`{ pid, name, exe }`),
  * `scanned` how many processes were looked at, `unreadable` how many of those had descriptors that could not be listed, and `failed` how many single descriptor reads failed (what such a read could not see
- * may be the holder, so with any the sentence never says that nobody holds the read end).
+ * may be the holder, so with any the sentence never says that nobody holds the read end). `serverFailed` is how many of the server's own descriptor reads failed and `standardOnly` that all it writes to is
+ * at descriptors 0 to 2: each is said where the server shows no pipe above them.
  */
-export function keepaliveWords({ server, serverPipes, holders, unreadable, scanned, failed = 0 }) {
+export function keepaliveWords({ server, serverPipes, holders, unreadable, scanned, failed = 0, serverFailed = 0, standardOnly = false }) {
   const head = `what keeps the old FUSE server ${server.name} (pid ${server.pid}) alive:`;
   if (serverPipes === undefined) return `${head} its descriptors could not be read`;
-  if (serverPipes.length === 0) return `${head} it holds no pipe it writes to`;
+  if (serverPipes.length === 0) return `${head} ${noPipeWords({ serverFailed, standardOnly })}`;
   const pipes = serverPipes.map((inode) => `pipe:[${inode}]`).join(', ');
   const reads = `${failed} descriptor read${failed === 1 ? '' : 's'} failed`;
   const unreadNote = unreadable > 0 ? `; ${unreadable} of the ${scanned} processes could not be read` : '';
@@ -1768,11 +1772,13 @@ async function keepaliveLines(ctx, alive, list) {
   const failed = [...looked.values()].reduce((sum, read) => sum + (read?.failed ?? 0), 0);
   return servers.map((server) => {
     // the runtime makes its keepalive pipe after descriptors 0 to 2 are open, so the server's own 0 to 2 (whatever its starter gave the runtime: a pipe the check reads, say) are not it
-    const serverPipes = (looked.get(server.pid)?.ends ?? []).filter((e) => e.end === 'write' && e.fd > 2).map((e) => e.inode);
-    const readable = looked.get(server.pid) !== undefined;
+    const own = looked.get(server.pid);
+    const writes = (own?.ends ?? []).filter((e) => e.end === 'write');
+    const serverPipes = writes.filter((e) => e.fd > 2).map((e) => e.inode);
+    const readable = own !== undefined;
     // the check's own process is never named: what it holds is its own reading of a pipe
     const holders = list.filter((p) => p.pid !== server.pid && p.pid !== ctx.world.pid && (looked.get(p.pid)?.ends ?? []).some((e) => e.end === 'read' && serverPipes.includes(e.inode)));
-    return keepaliveWords({ server, serverPipes: readable ? [...new Set(serverPipes)] : undefined, holders, unreadable, scanned: list.length, failed });
+    return keepaliveWords({ server, serverPipes: readable ? [...new Set(serverPipes)] : undefined, holders, unreadable, scanned: list.length, failed, serverFailed: own?.failed ?? 0, standardOnly: writes.length > 0 });
   });
 }
 
@@ -1882,6 +1888,17 @@ async function printTails(ctx, log) {
 }
 
 /**
+ * Removes the folders a finished run made in the workspace: the downloads folder (the two copies of the AppImage and the file the update made, about 800 MB) once nothing of the run is alive, and the check folder
+ * (the app's caches and home, and its logs) only when the whole run passed: a failed run keeps its logs for the person who reads them, and the next build of the branch makes the folder fresh. A removal that fails
+ * is said on one line and is not the verdict's.
+ */
+async function removeFolders(ctx, { downloads, check, log }) {
+  const { world, places } = ctx;
+  const folders = [...(downloads ? [places.downloads] : []), ...(check ? [places.check] : [])];
+  await Promise.all(folders.map((folder) => world.fs.rm(folder).catch((error) => log(`${NAME}: could not remove ${folder}: ${error instanceof Error ? error.message : String(error)}`))));
+}
+
+/**
  * The whole check: the steps, then the clean-up of what THIS run recorded (an earlier run's state file is the stage's own clean-up's to read, never this one's).
  * Answers `{ ok, results, cleanUp }`; the run is not ok when the clean-up had to end anything.
  */
@@ -1906,7 +1923,9 @@ export async function runCheck({ world, appImage, expectSandbox = 'off', keepGoi
     }
   }
   const clean = ctx.cleanUpResult.ended.length === 0 && ctx.cleanUpResult.stuck.length === 0;
-  return { ...outcome, ok: outcome.ok && clean, cleanUp: ctx.cleanUpResult };
+  const ok = outcome.ok && clean;
+  if (ctx.recording) await removeFolders(ctx, { downloads: ctx.cleanUpResult.stuck.length === 0, check: ok, log });
+  return { ...outcome, ok, cleanUp: ctx.cleanUpResult };
 }
 
 /**

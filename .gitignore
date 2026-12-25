@@ -27,6 +27,9 @@ aim-stamp-record.json
 aim-desktop/
 aim-desktop-record.json
 aim-appimage/
+# What the Linux desktop check makes in the folder it runs from: the app's folders and logs, and the copies of the AppImage (scripts/desktop-check-linux.mjs removes them when it ends)
+/desktop-check/
+/Téléchargements/
 # Cypress failure screenshots (Jenkins archives them from here)
 apps/web/cypress/screenshots/
 apps/web/cypress/videos/
