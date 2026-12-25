@@ -735,7 +735,7 @@ async function planLine(name, tool, platformDir, platform, root) {
   }
   if (tool.kind === 'deb-set') {
     const hosts = [...new Set(tool.parts.map((part) => new URL(part.url).hostname))].join(', ');
-    return `${name} ${tool.version}: ${tool.parts.length} packages from ${hosts} (${megabytes(downloadBytes(tool))}, ${HOW['deb-set']}, set identity SHA-256 ${archiveIdentity(tool).slice(0, 12)}...) into ${folder}; ${here}`;
+    return `${name} ${tool.version}: ${tool.parts.length} Debian packages from ${hosts} (${megabytes(downloadBytes(tool))}, ${HOW['deb-set']}, set identity SHA-256 ${archiveIdentity(tool).slice(0, 12)}...) into ${folder}; ${here}`;
   }
   const size = tool.size === null ? `up to ${megabytes(tool.maxBytes)}` : megabytes(tool.size);
   return `${name} ${tool.version}: ${tool.url} (${size}, ${HOW[tool.kind]}, SHA-256 ${tool.sha256.slice(0, 12)}...) into ${folder}; ${here}`;
