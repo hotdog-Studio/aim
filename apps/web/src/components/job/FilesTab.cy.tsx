@@ -1,5 +1,6 @@
 import type { TreeNode } from '@aim/core/layout';
 import type { JobFileItem } from '../../server/queries.ts';
+import { PageColumn } from '../PageColumn.tsx';
 import { FilesTab } from './FilesTab.tsx';
 
 type ExportResult = JobFileItem['results'][number];
@@ -393,9 +394,9 @@ describe('<FilesTab>', () => {
     ).as('detail');
     cy.viewport(320, 640);
     cy.mount(
-      <div className="mx-auto max-w-5xl px-4">
+      <PageColumn>
         <FilesTab jobId={1} counts={counts} exporters={exporters} />
-      </div>,
+      </PageColumn>,
     );
     cy.get('#file-7').contains('See details…').click();
     cy.wait('@detail');

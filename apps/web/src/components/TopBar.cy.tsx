@@ -8,6 +8,7 @@ import {
 } from '../../cypress/support/fake-event-source.ts';
 import { emptyState } from '../hooks/applyEvent.ts';
 import { EventsProvider } from '../hooks/EventsProvider.tsx';
+import { PageColumn } from './PageColumn.tsx';
 import { SkipLink } from './SkipLink.tsx';
 import { ThemeToggle } from './ThemeToggle.tsx';
 import { REGION } from './Toasts.tsx';
@@ -318,8 +319,8 @@ function tabTo(count: number, label: string): void {
 }
 const tabToSettings = (): void => tabTo(4, 'Settings');
 const rectOf = (selector: string) => cy.get(selector).first().then(($el) => $el[0]!.getBoundingClientRect());
-/** The bar in the app's own column (`app/(app)/layout.tsx`: `mx-auto max-w-5xl px-4`, 32 px of gutter), as every phone case mounts it. */
-const inColumn = (bar: ReactElement): ReactElement => <div className="mx-auto max-w-5xl px-4">{bar}</div>;
+/** The bar in the app's own column (`PageColumn`: the window's width less 32 px of gutter below 1536 px), as every phone case mounts it. */
+const inColumn = (bar: ReactElement): ReactElement => <PageColumn>{bar}</PageColumn>;
 
 /** The phone widths of the owner's Android, each with login on and off (off has no username and no Log out). */
 const PHONES: ReadonlyArray<readonly [number, number]> = [

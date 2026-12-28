@@ -1,3 +1,4 @@
+import { PageColumn } from '../PageColumn.tsx';
 import { JobActions } from './JobActions.tsx';
 
 const job = { id: 9, files_failed: 2, files_retryable: 2, volume_id: 'SONY-1' };
@@ -136,9 +137,9 @@ describe('<JobActions>', () => {
     ];
     cy.viewport(320, 640);
     cy.mount(
-      <div className="mx-auto max-w-5xl px-4">
+      <PageColumn>
         <JobActions job={job} destinations={destinations} />
-      </div>,
+      </PageColumn>,
     );
     cy.contains('button', 'Open destination folder (USB backup drive in the cupboard)').click();
     cy.get('input[readonly]').should('have.value', long);

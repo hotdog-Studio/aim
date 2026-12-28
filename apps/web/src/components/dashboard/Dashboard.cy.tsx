@@ -10,6 +10,7 @@ import { EventsProvider, useUnreadCount } from '../../hooks/EventsProvider.tsx';
 import type { ExporterRef } from '../../lib/types.ts';
 import { UploadEngine } from '../../lib/upload/engine.ts';
 import type { JobListItem, VolumeListItem } from '../../server/queries.ts';
+import { PageColumn } from '../PageColumn.tsx';
 import { UploadProvider } from '../upload/UploadProvider.tsx';
 import { Dashboard } from './Dashboard.tsx';
 import type { DashboardProps } from './Dashboard.tsx';
@@ -119,14 +120,14 @@ function pickOne(): void {
   cy.get('input[type=file][multiple]').selectFile({ contents: Cypress.Buffer.from('ph0!'), fileName: 'IMG_0001.JPG' }, { force: true });
 }
 
-/** Mounted as the app shell has it: under the upload provider, in the page's centred column. */
+/** Mounted as the app shell has it: under the upload provider, in the page's column. */
 function mountDashboard(props: Partial<DashboardProps> = {}, engine: UploadEngine = stubEngine()): void {
   cy.mount(
     <WithRouter router={stubRouter()}>
       <UploadProvider engine={engine}>
-        <div className="mx-auto max-w-5xl px-4">
+        <PageColumn>
           <Dashboard initial={state()} recent={[]} exporters={[nas]} autoImport serviceOk tz="UTC" {...props} />
-        </div>
+        </PageColumn>
       </UploadProvider>
     </WithRouter>,
   );
