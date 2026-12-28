@@ -493,11 +493,14 @@ describe('linuxTreeOf and linuxTreeLines: where a launch that never answered was
 
     it('hands the lines over as the details come in, so a read that blocks leaves the others', async () => {
       const blocked = { ...withDetails, readFile: (file) => (file === '/proc/602/io' ? new Promise(() => undefined) : withDetails.readFile(file)) };
-      const seen = [];
-      void linuxTreeLines({ pid: 600, io: blocked, onLines: (lines) => seen.push([...lines]) });
-      await sleep(100);
-      assert.match(seen.at(-1)[2], /syscall 17 /);
-      assert.doesNotMatch(seen.at(-1)[2], /rchar/);
+      let handed;
+      const ready = new Promise((resolve) => {
+        handed = resolve;
+      });
+      // The io read never ends: the line is complete when the syscall and the open files are in it.
+      void linuxTreeLines({ pid: 600, io: blocked, onLines: (lines) => (/syscall 17 .*open files: /.test(lines[2]) ? handed(lines[2]) : undefined) });
+      const line = await ready;
+      assert.doesNotMatch(line, /rchar/);
     });
   });
 

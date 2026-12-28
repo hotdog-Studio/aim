@@ -1239,6 +1239,18 @@ describe('runApp', () => {
         assert.match(logLines.find((l) => l.includes('FAILED at')), /^preflight:app: FAILED at relaunch during a quit: expected the launch made while AIM stops to exit 0 within 20 s, observed no exit; .*; not made again: the AIM that was stopping had already ended, so another launch would start a second AIM$/);
       });
 
+      it('makes no second launch for a launch that does not say which shell file it was told, and says why', async () => {
+        const { world, calls, logLines } = fakeWorld({ relaunchHangs: 1 });
+        const launch = world.launch;
+        world.launch = async (...args) => {
+          const made = await launch(...args);
+          return made.timedOut ? { ...made, reportFile: undefined } : made;
+        };
+        assert.equal(await runApp(world), 1);
+        assert.equal(launchesOf(calls), 2);
+        assert.match(logLines.find((l) => l.includes('FAILED at')), /; not made again: the launch did not say which shell file it was told, so it cannot be known that no code of AIM ran$/);
+      });
+
       it('makes no second launch for a launch that ended with another code or could not be started', async () => {
         const { world, calls, logLines } = fakeWorld({ 'launch second during quit': 1, quitSecondLines: [LOCK_REFUSED_LINE, launchWaitLine({ kind: 'waiting' })] });
         assert.equal(await runApp(world), 1);

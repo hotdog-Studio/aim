@@ -442,7 +442,7 @@ async function openFilesOf(io, proc, pid) {
   const regular = targets.filter((entry) => entry !== undefined && isFileByPath(entry.target));
   const files = await Promise.all(
     regular.slice(0, WAIT_FILES_LIMIT).map(async ({ name, target }) => {
-      const info = await io.readFile(`${proc}/${pid}/fdinfo/${name}`).then((text) => text, () => '');
+      const info = await io.readFile(`${proc}/${pid}/fdinfo/${name}`).catch(() => '');
       const pos = info.split('\n').find((line) => line.startsWith('pos:'))?.slice('pos:'.length).trim();
       return { path: target, pos: /^\d+$/.test(pos ?? '') ? pos : 'unknown' };
     }),

@@ -1001,8 +1001,9 @@ export async function runApp(deps) {
   async function launchedWhileStopping(run, proc, step) {
     const first = await d.launch(run, [], LIMITS.secondLaunchMs);
     if (!first.timedOut) return { second: first, again: '' };
-    const file = first.reportFile === undefined ? undefined : path.basename(first.reportFile);
-    if (first.reportFile !== undefined && d.exists(first.reportFile)) return { second: first, again: `; not made again: its shell file ${file} is there, so AIM's own code ran` };
+    // A launch that does not say which shell file it was told cannot be shown to have written none: it is not made again.
+    if (first.reportFile === undefined) return { second: first, again: '; not made again: the launch did not say which shell file it was told, so it cannot be known that no code of AIM ran' };
+    if (d.exists(first.reportFile)) return { second: first, again: `; not made again: its shell file ${path.basename(first.reportFile)} is there, so AIM's own code ran` };
     if (proc.result !== undefined) return { second: first, again: '; not made again: the AIM that was stopping had already ended, so another launch would start a second AIM' };
     d.log(`preflight:app: ${step}: the first launch made while AIM stops never reached AIM and is made once more: ${endOf(first)}; the AIM that was stopping still ran`);
     const second = await d.launch(run, [], LIMITS.secondLaunchMs);
