@@ -1,6 +1,6 @@
 import path from 'node:path';
-import { AUDIO_EXTENSIONS, CAMERA_ROOTS, VIDEO_EXTENSIONS, extOf, isCameraPath, mediaKindOf, thumbPath } from './media.ts';
-import { DEFAULT_EXTENSIONS, parseExtensions } from './settings.ts';
+import { AUDIO_EXTENSIONS, CAMERA_ROOTS, VIDEO_EXTENSIONS, extOf, isCameraPath, mediaKindOf, thumbPath, thumbStorePath } from './media.ts';
+import { DEFAULT_EXTENSIONS, THUMB_SIZE_MAX, THUMB_SIZE_MIN, parseExtensions } from './settings.ts';
 
 const PRO_VIDEO = ['mxf', 'braw', 'r3d', 'crm', 'nev', 'avi', 'mkv', '3gp', '360'];
 const PRO_PHOTO = ['hif', 'mpo', 'gpr', 'iiq', '3fr', 'fff', 'pef', 'nrw', 'srw', 'rwl', 'x3f'];
@@ -45,6 +45,35 @@ describe('mediaKindOf', () => {
 describe('thumbPath', () => {
   it('is <configDir>/thumbs/<jobId>/<rowid>.webp', () => {
     expect(thumbPath(path.join('cfg'), 7, 42)).toBe(path.join('cfg', 'thumbs', '7', '42.webp'));
+  });
+});
+
+describe('thumbStorePath', () => {
+  const sum = 'ab0123456789abcdef0123456789abcd';
+
+  it('is <configDir>/thumbs/by-checksum/<size>/<first two characters>/<checksum>.webp', () => {
+    expect(sum).toHaveLength(32);
+    expect(thumbStorePath('cfg', 160, sum)).toBe(path.join('cfg', 'thumbs', 'by-checksum', '160', 'ab', `${sum}.webp`));
+  });
+
+  it('takes the smallest and the largest size a setting allows', () => {
+    expect(thumbStorePath('cfg', THUMB_SIZE_MIN, sum)).toBe(path.join('cfg', 'thumbs', 'by-checksum', '64', 'ab', `${sum}.webp`));
+    expect(thumbStorePath('cfg', THUMB_SIZE_MAX, sum)).toBe(path.join('cfg', 'thumbs', 'by-checksum', '512', 'ab', `${sum}.webp`));
+  });
+
+  it.each([
+    { why: 'upper case', checksum: sum.toUpperCase() },
+    { why: '31 characters', checksum: sum.slice(1) },
+    { why: '33 characters', checksum: `${sum}0` },
+    { why: 'holding ../', checksum: `../../../etc/passwd${sum}`.slice(0, 32) },
+    { why: 'a path', checksum: `ab/${sum.slice(3)}` },
+    { why: 'empty', checksum: '' },
+  ])('throws a RangeError for a checksum that is $why', ({ checksum }) => {
+    expect(() => thumbStorePath('cfg', 160, checksum)).toThrow(RangeError);
+  });
+
+  it.each([63, 513, 160.5, 0, -160, Number.NaN, Number.POSITIVE_INFINITY])('throws a RangeError for the size %s', (size) => {
+    expect(() => thumbStorePath('cfg', size, sum)).toThrow(RangeError);
   });
 });
 

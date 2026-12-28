@@ -11,7 +11,7 @@ import { notificationHref } from '@aim/core/notifications';
 import type { NotificationDelivery, NotificationLevel, NotificationView, NotifyEventName } from '@aim/core/notifications';
 import { retryableCount } from '@aim/core/retry';
 import { parseRules, resolveSettings, validateRules } from '@aim/core/rules';
-import { normaliseSettings } from '@aim/core/settings';
+import { THUMB_SIZE_MIN, normaliseSettings } from '@aim/core/settings';
 import type { AppSettings } from '@aim/core/settings';
 import { isRecord } from '@aim/core/util';
 import { STRIP_MAX_LIMIT, STRIP_PAGE_SIZE } from '../lib/thumb-strip.ts';
@@ -473,7 +473,8 @@ function attachResults(db: Db, jobId: number, files: JobFileRow[]): JobFileItem[
       byFile.set(r.file_rowid, list);
     }
   }
-  return files.map((f) => ({ ...f, results: byFile.get(f.id) ?? [] }));
+  // `thumb` says where a thumbnail is kept (a folder or a size); the Files API says only whether there is one.
+  return files.map((f) => ({ ...f, thumb: (f.thumb ?? 0) > 0 ? 1 : f.thumb, results: byFile.get(f.id) ?? [] }));
 }
 
 const FILE_ORDER = 'ORDER BY f.relpath, f.id';
@@ -692,20 +693,39 @@ export interface StripFile {
   skipped: boolean;
 }
 
+/** The row whose thumbnail file a file shows: its job and id, its `thumb` (1: the job's folder; from 64: a store size) and its checksum. */
+export interface ThumbSource {
+  jobId: number;
+  rowid: number;
+  thumb: number;
+  checksum: string | null;
+}
+
 /**
- * The id of the row whose thumbnail file `f` shows, else NULL: `f` itself when flagged; for a file
- * skipped as already imported (its own job makes it none), its row in the job that imported it
- * (`previous_job_id`, the same relpath, size and mtime) when that one is flagged. SQLite finds
- * that row by the (relpath, job_id) index: the job_id index alone would scan the whole importing
- * job once per skipped file (a 10,000-file card imported again: seconds, on a synchronous
- * driver), and relpath alone every job that imported a file of that name.
+ * The id of the row whose thumbnail file `f` shows, else NULL: the first of these that has one.
+ * 1. `f` itself, when its `thumb` is above 0 (1: the job's own folder; a size: the thumbnail store).
+ * 2. For a file skipped as already imported, its row in the job that imported it (`previous_job_id`, the same relpath, size
+ *    and mtime), when that row has a thumbnail.
+ * 3. The lowest row that has a store thumbnail (`thumb` from 64) and the same content (the checksum): `f`'s own, or for a file
+ *    skipped as already imported the importing row's. A per-job thumbnail (1) is never taken for a content.
+ * SQLite finds the importing row by the (relpath, job_id) index: the job_id index alone would scan the whole importing
+ * job once per skipped file (a 10,000-file card imported again: seconds, on a synchronous driver), and relpath alone every
+ * job that imported a file of that name. The rows of one content are found by the checksum index.
  */
 const THUMB_ROW_OF_F = `CASE
-  WHEN f.status = 'skipped' AND f.reason = 'already_imported' THEN (
-    SELECT p.id FROM job_files p
-     WHERE p.job_id = f.previous_job_id AND p.relpath = f.relpath AND p.size = f.size AND p.mtime = f.mtime AND p.thumb = 1
-     ORDER BY p.id LIMIT 1)
-  WHEN f.thumb = 1 THEN f.id
+  WHEN f.thumb > 0 THEN f.id
+  ELSE COALESCE(
+    (SELECT p.id FROM job_files p
+      WHERE f.status = 'skipped' AND f.reason = 'already_imported'
+        AND p.job_id = f.previous_job_id AND p.relpath = f.relpath AND p.size = f.size AND p.mtime = f.mtime AND p.thumb > 0
+      ORDER BY p.id LIMIT 1),
+    (SELECT s.id FROM job_files s
+      WHERE s.thumb >= ${THUMB_SIZE_MIN}
+        AND s.checksum = COALESCE(f.checksum, (SELECT p.checksum FROM job_files p
+          WHERE f.status = 'skipped' AND f.reason = 'already_imported'
+            AND p.job_id = f.previous_job_id AND p.relpath = f.relpath AND p.size = f.size AND p.mtime = f.mtime AND p.checksum IS NOT NULL
+          ORDER BY p.id LIMIT 1))
+      ORDER BY s.id LIMIT 1))
 END`;
 
 /**
@@ -740,11 +760,12 @@ export function thumbStripFiles(
 /**
  * How many of the job's own rows have a thumbnail made: with the strip's total it tells the page that
  * the strip changed. A skipped row shows an earlier job's thumbnail, which is already made, so only a
- * row's own `thumb` can change after the page was read.
+ * row's own `thumb` changes it; a tile that shows another row's thumbnail of the same content appears at
+ * the next read of the page.
  */
 export function thumbStripReady(db: Db, jobId: number): number {
   const row = db.sqlite
-    .prepare("SELECT COUNT(*) AS n FROM job_files WHERE job_id = ? AND status IS NOT 'ignored' AND thumb = 1")
+    .prepare("SELECT COUNT(*) AS n FROM job_files WHERE job_id = ? AND status IS NOT 'ignored' AND thumb > 0")
     .get(jobId) as { n: number };
   return row.n;
 }
@@ -757,14 +778,17 @@ export function thumbStripTotal(db: Db, jobId: number): number {
   return row.n;
 }
 
-/** The job and row whose thumbnail file a file shows (see THUMB_ROW_OF_F); null when it has none. */
-export function thumbSource(db: Db, rowid: number): { jobId: number; rowid: number } | null {
+/**
+ * The job, row, `thumb` and checksum of the row whose thumbnail a file shows (see THUMB_ROW_OF_F); null when it has none.
+ * A `thumb` of 1 is in that job's folder; a size is the store's thumbnail of the checksum.
+ */
+export function thumbSource(db: Db, rowid: number): ThumbSource | null {
   const source = db.sqlite
     .prepare(
-      `SELECT t.job_id AS jobId, t.id AS rowid FROM job_files t
+      `SELECT t.job_id AS jobId, t.id AS rowid, t.thumb AS thumb, t.checksum AS checksum FROM job_files t
         WHERE t.id = (SELECT ${THUMB_ROW_OF_F} FROM job_files f WHERE f.id = ?) AND t.job_id IS NOT NULL`,
     )
-    .get(rowid) as { jobId: number; rowid: number } | undefined;
+    .get(rowid) as ThumbSource | undefined;
   return source ?? null;
 }
 

@@ -89,6 +89,7 @@ export const jobFiles = sqliteTable(
     mtime: integer('mtime'),
     taken_at: text('taken_at'),
     camera: text('camera'),
+    // 0: none. 1: a thumbnail in the job's own folder (`thumbPath`, made by an earlier version). From 64 to 512: the thumbnail store's file of this row's `checksum` at that size (`thumbStorePath`).
     thumb: integer('thumb').default(0),
     checksum: text('checksum'),
     status: text('status'),

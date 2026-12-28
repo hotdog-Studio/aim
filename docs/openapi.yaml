@@ -613,7 +613,7 @@ paths:
       operationId: getThumbnail
       tags: [Jobs]
       summary: A file's thumbnail
-      description: The stored WebP (160 px). A file skipped as already imported shows the importing job's image. The browser may keep it for a year.
+      description: "The stored WebP: the file's own; for a file skipped as already imported, the importing job's; else one made of a file with the same content (by checksum). The browser may keep it for a year."
       responses:
         '200':
           description: The image.

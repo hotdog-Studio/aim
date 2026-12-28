@@ -16,6 +16,10 @@ export const DEFAULT_EXTENSIONS = `${OLD_DEFAULT_EXTENSIONS},mxf,braw,r3d,crm,ne
 // A function default, so no two parsed documents share an array (see TransformInstanceSchema).
 const defaultEvents = (): NotifyEventName[] => [...DEFAULT_EVENTS];
 
+/** The smallest and the largest thumbnail side, in pixels, the `thumb_size` setting allows (and the sizes the thumbnail store keeps). */
+export const THUMB_SIZE_MIN = 64;
+export const THUMB_SIZE_MAX = 512;
+
 export const GeneralSettingsSchema = z.object({
   auto_import: z.boolean().default(true),
   require_dcim: z.boolean().default(true),
@@ -25,7 +29,7 @@ export const GeneralSettingsSchema = z.object({
   max_concurrent_jobs: z.number().int().min(1).max(4).default(2),
   ask_on_new_card: z.boolean().default(false),
   thumbnails: z.boolean().default(true),
-  thumb_size: z.number().int().min(64).max(512).default(160),
+  thumb_size: z.number().int().min(THUMB_SIZE_MIN).max(THUMB_SIZE_MAX).default(160),
   drop_settle_s: z.number().int().min(5).max(3600).default(60),
   drop_rescan_s: z.number().int().min(30).max(86400).default(300),
   upload_resume_window_s: z.number().int().min(60).max(86400).default(1800),

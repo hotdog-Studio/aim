@@ -255,6 +255,20 @@ describe('query routes', () => {
       ]);
     });
 
+    it('says a file has a thumbnail with 1, whether it is in the job folder (1) or the store (a size)', async () => {
+      getDb().insert(jobFiles).values({ id: 12, job_id: 1, relpath: 'DCIM/100MSDCF/C.ARW', size: 3, status: 'imported', thumb: 160, checksum: 'ab0123456789abcdef0123456789abcd' }).run();
+      getDb().insert(jobFiles).values({ id: 13, job_id: 1, relpath: 'DCIM/100MSDCF/D.ARW', size: 4, status: 'imported', thumb: 1 }).run();
+      const one = (await (await call(getFile, '/api/jobs/1/files/12', { id: '1', rowid: '12' })).json()) as { thumb: number };
+      expect(one.thumb).toBe(1);
+      const list = (await (await call(getFiles, '/api/jobs/1/files', { id: '1' })).json()) as { items: Array<{ id: number; thumb: number | null }> };
+      expect(list.items.map((f) => [f.id, f.thumb])).toEqual([
+        [10, 0],
+        [11, 0],
+        [12, 1],
+        [13, 1],
+      ]);
+    });
+
     it('returns one file or 404', async () => {
       const ok = await call(getFile, '/api/jobs/1/files/10', { id: '1', rowid: '10' });
       expect(await ok.json()).toMatchObject({ id: 10, results: [{ exporter_id: 'nas' }] });

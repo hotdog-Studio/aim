@@ -861,14 +861,14 @@ describe('thumbStripFiles', () => {
     ]);
   });
 
-  it('takes the thumbnail from the importing job only, not from another job holding the same file', () => {
+  it('takes a skipped file’s thumbnail from the importing job, or the store’s of the same content, never from another job’s row by its name alone', () => {
     // Job 7 imported B.MP4 again (its history forgotten) and made a thumbnail; row 62 names job 5.
     db.insert(jobs).values({ id: 7, volume_id: 'v1', status: 'success', started_at: '2026-10-06T10:00:00Z' }).run();
     db.insert(jobFiles).values({ id: 70, job_id: 7, relpath: 'DCIM/B.MP4', size: 2, mtime: 2, status: 'imported', thumb: 1 }).run();
 
     expect(thumbStripFiles(db, 6).find((f) => f.rowid === 62)).toMatchObject({ thumb: false });
     expect(thumbSource(db, 62)).toBeNull();
-    expect(thumbSource(db, 61)).toEqual({ jobId: 5, rowid: 50 });
+    expect(thumbSource(db, 61)).toEqual({ jobId: 5, rowid: 50, thumb: 1, checksum: null });
   });
 
   it('finds the importing row by relpath and job, not by scanning the importing job (and the route’s lookup too)', () => {
@@ -884,10 +884,82 @@ describe('thumbStripFiles', () => {
     for (const [i, sql] of statements.entries()) {
       const bindings = i === 0 ? [6, 0, 60] : [6];
       const plan = (db.sqlite.prepare(`EXPLAIN QUERY PLAN ${sql}`).all(...bindings) as Array<{ detail: string }>).map((r) => r.detail);
-      expect(plan.filter((d) => /\bp\b/.test(d)), sql).toEqual([
+      // The importing row is looked for twice (its thumbnail, then its checksum), each time by the relpath-job index;
+      // the rows of the same content by the checksum index.
+      const searches = plan.filter((d) => /\b[ps]\b/.test(d));
+      expect(searches, sql).toEqual([
+        'SEARCH p USING INDEX ix_job_files_relpath_job (relpath=? AND job_id=?)',
+        'SEARCH s USING INDEX ix_job_files_checksum (checksum=?)',
         'SEARCH p USING INDEX ix_job_files_relpath_job (relpath=? AND job_id=?)',
       ]);
     }
+  });
+
+  describe('a thumbnail kept by checksum', () => {
+    const sum = (c: string): string => c.repeat(32);
+    const again = { status: 'skipped', reason: 'already_imported', previous_job_id: 12 };
+
+    beforeEach(() => {
+      db.insert(jobs)
+        .values([11, 12, 13].map((id) => ({ id, volume_id: 'v1', status: 'success', started_at: `2026-10-${id}T10:00:00Z` })))
+        .run();
+      db.insert(jobFiles)
+        .values([
+          // Job 11, the job whose strip is read.
+          { id: 300, job_id: 11, relpath: 'DCIM/own-store.JPG', size: 300, mtime: 300, status: 'imported', thumb: 160, checksum: sum('a') },
+          { id: 301, job_id: 11, relpath: 'DCIM/own-folder.JPG', size: 301, mtime: 301, status: 'imported', thumb: 1 },
+          { id: 302, job_id: 11, relpath: 'DCIM/I1.JPG', size: 11, mtime: 11, ...again },
+          { id: 303, job_id: 11, relpath: 'DCIM/I2.JPG', size: 12, mtime: 12, ...again },
+          { id: 304, job_id: 11, relpath: 'DCIM/old.JPG', size: 304, mtime: 304, status: 'imported', thumb: 0, checksum: sum('d') },
+          { id: 305, job_id: 11, relpath: 'DCIM/no-sum.JPG', size: 305, mtime: 305, status: 'imported', thumb: 0 },
+          { id: 306, job_id: 11, relpath: 'DCIM/alone.JPG', size: 306, mtime: 306, status: 'imported', thumb: 0, checksum: sum('e') },
+          // Job 12 imported I1 (its thumbnail is the store's) and I2 (it made none, but its checksum is another row's).
+          { id: 310, job_id: 12, relpath: 'DCIM/I1.JPG', size: 11, mtime: 11, status: 'imported', thumb: 160, checksum: sum('b') },
+          { id: 311, job_id: 12, relpath: 'DCIM/I2.JPG', size: 12, mtime: 12, status: 'imported', thumb: 0, checksum: sum('c') },
+          // Job 13 holds the same contents: a per-job thumbnail is never taken for a content, the lowest store row is.
+          { id: 312, job_id: 13, relpath: 'DCIM/x1.JPG', size: 1, mtime: 1, status: 'imported', thumb: 160, checksum: sum('c') },
+          { id: 313, job_id: 13, relpath: 'DCIM/x2.JPG', size: 2, mtime: 2, status: 'imported', thumb: 1, checksum: sum('d') },
+          { id: 314, job_id: 13, relpath: 'DCIM/x3.JPG', size: 3, mtime: 3, status: 'imported', thumb: 96, checksum: sum('d') },
+          { id: 315, job_id: 13, relpath: 'DCIM/x4.JPG', size: 4, mtime: 4, status: 'imported', thumb: 160, checksum: sum('d') },
+        ])
+        .run();
+    });
+
+    it('shows the row’s own thumbnail first: a store size or the job’s folder', () => {
+      expect(thumbSource(db, 300)).toEqual({ jobId: 11, rowid: 300, thumb: 160, checksum: sum('a') });
+      expect(thumbSource(db, 301)).toEqual({ jobId: 11, rowid: 301, thumb: 1, checksum: null });
+    });
+
+    it('shows a file skipped as already imported the importing row’s thumbnail, else the store’s of the importing row’s checksum', () => {
+      expect(thumbSource(db, 302)).toEqual({ jobId: 12, rowid: 310, thumb: 160, checksum: sum('b') });
+      expect(thumbSource(db, 303)).toEqual({ jobId: 13, rowid: 312, thumb: 160, checksum: sum('c') });
+    });
+
+    it('shows an older row with a checksum and none of its own the lowest row of the same content that has a store thumbnail', () => {
+      // Row 313 holds the content too but has a per-job thumbnail (1): it is not taken. 314 and 315 are higher.
+      expect(thumbSource(db, 304)).toEqual({ jobId: 13, rowid: 314, thumb: 96, checksum: sum('d') });
+    });
+
+    it('shows nothing for a row with no thumbnail and no checksum, or a content nobody has a store thumbnail of', () => {
+      expect(thumbSource(db, 305)).toBeNull();
+      expect(thumbSource(db, 306)).toBeNull();
+    });
+
+    it('flags the strip’s tiles the same way', () => {
+      expect(thumbStripFiles(db, 11).map(({ rowid, thumb }) => [rowid, thumb])).toEqual([
+        [300, true],
+        [301, true],
+        [302, true],
+        [303, true],
+        [304, true],
+        [305, false],
+        [306, false],
+      ]);
+    });
+
+    it('counts the job’s rows with any thumbnail, a store one too', () => {
+      expect(thumbStripReady(db, 11)).toBe(2); // 300 and 301; the others show another row's
+    });
   });
 });
 

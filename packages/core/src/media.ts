@@ -1,4 +1,6 @@
 import path from 'node:path';
+import { THUMB_SIZE_MAX, THUMB_SIZE_MIN } from './settings.ts';
+import { Xxh128Schema } from './upload.ts';
 
 /** What a media file is; the extension decides. */
 export type MediaKind = 'photo' | 'video' | 'audio';
@@ -69,4 +71,18 @@ export function isCameraPath(relpath: string): boolean {
 /** Where a file's thumbnail is kept: `<configDir>/thumbs/<jobId>/<rowid>.webp`, the worker writing it and the web serving it. */
 export function thumbPath(configDir: string, jobId: number, rowid: number): string {
   return path.join(configDir, 'thumbs', String(jobId), `${rowid}.webp`);
+}
+
+/**
+ * Where the thumbnail of a content is kept, one file per checksum and size, shared by every row that holds the content:
+ * `<configDir>/thumbs/by-checksum/<size>/<first two characters>/<checksum>.webp`. Throws a RangeError for a checksum that is not
+ * 32 lower-case hex characters and for a size that is not a whole number within the `thumb_size` setting's bounds, so no path is
+ * ever built from a value that was not checked.
+ */
+export function thumbStorePath(configDir: string, size: number, checksum: string): string {
+  if (!Xxh128Schema.safeParse(checksum).success) throw new RangeError('A thumbnail is kept by a checksum of 32 lower-case hex characters');
+  if (!Number.isInteger(size) || size < THUMB_SIZE_MIN || size > THUMB_SIZE_MAX) {
+    throw new RangeError(`A thumbnail size is a whole number from ${THUMB_SIZE_MIN} to ${THUMB_SIZE_MAX}`);
+  }
+  return path.join(configDir, 'thumbs', 'by-checksum', String(size), checksum.slice(0, 2), `${checksum}.webp`);
 }

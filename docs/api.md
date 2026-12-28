@@ -208,7 +208,7 @@ Import jobs, their files, log and thumbnails.
 | `GET /api/jobs/{id}/files/{rowid}` | session | One file of a job |
 | `GET /api/jobs/{id}/log` | session | A job's log |
 | `GET /api/jobs/{id}/strip` | session | The thumbnail strip (each tile says whether its file is `skipped`) |
-| `GET /api/thumbs/{rowid}` | session | A file's thumbnail |
+| `GET /api/thumbs/{rowid}` | session | A file's thumbnail: its own, the importing job's for a file skipped as already imported, or else one made of a file with the same content (the same checksum) |
 | `POST /api/thumbs/clear` | session + CSRF | Delete every thumbnail |
 
 ### Volumes

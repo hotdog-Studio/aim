@@ -3,13 +3,17 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { jobFiles, jobs, migrateDb, users, volumes } from '@aim/core/db';
-import { thumbPath } from '@aim/core/media';
+import { thumbPath, thumbStorePath } from '@aim/core/media';
 import { SESSION_COOKIE, createSession } from '../../../server/auth.ts';
 import { getDb, resetDbForTests } from '../../../server/db.ts';
 import { GET, runtime } from './[rowid]/route.ts';
 
 /** Stands in for a WebP: the route sends the stored bytes as they are. */
 const WEBP = Buffer.from('RIFF\u0010\u0000\u0000\u0000WEBPVP8 thumb-10', 'latin1');
+/** Stands in for the store's WebP of a content: another picture than the job folder's. */
+const STORED = Buffer.from('RIFF\u0010\u0000\u0000\u0000WEBPVP8 stored-160', 'latin1');
+const SUM = 'ab0123456789abcdef0123456789abcd';
+const SUM_GONE = 'cd0123456789abcdef0123456789abcd';
 const FILE = { relpath: 'DCIM/100MSDCF/DSC00010.ARW', size: 24_100_000, mtime: 1_759_312_800 };
 
 let configDir: string;
@@ -43,10 +47,19 @@ beforeEach(async () => {
       { id: 20, job_id: 2, ...FILE, status: 'skipped', reason: 'already_imported', previous_job_id: 1 },
       { id: 21, job_id: 2, relpath: 'DCIM/100MSDCF/DSC00011.ARW', size: 5, mtime: 7, status: 'skipped', reason: 'already_imported', previous_job_id: 1 },
       { id: 22, job_id: 2, ...FILE, size: 1, status: 'skipped', reason: 'already_imported', previous_job_id: 1 },
+      // The store: 30 has its thumbnail by checksum, 31 has the file gone, 32 holds a checksum that is no checksum, 33 has none; 40 is an
+      // older row of 30's content with no thumbnail of its own.
+      { id: 30, job_id: 1, relpath: 'DCIM/100MSDCF/DSC00030.ARW', size: 5, mtime: 7, status: 'imported', thumb: 160, checksum: SUM },
+      { id: 31, job_id: 1, relpath: 'DCIM/100MSDCF/DSC00031.ARW', size: 5, mtime: 7, status: 'imported', thumb: 160, checksum: SUM_GONE },
+      { id: 32, job_id: 1, relpath: 'DCIM/100MSDCF/DSC00032.ARW', size: 5, mtime: 7, status: 'imported', thumb: 160, checksum: '../../../etc/passwd' },
+      { id: 33, job_id: 1, relpath: 'DCIM/100MSDCF/DSC00033.ARW', size: 5, mtime: 7, status: 'imported', thumb: 160, checksum: null },
+      { id: 40, job_id: 2, relpath: 'DCIM/100MSDCF/OLD.ARW', size: 5, mtime: 7, status: 'imported', thumb: 0, checksum: SUM },
     ])
     .run();
   await mkdir(path.dirname(thumbPath(configDir, 1, 10)), { recursive: true });
   await writeFile(thumbPath(configDir, 1, 10), WEBP);
+  await mkdir(path.dirname(thumbStorePath(configDir, 160, SUM)), { recursive: true });
+  await writeFile(thumbStorePath(configDir, 160, SUM), STORED);
 
   const user = db
     .insert(users)
@@ -89,11 +102,24 @@ describe('GET /api/thumbs/{rowid}', () => {
     expect(Buffer.from(await res.arrayBuffer())).toEqual(WEBP);
   });
 
+  it('sends the store’s WebP of a row whose thumb is a size, and of an older row of the same content', async () => {
+    for (const rowid of ['30', '40']) {
+      const res = await get(rowid);
+      expect(res.status, rowid).toBe(200);
+      expect(res.headers.get('content-type')).toBe('image/webp');
+      expect(res.headers.get('cache-control')).toBe('private, max-age=31536000, immutable');
+      expect(Buffer.from(await res.arrayBuffer())).toEqual(STORED);
+    }
+  });
+
   it.each([
     { rowid: '11', why: 'an unflagged file' },
     { rowid: '12', why: 'a flagged file whose WebP is gone (cleared while the row was read)' },
     { rowid: '21', why: 'a skipped file whose importing row has no thumbnail' },
     { rowid: '22', why: 'a skipped file no row of the importing job matches by relpath, size and mtime' },
+    { rowid: '31', why: 'a row whose store file is missing' },
+    { rowid: '32', why: 'a row whose checksum is not 32 lower-case hex (written straight into the table)' },
+    { rowid: '33', why: 'a row with a store size and no checksum' },
     { rowid: '99', why: 'an unknown row' },
     { rowid: 'abc', why: 'a rowid that is not a number' },
   ])('answers 404 for $why', async ({ rowid }) => {
