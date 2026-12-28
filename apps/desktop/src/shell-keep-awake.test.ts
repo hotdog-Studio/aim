@@ -2,6 +2,7 @@
 // says none runs, when the switch is turned off, when the page is lost, and when AIM stops. The shell, its server and window are the fakes of shell-harness.ts; the power service is
 // a recorder that counts the requests held.
 import { describe, expect, it } from 'vitest';
+import { PAGE_RELOAD_MAX } from './page-loss.ts';
 import { DEFAULT_SETTINGS } from './settings.ts';
 import { flush, running } from '../test/shell-harness.ts';
 
@@ -67,30 +68,57 @@ describe('the computer stays awake while an import runs', () => {
     expect(h.awake.start).not.toHaveBeenCalled();
   });
 
-  it('lets go when the page is lost during an import, and holds nothing for the page that is loaded again until that page says an import runs', async () => {
-    const h = await running();
+  it('keeps the hold, the tray line and the unread picture when the page is lost during an import: the import goes on, and the page that is loaded again says what is true', async () => {
+    const h = await running({ tray: true });
+    h.handlers().page.setUnread(3);
     h.shell.setActivity('Importing 1 of 5');
     expect(h.awake.held()).toBe(1);
     h.handlers().pageLost();
     await flush();
-    expect(h.awake.held()).toBe(0);
-    // The page loaded again says its first line: an empty one clears, a line holds again.
+    expect(h.shell.state()).toBe('running');
+    expect(h.awake.held()).toBe(1);
+    expect(h.awake.stop).not.toHaveBeenCalled();
+    expect(h.trayView().status).toBe('Importing 1 of 5');
+    expect(h.trayView().unread).toBe(true);
+  });
+
+  it('lets go when the page that is loaded again says its first line is empty, and holds again for a line that says an import runs', async () => {
+    const h = await running({ tray: true });
+    h.shell.setActivity('Importing 1 of 5');
+    h.handlers().pageLost();
+    await flush();
+    expect(h.awake.held()).toBe(1);
     h.shell.setActivity('');
     expect(h.awake.held()).toBe(0);
+    expect(h.trayView().status).toBe('Idle');
     h.shell.setActivity('Importing 2 of 5');
     expect(h.awake.held()).toBe(1);
   });
 
-  it('lets go when the page is lost, also when the shell gave up loading it again', async () => {
+  it('holds on through a page that is lost and loaded again, and renews at its first line when an import still runs', async () => {
     const h = await running();
     h.shell.setActivity('Importing 1 of 5');
-    for (let loss = 0; loss < 4; loss++) h.handlers().pageLost();
+    h.handlers().pageLost();
+    await flush();
+    h.shell.setActivity('Importing 2 of 5');
+    expect(h.awake.held()).toBe(1);
+    expect(h.awake.start).toHaveBeenCalledTimes(1);
+  });
+
+  it('lets go when the shell gives up on a page that cannot be brought back: the state is failed and forgets the activity', async () => {
+    const h = await running({ tray: true });
+    h.shell.setActivity('Importing 1 of 5');
+    for (let loss = 0; loss < PAGE_RELOAD_MAX; loss++) h.handlers().pageLost();
+    await flush();
+    expect(h.awake.held()).toBe(1);
+    h.handlers().pageLost();
     await flush();
     expect(h.shell.state()).toBe('failed');
     expect(h.awake.held()).toBe(0);
+    expect(h.awake.stop).toHaveBeenCalledTimes(1);
   });
 
-  it('lets go of a page that reloads and says it first line empty, and holds for one that says an import runs', async () => {
+  it('lets go of a page that is reloaded and says an empty first line, and holds for one that says an import runs', async () => {
     const h = await running();
     h.shell.setActivity('Importing 1 of 5');
     // A reload by the user sends no loss: the new page's first line is what the shell hears.

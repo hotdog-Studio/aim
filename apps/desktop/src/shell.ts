@@ -316,17 +316,6 @@ export function createShell(deps: ShellDeps): Shell {
     },
   });
 
-  /**
-   * The page was lost (its renderer ended, or its main frame did not load): what it said about the activity is not known any more, so the activity is forgotten and a page that crashed holds
-   * the computer awake no longer. The page that is loaded again says its first line, which holds again when an import runs.
-   */
-  function pageLost(): void {
-    traySide.forgetActivity();
-    syncAwake();
-    if (state !== 'ended') traySide.refresh();
-    pageLoss.lost();
-  }
-
   const autostart = createAutostartFollow({ autostart: deps.autostart, store, log: deps.log });
 
   /**
@@ -1059,7 +1048,7 @@ export function createShell(deps: ShellDeps): Shell {
     attempt(() => deps.clearFinishing());
     try {
       const startHidden = deps.startHidden === true;
-      window = deps.createWindow({ mayClose: visibility.mayClose, holdSessionEnd: visibility.holdSessionEnd, sessionEnded: () => requestStop('other'), pageLost, page: page.calls, otherDevices: trust.access, logFolder: traySide.logFolder, updates: updateSide.access, stopping: { view: stoppingSide.view, quitNow: stoppingSide.quitNow } }, pageSettings, { hidden: startHidden });
+      window = deps.createWindow({ mayClose: visibility.mayClose, holdSessionEnd: visibility.holdSessionEnd, sessionEnded: () => requestStop('other'), pageLost: pageLoss.lost, page: page.calls, otherDevices: trust.access, logFolder: traySide.logFolder, updates: updateSide.access, stopping: { view: stoppingSide.view, quitNow: stoppingSide.quitNow } }, pageSettings, { hidden: startHidden });
       const tray = traySide.make({ open: visibility.reveal, otherDevices: () => openApp(OTHER_DEVICES_PATH), quit: quitFlow.quitFromTray, checkForUpdates: updateSide.access.check, updateAction: updateSide.access.act });
       // A start the sign-in entry made stays hidden, as after a close that hid it; with no tray there would be no way in, so the window is shown.
       if (startHidden) {
