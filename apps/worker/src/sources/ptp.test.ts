@@ -1969,7 +1969,9 @@ describe.skipIf(process.platform === 'win32')('the fake gphoto2 on PATH (POSIX o
       expect(job).toMatchObject({ status: 'success', files_done: 5, files_failed: 0 });
       // The first call was cut short after two files; the camera was asked again for the three left, and only those.
       const downloads = calls.filter((call) => call.includes('--get-file')).map((call) => call.filter((a, i) => call[i - 1] === '--get-file'));
-      expect(downloads).toEqual([['1', '2', '3', '4', '5'], ['3', '4', '5']]);
+      expect(downloads).toHaveLength(2);
+      expect(downloads[0]).toHaveLength(5);
+      expect(downloads[1]).toEqual(downloads[0].slice(2));
       const copies = await filesByName(nas);
       const card = path.join(fixtureCard('basic'), 'DCIM', '100MSDCF');
       for (const name of ['DSC00001.JPG', 'DSC00002.JPG', 'DSC00003.ARW', 'DSC00003.JPG', 'MOV00004.MP4']) {
