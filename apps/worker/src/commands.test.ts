@@ -996,7 +996,8 @@ describe('a manual import while the card is still being opened', () => {
   });
 });
 
-describe('a manual import while an un-ignored card is still being unmounted', () => {
+// The case starts a worker and imports five files over HTTP: a cold ExifTool, file copies with fsync, renames and thumbnails, which a loaded box needs longer than vitest's 5 s for.
+describe('a manual import while an un-ignored card is still being unmounted', { timeout: 20_000 }, () => {
   const ID = 'slow-close';
   let scratch: string;
   let worker: TestWorker;
