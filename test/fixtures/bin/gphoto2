@@ -6,6 +6,9 @@
 #   GPHOTO2_BUSY=1       --summary, --list-files and --get-file fail as when another program holds
 #                        the camera; --auto-detect still lists it
 #   GPHOTO2_BUSY_LIST=1  only --list-files fails so: the camera answers --summary but cannot be listed
+#   GPHOTO2_BUSY_GET_ONCE=<n>  (needs GPHOTO2_STATE_FILE) the first --get-file call that runs writes <n> files, then
+#                        prints "*** Error (-110: 'I/O in progress') ***" (the camera itself is busy) and exits 1;
+#                        it notes that in the state file (BUSY_GET_ONCE_DONE=1), so every later call works
 #   GPHOTO2_MODEL        default "Nikon Z 6_2"
 #   GPHOTO2_PORT         default "usb:001,004"; another --port finds no camera. A "ptpip:<address>" port
 #                        makes the fake a network camera, reachable at that address only
@@ -49,6 +52,9 @@ LISTED=${GPHOTO2_LISTED:-}
 FIXTURE=${GPHOTO2_FIXTURE_DIR:-}
 FIXTURE=${FIXTURE%/}
 STATE=${GPHOTO2_STATE_FILE:-}
+ONCE=${GPHOTO2_BUSY_GET_ONCE:-}
+ONCE_DONE=
+once_left=
 
 # The state file's keys, read as data (a value is never evaluated).
 if [ -n "$STATE" ] && [ -f "$STATE" ]; then
@@ -61,6 +67,7 @@ if [ -n "$STATE" ] && [ -f "$STATE" ]; then
       SERIAL) SERIAL=$value ;;
       DELAY) DELAY=$value ;;
       LISTED) LISTED=$value ;;
+      BUSY_GET_ONCE_DONE) ONCE_DONE=$value ;;
     esac
   done < "$STATE"
 fi
@@ -95,6 +102,30 @@ For debugging messages, please use the --debug option.
 Debugging messages may help finding a solution to your problem.
 EOF
   exit 1
+}
+
+# The camera itself says it is busy (gphoto2's -110), not another program holding it.
+busy_in_progress() {
+  cat >&2 <<'EOF'
+
+*** Error (-110: 'I/O in progress') ***
+
+For debugging messages, please use the --debug option.
+Debugging messages may help finding a solution to your problem.
+EOF
+  exit 1
+}
+
+# The first --get-file of the first call that has one starts the GPHOTO2_BUSY_GET_ONCE countdown, once for the state file's life.
+start_busy_get_once() {
+  [ -n "$ONCE" ] && [ -z "$once_left" ] && [ "$ONCE_DONE" != 1 ] || return 0
+  case $ONCE in
+    *[!0-9]*) fail "GPHOTO2_BUSY_GET_ONCE is a count of files: $ONCE" ;;
+  esac
+  [ -n "$STATE" ] || fail 'GPHOTO2_BUSY_GET_ONCE needs GPHOTO2_STATE_FILE'
+  once_left=$ONCE
+  printf 'BUSY_GET_ONCE_DONE=1\n' >> "$STATE" || fail "cannot write $STATE"
+  [ "$once_left" != 0 ] || busy_in_progress
 }
 
 if_busy() {
@@ -193,6 +224,7 @@ expand() {
 # The $1-th file of the current folder, copied (with its time) to the --filename pattern.
 get_file() {
   if_busy
+  start_busy_get_once
   [ -n "$filename" ] || fail '--get-file needs --filename first'
   case $DELAY in
     '') ;;
@@ -209,6 +241,10 @@ get_file() {
     target=$(expand "$filename" "${name%.*}" "${name##*.}") || exit 1
     cp -p "$f" "$target" || fail "cannot write $target"
     echo "Saving file as $target"
+    if [ -n "$once_left" ]; then
+      once_left=$((once_left - 1))
+      [ "$once_left" != 0 ] || busy_in_progress
+    fi
     return 0
   done
   fail "no file $1 in folder $folder"

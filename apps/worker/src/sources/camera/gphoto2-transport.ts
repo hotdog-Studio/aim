@@ -155,7 +155,9 @@ export class Gphoto2Transport implements CameraTransport {
 
   /**
    * One gphoto2 call for the batch (the core hands it one folder's files), in the argument order gphoto2 applies them, then what
-   * landed: a failed call still returns the files that landed; the others come back as errors.
+   * landed: a failed call still returns the files that landed; the others come back as errors. The call claims the camera as identify
+   * and list do, so a desktop that took it is let go of first. A camera that answers busy (another program holds it, or the camera
+   * itself says so) yields the files that landed and then throws `BusyError`, so the core can wait and ask for the files left.
    */
   async *fetch(port: CameraPort, files: CameraFile[], workDir: string, signal?: AbortSignal): AsyncIterable<Materialized> {
     if (files.length === 0) return;
@@ -165,6 +167,7 @@ export class Gphoto2Transport implements CameraTransport {
     const folder = first.folder;
     const dir = cameraLocalDir(workDir, folder);
     let failure: string | undefined;
+    let busy: BusyError | undefined;
     try {
       // gphoto2 does not create the directories of its --filename pattern.
       await mkdir(dir, { recursive: true });
@@ -179,16 +182,25 @@ export class Gphoto2Transport implements CameraTransport {
         ...files.flatMap((file) => ['--get-file', indexOf(file)]),
       ];
       // The work dir is the cwd: gphoto2 downloads into a temporary file there, then renames it.
-      await gphoto2(this.run, args, { cwd: workDir, timeoutMs: batchTimeout(files), signal });
+      await this.claim(port, args, { cwd: workDir, timeoutMs: batchTimeout(files), signal });
     } catch (e) {
-      failure = `Download failed: ${e instanceof SysError && e.kind === 'aborted' ? 'Cancelled' : gphoto2Error(e)}`;
+      if (e instanceof SysError && e.kind === 'aborted') failure = 'Download failed: Cancelled';
+      else if (e instanceof BusyError) busy = e;
+      else if (isBusyFailure(e)) busy = new BusyError(gphoto2Error(e));
+      else failure = `Download failed: ${gphoto2Error(e)}`;
     }
-    yield* await Promise.all(
+    const results = await Promise.all(
       files.map(async (file): Promise<Materialized> => {
         const target = path.join(dir, file.name);
         return (await isFile(target)) ? { file, path: target } : { file, error: failure ?? NOT_DOWNLOADED };
       }),
     );
+    if (busy === undefined) {
+      yield* results;
+      return;
+    }
+    yield* results.filter((result) => 'path' in result);
+    throw busy;
   }
 
   release(): Promise<void> {

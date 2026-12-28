@@ -240,6 +240,7 @@ describe('isBusyError', () => {
       '*** Error: Could not claim the USB device ***',
       '*** Error (-7: PTP I/O Error) ***',
       '*** Error: Could not lock the device ***',
+      "*** Error (-110: 'I/O in progress') ***",
     ]) {
       expect(isBusyError(stderr)).toBe(true);
     }

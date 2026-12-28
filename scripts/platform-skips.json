@@ -260,7 +260,7 @@
       "file": "apps/worker/src/sources/ptp.test.ts",
       "title": "the fake gphoto2 on PATH (POSIX only: the fake is a sh script and gphoto2 is the Linux transport; Windows cameras come with their own transport)",
       "group": "posix-shell",
-      "cases": 21
+      "cases": 22
     },
     {
       "file": "apps/worker/src/sources/volumes.windows.test.ts",

@@ -52,6 +52,13 @@ const backoffMs = (attempts: number): number => BUSY_LISTING_BACKOFF_MS[Math.min
  * after the check, while a manual import much later lists the camera afresh.
  */
 const LISTING_REUSE_MS = 60_000;
+/**
+ * A camera that answers busy in the middle of a download is asked for the files left again after these pauses, the last one repeating
+ * at `BUSY_DOWNLOAD_PAUSE_CAP_MS`, until `BUSY_DOWNLOAD_GIVE_UP_MS` have passed with no file landing. A file that lands starts both over.
+ */
+const BUSY_DOWNLOAD_PAUSES_MS = [1000, 2000, 4000, 8000, 16_000];
+const BUSY_DOWNLOAD_PAUSE_CAP_MS = 30_000;
+const BUSY_DOWNLOAD_GIVE_UP_MS = 120_000;
 const DEFAULT_BATCH_SIZE = 20;
 /** Progress moves once per call, so a call holds at most this (~9 s at 30 MB/s) or one bigger file. */
 const BATCH_BYTES = 256 * 1024 * 1024;
@@ -77,6 +84,29 @@ const foldsCase = (platform: Platform): boolean => platform === 'win32' || platf
  * overwriting another's copy is not. Used for the twin key and the staging suffix only; the name a file is written under is never changed.
  */
 const foldName = (s: string): string => s.normalize('NFC').toLowerCase().toUpperCase().toLowerCase();
+
+/**
+ * Resolves after `ms`, or at once when `signal` aborts (a cancelled job, an unplugged camera); never rejects, and leaves no timer behind.
+ * `fsutil.ts`'s `waitFor` cannot be ended early, which a wait inside a job needs.
+ */
+export function abortableWait(ms: number, signal?: AbortSignal): Promise<void> {
+  return new Promise((resolve) => {
+    if (signal?.aborted === true) {
+      resolve();
+      return;
+    }
+    const finish = (): void => {
+      clearTimeout(timer);
+      signal?.removeEventListener('abort', finish);
+      resolve();
+    };
+    const timer = setTimeout(finish, ms);
+    signal?.addEventListener('abort', finish, { once: true });
+  });
+}
+
+/** The pause after the `busyAnswers`-th busy answer in a row without a file landing (0-based): the ladder's entry, then the cap. */
+const busyPauseMs = (busyAnswers: number): number => BUSY_DOWNLOAD_PAUSES_MS[busyAnswers] ?? BUSY_DOWNLOAD_PAUSE_CAP_MS;
 
 /** The text of a failure a transport threw: its own message (what the user may read), not `messageOf`'s code suffix. */
 const detailOf = (e: unknown): string => (e instanceof Error ? e.message : messageOf(e));
@@ -113,6 +143,12 @@ const addressOf = (port: CameraPort): string => port.address ?? port.key;
 /** One job at a time, released after every job, gated by its camera folders (the store prefix stripped); "Safe to remove" and Unmount once done, though there is nothing to mount. */
 export const CAMERA_CAPABILITIES: SourceCapabilities = { mounts: false, camera: true, cameraFolders: true, removable: true };
 
+/** How a download's busy answers stand: how many came with no file landing in between, and when the first of them did (undefined: none yet). */
+interface BusyStreak {
+  answers: number;
+  since: number | undefined;
+}
+
 /** What `identify` said about the camera on a port. */
 interface Probe {
   model: string;
@@ -138,6 +174,8 @@ export interface CameraSourceDeps {
   batchSize?: number;
   now?: () => number;
   log?: (line: string) => void;
+  /** What its sessions pause with while a camera is busy during a download (see `CameraSessionDeps.wait`); default `abortableWait`. */
+  wait?: (ms: number, signal?: AbortSignal) => Promise<void>;
   /** `reprobe_s` in ms; default 300 s. */
   reprobeMs?: number;
   /** The platform the copies land on (default: this machine's); the sessions judge a camera's file names by it. */
@@ -161,6 +199,15 @@ export interface CameraSessionDeps {
   transport: CameraTransport;
   batchSize?: number;
   now?: () => number;
+  /**
+   * A pause while a camera answers busy during a download: resolves after `ms`, or at once when `signal` aborts, and never rejects.
+   * Default `abortableWait`.
+   */
+  wait?: (ms: number, signal?: AbortSignal) => Promise<void>;
+  /** Where the session says it is waiting for a busy camera (a whole line, as the worker's log shows it); default `console.warn`. */
+  log?: (line: string) => void;
+  /** What the camera is called in those lines; default the volume ID. */
+  label?: string;
   /** The platform the copies land on, whose file-name rules judge what a camera sends (default: this machine's). */
   platform?: Platform;
   /**
@@ -194,6 +241,7 @@ export class CameraSource implements Source, ManagerHooks {
   private wasAvailable = true;
   private readonly batchSize: number | undefined;
   private readonly now: () => number;
+  private readonly wait: ((ms: number, signal?: AbortSignal) => Promise<void>) | undefined;
   private readonly portFor: ((key: string) => CameraPort) | undefined;
   private readonly platform: Platform | undefined;
   private readonly stagingSuffix: string | undefined;
@@ -228,6 +276,7 @@ export class CameraSource implements Source, ManagerHooks {
     this.log = deps.log ?? ((line) => console.warn(line));
     this.batchSize = deps.batchSize;
     this.now = deps.now ?? Date.now;
+    this.wait = deps.wait;
     this.portFor = deps.portOf;
     this.platform = deps.platform;
     this.stagingSuffix = deps.stagingSuffix;
@@ -472,7 +521,8 @@ export class CameraSource implements Source, ManagerHooks {
       this.markStale(key);
       throw new BusyError(answer.message);
     }
-    this.probes.set(key, { model, serial: answer.serial, label: cameraName(port, model, answer.label), stale: false, at: this.now() });
+    const label = cameraName(port, model, answer.label);
+    this.probes.set(key, { model, serial: answer.serial, label, stale: false, at: this.now() });
     // A camera first seen busy is listed by its fallback ID; importing under it would split its dedupe index.
     const id = ptpVolumeId(model, key, answer.serial);
     if (id !== dev.id) {
@@ -485,6 +535,9 @@ export class CameraSource implements Source, ManagerHooks {
       transport: this.transport,
       batchSize: this.batchSize,
       now: this.now,
+      wait: this.wait,
+      log: (line) => this.log(`${this.kind}: ${line}`),
+      label: label ?? addressOf(port),
       platform: this.platform,
       stagingSuffix: this.stagingSuffix,
       onBusyListing: () => this.listedBusy(model, key),
@@ -593,6 +646,9 @@ export class CameraSession implements SourceSession {
   protected readonly transport: CameraTransport;
   private readonly batchSize: number;
   private readonly now: () => number;
+  private readonly wait: (ms: number, signal?: AbortSignal) => Promise<void>;
+  private readonly log: (line: string) => void;
+  private readonly label: string;
   private readonly platform: Platform;
   private readonly stagingSuffix: string | undefined;
   /** The last listing by relpath, for a file handed back without its folder and name. */
@@ -609,6 +665,9 @@ export class CameraSession implements SourceSession {
     this.transport = deps.transport;
     this.batchSize = deps.batchSize ?? DEFAULT_BATCH_SIZE;
     this.now = deps.now ?? Date.now;
+    this.wait = deps.wait ?? abortableWait;
+    this.log = deps.log ?? ((line) => console.warn(line));
+    this.label = deps.label ?? deps.volumeId;
     this.platform = deps.platform ?? currentPlatform();
     this.stagingSuffix = deps.stagingSuffix;
     this.onBusyListing = deps.onBusyListing;
@@ -770,32 +829,85 @@ export class CameraSession implements SourceSession {
   /**
    * One `fetch` call for the batch, then what came of each file, as the caller's own file objects. A copy that landed outside the work
    * dir is an error, never a path (the transport is asked to write under it, and is not trusted to); a transport that throws, or yields
-   * fewer results than it was given, fails the files it did not answer for.
+   * fewer results than it was given, fails the files it did not answer for. A camera that answers busy in the middle of the call
+   * (`BusyError`) keeps what landed, is given the pause the ladder says (`BUSY_DOWNLOAD_PAUSES_MS`) and is asked again for the files left, until
+   * `BUSY_DOWNLOAD_GIVE_UP_MS` have passed with no file landing; a cancel ends the pause at once.
    */
   private async *download({ items }: Batch, workDir: string, signal?: AbortSignal): AsyncGenerator<Materialized> {
     const originals = new Map(items.map(({ file, camera }) => [camera, file]));
     const answered = new Set<CameraFile>();
+    const streak: BusyStreak = { answers: 0, since: undefined };
     let failure: string | undefined;
+    for (;;) {
+      const left = items.map(({ camera }) => camera).filter((camera) => !answered.has(camera));
+      const ended = yield* this.fetchLeft(left, { originals, answered, streak }, workDir, signal);
+      if (!(ended instanceof BusyError)) {
+        failure = ended;
+        break;
+      }
+      // Every file was answered before the busy answer: nothing is left to ask for.
+      if (answered.size === items.length) break;
+      failure = await this.pauseWhileBusy(ended, items.length - answered.size, streak, signal); // NOSONAR S9382: one pause after another
+      if (failure !== undefined) break;
+    }
+    for (const { file, camera } of items) {
+      if (!answered.has(camera)) yield { file, error: failure ?? NOT_DELIVERED };
+    }
+  }
+
+  /**
+   * One `fetch` call for the files `left`, yielding each result for a file it was asked for (once). Resolves to how the call ended:
+   * undefined when it ran to its end, the `BusyError` when the camera answered busy (and the job is not cancelled), else the failure
+   * text its files get.
+   */
+  private async *fetchLeft(
+    left: CameraFile[],
+    state: { originals: Map<CameraFile, SourceFile>; answered: Set<CameraFile>; streak: BusyStreak },
+    workDir: string,
+    signal?: AbortSignal,
+  ): AsyncGenerator<Materialized, BusyError | string | undefined> {
+    const { originals, answered, streak } = state;
     try {
-      for await (const result of this.transport.fetch(
-        this.port,
-        items.map(({ camera }) => camera),
-        workDir,
-        signal,
-      )) {
+      for await (const result of this.transport.fetch(this.port, left, workDir, signal)) { // NOSONAR S9382: the files left are asked for again only after the pause
         const camera = result.file as CameraFile;
         const file = originals.get(camera);
         // A result for a file this call was not asked for is no answer to anything.
         if (file === undefined || answered.has(camera)) continue;
         answered.add(camera);
-        yield 'path' in result && !within(workDir, result.path) ? { file, error: UNSAFE_PATH } : { ...result, file };
+        if ('path' in result && !within(workDir, result.path)) {
+          yield { file, error: UNSAFE_PATH };
+          continue;
+        }
+        // A file that landed starts the 2 minutes and the pauses over.
+        if ('path' in result) {
+          streak.answers = 0;
+          streak.since = undefined;
+        }
+        yield { ...result, file };
       }
+      return undefined;
     } catch (e) {
-      failure = `Download failed: ${signal?.aborted === true ? 'Cancelled' : detailOf(e)}`;
+      if (e instanceof BusyError && signal?.aborted !== true) return e;
+      return `Download failed: ${signal?.aborted === true ? 'Cancelled' : detailOf(e)}`;
     }
-    for (const { file, camera } of items) {
-      if (!answered.has(camera)) yield { file, error: failure ?? NOT_DELIVERED };
+  }
+
+  /**
+   * The camera answered busy with `left` files not answered for. Waits the next pause and returns undefined (ask again), or returns the
+   * failure the files left get: the camera stayed busy for 2 minutes, or the job was cancelled during the pause.
+   */
+  private async pauseWhileBusy(busy: BusyError, left: number, streak: BusyStreak, signal?: AbortSignal): Promise<string | undefined> {
+    const now = this.now();
+    streak.since ??= now;
+    if (now - streak.since >= BUSY_DOWNLOAD_GIVE_UP_MS) {
+      this.log(`camera ${this.label}: still busy after 2 minutes; ${left} files not downloaded`);
+      return `Download failed: the camera stayed busy for 2 minutes: ${detailOf(busy)}`;
     }
+    const ms = busyPauseMs(streak.answers);
+    streak.answers += 1;
+    this.log(`camera ${this.label}: busy while downloading; trying the ${left} files left again in ${ms / 1000} s`);
+    await this.wait(ms, signal);
+    return signal?.aborted === true ? 'Download failed: Cancelled' : undefined;
   }
 
   async close(): Promise<void> {

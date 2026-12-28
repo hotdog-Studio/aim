@@ -167,6 +167,8 @@ export class PtpSource extends CameraSource {
     run: Runner;
     batchSize?: number;
     now?: () => number;
+    /** The pause while a camera answers busy during a download (default: an abortable timer). */
+    wait?: (ms: number, signal?: AbortSignal) => Promise<void>;
     instance?: string;
     available?: () => Promise<boolean>;
     log?: (line: string) => void;
@@ -184,6 +186,7 @@ export class PtpSource extends CameraSource {
       portOf: (key) => transport.portOf(key),
       batchSize: deps.batchSize,
       now: deps.now,
+      wait: deps.wait,
       instance: deps.instance,
       available: deps.available,
       log: deps.log,
@@ -201,6 +204,9 @@ export class PtpSource extends CameraSource {
       release: this.release,
       batchSize: deps.batchSize,
       now: deps.now,
+      wait: deps.wait,
+      log: deps.log,
+      label: deps.label,
       onBusyListing: deps.onBusyListing,
       onListed: deps.onListed,
       onClose: deps.onClose,

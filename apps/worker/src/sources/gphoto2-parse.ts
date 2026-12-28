@@ -180,9 +180,11 @@ const BUSY_PHRASES = [
   'Could not claim the USB device',
   'PTP I/O Error',
   'Could not lock the device',
+  // gphoto2's -110 (GP_ERROR_CAMERA_BUSY): the camera itself is busy, as a camera that is still writing is.
+  'I/O in progress',
 ];
 
-/** True when gphoto2's stderr says another process holds the camera or the camera is locked. */
+/** True when gphoto2's stderr says another process holds the camera, the camera is locked, or the camera itself says it is busy. */
 export function isBusyError(stderr: string): boolean {
   return BUSY_PHRASES.some((p) => stderr.includes(p));
 }

@@ -5,7 +5,7 @@ import { currentPlatform } from '@aim/core/platform';
 import type { Platform } from '@aim/core/platform';
 import { BusyError, CAMERA_UNREACHABLE_MESSAGE } from '@aim/core/plugins';
 import type { DeviceInfo, Materialized, SourceFile } from '@aim/core/plugins';
-import { CameraSession, CameraSource, unsafePath, unsafeSegment } from './core.ts';
+import { CameraSession, CameraSource, abortableWait, unsafePath, unsafeSegment } from './core.ts';
 import type { CameraSourceDeps } from './core.ts';
 import { CameraAccessError, UnreachableError, cameraLocalPath } from './transport.ts';
 import type { CameraFile, CameraIdentity, CameraListing, CameraPort, CameraTransport } from './transport.ts';
@@ -37,14 +37,19 @@ class FakeTransport implements CameraTransport {
   /** By port key: what `identify` does; a function that throws is a failure. */
   identities = new Map<string, () => CameraIdentity>([[USB.key, () => ({ serial: '6012345' })]]);
   listing: () => CameraFile[] | CameraListing = () => [file(DCIM, 'DSC_0001.JPG')];
-  /** What `fetch` does with one call's files; the default lands every file where the core asked for it. */
-  fetching: (files: CameraFile[], workDir: string) => Materialized[] | Error = (files, workDir) =>
+  /**
+   * What `fetch` does with one call's files; the default lands every file where the core asked for it. An `Error` is thrown at once;
+   * `{ yielded, then }` yields the results and then throws (a call that landed some files, then failed).
+   */
+  fetching: (files: CameraFile[], workDir: string) => Materialized[] | Error | { yielded: Materialized[]; then: Error } = (files, workDir) =>
     files.map((f) => ({ file: f, path: cameraLocalPath(workDir, f) }));
   readonly identified: string[] = [];
   readonly timeouts: number[] = [];
   readonly listed: string[] = [];
   readonly signals: Array<AbortSignal | undefined> = [];
   readonly fetched: string[][] = [];
+  /** The very file objects each `fetch` call was given. */
+  readonly fetchedFiles: CameraFile[][] = [];
   released = 0;
   releasing: () => void = () => undefined;
 
@@ -66,9 +71,14 @@ class FakeTransport implements CameraTransport {
 
   async *fetch(_port: CameraPort, files: CameraFile[], workDir: string): AsyncIterable<Materialized> {
     this.fetched.push(files.map((f) => f.name));
+    this.fetchedFiles.push(files);
     await Promise.resolve();
     const answer = this.fetching(files, workDir);
     if (answer instanceof Error) throw answer;
+    if ('yielded' in answer) {
+      yield* answer.yielded;
+      throw answer.then;
+    }
     yield* answer;
   }
 
@@ -614,6 +624,244 @@ describe('CameraSession.materializeMany batching', () => {
     transport.fetching = (files) => [{ file: files[0], error: 'Download failed: card removed' }];
 
     await expect(sessionOf(transport).materialize(one, WORK)).rejects.toThrow('Download failed: card removed');
+  });
+});
+
+describe('CameraSession.materializeMany: a camera that answers busy partway through a download', () => {
+  const named = (names: string[]): CameraFile[] => names.map((n) => file(DCIM, n));
+  const landing = (files: CameraFile[], workDir: string): Materialized[] => files.map((f) => ({ file: f, path: cameraLocalPath(workDir, f) }));
+  /** The pauses a session asked for, the log it wrote, and a clock the pauses move; `abortOnWait` aborts at the first pause. */
+  function rig(transport: FakeTransport, abortOnWait?: AbortController) {
+    const clock = { now: 0 };
+    const waits: number[] = [];
+    const lines: string[] = [];
+    const session = new CameraSession({
+      volumeId: CAMERA.id,
+      port: USB,
+      transport,
+      now: () => clock.now,
+      log: (line) => lines.push(line),
+      wait: (ms) => {
+        waits.push(ms);
+        clock.now += ms;
+        abortOnWait?.abort();
+        return Promise.resolve();
+      },
+    });
+    return { session, waits, lines, clock };
+  }
+  const STAYED_BUSY = 'Download failed: the camera stayed busy for 2 minutes: Camera busy or locked';
+
+  it('a camera busy partway through a batch: the files left are fetched again after 1 s, and all land', async () => {
+    const transport = new FakeTransport();
+    const files = named(['1', '2', '3', '4', '5']);
+    let calls = 0;
+    transport.fetching = (asked, workDir) => {
+      calls++;
+      return calls === 1 ? { yielded: landing(asked.slice(0, 2), workDir), then: new BusyError() } : landing(asked, workDir);
+    };
+    const { session, waits, lines } = rig(transport);
+
+    const results = await collect(session.materializeMany(files, WORK));
+
+    expect(results).toEqual(files.map((f) => ({ file: f, path: cameraLocalPath(WORK, f) })));
+    expect(waits).toEqual([1000]);
+    expect(transport.fetched).toEqual([
+      ['1', '2', '3', '4', '5'],
+      ['3', '4', '5'],
+    ]);
+    // The files left are the very objects the first call was given.
+    expect(transport.fetchedFiles[1].every((f, i) => f === transport.fetchedFiles[0][i + 2])).toBe(true);
+    expect(lines).toEqual([`camera ${CAMERA.id}: busy while downloading; trying the 3 files left again in 1 s`]);
+  });
+
+  it('a camera that stays busy: the pauses double to 30 s, and the files fail after 2 minutes', async () => {
+    const transport = new FakeTransport();
+    const files = named(['1', '2', '3', '4', '5']);
+    transport.fetching = () => new BusyError();
+    const { session, waits, lines, clock } = rig(transport);
+
+    const results = await collect(session.materializeMany(files, WORK));
+
+    expect(waits).toEqual([1000, 2000, 4000, 8000, 16000, 30000, 30000, 30000]);
+    expect(transport.fetched).toHaveLength(9);
+    expect(clock.now).toBe(121_000);
+    expect(results).toEqual(files.map((f) => ({ file: f, error: STAYED_BUSY })));
+    expect(lines).toEqual([
+      ...waits.map((ms) => `camera ${CAMERA.id}: busy while downloading; trying the 5 files left again in ${ms / 1000} s`),
+      `camera ${CAMERA.id}: still busy after 2 minutes; 5 files not downloaded`,
+    ]);
+  });
+
+  it('a file that lands restarts the 2 minutes and the pauses', async () => {
+    const transport = new FakeTransport();
+    const files = named(['1', '2', '3']);
+    let calls = 0;
+    transport.fetching = (asked, workDir) => {
+      calls++;
+      if (calls === 1) return new BusyError();
+      if (calls === 2) return { yielded: landing(asked.slice(0, 1), workDir), then: new BusyError() };
+      return landing(asked, workDir);
+    };
+    const { session, waits } = rig(transport);
+
+    const results = await collect(session.materializeMany(files, WORK));
+
+    expect(waits).toEqual([1000, 1000]);
+    expect(results.every((r) => 'path' in r)).toBe(true);
+  });
+
+  it('counts the 2 minutes from the last file that landed, not from the first busy answer', async () => {
+    const transport = new FakeTransport();
+    const files = named(['1', '2']);
+    let calls = 0;
+    transport.fetching = (asked, workDir) => {
+      calls++;
+      return calls === 8 ? { yielded: landing(asked.slice(0, 1), workDir), then: new BusyError() } : new BusyError();
+    };
+    const { session, waits, clock } = rig(transport);
+
+    const results = await collect(session.materializeMany(files, WORK));
+
+    // Seven busy answers took 91 s of waiting; the landing at call 8 starts both counts over.
+    expect(waits).toEqual([1000, 2000, 4000, 8000, 16000, 30000, 30000, 1000, 2000, 4000, 8000, 16000, 30000, 30000, 30000]);
+    expect(clock.now).toBe(91_000 + 121_000);
+    expect(results).toEqual([
+      { file: files[0], path: cameraLocalPath(WORK, files[0]) },
+      { file: files[1], error: STAYED_BUSY },
+    ]);
+  });
+
+  it('an abort during a busy wait ends it at once', async () => {
+    const transport = new FakeTransport();
+    const files = named(['1', '2', '3']);
+    transport.fetching = (asked, workDir) => ({ yielded: landing(asked.slice(0, 1), workDir), then: new BusyError() });
+    const controller = new AbortController();
+    const { session, waits, lines } = rig(transport, controller);
+
+    const results = await collect(session.materializeMany(files, WORK, controller.signal));
+
+    expect(waits).toEqual([1000]);
+    expect(transport.fetched).toHaveLength(1);
+    expect(results).toEqual([
+      { file: files[0], path: cameraLocalPath(WORK, files[0]) },
+      { file: files[1], error: 'Download failed: Cancelled' },
+      { file: files[2], error: 'Download failed: Cancelled' },
+    ]);
+    expect(lines).toHaveLength(1);
+  });
+
+  it('a job cancelled while the camera answers busy waits for nothing', async () => {
+    const transport = new FakeTransport();
+    const controller = new AbortController();
+    transport.fetching = () => {
+      controller.abort();
+      return new BusyError();
+    };
+    const { session, waits } = rig(transport);
+    const [one] = named(['1']);
+
+    expect(await collect(session.materializeMany([one], WORK, controller.signal))).toEqual([{ file: one, error: 'Download failed: Cancelled' }]);
+    expect(waits).toEqual([]);
+  });
+
+  it('another error still fails the files left at once', async () => {
+    const transport = new FakeTransport();
+    const files = named(['1', '2', '3']);
+    transport.fetching = (asked, workDir) => ({ yielded: landing(asked.slice(0, 1), workDir), then: new Error('connection reset') });
+    const { session, waits, lines } = rig(transport);
+
+    const results = await collect(session.materializeMany(files, WORK));
+
+    expect(results).toEqual([
+      { file: files[0], path: cameraLocalPath(WORK, files[0]) },
+      { file: files[1], error: 'Download failed: connection reset' },
+      { file: files[2], error: 'Download failed: connection reset' },
+    ]);
+    expect(waits).toEqual([]);
+    expect(transport.fetched).toHaveLength(1);
+    expect(lines).toEqual([]);
+  });
+
+  it('asks again for nothing when every file was answered before the busy answer', async () => {
+    const transport = new FakeTransport();
+    const files = named(['1', '2']);
+    transport.fetching = (asked, workDir) => ({ yielded: landing(asked, workDir), then: new BusyError() });
+    const { session, waits } = rig(transport);
+
+    const results = await collect(session.materializeMany(files, WORK));
+
+    expect(results.every((r) => 'path' in r)).toBe(true);
+    expect(waits).toEqual([]);
+    expect(transport.fetched).toHaveLength(1);
+  });
+
+  it('waits for a lone file too: materialize lands it after the camera was busy once', async () => {
+    const transport = new FakeTransport();
+    const [one] = named(['1']);
+    let calls = 0;
+    transport.fetching = (asked, workDir) => (++calls === 1 ? new BusyError() : landing(asked, workDir));
+    const { session, waits } = rig(transport);
+
+    expect(await session.materialize(one, WORK)).toBe(cameraLocalPath(WORK, one));
+    expect(waits).toEqual([1000]);
+  });
+
+  it('is told by its source: a session opened through the source waits, and its log lines carry the source prefix and the camera name', async () => {
+    const transport = new FakeTransport();
+    const waits: number[] = [];
+    const { source, lines } = sourceOf(transport, {
+      wait: (ms) => {
+        waits.push(ms);
+        return Promise.resolve();
+      },
+    });
+    const session = await source.open(CAMERA);
+    const [one] = named(['1']);
+    let calls = 0;
+    transport.fetching = (asked, workDir) => (++calls === 1 ? new BusyError() : landing(asked, workDir));
+
+    expect(await collect(session.materializeMany([one], WORK))).toEqual([{ file: one, path: cameraLocalPath(WORK, one) }]);
+    expect(waits).toEqual([1000]);
+    expect(lines).toEqual(['ptp: camera Nikon Z 6_2: busy while downloading; trying the 1 files left again in 1 s']);
+  });
+});
+
+describe('abortableWait', () => {
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it('resolves after the time given, and leaves no timer behind', async () => {
+    vi.useFakeTimers();
+    let done = false;
+    const waiting = abortableWait(1000).then(() => {
+      done = true;
+    });
+    await vi.advanceTimersByTimeAsync(999);
+    expect(done).toBe(false);
+    await vi.advanceTimersByTimeAsync(1);
+    await waiting;
+    expect(done).toBe(true);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it('resolves at once when the signal aborts, and clears its timer', async () => {
+    vi.useFakeTimers();
+    const controller = new AbortController();
+    const waiting = abortableWait(30_000, controller.signal);
+    expect(vi.getTimerCount()).toBe(1);
+    controller.abort();
+    await waiting;
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it('resolves at once for a signal that has already aborted, without a timer', async () => {
+    vi.useFakeTimers();
+    const controller = new AbortController();
+    controller.abort();
+    await abortableWait(30_000, controller.signal);
+    expect(vi.getTimerCount()).toBe(0);
   });
 });
 

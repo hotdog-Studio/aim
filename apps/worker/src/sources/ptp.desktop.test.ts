@@ -1,6 +1,9 @@
-import { readFileSync } from 'node:fs';
+import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { mkdtemp, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
 import { BusyError } from '@aim/core/plugins';
-import type { DeviceInfo, Source, SourceFile } from '@aim/core/plugins';
+import type { DeviceInfo, Materialized, Source, SourceFile } from '@aim/core/plugins';
 import { SysError } from '../sys.ts';
 import type { RunResult, Runner } from '../sys.ts';
 import { UsbRelease } from './camera/usb-access-linux.ts';
@@ -85,6 +88,93 @@ describe('PtpSource with the Linux desktop\'s release', () => {
     const failure = await new PtpSource({ run }).open(CAMERA).catch((e: unknown) => e);
     expect((failure as BusyError).message).toBe('Camera busy or locked');
     expect(calls.filter((c) => c.cmd === 'gio')).toEqual([]);
+  });
+});
+
+describe('a download on a Linux desktop that took the camera', () => {
+  let work: string;
+
+  beforeEach(async () => {
+    work = await mkdtemp(path.join(tmpdir(), 'aim-ptp-desktop-'));
+  });
+
+  afterEach(async () => {
+    await rm(work, { recursive: true, force: true });
+  });
+
+  /** A runner whose `--get-file` calls answer `busyFor` times with the busy error, then write the files into the `--filename` pattern. */
+  function downloading(busyFor: number) {
+    let gets = 0;
+    return runnerOf((args) => {
+      if (args.includes('--get-file')) {
+        if (gets++ < busyFor) return busy();
+        const pattern = args[args.indexOf('--filename') + 1];
+        mkdirSync(path.dirname(pattern), { recursive: true });
+        writeFileSync(pattern.replace('%f', 'DSC_0001').replace('%C', 'JPG'), 'bytes');
+        return '';
+      }
+      return args.includes('--list-files') ? fixture('list-files') : fixture('summary');
+    });
+  }
+
+  /** A source whose pauses are recorded, not slept, on a clock they move. */
+  function sourceOver(run: Runner) {
+    const clock = { now: 0 };
+    const waits: number[] = [];
+    const source = new PtpSource({
+      run,
+      release: releaseOver(run),
+      now: () => clock.now,
+      log: () => undefined,
+      wait: (ms) => {
+        waits.push(ms);
+        clock.now += ms;
+        return Promise.resolve();
+      },
+    });
+    return { source, waits };
+  }
+
+  async function firstFile(session: Awaited<ReturnType<Source['open']>>): Promise<SourceFile> {
+    const [first] = await collect(session.list());
+    return first;
+  }
+
+  async function resultsOf(session: Awaited<ReturnType<Source['open']>>, file: SourceFile): Promise<Materialized[]> {
+    const out: Materialized[] = [];
+    for await (const result of session.materializeMany!([file], work)) out.push(result);
+    return out;
+  }
+
+  it('lets the desktop go of the camera first: the claim is made twice, the mount unmounted between, and the file lands with no wait', async () => {
+    const { run, calls } = downloading(1);
+    const { source, waits } = sourceOver(run);
+    const session = await source.open(CAMERA);
+    const file = await firstFile(session);
+    calls.length = 0;
+
+    const results = await resultsOf(session, file);
+
+    expect(results).toEqual([expect.objectContaining({ file, path: expect.stringContaining('DSC_0001.JPG') })]);
+    expect(calls.map((c) => [c.cmd, c.args.includes('--get-file') ? '--get-file' : c.args[0]])).toEqual([
+      ['gphoto2', '--get-file'],
+      ['gio', 'mount'],
+      ['gio', 'mount'],
+      ['gphoto2', '--get-file'],
+    ]);
+    expect(waits).toEqual([]);
+  });
+
+  it('waits for a camera that stays held and names the program that holds it in the files that fail', async () => {
+    const { run } = downloading(Number.POSITIVE_INFINITY);
+    const { source, waits } = sourceOver(run);
+    const session = await source.open(CAMERA);
+    const file = await firstFile(session);
+
+    const results = await resultsOf(session, file);
+
+    expect(results).toEqual([{ file, error: `Download failed: the camera stayed busy for 2 minutes: ${HOLDER}` }]);
+    expect(waits).toEqual([1000, 2000, 4000, 8000, 16_000, 30_000, 30_000, 30_000]);
   });
 });
 

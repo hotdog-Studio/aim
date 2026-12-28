@@ -25,6 +25,8 @@ import type { PtpFile } from './gphoto2-parse.ts';
 import { builtinRegistry } from '../plugins/load.ts';
 import { builtinSourceTypes } from './index.ts';
 import { SourceSet } from './instances.ts';
+import { Gphoto2Transport } from './camera/gphoto2-transport.ts';
+import type { CameraFile } from './camera/transport.ts';
 import { PtpSession, PtpSource, parseNetworkCameras } from './ptp.ts';
 
 const PORT = 'usb:001,004';
@@ -1481,16 +1483,115 @@ describe('PtpSession', () => {
     expect(await timeoutFor(1200 * MiB)).toBe(600_000);
   });
 
-  it('returns the files of a failed call that landed, and an error for the others', async () => {
-    const stderr = "\n*** Error ***\nPTP I/O Error\n*** Error (-7: 'PTP I/O Error') ***\n\nFor debugging messages, please use the --debug option.\n";
-    const { runner } = recorder(downloader(LISTED, { landed: 1, stderr }));
+  const NOT_BUSY_STDERR = "\n*** Error ***\nUnknown model\n*** Error (-105: 'Unknown model') ***\n\nFor debugging messages, please use the --debug option.\n";
+
+  it('returns the files of a failed call that landed, and an error for the others, when the failure is not a busy camera', async () => {
+    const { runner } = recorder(downloader(LISTED, { landed: 1, stderr: NOT_BUSY_STDERR }));
     const results = await collect(session(runner).materializeMany(LISTED.slice(0, 3), work));
 
     expect(results).toEqual([
       { file: LISTED[0], path: localOf(work, LISTED[0]) },
-      { file: LISTED[1], error: "Download failed: Error (-7: 'PTP I/O Error')" },
-      { file: LISTED[2], error: "Download failed: Error (-7: 'PTP I/O Error')" },
+      { file: LISTED[1], error: "Download failed: Error (-105: 'Unknown model')" },
+      { file: LISTED[2], error: "Download failed: Error (-105: 'Unknown model')" },
     ]);
+  });
+
+  describe('a camera that answers busy in the middle of a download', () => {
+    const BUSY_110 = "\n*** Error (-110: 'I/O in progress') ***\n\nFor debugging messages, please use the --debug option.\n";
+    const BUSY_7 = "\n*** Error ***\nPTP I/O Error\n*** Error (-7: 'PTP I/O Error') ***\n\nFor debugging messages, please use the --debug option.\n";
+    const transportOf = (runner: Runner): Gphoto2Transport => new Gphoto2Transport({ run: runner });
+    const cameraFiles = (n: number): CameraFile[] => LISTED.slice(0, n).map((f) => ({ ...f, handle: String(f.index) }));
+
+    /** What the transport yielded, and what it threw after that. */
+    async function drain(transport: Gphoto2Transport, files: CameraFile[]): Promise<{ yielded: Materialized[]; thrown: unknown }> {
+      const yielded: Materialized[] = [];
+      try {
+        for await (const result of transport.fetch(transport.portOf(PORT), files, work)) yielded.push(result);
+      } catch (e) {
+        return { yielded, thrown: e };
+      }
+      return { yielded, thrown: undefined };
+    }
+
+    it.each([
+      ["-110 'I/O in progress'", BUSY_110],
+      ["-7 'PTP I/O Error'", BUSY_7],
+    ])('yields the files that landed, then throws BusyError (%s)', async (_name, stderr) => {
+      const { runner } = recorder(downloader(LISTED, { landed: 2, stderr }));
+      const files = cameraFiles(4);
+
+      const { yielded, thrown } = await drain(transportOf(runner), files);
+
+      expect(yielded).toEqual([
+        { file: files[0], path: localOf(work, LISTED[0]) },
+        { file: files[1], path: localOf(work, LISTED[1]) },
+      ]);
+      expect(thrown).toBeInstanceOf(BusyError);
+      expect((thrown as BusyError).message).toBe(stderr.includes('-110') ? "Error (-110: 'I/O in progress')" : "Error (-7: 'PTP I/O Error')");
+    });
+
+    it('is still no busy answer when gphoto2 fails another way: the files come back one by one, none thrown', async () => {
+      const { runner } = recorder(downloader(LISTED, { landed: 1, stderr: NOT_BUSY_STDERR }));
+      const files = cameraFiles(2);
+
+      const { yielded, thrown } = await drain(transportOf(runner), files);
+
+      expect(thrown).toBeUndefined();
+      expect(yielded).toEqual([
+        { file: files[0], path: localOf(work, LISTED[0]) },
+        { file: files[1], error: "Download failed: Error (-105: 'Unknown model')" },
+      ]);
+    });
+
+    /** A session whose pauses are recorded, not slept, on a clock they move. */
+    function waitingSession(runner: Runner) {
+      const clock = { now: 0 };
+      const waits: number[] = [];
+      const lines: string[] = [];
+      const s = new PtpSession({
+        volumeId: SERIAL_ID,
+        port: PORT,
+        run: runner,
+        now: () => clock.now,
+        log: (line) => lines.push(line),
+        wait: (ms) => {
+          waits.push(ms);
+          clock.now += ms;
+          return Promise.resolve();
+        },
+      });
+      return { s, waits, lines };
+    }
+
+    it('waits 1 s after a -7 and fetches the files left, which land: no file fails (the case that used to fail each file at once)', async () => {
+      let first = true;
+      const { calls, runner } = recorder((args) => {
+        const answer = first ? downloader(LISTED, { landed: 1, stderr: BUSY_7 }) : downloader(LISTED);
+        first = false;
+        return answer(args);
+      });
+      const { s, waits, lines } = waitingSession(runner);
+
+      const results = await collect(s.materializeMany(LISTED.slice(0, 3), work));
+
+      expect(results).toEqual(LISTED.slice(0, 3).map((f) => ({ file: f, path: localOf(work, f) })));
+      expect(waits).toEqual([1000]);
+      expect(calls.map((c) => c.args.filter((a, i) => c.args[i - 1] === '--get-file'))).toEqual([['1', '2', '3'], ['2', '3']]);
+      expect(lines).toEqual([`camera ${SERIAL_ID}: busy while downloading; trying the 2 files left again in 1 s`]);
+    });
+
+    it('fails the files that never land, after 2 minutes, with gphoto2\'s own words', async () => {
+      const { calls, runner } = recorder(downloader(LISTED, { landed: 0, stderr: BUSY_110 }));
+      const { s, waits, lines } = waitingSession(runner);
+
+      const results = await collect(s.materializeMany(LISTED.slice(0, 2), work));
+
+      const reason = "Download failed: the camera stayed busy for 2 minutes: Error (-110: 'I/O in progress')";
+      expect(results).toEqual(LISTED.slice(0, 2).map((f) => ({ file: f, error: reason })));
+      expect(waits).toEqual([1000, 2000, 4000, 8000, 16_000, 30_000, 30_000, 30_000]);
+      expect(calls).toHaveLength(9);
+      expect(lines.at(-1)).toBe(`camera ${SERIAL_ID}: still busy after 2 minutes; 2 files not downloaded`);
+    });
   });
 
   it('reports a file the call did not write, even when gphoto2 exits 0', async () => {
@@ -1846,6 +1947,36 @@ describe.skipIf(process.platform === 'win32')('the fake gphoto2 on PATH (POSIX o
       expect(calls.flat().filter(isForbidden)).toEqual([]);
     } finally {
       await worker?.stop();
+      setRunner(null);
+      restore();
+    }
+  }, 60_000);
+
+  it('lands every file of an import whose camera answers busy after two files, once it has been waited for (GPHOTO2_BUSY_GET_ONCE)', async () => {
+    const cameraDir = path.join(tmp, 'busy-once-camera');
+    await copyCard(fixtureCard('basic'), path.join(cameraDir, 'store_00010001'));
+    const restore = setEnv({ GPHOTO2_FIXTURE_DIR: cameraDir, GPHOTO2_STATE_FILE: path.join(cameraDir, '.state'), GPHOTO2_BUSY_GET_ONCE: '2' });
+    const calls: string[][] = [];
+    setRunner(recordRealRuns(calls));
+    const worker = await startWorker({ env: { AIM_PTP: '1' } });
+    try {
+      await worker.waitFor((s) => s.devices.some((d) => d.id === SERIAL_ID && d.state === 'waiting'), 15_000);
+      const nas = path.join(worker.configDir, 'nas');
+      configure(worker, nas);
+
+      const job = await importCard(worker, SERIAL_ID);
+
+      expect(job).toMatchObject({ status: 'success', files_done: 5, files_failed: 0 });
+      // The first call was cut short after two files; the camera was asked again for the three left, and only those.
+      const downloads = calls.filter((call) => call.includes('--get-file')).map((call) => call.filter((a, i) => call[i - 1] === '--get-file'));
+      expect(downloads).toEqual([['1', '2', '3', '4', '5'], ['3', '4', '5']]);
+      const copies = await filesByName(nas);
+      const card = path.join(fixtureCard('basic'), 'DCIM', '100MSDCF');
+      for (const name of ['DSC00001.JPG', 'DSC00002.JPG', 'DSC00003.ARW', 'DSC00003.JPG', 'MOV00004.MP4']) {
+        expect(await readFile(copies.get(name) ?? '')).toEqual(await readFile(path.join(card, name)));
+      }
+    } finally {
+      await worker.stop();
       setRunner(null);
       restore();
     }
