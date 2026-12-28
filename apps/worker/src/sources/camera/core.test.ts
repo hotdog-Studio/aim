@@ -711,7 +711,7 @@ describe('CameraSession.materializeMany: a camera that answers busy partway thro
     expect(results.every((r) => 'path' in r)).toBe(true);
   });
 
-  it('counts the 2 minutes from the last file that landed, not from the first busy answer', async () => {
+  it('a landing ends the wait, and the next busy answer begins a new one: the 2 minutes and the pauses start over', async () => {
     const transport = new FakeTransport();
     const files = named(['1', '2']);
     let calls = 0;
@@ -763,6 +763,18 @@ describe('CameraSession.materializeMany: a camera that answers busy partway thro
 
     expect(await collect(session.materializeMany([one], WORK, controller.signal))).toEqual([{ file: one, error: 'Download failed: Cancelled' }]);
     expect(waits).toEqual([]);
+  });
+
+  it('says "file" for one file in both log lines', async () => {
+    const transport = new FakeTransport();
+    const [one] = named(['1']);
+    transport.fetching = () => new BusyError();
+    const { session, lines } = rig(transport);
+
+    await collect(session.materializeMany([one], WORK));
+
+    expect(lines[0]).toBe(`camera ${CAMERA.id}: busy while downloading; trying the 1 file left again in 1 s`);
+    expect(lines.at(-1)).toBe(`camera ${CAMERA.id}: still busy after 2 minutes; 1 file not downloaded`);
   });
 
   it('another error still fails the files left at once', async () => {
@@ -823,7 +835,7 @@ describe('CameraSession.materializeMany: a camera that answers busy partway thro
 
     expect(await collect(session.materializeMany([one], WORK))).toEqual([{ file: one, path: cameraLocalPath(WORK, one) }]);
     expect(waits).toEqual([1000]);
-    expect(lines).toEqual(['ptp: camera Nikon Z 6_2: busy while downloading; trying the 1 files left again in 1 s']);
+    expect(lines).toEqual(['ptp: camera Nikon Z 6_2: busy while downloading; trying the 1 file left again in 1 s']);
   });
 });
 

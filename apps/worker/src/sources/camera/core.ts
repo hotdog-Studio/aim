@@ -143,6 +143,9 @@ const addressOf = (port: CameraPort): string => port.address ?? port.key;
 /** One job at a time, released after every job, gated by its camera folders (the store prefix stripped); "Safe to remove" and Unmount once done, though there is nothing to mount. */
 export const CAMERA_CAPABILITIES: SourceCapabilities = { mounts: false, camera: true, cameraFolders: true, removable: true };
 
+/** `1 file`, `3 files`. */
+const filesOf = (n: number): string => `${n} ${n === 1 ? 'file' : 'files'}`;
+
 /** How a download's busy answers stand: how many came with no file landing in between, and when the first of them did (undefined: none yet). */
 interface BusyStreak {
   answers: number;
@@ -900,12 +903,12 @@ export class CameraSession implements SourceSession {
     const now = this.now();
     streak.since ??= now;
     if (now - streak.since >= BUSY_DOWNLOAD_GIVE_UP_MS) {
-      this.log(`camera ${this.label}: still busy after 2 minutes; ${left} files not downloaded`);
+      this.log(`camera ${this.label}: still busy after 2 minutes; ${filesOf(left)} not downloaded`);
       return `Download failed: the camera stayed busy for 2 minutes: ${detailOf(busy)}`;
     }
     const ms = busyPauseMs(streak.answers);
     streak.answers += 1;
-    this.log(`camera ${this.label}: busy while downloading; trying the ${left} files left again in ${ms / 1000} s`);
+    this.log(`camera ${this.label}: busy while downloading; trying the ${filesOf(left)} left again in ${ms / 1000} s`);
     await this.wait(ms, signal);
     return signal?.aborted === true ? 'Download failed: Cancelled' : undefined;
   }

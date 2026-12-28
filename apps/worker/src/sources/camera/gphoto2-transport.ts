@@ -82,6 +82,12 @@ const isFile = (p: string): Promise<boolean> =>
     () => false,
   );
 
+/** The files of `files` that are not at their targets in `dir` (where a download call puts them). */
+async function notLanded(files: CameraFile[], dir: string): Promise<CameraFile[]> {
+  const there = await Promise.all(files.map((file) => isFile(path.join(dir, file.name))));
+  return files.filter((_file, i) => !there[i]);
+}
+
 /** At least ten minutes, and longer for files too big to move in that time at the slowest rate. */
 function batchTimeout(files: CameraFile[]): number {
   const bytes = files.reduce((sum, { size }) => sum + size, 0);
@@ -131,6 +137,22 @@ export class Gphoto2Transport implements CameraTransport {
     return this.usb === undefined || port.network ? call() : this.usb.claim(port.key, call, isBusyFailure);
   }
 
+  /**
+   * The download call that claims the camera, as `claim` does. The recovery on a Linux desktop calls again after a busy answer: that second call
+   * asks only for the files not at their targets yet (gphoto2 writes a temporary file and renames it into place, so a file at its target is whole),
+   * and runs gphoto2 no more when none is left. Resolves to undefined when no call was made.
+   */
+  private claimDownload(port: CameraPort, files: CameraFile[], dir: string, argsFor: (todo: CameraFile[]) => string[], opts: RunOptions): Promise<RunResult | undefined> {
+    let calls = 0;
+    const call = async (): Promise<RunResult | undefined> => {
+      const again = calls > 0;
+      calls += 1;
+      const todo = again ? await notLanded(files, dir) : files;
+      return todo.length === 0 ? undefined : gphoto2(this.run, argsFor(todo), opts);
+    };
+    return this.usb === undefined || port.network ? call() : this.usb.claim(port.key, call, isBusyFailure);
+  }
+
   /** `--summary` claims the camera: its serial number, model and name. */
   async identify(port: CameraPort, timeoutMs: number): Promise<CameraIdentity> {
     let stdout: string;
@@ -171,7 +193,7 @@ export class Gphoto2Transport implements CameraTransport {
     try {
       // gphoto2 does not create the directories of its --filename pattern.
       await mkdir(dir, { recursive: true });
-      const args = [
+      const argsFor = (todo: CameraFile[]): string[] => [
         '--port',
         port.key,
         '--folder',
@@ -179,10 +201,10 @@ export class Gphoto2Transport implements CameraTransport {
         '--filename',
         path.join(literal(dir), '%f.%C'),
         '--force-overwrite',
-        ...files.flatMap((file) => ['--get-file', indexOf(file)]),
+        ...todo.flatMap((file) => ['--get-file', indexOf(file)]),
       ];
       // The work dir is the cwd: gphoto2 downloads into a temporary file there, then renames it.
-      await this.claim(port, args, { cwd: workDir, timeoutMs: batchTimeout(files), signal });
+      await this.claimDownload(port, files, dir, argsFor, { cwd: workDir, timeoutMs: batchTimeout(files), signal });
     } catch (e) {
       if (e instanceof SysError && e.kind === 'aborted') failure = 'Download failed: Cancelled';
       else if (e instanceof BusyError) busy = e;

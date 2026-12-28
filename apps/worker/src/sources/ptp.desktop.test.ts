@@ -6,6 +6,8 @@ import { BusyError } from '@aim/core/plugins';
 import type { DeviceInfo, Materialized, Source, SourceFile } from '@aim/core/plugins';
 import { SysError } from '../sys.ts';
 import type { RunResult, Runner } from '../sys.ts';
+import { Gphoto2Transport } from './camera/gphoto2-transport.ts';
+import type { CameraFile } from './camera/transport.ts';
 import { UsbRelease } from './camera/usb-access-linux.ts';
 import type { UsbDeps } from './camera/usb-access-linux.ts';
 import { builtinSourceTypes } from './index.ts';
@@ -175,6 +177,102 @@ describe('a download on a Linux desktop that took the camera', () => {
 
     expect(results).toEqual([{ file, error: `Download failed: the camera stayed busy for 2 minutes: ${HOLDER}` }]);
     expect(waits).toEqual([1000, 2000, 4000, 8000, 16_000, 30_000, 30_000, 30_000]);
+  });
+});
+
+describe('Gphoto2Transport.fetch on a Linux desktop that took the camera in the middle of a batch', () => {
+  const FOLDER = '/store_00010001/DCIM/100NIKON';
+  const files: CameraFile[] = [1, 2, 3].map((index) => ({
+    relpath: `DCIM/100NIKON/DSC_000${index}.JPG`,
+    size: 1000,
+    mtime: 0,
+    folder: FOLDER,
+    name: `DSC_000${index}.JPG`,
+    handle: String(index),
+  }));
+  let work: string;
+
+  beforeEach(async () => {
+    work = await mkdtemp(path.join(tmpdir(), 'aim-ptp-desktop-batch-'));
+  });
+
+  afterEach(async () => {
+    await rm(work, { recursive: true, force: true });
+  });
+
+  /** The `--get-file` numbers of a call. */
+  const indicesOf = (args: string[]): number[] => args.flatMap((a, i) => (args[i - 1] === '--get-file' ? [Number(a)] : []));
+
+  /**
+   * A camera whose first download call writes the files `landFirst` and answers busy; every later call writes the files it is asked for
+   * (`recovers`) or answers busy again, and the numbers each call asked for are kept.
+   */
+  function camera(landFirst: number[], recovers: boolean) {
+    const asked: number[][] = [];
+    const write = (args: string[], indices: number[]): void => {
+      const pattern = args[args.indexOf('--filename') + 1];
+      mkdirSync(path.dirname(pattern), { recursive: true });
+      for (const index of indices) writeFileSync(path.join(path.dirname(pattern), `DSC_000${index}.JPG`), 'bytes');
+    };
+    const { run, calls } = runnerOf((args) => {
+      if (!args.includes('--get-file')) return '';
+      asked.push(indicesOf(args));
+      if (asked.length === 1) {
+        write(args, landFirst);
+        return busy();
+      }
+      if (!recovers) return busy();
+      write(args, indicesOf(args));
+      return '';
+    });
+    return { asked, calls, transport: new Gphoto2Transport({ run, release: releaseOver(run) }) };
+  }
+
+  /** What the transport yielded, and what it threw after that. */
+  async function drain(transport: Gphoto2Transport): Promise<{ yielded: Materialized[]; thrown: unknown }> {
+    const yielded: Materialized[] = [];
+    try {
+      for await (const result of transport.fetch(transport.portOf(PORT), files, work)) yielded.push(result);
+    } catch (e) {
+      return { yielded, thrown: e };
+    }
+    return { yielded, thrown: undefined };
+  }
+
+  const landed = (...indices: number[]): Materialized[] =>
+    indices.map((index) => ({ file: files[index - 1], path: path.join(work, 'store_00010001', 'DCIM', '100NIKON', `DSC_000${index}.JPG`) }));
+
+  it('asks again, after the desktop let go, only for the files that are not at their targets yet', async () => {
+    const { asked, calls, transport } = camera([1], true);
+
+    const { yielded, thrown } = await drain(transport);
+
+    expect(asked).toEqual([[1, 2, 3], [2, 3]]);
+    expect(calls.filter((c) => c.cmd === 'gio').length).toBeGreaterThan(0);
+    expect(thrown).toBeUndefined();
+    expect(yielded).toEqual(landed(1, 2, 3));
+  });
+
+  it('runs gphoto2 no second time when every file landed before the camera answered busy', async () => {
+    const { asked, calls, transport } = camera([1, 2, 3], true);
+
+    const { yielded, thrown } = await drain(transport);
+
+    expect(asked).toEqual([[1, 2, 3]]);
+    expect(calls.filter((c) => c.cmd === 'gio').length).toBeGreaterThan(0);
+    expect(thrown).toBeUndefined();
+    expect(yielded).toEqual(landed(1, 2, 3));
+  });
+
+  it('yields the file that landed and throws the holder when the camera stays held, the second call asking only for the others', async () => {
+    const { asked, transport } = camera([1], false);
+
+    const { yielded, thrown } = await drain(transport);
+
+    expect(asked).toEqual([[1, 2, 3], [2, 3]]);
+    expect(yielded).toEqual(landed(1));
+    expect(thrown).toBeInstanceOf(BusyError);
+    expect((thrown as BusyError).message).toBe(HOLDER);
   });
 });
 
