@@ -13,6 +13,8 @@ import { randomBytes } from 'node:crypto';
 import http from 'node:http';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import type { LaunchMode } from './boot.ts';
+import { childName } from './child-gone.ts';
+import type { ChildGoneDetails } from './child-gone.ts';
 import { launchWaitLine } from './relaunch.ts';
 import type { LaunchWaitEvent } from './relaunch.ts';
 import { attachSecret, SECRET_HEADER } from './window.ts';
@@ -124,6 +126,22 @@ export interface ProbeFacts {
   steps: string[];
 }
 
+/** How many page events the report keeps: the first ones, which are the ones that say how a start went wrong. */
+export const PAGE_EVENTS_MAX = 100;
+
+/** One thing that happened to the window's pages or to Chromium's processes, with the milliseconds since the recorder began. */
+export type PageEvent =
+  /** The main frame began to navigate (a navigation within the same document is not one). */
+  | { ms: number; event: 'start'; url: string }
+  /** The main frame's load failed (`url` is the address that failed). */
+  | { ms: number; event: 'fail'; url: string; code: number; description: string }
+  /** The window finished loading a page (`url` is the window's address then). */
+  | { ms: number; event: 'finish'; url: string }
+  /** The window's renderer process ended. */
+  | { ms: number; event: 'renderer gone'; reason: string; exitCode: number }
+  /** One of Chromium's other processes ended (the GPU process, the network service). */
+  | { ms: number; event: 'process gone'; type: string; name: string; reason: string; exitCode: number };
+
 /** The file's content. */
 export interface SmokeReport {
   format: number;
@@ -134,6 +152,8 @@ export interface SmokeReport {
   app?: AppFacts;
   /** Every main-frame address the window finished loading, in order. */
   loads: string[];
+  /** What happened to the window's pages and to Chromium's processes, in order, with times: the first `PAGE_EVENTS_MAX`. */
+  pageEvents: PageEvent[];
   /** What `typeof window.aimDesktop` said on each of the shell's own pages (`file:`), and the text the page showed (its inline script ran under its CSP, and set text from the address). */
   shellPages: Array<{ url: string; bridge: string; shown: string }>;
   page?: PageFacts;
@@ -182,6 +202,9 @@ export interface SmokeContents {
   sendInputEvent: (event: { type: 'keyDown' | 'keyUp'; keyCode: string; modifiers?: Array<'control' | 'shift'> } | { type: 'mouseDown' | 'mouseUp'; button: 'right'; x: number; y: number; clickCount: number }) => void;
   on(event: 'did-finish-load' | 'did-start-loading' | 'context-menu', listener: () => void): unknown;
   on(event: NavigationEventName, listener: (details: { url: string }) => void): unknown;
+  on(event: 'did-start-navigation', listener: (details: { url: string; isMainFrame: boolean; isSameDocument: boolean }) => void): unknown;
+  on(event: 'did-fail-load', listener: (event: unknown, errorCode: number, errorDescription: string, validatedURL: string, isMainFrame: boolean) => void): unknown;
+  on(event: 'render-process-gone', listener: (event: unknown, details: { reason: string; exitCode: number }) => void): unknown;
 }
 
 /** The three events with which Electron tells a navigation of the window before it happens (the guard of window.ts listens to the same ones). */
@@ -265,6 +288,8 @@ export interface Smoke {
   watch: (contents: SmokeContents, window: SmokeWindow) => void;
   /** Another launch found the lock taken. */
   secondInstance: () => void;
+  /** One of Chromium's helper processes ended (the app's `child-process-gone`): kept in the page events with its time. */
+  childGone: (details: ChildGoneDetails) => void;
   /** The launch cannot go on and ends with exit 1 (a plan that cannot be made, a folder that cannot be prepared, a shell that cannot be set up): one line in the log says which launch and why. */
   launchFailed: (mode: LaunchMode, message: string) => void;
   /** This launch found the single-instance lock refused: one line in the log says so (a running AIM, or one that is ending, holds the profile); `launchWait` says what it did next. */
@@ -489,12 +514,14 @@ function isAppPage(url: string): boolean {
 export function startSmoke(deps: SmokeDeps): Smoke | undefined {
   const file = deps.env[SMOKE_VARIABLE];
   if (file === undefined || !smokeIsOn(deps.env)) return undefined;
+  const began = deps.now();
   const report: SmokeReport = {
     format: SMOKE_FORMAT,
     pid: deps.pid,
-    startedAt: deps.now().toISOString(),
+    startedAt: began.toISOString(),
     stage: 'starting',
     loads: [],
+    pageEvents: [],
     shellPages: [],
     openedExternal: [],
     secondInstances: 0,
@@ -535,6 +562,15 @@ export function startSmoke(deps: SmokeDeps): Smoke | undefined {
     flush();
   };
   flush();
+  /** Keeps one page event (the first `PAGE_EVENTS_MAX` only): `ms` is the clock's milliseconds since the recorder began. */
+  const keepPageEvent = (entry: PageEvent): void => {
+    if (report.pageEvents.length < PAGE_EVENTS_MAX) report.pageEvents.push(entry);
+  };
+  const sinceStart = (): number => deps.now().getTime() - began.getTime();
+  const recordPageEvent = (entry: PageEvent): void => {
+    keepPageEvent(entry);
+    flush();
+  };
 
   let checking = false;
   let windowOf: SmokeWindow | undefined;
@@ -668,6 +704,7 @@ export function startSmoke(deps: SmokeDeps): Smoke | undefined {
 
   async function loaded(contents: SmokeContents): Promise<void> {
     const url = contents.getURL();
+    keepPageEvent({ ms: sinceStart(), event: 'finish', url });
     report.loads.push(url);
     flush();
     if (isShellPage(url)) {
@@ -699,6 +736,15 @@ export function startSmoke(deps: SmokeDeps): Smoke | undefined {
       contents.on('context-menu', () => {
         eventTimes.push(deps.now().getTime());
       });
+      contents.on('did-start-navigation', (details) => {
+        if (details.isMainFrame && !details.isSameDocument) recordPageEvent({ ms: sinceStart(), event: 'start', url: details.url });
+      });
+      contents.on('did-fail-load', (_event, code, description, url, isMainFrame) => {
+        if (isMainFrame) recordPageEvent({ ms: sinceStart(), event: 'fail', url, code, description });
+      });
+      contents.on('render-process-gone', (_event, details) => {
+        recordPageEvent({ ms: sinceStart(), event: 'renderer gone', reason: details.reason, exitCode: details.exitCode });
+      });
       contents.on('did-finish-load', () => {
         loaded(contents).catch((error: unknown) => fail('the window\'s page could not be asked', error));
       });
@@ -706,6 +752,9 @@ export function startSmoke(deps: SmokeDeps): Smoke | undefined {
     secondInstance: () => {
       report.secondInstances += 1;
       flush();
+    },
+    childGone: (details) => {
+      recordPageEvent({ ms: sinceStart(), event: 'process gone', type: details.type, name: childName(details), reason: details.reason, exitCode: details.exitCode });
     },
     recordTray: (hostAnswered) => {
       report.tray = hostAnswered ? 'made' : 'no tray host';

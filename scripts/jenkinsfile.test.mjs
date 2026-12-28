@@ -619,7 +619,7 @@ describe('the Windows app lane (on main or on request, beside the tests, in one 
     assert.ok(stamp < at && at < undo, 'between the stamp and its undo, where VERSION is set (the check names the installer by it)');
   });
 
-  it('runs the install check\'s own clean-up at the end of the lane, first in the finally and in its own try, before the desktop\'s: --clean under the same opt-in, its own bound, a non-zero exit is a failure of the lane (a killed stage leaves AIM running through the shell)', () => {
+  it('runs the install check\'s own clean-up at the end of the lane, first in the finally after the archive of the kept logs and in its own try, before the desktop\'s: --clean under the same opt-in, its own bound, a non-zero exit is a failure of the lane (a killed stage leaves AIM running through the shell)', () => {
     const clean = stageText(CHECK_CLEAN_STAGE);
     assert.ok(clean.includes(`stageTimeout('${CHECK_CLEAN_STAGE}', ${CHECK_CLEAN_MINUTES}) {`), 'the minutes scripts/install-check.mjs says its --clean needs');
     assert.match(clean, /if \(fileExists\('scripts\/install-check\.mjs'\)\) \{\s+withEnv\(\['AIM_INSTALL_CHECK=lane'\]\) \{\s+def cleanStatus = bat\(returnStatus: true, script: 'node scripts\/install-check\.mjs --clean'\)/);
@@ -628,9 +628,20 @@ describe('the Windows app lane (on main or on request, beside the tests, in one 
     const tried = desktopText.slice(desktopText.indexOf(`stage('${CHECK_CLEAN_STAGE}') {`), desktopText.indexOf('} catch (cleanError) {'));
     assert.ok(!tried.includes(CLEAN_STAGE), 'the desktop\'s clean-up is outside the try: it runs whatever happened to the install check\'s');
     assert.match(desktopText, /\} catch \(cleanError\) \{\s+leftover = "[^"]*itself failed \(\$\{cleanError\}\)[^"]*a failure of the lane"\s+currentBuild\.description = leftover\s+\}/, 'its own failure is recorded in leftover, as a failed run of --clean is');
-    assert.match(desktopText, new RegExp(String.raw`\} finally \{\s+try \{\s+stage\('${CHECK_CLEAN_STAGE}'\) \{[\s\S]*\}\s+\} catch \(cleanError\) \{[\s\S]*\}\s+stage\('${CLEAN_STAGE}'\) \{`), 'the install check\'s clean-up first in the finally, in its own try, then the desktop\'s');
+    assert.match(desktopText, new RegExp(String.raw`\} finally \{\s+archiveSmokeLogs\('dist\/desktop-smoke-logs\/\*\*'\)\s+try \{\s+stage\('${CHECK_CLEAN_STAGE}'\) \{[\s\S]*\}\s+\} catch \(cleanError\) \{[\s\S]*\}\s+stage\('${CLEAN_STAGE}'\) \{`), 'the logs archived first in the finally, then the install check\'s clean-up in its own try, then the desktop\'s');
     assert.ok(desktopText.indexOf(CHECK_CLEAN_STAGE) < desktopText.indexOf('desktopStashed = true'), 'before the lane counts as done');
     assert.match(desktopText, new RegExp(String.raw`\} finally \{[\s\S]*stage\('${CHECK_CLEAN_STAGE}'\) \{[\s\S]*stage\('${CLEAN_STAGE}'\) \{[\s\S]*\}\s+if \(leftover != null\)`), 'inside the finally, so it runs whatever happened');
+  });
+
+  it('archives the logs and the shell files a red app check kept (dist/desktop-smoke-logs) first in the finally, through the one helper, before the install check\'s clean-up, with an empty archive allowed (a green run keeps none)', () => {
+    const call = "archiveSmokeLogs('dist/desktop-smoke-logs/**')";
+    assert.equal(desktopText.split('archiveSmokeLogs(').length - 1, 1, 'one call in the lane');
+    assert.equal(desktopText.split(call).length - 1, 1, 'with the folder the app check keeps its files in');
+    assert.ok(!desktopText.includes('archiveArtifacts artifacts: \'dist'), 'the archive step is the helper\'s');
+    const closing = desktopText.indexOf('} finally {');
+    assert.ok(closing >= 0 && closing < desktopText.indexOf(call) && desktopText.indexOf(call) < desktopText.indexOf(`stage('${CHECK_CLEAN_STAGE}') {`), 'first in the finally, before the install check\'s clean-up');
+    assert.ok(desktopText.indexOf("stage('Windows app: preflight:app') {") < closing, 'the app check runs inside the try, so the finally archives what a red one kept');
+    assert.ok(/def archiveSmokeLogs\(String pattern\) \{\s+try \{\s+archiveArtifacts artifacts: pattern, allowEmptyArchive: true/.test(code), 'an empty archive is allowed');
   });
 
   it('puts the version back before the tests (scripts/workspace-packages.test.mjs wants a root version of the form 1.N.0): no test stage between the stamp and its undo, all four after it', () => {
@@ -873,30 +884,32 @@ describe('the x64 AppImage lane (on main or on request, beside the tests, never 
 
   it('removes in a finally, by name, whatever the script did: both smoke containers, the copy-out container, the smoke image, then the build container (the script\'s own order), each docker command ending in || true; the cache volumes and the build image stay', () => {
     const build = stageText('AppImage: x64');
-    assert.match(build, /\} finally \{\s+archiveSmokeLogs\(\)\s+sh "docker rm -f \$\{name\}-smoke-on \|\| true"\s+sh "docker rm -f \$\{name\}-smoke-off \|\| true"\s+sh "docker rm -f \$\{name\}-copy \|\| true"\s+sh "docker image rm -f aim-appimage-smoke:\$\{name\} \|\| true"\s+sh "docker rm -f \$\{name\} \|\| true"\s+\}/);
+    assert.match(build, /\} finally \{\s+archiveSmokeLogs\('aim-appimage\/smoke-logs-\*\/\*\*'\)\s+sh "docker rm -f \$\{name\}-smoke-on \|\| true"\s+sh "docker rm -f \$\{name\}-smoke-off \|\| true"\s+sh "docker rm -f \$\{name\}-copy \|\| true"\s+sh "docker image rm -f aim-appimage-smoke:\$\{name\} \|\| true"\s+sh "docker rm -f \$\{name\} \|\| true"\s+\}/);
     assert.ok(build.indexOf('node scripts/appimage-build.mjs') < build.indexOf('} finally {'));
     assert.ok(!/prune|docker rmi|aim-appimage-build|aim-appimage-(pnpm|tools|packager)/.test(appImageText), 'the caches are what makes the next build fast');
     assert.deepEqual([...appImageText.matchAll(/\bdocker\b[^\n'"|]*/g)].map((m) => m[0].trim()), ['docker ps -aq --filter name=aim-appimage-x64-', 'docker rm -f', 'docker image ls -q --filter', 'docker image rm -f', 'docker rm -f ${name}-smoke-on', 'docker rm -f ${name}-smoke-off', 'docker rm -f ${name}-copy', 'docker image rm -f aim-appimage-smoke:${name}', 'docker rm -f ${name}', 'docker ps -aq --filter name=aim-anywhere-x64-', 'docker rm -f', 'docker volume ls -q --filter name=aim-anywhere-x64-', 'docker volume rm -f'], 'docker is named by the removals of the two stages only');
   });
 
   it('archives the logs a red smoke left (smoke-logs-* in the out folder) on the build page through one helper, first in the finally of each build stage, with an empty archive allowed (a green build has none), and archives nothing else of the AppImage lanes', () => {
-    const helper = code.slice(at('def archiveSmokeLogs() {'), at('def onAgent(') > at('def archiveSmokeLogs() {') ? at('def onAgent(') : code.length);
-    assert.match(helper, /^def archiveSmokeLogs\(\) \{\s+try \{\s+archiveArtifacts artifacts: 'aim-appimage\/smoke-logs-\*\/\*\*', allowEmptyArchive: true\s+\} catch \(e\) \{/);
-    assert.equal(code.split('archiveArtifacts artifacts: \'aim-appimage/smoke-logs').length - 1, 1, 'the one archive step of the logs is the helper\'s');
+    const helper = code.slice(at('def archiveSmokeLogs(String pattern) {'), at('def onAgent(') > at('def archiveSmokeLogs(String pattern) {') ? at('def onAgent(') : code.length);
+    assert.match(helper, /^def archiveSmokeLogs\(String pattern\) \{\s+try \{\s+archiveArtifacts artifacts: pattern, allowEmptyArchive: true\s+\} catch \(e\) \{/);
+    assert.equal(code.split('archiveArtifacts artifacts: pattern').length - 1, 1, 'the one archive step of the logs is the helper\'s');
+    const call = "archiveSmokeLogs('aim-appimage/smoke-logs-*/**')";
     for (const name of ['AppImage: x64', 'AppImage: arm64']) {
       const build = stageText(name);
-      assert.equal(build.split('archiveSmokeLogs()').length - 1, 1, `${name}: one call`);
+      assert.equal(build.split('archiveSmokeLogs(').length - 1, 1, `${name}: one call`);
+      assert.equal(build.split(call).length - 1, 1, `${name}: it passes the AppImage lanes' own pattern`);
       assert.ok(!build.includes('archiveArtifacts'), `${name}: the archive step is the helper's`);
       const closing = build.indexOf('} finally {');
       assert.ok(build.indexOf('node scripts/appimage-build.mjs') < closing, 'the build is inside the try');
-      assert.ok(closing >= 0 && closing < build.indexOf('archiveSmokeLogs()') && build.indexOf('archiveSmokeLogs()') < build.indexOf('sh "docker rm -f', closing), 'first in the finally, before any container is removed');
+      assert.ok(closing >= 0 && closing < build.indexOf(call) && build.indexOf(call) < build.indexOf('sh "docker rm -f', closing), 'first in the finally, before any container is removed');
     }
     assert.ok(!appImageText.includes('archiveArtifacts') && !armText.includes('archiveArtifacts'), 'the lanes archive the logs only through the helper');
     assert.ok(!/allowEmptyArchive: false/.test(helper), 'a green build has no logs, and must not fail for it');
   });
 
   it('says so when the archive of the logs fails and changes nothing else: the helper catches the failure and echoes it, throws an abort again, so the stage\'s own error stays the one reported and the removals after it still run', () => {
-    const start = at('def archiveSmokeLogs() {');
+    const start = at('def archiveSmokeLogs(String pattern) {');
     const helper = code.slice(start, code.indexOf('\n}\n', start) + 2);
     assert.match(helper, /\} catch \(e\) \{\s+if \(e instanceof org\.jenkinsci\.plugins\.workflow\.steps\.FlowInterruptedException\) \{\s+throw e\s+\}\s+echo "the logs of the smoke could not be archived: \$\{e\}"\s+\}\s+\}$/);
     assert.ok(!/\berror\b|currentBuild|unstable/.test(helper), 'it neither fails the build nor marks it');
@@ -1135,7 +1148,7 @@ describe('the arm64 AppImage (built on the arm64 agent after its image, the firs
 
   it('removes in a finally, by name, what the build made: the one smoke container, the copy-out container, the smoke image, then the build container (the script\'s own order); the build image and the cache volumes stay', () => {
     const build = stageText('AppImage: arm64');
-    assert.match(build, /\} finally \{\s+archiveSmokeLogs\(\)\s+sh "docker rm -f \$\{name\}-smoke-off \|\| true"\s+sh "docker rm -f \$\{name\}-copy \|\| true"\s+sh "docker image rm -f aim-appimage-smoke:\$\{name\} \|\| true"\s+sh "docker rm -f \$\{name\} \|\| true"\s+\}\s+\}$/);
+    assert.match(build, /\} finally \{\s+archiveSmokeLogs\('aim-appimage\/smoke-logs-\*\/\*\*'\)\s+sh "docker rm -f \$\{name\}-smoke-off \|\| true"\s+sh "docker rm -f \$\{name\}-copy \|\| true"\s+sh "docker image rm -f aim-appimage-smoke:\$\{name\} \|\| true"\s+sh "docker rm -f \$\{name\} \|\| true"\s+\}\s+\}$/);
     assert.ok(!/smoke-on/.test(build.slice(build.indexOf('finally'))), 'no sandbox-on run is made, so none is removed');
     assert.ok(build.indexOf('node scripts/appimage-build.mjs') < build.indexOf('} finally {'));
     assert.ok(!/docker rmi|aim-appimage-build|aim-appimage-(pnpm|tools|packager)/.test(armText), 'the caches are what makes the next build short');

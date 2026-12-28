@@ -11,7 +11,7 @@ import { PREVIOUS_RUN_WAITING_LINE, previousRunStoppedLine } from '../apps/deskt
 import { AlreadyRunning } from '../apps/worker/src/config-dir.ts';
 import { PROOF_FAILED_TEXT, portTakenText } from '../apps/desktop/src/texts.ts';
 import {
-  BRIDGE_KEYS, ORDERLY_STOP_EXIT, QUIT_LOG, interruptedJobProblems, accountDeny, accountOf, ackedLaunchProblems, stopLaunchHow, stopLaunchProblems, budgetProblems, buildProblems, fuseProblems, impostorProblems, isHtmlPage, isUnder, killedShellProblems, launchWaitSteps, leftoverProblems, lockTakenMsOf, loadedAppProblems, logProblems, contextMenuProblems, manifestProblems, menuLine, navigationProblems, pathProblems, previousRunProblems, readFailure, relaunchProblems, settingsPushLine, startLeftoverProblems, stopTookOf,
+  BRIDGE_KEYS, ORDERLY_STOP_EXIT, QUIT_LOG, interruptedJobProblems, accountDeny, accountOf, ackedLaunchProblems, stopLaunchHow, stopLaunchProblems, budgetProblems, buildProblems, fuseProblems, impostorProblems, isHtmlPage, isUnder, killedShellProblems, launchWaitSteps, leftoverProblems, lockTakenMsOf, loadedAppProblems, logProblems, contextMenuProblems, manifestProblems, menuLine, navigationProblems, pageEventsLine, pathProblems, previousRunProblems, readFailure, relaunchProblems, settingsPushLine, startLeftoverProblems, stopTookOf,
   movedPortOf, previousRunDecision, WORKER_REFUSAL, processProblems, reportProblems, sessionCookieOf, splitSmokeOutput, toolProblems, workerLateNote, visitProblems, waitedMsOf, windowProblems, windowReadProblems,
 } from './app-checks.mjs';
 import { NAV_ACTIONS, PROBE_KINDS } from '../apps/desktop/src/smoke.ts';
@@ -115,6 +115,43 @@ describe('BRIDGE_KEYS', () => {
 
   it('has a member for each call of the shell (the tray, the page calls, other devices) and of the desktop pane (the push of the settings, the log folder, the state of the updater and its two steps)', () => {
     for (const call of ['notify', 'setUnread', 'deviceAttached', 'setActivity', 'getOtherDevices', 'setOtherDevices', 'onSettingsChanged', 'openLogFolder', 'getUpdateState', 'checkForUpdates', 'updateAction', 'onUpdateState']) assert.ok(BRIDGE_KEYS.includes(call), call);
+  });
+});
+
+describe('pageEventsLine', () => {
+  const STATUS = 'file:///C:/Users/José Müller/AIM/resources/static/status.html?heading=Starting%20AIM&line=a%20private%20text';
+  const APP_ADDRESS = 'http://127.0.0.1:56057/';
+
+  it('lists the events of a start that failed to show the starting page, in order, with the file name of a page of the shell and the origin and path of the app\'s', () => {
+    const report = {
+      pageEvents: [
+        { ms: 5, event: 'start', url: STATUS },
+        { ms: 900, event: 'start', url: `${APP_ADDRESS}?token=secret` },
+        { ms: 901, event: 'fail', url: STATUS, code: -3, description: 'ERR_ABORTED' },
+        { ms: 1500, event: 'finish', url: `${APP_ADDRESS}#top` },
+        { ms: 17190, event: 'process gone', type: 'Utility', name: 'network.mojom.NetworkService', reason: 'crashed', exitCode: -1073741819 },
+      ],
+    };
+    assert.equal(
+      pageEventsLine(report),
+      "the window's page events: start status.html at 5 ms, start http://127.0.0.1:56057/ at 900 ms, fail status.html (-3 ERR_ABORTED) at 901 ms, finish http://127.0.0.1:56057/ at 1500 ms, Chromium's Utility process network.mojom.NetworkService gone (crashed, exit code -1073741819) at 17190 ms",
+    );
+  });
+
+  it('says a gone renderer, and a gone process with no name', () => {
+    const report = { pageEvents: [{ ms: 70, event: 'renderer gone', reason: 'oom', exitCode: 9 }, { ms: 80, event: 'process gone', type: 'GPU', name: '', reason: 'killed', exitCode: 1 }] };
+    assert.equal(pageEventsLine(report), "the window's page events: the renderer gone (oom, exit code 9) at 70 ms, Chromium's GPU process gone (killed, exit code 1) at 80 ms");
+  });
+
+  it('says none recorded for a report without the field, with an empty list, and for no report', () => {
+    const none = "the window's page events: none recorded";
+    assert.equal(pageEventsLine({}), none);
+    assert.equal(pageEventsLine({ pageEvents: [] }), none);
+    assert.equal(pageEventsLine(undefined), none);
+  });
+
+  it('never carries a query or a fragment, even of an address that is not one', () => {
+    assert.equal(pageEventsLine({ pageEvents: [{ ms: 1, event: 'start', url: 'not an address?text=private#x' }] }), "the window's page events: start not an address at 1 ms");
   });
 });
 

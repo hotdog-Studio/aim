@@ -17,6 +17,7 @@ import { desktopInfo } from './bridge.ts';
 import type { MenuEntryKind } from './bridge.ts';
 import { planBoot, readKnownFolders } from './boot.ts';
 import type { BootPlan } from './boot.ts';
+import { childGoneLine } from './child-gone.ts';
 import { nodeEntryFs, nodeEntrySyncFs } from './desktop-file.ts';
 import { enter } from './entry.ts';
 import { installKindOf, ownAppImage } from './install-kind.ts';
@@ -404,6 +405,12 @@ function startShell(plan: Extract<BootPlan, { ok: true }>, parts: StartParts): v
     if (!aim.mayQuit()) event.preventDefault();
   });
   app.on('window-all-closed', () => aim.windowsClosed());
+  // One of Chromium's helper processes ended (the GPU process, the network service): the shell's log says which and why, and the smoke's recorder keeps it with its time. Never the standard error.
+  app.on('child-process-gone', (_event, details) => {
+    smoke?.childGone(details);
+    const line = childGoneLine(details);
+    if (line !== undefined) shellLog.line(line);
+  });
   // A page may name an https host as a subresource: no certificate of the user's is offered to it.
   app.on('select-client-certificate', (event, _contents, _url, _list, callback) => declineClientCertificate(event, callback));
   // A Ctrl+C in a console, or a console that closes, ends AIM in order, as the window's close does.

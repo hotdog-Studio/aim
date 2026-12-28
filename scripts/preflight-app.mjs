@@ -53,12 +53,13 @@ import { setTimeout as sleepMs } from 'node:timers/promises';
 import { URL, pathToFileURL } from 'node:url';
 import { RELAUNCH_WAIT_MS } from '../apps/desktop/src/relaunch.ts';
 import { PREVIOUS_RUN_WAITING_LINE } from '../apps/desktop/src/previous-run.ts';
+import { SHELL_LOG_NAME } from '../apps/desktop/src/shell-log.ts';
 import { NAV_ACTIONS, SMOKE_VARIABLE, STATE_WAIT_MS } from '../apps/desktop/src/smoke.ts';
 import { portTakenText } from '../apps/desktop/src/texts.ts';
 import { EXTERNAL_OPEN_LIMIT } from '../apps/desktop/src/window.ts';
 import {
   BROWSER_PAGES, QUIT_LOG, SYSTEM_PROGRAMS, accountDeny, ackedLaunchProblems, appProblems, budgetProblems, contextMenuProblems, impostorProblems, interruptedJobProblems, isHtmlPage, killedShellProblems, leftoverProblems, loadedAppProblems, logProblems, manifestProblems, navigationProblems, pathProblems,
-  readFailure, lastLinesWords, launchWaitSteps, lockTakenMsOf, menuLine, movedPortOf, previousRunDecision, previousRunProblems, printedLines, processProblems, relaunchProblems, reportProblems, sessionCookieOf, settingsPushLine, splitSmokeOutput, startLeftoverProblems, stopLaunchHow, stopLaunchProblems, stopTookOf, visitProblems, waitedMsOf, windowProblems, workerLateNote,
+  readFailure, lastLinesWords, launchWaitSteps, lockTakenMsOf, menuLine, movedPortOf, pageEventsLine, previousRunDecision, previousRunProblems, printedLines, processProblems, relaunchProblems, reportProblems, sessionCookieOf, settingsPushLine, splitSmokeOutput, startLeftoverProblems, stopLaunchHow, stopLaunchProblems, stopTookOf, visitProblems, waitedMsOf, windowProblems, workerLateNote,
 } from './app-checks.mjs';
 import { inspectLinux, inspectProcesses, linuxIo, linuxProcessesUnder, linuxTreeApart, linuxTreeLines, processesUnder } from './app-inspect.mjs';
 import { LINUX_DROPPED, fakesProblems, lockSocketProblem, readMarkers, writeFakes } from './app-linux.mjs';
@@ -274,6 +275,17 @@ export function appEnv({ base, run, systemRoot, platform = 'win32' }) {
 const launchFileName = (n) => `shell-launch-${n}.json`;
 /** Whether a file of the run's work folder is the shell file of one of its launches (kept with the logs). */
 const isLaunchFile = (name) => name.startsWith('shell-launch-') && name.endsWith('.json');
+
+/**
+ * The files of one run that a red build keeps, each with the name it is kept under (`<run>-<file name>`): the server's log, the shell's file, the app's output, the launches' files, and the shell's own log (`shell.log`
+ * and its older part, in the folder of the server's log). A file that is not there is left out.
+ */
+export function keptLogFiles(run) {
+  const launchFiles = existsSync(run.workDir) ? readdirSync(run.workDir).filter((name) => isLaunchFile(name)).map((name) => path.join(run.workDir, name)) : [];
+  const logs = path.dirname(run.logFile);
+  const files = [run.logFile, run.shellFile, run.outFile, run.relaunchShellFile, run.relaunchOutFile, run.quitOutFile, ...launchFiles, path.join(logs, SHELL_LOG_NAME), path.join(logs, `${SHELL_LOG_NAME}.old`)];
+  return files.filter((file) => file !== undefined && existsSync(file)).map((file) => ({ from: file, name: `${run.name}-${path.basename(file)}` }));
+}
 
 /**
  * The environments of the programs the smoke starts for a run. `app(run)` is the run's app's: it alone is told the run's shell file, which the steps read. `launch(run)` is every other
@@ -1199,6 +1211,8 @@ export async function runApp(deps) {
     const { proc, report } = await startAndWait(run, 'first start', checkedOrFailed, LIMITS.startMs);
     // Printed before the file is judged: a red file must not hide the one line that says what the app reported for the two folders.
     d.log(foldersLine(report));
+    // The window's loads in order, with their times: said on a pass too (a start that was slow shows before it fails), and before the file is judged.
+    d.log(`preflight:app: first start: ${pageEventsLine(report)}`);
     demand('the shell\'s file (the first start)', reportProblems(report, run.expect));
     // What the page tried to do to leave its origin is judged apart: a red there does not stop the checks that follow.
     later('the page\'s attempts to leave its origin', navigationProblems(report));
@@ -1234,7 +1248,9 @@ export async function runApp(deps) {
     const before = await d.manifest();
     await d.makeReadOnly();
     const { proc, report } = await startAndWait(run, 'read-only run', checkedOrFailed, LIMITS.startMs);
-    demand('the shell\'s file (the read-only run)', reportProblems(report, run.expect));
+    const problems = reportProblems(report, run.expect);
+    if (problems.length > 0) d.log(`preflight:app: read-only run: ${pageEventsLine(report)}`);
+    demand('the shell\'s file (the read-only run)', problems);
     demand('the pages visited as a browser from the read-only copy', visitProblems(await reading('read-only run', 'the pages as a browser', run, () => d.visit(run, BROWSER_PAGES))));
     await quitAndVerify(run, proc, 'read-only run: quit');
     await d.restoreWritable();
@@ -2053,10 +2069,7 @@ export async function createWorld({ argv, options = {}, env = process.env, platf
     keepLogs() {
       mkdirSync(LOGS_DIR, { recursive: true });
       for (const run of apps.values()) {
-        const launchFiles = existsSync(run.workDir) ? readdirSync(run.workDir).filter((name) => isLaunchFile(name)).map((name) => path.join(run.workDir, name)) : [];
-        for (const file of [run.logFile, run.shellFile, run.outFile, run.relaunchShellFile, run.relaunchOutFile, run.quitOutFile, ...launchFiles]) {
-          if (existsSync(file)) cpSync(file, path.join(LOGS_DIR, `${run.name}-${path.basename(file)}`));
-        }
+        for (const { from, name } of keptLogFiles(run)) cpSync(from, path.join(LOGS_DIR, name));
       }
       console.log(`preflight:app: the logs and the shell's files of the runs are kept in ${LOGS_DIR}`);
     },

@@ -276,6 +276,39 @@ export function menuLine(report) {
   return `the right-click: the first menu came ${first} ms after the first click, raised by click ${menu.raisedBy} of ${clicks.length} (the second was sent at ${clicks[1]} ms)`;
 }
 
+/** A page as the line names it: the file name of a page of the shell (`file:`), the origin and path of any other. Never the query (the shell's pages carry their text in it) or the fragment. */
+function pageName(address) {
+  try {
+    const url = new URL(address);
+    if (url.protocol === 'file:') return decodeURIComponent(url.pathname.slice(url.pathname.lastIndexOf('/') + 1));
+    return `${url.origin}${url.pathname}`;
+  } catch {
+    return String(address).split('?')[0].split('#')[0];
+  }
+}
+
+/** One page event as the line says it. */
+function pageEventText(entry) {
+  const at = `at ${entry.ms} ms`;
+  switch (entry.event) {
+    case 'start': return `start ${pageName(entry.url)} ${at}`;
+    case 'fail': return `fail ${pageName(entry.url)} (${entry.code} ${entry.description}) ${at}`;
+    case 'finish': return `finish ${pageName(entry.url)} ${at}`;
+    case 'renderer gone': return `the renderer gone (${entry.reason}, exit code ${entry.exitCode}) ${at}`;
+    default: return `Chromium's ${[entry.type, 'process', entry.name, 'gone'].filter((word) => word !== '').join(' ')} (${entry.reason}, exit code ${entry.exitCode}) ${at}`;
+  }
+}
+
+/**
+ * The line a run prints about the window's pages: each start, failure and finish of a load, the renderer or Chromium process that ended, in order, with the milliseconds since the shell's recorder began.
+ * Information only (nothing is judged on it): a red start names what happened to the starting page and when.
+ */
+export function pageEventsLine(report) {
+  const events = report?.pageEvents ?? [];
+  if (events.length === 0) return "the window's page events: none recorded";
+  return `the window's page events: ${events.map((entry) => pageEventText(entry)).join(', ')}`;
+}
+
 /**
  * The problems of the right-click the smoke sent the app's page: the click raised at least one menu, and any menu it raised holds the menu's own items only. Judged apart from the file (like `navigationProblems`): a red here is one finding and
  * does not stop the checks that follow. That the click raises a menu at all is a demand since 1.19.26: release builds showed the menu on the Windows agent. A missing menu is reported with what the file recorded

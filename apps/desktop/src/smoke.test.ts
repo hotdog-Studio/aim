@@ -1,7 +1,7 @@
 import net from 'node:net';
 import { runInNewContext } from 'node:vm';
 import { describe, expect, it, vi } from 'vitest';
-import { KEY_LISTENER, MAX_FOREIGN, MAX_HITS, MENU_ATTEMPTS, MENU_POINT, MENU_PROBE_SCRIPT, MENU_PROBE_WAIT_MS, MENU_WAIT_MS, NAV_ACTIONS, NAV_SETTLE_MS, PAGE_SCRIPT, PROBE_KINDS, STATE_SCRIPT, STATE_WAIT_MS, SHELL_PAGE_SCRIPT, PROBE_LIMIT_MS, SETTINGS_PUSH_PROBE, SMOKE_FORMAT, SMOKE_VARIABLE, atomicWrite, chooseOpener, pathFacts, probeProblems, smokeIsOn, writeSmokeLine, runHeaderProbes, startSmoke } from './smoke.ts';
+import { KEY_LISTENER, MAX_FOREIGN, MAX_HITS, MENU_ATTEMPTS, PAGE_EVENTS_MAX, MENU_POINT, MENU_PROBE_SCRIPT, MENU_PROBE_WAIT_MS, MENU_WAIT_MS, NAV_ACTIONS, NAV_SETTLE_MS, PAGE_SCRIPT, PROBE_KINDS, STATE_SCRIPT, STATE_WAIT_MS, SHELL_PAGE_SCRIPT, PROBE_LIMIT_MS, SETTINGS_PUSH_PROBE, SMOKE_FORMAT, SMOKE_VARIABLE, atomicWrite, chooseOpener, pathFacts, probeProblems, smokeIsOn, writeSmokeLine, runHeaderProbes, startSmoke } from './smoke.ts';
 import type { AppFacts, MenuFacts, NavigationEventName, PageFacts, ProbeFacts, ProbeHit, ProbeWindow, ProcessFact, SmokeContents, SmokeDeps, SmokeReport } from './smoke.ts';
 import { launchWaitLine } from './relaunch.ts';
 import { renameRetry } from './rename-retry.ts';
@@ -48,7 +48,7 @@ const PAGE: PageFacts = {
 
 /** The window's contents: it answers what the smoke asks of the page, and `load(url)` plays a finished load. */
 function fakeContents(answers: { states?: unknown[]; page?: unknown; bridge?: unknown; fails?: boolean; replaceOnShellScript?: string; reloadsOnKeys?: boolean; wipesKeys?: boolean; devTools?: boolean; onRightClick?: () => void; menuProbe?: unknown; hangOn?: string[]; onScript?: (code: string, emit: (event: NavigationEventName, address: string) => void) => void } = {}) {
-  const listeners = new Map<string, Array<(details: { url: string }) => void>>();
+  const listeners = new Map<string, Array<(...args: unknown[]) => void>>();
   let url = STARTING;
   const asked: string[] = [];
   let stateAsks = 0;
@@ -91,15 +91,25 @@ function fakeContents(answers: { states?: unknown[]; page?: unknown; bridge?: un
       if (code === STATE_SCRIPT) return Promise.resolve(answers.states?.[Math.min(stateAsks++, answers.states.length - 1)] ?? { stateStatus: 200, serviceOk: true });
       return Promise.resolve(code === PAGE_SCRIPT ? (answers.page ?? PAGE) : (answers.bridge ?? { bridge: 'undefined', shown: 'Starting AIM…' }));
     },
-    on: (event: string, handler: (details: { url: string }) => void) => {
-      listeners.set(event, [...(listeners.get(event) ?? []), handler]);
+    on: (event: string, handler: (...args: never[]) => void) => {
+      listeners.set(event, [...(listeners.get(event) ?? []), handler as (...args: unknown[]) => void]);
     },
   } as SmokeContents;
+  /** What Electron tells of the window's pages: a navigation that starts, one that fails, and the renderer that is gone. */
+  const startsNavigation = (address: string, options: { mainFrame?: boolean; sameDocument?: boolean } = {}): void => {
+    for (const handler of listeners.get('did-start-navigation') ?? []) handler({ url: address, isMainFrame: options.mainFrame ?? true, isSameDocument: options.sameDocument ?? false });
+  };
+  const failsLoad = (address: string, code: number, description: string, mainFrame = true): void => {
+    for (const handler of listeners.get('did-fail-load') ?? []) handler({}, code, description, address, mainFrame);
+  };
+  const losesRenderer = (reason: string, exitCode: number): void => {
+    for (const handler of listeners.get('render-process-gone') ?? []) handler({}, { reason, exitCode });
+  };
   /** The window tells the contents' own `context-menu` listeners that a right-click reached it (what Electron does before the shell's handler makes the menu). */
   const hearsContextMenu = (): void => {
     for (const handler of listeners.get('context-menu') ?? []) handler({ url: '' });
   };
-  return { contents, asked, emit, sent, mouse, load, hearsContextMenu, listenersOf: (event: string) => listeners.get(event) ?? [] };
+  return { contents, asked, emit, sent, mouse, load, startsNavigation, failsLoad, losesRenderer, hearsContextMenu, listenersOf: (event: string) => listeners.get(event) ?? [] };
 }
 
 /** `vi.waitFor` with a bound that a loaded machine does not reach: its default of one second is the first thing to give. */
@@ -165,7 +175,11 @@ function harness(env: NodeJS.ProcessEnv = { [SMOKE_VARIABLE]: FILE }, probe = fa
     applicationMenu: () => null,
   };
   const last = (): SmokeReport => JSON.parse(written.at(-1)?.text ?? '{}') as SmokeReport;
-  return { deps, written, log, last, probe };
+  /** Moves the clock on by `ms` milliseconds. */
+  const tick = (ms: number): void => {
+    clock += ms;
+  };
+  return { deps, written, log, last, probe, tick };
 }
 
 describe('the variable', () => {
@@ -192,7 +206,7 @@ describe('the variable', () => {
     expect(startSmoke(h.deps)).toBeDefined();
     expect(h.written).toHaveLength(1);
     expect(h.written[0]?.file).toBe(FILE);
-    expect(h.last()).toEqual({ format: SMOKE_FORMAT, pid: 4242, startedAt: '2026-11-20T10:00:00.000Z', stage: 'starting', loads: [], shellPages: [], openedExternal: [], secondInstances: 0, errors: [] });
+    expect(h.last()).toEqual({ format: SMOKE_FORMAT, pid: 4242, startedAt: '2026-11-20T10:00:00.000Z', stage: 'starting', loads: [], pageEvents: [], shellPages: [], openedExternal: [], secondInstances: 0, errors: [] });
   });
 
   it('says in the log, and does not throw, when the file cannot be written', () => {
@@ -779,6 +793,84 @@ describe('what smoke mode does besides writing the file', () => {
     chooseOpener(recorder, real)('https://example.com/b');
     expect(recorder.openExternal).toHaveBeenCalledWith('https://example.com/b');
     expect(real).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('the order and times of the window\'s page events', () => {
+  it('a start, a failed load and a finish of the window are kept in order, each with the milliseconds since the recorder began', async () => {
+    const h = harness();
+    const smoke = startSmoke(h.deps);
+    const page = fakeContents();
+    smoke?.watch(page.contents, WINDOW);
+    h.tick(5);
+    page.startsNavigation(STARTING);
+    h.tick(895);
+    page.startsNavigation(APP_URL);
+    h.tick(1);
+    page.failsLoad(STARTING, -3, 'ERR_ABORTED');
+    h.tick(599);
+    await page.load(APP_URL);
+    await eventually(() => expect(h.last().stage).toBe('checked'));
+    expect(h.last().pageEvents).toEqual([
+      { ms: 5, event: 'start', url: STARTING },
+      { ms: 900, event: 'start', url: APP_URL },
+      { ms: 901, event: 'fail', url: STARTING, code: -3, description: 'ERR_ABORTED' },
+      { ms: 1500, event: 'finish', url: APP_URL },
+    ]);
+  });
+
+  it('a start of the same document, and a start and a failure of a sub-frame, add nothing', () => {
+    const h = harness();
+    const smoke = startSmoke(h.deps);
+    const page = fakeContents();
+    smoke?.watch(page.contents, WINDOW);
+    page.startsNavigation(`${APP_URL}#top`, { sameDocument: true });
+    page.startsNavigation(`${APP_URL}frame`, { mainFrame: false });
+    page.failsLoad(`${APP_URL}frame`, -105, 'ERR_NAME_NOT_RESOLVED', false);
+    expect(smoke?.report().pageEvents).toEqual([]);
+    expect(h.last().pageEvents).toEqual([]);
+  });
+
+  it('a renderer that is gone is kept with its reason and exit code', () => {
+    const h = harness();
+    const smoke = startSmoke(h.deps);
+    const page = fakeContents();
+    smoke?.watch(page.contents, WINDOW);
+    h.tick(70);
+    page.losesRenderer('crashed', -1073741819);
+    expect(h.last().pageEvents).toEqual([{ ms: 70, event: 'renderer gone', reason: 'crashed', exitCode: -1073741819 }]);
+  });
+
+  it('a Chromium helper process that is gone is kept with its type, its service name, its reason and its exit code', () => {
+    const h = harness();
+    const smoke = startSmoke(h.deps);
+    h.tick(17190);
+    smoke?.childGone({ type: 'Utility', serviceName: 'network.mojom.NetworkService', reason: 'crashed', exitCode: -1073741819 });
+    expect(h.last().pageEvents).toEqual([{ ms: 17190, event: 'process gone', type: 'Utility', name: 'network.mojom.NetworkService', reason: 'crashed', exitCode: -1073741819 }]);
+  });
+
+  it('a helper process with no name of its own is kept with the name \'\', and the name field stands in when there is no service name', () => {
+    const h = harness();
+    const smoke = startSmoke(h.deps);
+    smoke?.childGone({ type: 'GPU', reason: 'oom', exitCode: 9 });
+    smoke?.childGone({ type: 'Utility', name: 'Audio Service', reason: 'killed', exitCode: 1 });
+    expect(smoke?.report().pageEvents).toEqual([
+      { ms: 0, event: 'process gone', type: 'GPU', name: '', reason: 'oom', exitCode: 9 },
+      { ms: 0, event: 'process gone', type: 'Utility', name: 'Audio Service', reason: 'killed', exitCode: 1 },
+    ]);
+  });
+
+  it('keeps the first PAGE_EVENTS_MAX entries and drops the rest', () => {
+    const h = harness();
+    const smoke = startSmoke(h.deps);
+    for (let n = 0; n < PAGE_EVENTS_MAX + 1; n++) {
+      h.tick(1);
+      smoke?.childGone({ type: 'GPU', reason: 'crashed', exitCode: n });
+    }
+    const events = smoke?.report().pageEvents ?? [];
+    expect(events).toHaveLength(PAGE_EVENTS_MAX);
+    expect(events.at(-1)).toMatchObject({ ms: PAGE_EVENTS_MAX, exitCode: PAGE_EVENTS_MAX - 1 });
+    expect(h.last().pageEvents).toHaveLength(PAGE_EVENTS_MAX);
   });
 });
 

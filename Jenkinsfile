@@ -178,11 +178,11 @@ def stopIfFailed(String what) {
     }
 }
 
-// The logs a red AppImage smoke left (scripts/appimage-build.mjs copies them out of the stopped container into aim-appimage/smoke-logs-*), kept on the build page. The first step of the build stages' finally. A green build has none,
-// so an empty archive is allowed. A failure of the archive step itself is said and nothing else: it must not take the place of the stage's own error, nor stop the removals that follow it in the finally. A build that is aborted stays aborted.
-def archiveSmokeLogs() {
+// The logs a red app smoke left, kept on the build page: the AppImage lanes' (scripts/appimage-build.mjs copies them out of the stopped container into aim-appimage/smoke-logs-*) and the Windows lane's (scripts/preflight-app.mjs keeps them
+// in dist/desktop-smoke-logs on the agent, where the next build's first stage deletes them). `pattern` says which. The first step of each lane's finally. A green build has none, so an empty archive is allowed. A failure of the archive step itself is said and nothing else: it must not take the place of the stage's own error, nor stop the removals that follow it in the finally. A build that is aborted stays aborted.
+def archiveSmokeLogs(String pattern) {
     try {
-        archiveArtifacts artifacts: 'aim-appimage/smoke-logs-*/**', allowEmptyArchive: true
+        archiveArtifacts artifacts: pattern, allowEmptyArchive: true
     } catch (e) {
         if (e instanceof org.jenkinsci.plugins.workflow.steps.FlowInterruptedException) {
             throw e
@@ -436,7 +436,7 @@ def appImageStages() {
                         sh "node scripts/appimage-build.mjs --arch x64 --version ${version} --out aim-appimage --memory 3g --name ${name}"
                     }
                 } finally {
-                    archiveSmokeLogs()
+                    archiveSmokeLogs('aim-appimage/smoke-logs-*/**')
                     sh "docker rm -f ${name}-smoke-on || true"
                     sh "docker rm -f ${name}-smoke-off || true"
                     sh "docker rm -f ${name}-copy || true"
@@ -681,9 +681,10 @@ def desktopStages() {
                     }
                 }
             } finally {
+                archiveSmokeLogs('dist/desktop-smoke-logs/**')
                 try {
                     stage('Windows app: install check clean') {
-                        // It runs FIRST in the finally, so a leftover AIM's windows are gone before ci-desktop judges the desktop, and in its own try, so that a failure of the clean-up that follows can never skip it and a failure of this one never skips that. A stage that ended before its own clean-up (its expiry, an abort, a killed node) leaves AIM, which "Run AIM" started through the shell, and its install, Run entry and data folder: this ends them (scripts/install-check.mjs --clean,
+                        // It runs right after the archive of the kept logs, the first things the finally does, so a leftover AIM's windows are gone before ci-desktop judges the desktop, and in its own try, so that a failure of the clean-up that follows can never skip it and a failure of this one never skips that. A stage that ended before its own clean-up (its expiry, an abort, a killed node) leaves AIM, which "Run AIM" started through the shell, and its install, Run entry and data folder: this ends them (scripts/install-check.mjs --clean,
                         // from the state the check kept; nothing to do when none is there). 11: the closing of the windows and the removal of an install, 10 minutes of waits, and a minute over
                         stageTimeout('Windows app: install check clean', 11) {
                             if (fileExists('scripts/install-check.mjs')) {
@@ -1003,7 +1004,7 @@ def platformStages() {
                         sh "node scripts/appimage-build.mjs --arch arm64 --version ${version} --out aim-appimage --memory 2500m --name ${name} --headless-start --min-free 10g --min-free-cached 9g --remove-older-images"
                     }
                 } finally {
-                    archiveSmokeLogs()
+                    archiveSmokeLogs('aim-appimage/smoke-logs-*/**')
                     sh "docker rm -f ${name}-smoke-off || true"
                     sh "docker rm -f ${name}-copy || true"
                     sh "docker image rm -f aim-appimage-smoke:${name} || true"

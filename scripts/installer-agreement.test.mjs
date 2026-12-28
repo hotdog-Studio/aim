@@ -167,14 +167,14 @@ describe('the Windows lane and the pieces it runs', () => {
   const desktop = lane.slice(lane.indexOf("onAgentSoon('windows-desktop'"), lane.indexOf('if (leftover != null)'));
   const minutesOf = (stage) => Number(new RegExp(String.raw`stageTimeout\('${stage}', (\d+)\)`).exec(desktop)?.[1]);
 
-  it('gives the install check and its --clean the minutes the check\'s own table of waits asks for, and puts the --clean first in the finally, before the desktop\'s clean-up', () => {
+  it('gives the install check and its --clean the minutes the check\'s own table of waits asks for, and puts the --clean first in the finally after the archive of the kept logs, before the desktop\'s clean-up', () => {
     assert.equal(minutesOf('Windows app: install check'), INSTALL_CHECK_MINUTES);
     assert.equal(minutesOf('Windows app: install check clean'), CLEAN_MINUTES);
     // The lane's own finally is the one that holds the --clean stage (the stash step above it has a finally of its own, nested): the last `} finally {` before that stage.
     const cleanAt = desktop.indexOf("stage('Windows app: install check clean')");
     const finallyAt = desktop.lastIndexOf('} finally {', cleanAt);
     assert.ok(finallyAt > 0 && cleanAt > finallyAt, 'the --clean stage is inside a finally');
-    assert.ok(desktop.slice(finallyAt, cleanAt).replaceAll(/\s+/g, ' ').match(/^\} finally \{\s*try \{\s*$/), 'it is the first thing the finally does, in its own try');
+    assert.ok(desktop.slice(finallyAt, cleanAt).replaceAll(/\s+/g, ' ').match(/^\} finally \{ archiveSmokeLogs\('dist\/desktop-smoke-logs\/\*\*'\) try \{\s*$/), 'it comes right after the archive of the logs the app check kept, the first things the finally does, in its own try');
     assert.ok(finallyAt > desktop.indexOf("stage('Windows app: collect')"), 'the lane\'s finally, after its stages, not the nested one');
     assert.ok(cleanAt < desktop.indexOf("stage('Windows app: leave the desktop clean')"));
     assert.ok(desktop.includes("script: 'node scripts/install-check.mjs --clean'") && desktop.includes("bat 'node scripts/install-check.mjs'"));

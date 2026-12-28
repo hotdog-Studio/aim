@@ -22,7 +22,7 @@ import { linuxTreeOf } from './app-inspect.mjs';
 import { ENCODE_LIMIT_MS } from './preflight-native.mjs';
 import { REMOVAL_BOUND_MS } from './remove-waiting.mjs';
 import {
-  APP_FOLDER, LIMITS, foldersLine, NOT_BUILT_LINE, RUN_AS_NODE_LINE, SMOKE_DIR, USER_FOLDER, appEnv, appPath, appSupported, buildArgs, earlyQuitLimitMs, endOf, hasRunAsNode, impostorServer, launchApp, launchOne, main, manifestOf, printedOf,
+  APP_FOLDER, LIMITS, foldersLine, NOT_BUILT_LINE, RUN_AS_NODE_LINE, SMOKE_DIR, USER_FOLDER, appEnv, appPath, appSupported, buildArgs, earlyQuitLimitMs, endOf, hasRunAsNode, impostorServer, keptLogFiles, launchApp, launchOne, main, manifestOf, printedOf,
   resultOf, runApp, runEnvironments, runPaths, singletonWordsOf, stageOf, standinProcess, startApp, startFailureOf, stepFailure, stuckLaunchHook, TREE_BOUND_MS,
 } from './preflight-app.mjs';
 
@@ -529,7 +529,7 @@ function fakeWorld(fail = {}) {
         return shellFile(run, { stage: 'starting', loads: ['file:///C:/x/starting.html', failed], shellPages: [{ url: 'file:///C:/x/starting.html', bridge: 'undefined', shown: 'Starting AIM…' }, { url: failed, bridge: 'undefined', shown: fail.reason ?? portTakenText(run.webPort, [{ pid: OWN, name: 'node.exe' }]) }], page: undefined });
       }
       if (isRestart(run) && calls.filter((c) => c === 'start main').length >= 3) return shellFile({ ...run, origin: `http://127.0.0.1:${fail.restartWebPort}` }, { secondInstances: calls.filter((c) => c === 'launch second').length, ...(fail.report ?? {}) });
-      return shellFile(run, { secondInstances: calls.filter((c) => c === 'launch second').length, ...(fail.report ?? {}) });
+      return shellFile(run, { secondInstances: calls.filter((c) => c === 'launch second').length, ...(fail.report ?? {}), ...(run.name === 'read-only' ? (fail.readOnlyReport ?? {}) : {}) });
     },
     removeReport: () => {},
     exists: (file) => shellFiles.has(file),
@@ -2793,6 +2793,87 @@ describe('foldersLine: what the app says its home and Pictures folders are (info
     assert.equal(await runApp(world), 0, logLines.join('\n'));
     const lines = logLines.filter((l) => l.startsWith('preflight:app: the app says its home folder is'));
     assert.deepEqual(lines, ['preflight:app: the app says its home folder is C:\\Users\\real and its Pictures folder is C:\\Users\\real\\Pictures']);
+  });
+});
+
+describe('runApp: the window\'s page events are said on the first start, and on a read-only run that is red', () => {
+  const APP_ADDRESS = 'http://127.0.0.1:56057/';
+  const EVENTS = [
+    { ms: 5, event: 'start', url: 'file:///C:/x/status.html?heading=a' },
+    { ms: 900, event: 'start', url: APP_ADDRESS },
+    { ms: 901, event: 'fail', url: 'file:///C:/x/status.html?heading=a', code: -3, description: 'ERR_ABORTED' },
+    { ms: 1500, event: 'finish', url: APP_ADDRESS },
+  ];
+  const LINE = "preflight:app: first start: the window's page events: start status.html at 5 ms, start http://127.0.0.1:56057/ at 900 ms, fail status.html (-3 ERR_ABORTED) at 901 ms, finish http://127.0.0.1:56057/ at 1500 ms";
+  const eventsLines = (logLines) => logLines.filter((l) => l.includes("the window's page events"));
+
+  it('logs the first start\'s events right after the folders line, before the shell file is judged, on a pass too', async () => {
+    const { world, logLines } = fakeWorld({ report: { pageEvents: EVENTS } });
+    assert.equal(await runApp(world), 0, logLines.join('\n'));
+    assert.deepEqual(eventsLines(logLines), [LINE]);
+    const folders = logLines.findIndex((l) => l.startsWith('preflight:app: the app says its home folder is'));
+    assert.equal(logLines.indexOf(LINE), folders + 1, logLines.join('\n'));
+  });
+
+  it('logs them before the failure when the first start\'s window loaded the app\'s address only', async () => {
+    const { world, logLines } = fakeWorld({ report: { pageEvents: EVENTS, loads: [APP_ADDRESS], shellPages: [] } });
+    assert.equal(await runApp(world), 1);
+    const failed = logLines.findIndex((l) => l.startsWith("preflight:app: FAILED at the shell's file (the first start)"));
+    assert.ok(failed >= 0, logLines.join('\n'));
+    assert.equal(logLines.indexOf(LINE), logLines.findIndex((l) => l.startsWith('preflight:app: the app says its home folder is')) + 1);
+    assert.ok(logLines.indexOf(LINE) < failed, logLines.join('\n'));
+    assert.match(logLines[failed], /the first page the window loads: expected the shell's starting page \(file:\), observed http:\/\/127\.0\.0\.1:56057\//);
+  });
+
+  it('says none recorded when the file has no page events', async () => {
+    const { world, logLines } = fakeWorld();
+    assert.equal(await runApp(world), 0, logLines.join('\n'));
+    assert.deepEqual(eventsLines(logLines), ["preflight:app: first start: the window's page events: none recorded"]);
+  });
+
+  it('says nothing of the events on a green read-only run, and says them before the failure on a red one', async () => {
+    const green = fakeWorld();
+    assert.equal(await runApp(green.world), 0, green.logLines.join('\n'));
+    assert.equal(eventsLines(green.logLines).filter((l) => l.startsWith('preflight:app: read-only run:')).length, 0);
+    const red = fakeWorld({ readOnlyReport: { pageEvents: EVENTS, loads: [APP_ADDRESS], shellPages: [] } });
+    assert.equal(await runApp(red.world), 1);
+    const said = red.logLines.indexOf(LINE.replace('first start', 'read-only run'));
+    const failed = red.logLines.findIndex((l) => l.startsWith("preflight:app: FAILED at the shell's file (the read-only run)"));
+    assert.ok(said >= 0 && failed > said, red.logLines.join('\n'));
+  });
+});
+
+describe('keptLogFiles: what a run keeps for a red build', () => {
+  const run = (folder) => ({ name: 'main', workDir: path.join(folder, 'work'), logFile: path.join(folder, 'local', 'AIM', 'logs', 'aim.log'), shellFile: path.join(folder, 'work', 'shell.json'), outFile: path.join(folder, 'work', 'out.txt') });
+
+  it('names the shell\'s log and its older part, beside the server\'s log, under the run\'s name; a file that is not there is not named', () => {
+    const folder = mkdtempSync(path.join(tmpdir(), 'aim-kept-é '));
+    try {
+      const logs = path.join(folder, 'local', 'AIM', 'logs');
+      mkdirSync(logs, { recursive: true });
+      mkdirSync(path.join(folder, 'work'), { recursive: true });
+      for (const name of ['aim.log', 'shell.log', 'shell.log.old']) writeFileSync(path.join(logs, name), name);
+      writeFileSync(path.join(folder, 'work', 'shell-launch-1.json'), '{}');
+      assert.deepEqual(keptLogFiles(run(folder)).map(({ from, name }) => [path.relative(folder, from), name]), [
+        [path.join('local', 'AIM', 'logs', 'aim.log'), 'main-aim.log'],
+        [path.join('work', 'shell-launch-1.json'), 'main-shell-launch-1.json'],
+        [path.join('local', 'AIM', 'logs', 'shell.log'), 'main-shell.log'],
+        [path.join('local', 'AIM', 'logs', 'shell.log.old'), 'main-shell.log.old'],
+      ]);
+      rmSync(path.join(logs, 'shell.log.old'));
+      assert.deepEqual(keptLogFiles(run(folder)).map(({ name }) => name), ['main-aim.log', 'main-shell-launch-1.json', 'main-shell.log']);
+    } finally {
+      rmSync(folder, { recursive: true, force: true });
+    }
+  });
+
+  it('names nothing of a run that left no files', () => {
+    const folder = mkdtempSync(path.join(tmpdir(), 'aim-kept-'));
+    try {
+      assert.deepEqual(keptLogFiles(run(folder)), []);
+    } finally {
+      rmSync(folder, { recursive: true, force: true });
+    }
   });
 });
 
