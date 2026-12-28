@@ -619,6 +619,8 @@ export async function runApp(deps) {
     }
     // A start that did not get to its stage says where the app thinks its folders are before it fails: the file may already hold them, and it is the one line a failure like this loses.
     if ((proc.result !== undefined || !reached) && last?.app !== undefined) d.log(foldersLine(last));
+    // A page that stalls never lets the file reach its stage: the window's loads and their times are the line that says where it stood. A start that reaches its stage says them where it is judged.
+    if ((proc.result !== undefined || !reached) && last !== undefined) d.log(`preflight:app: ${step}: ${pageEventsLine(last)}`);
     const launchOutput = () => (outputFrom === undefined ? undefined : outputSince(run, outputFrom));
     const explained = async () => (explain === undefined ? '' : `; ${explain(await launchOutput())}`);
     if (proc.result !== undefined) {

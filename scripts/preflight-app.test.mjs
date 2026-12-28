@@ -2843,6 +2843,55 @@ describe('runApp: the window\'s page events are said on the first start, and on 
   });
 });
 
+describe('runApp: the window\'s page events are said where a start never reaches its stage', () => {
+  const STARTING_ONLY = [{ ms: 5, event: 'start', url: 'file:///C:/x/status.html?heading=a' }];
+  const LINE = "preflight:app: first start: the window's page events: start status.html at 5 ms";
+  const eventsLines = (logLines) => logLines.filter((l) => l.includes("the window's page events"));
+
+  it('logs them before the failure when the first start\'s file never reaches checked', async () => {
+    const { world, logLines } = fakeWorld({ report: { stage: 'starting', errors: [], page: undefined, pageEvents: STARTING_ONLY } });
+    assert.equal(await runApp(world), 1);
+    assert.deepEqual(eventsLines(logLines), [LINE]);
+    const failed = logLines.findIndex((l) => l.startsWith('preflight:app: FAILED at'));
+    const folders = logLines.findIndex((l) => l.startsWith('preflight:app: the app says its home folder is'));
+    assert.equal(logLines.indexOf(LINE), folders + 1, logLines.join('\n'));
+    assert.ok(failed > logLines.indexOf(LINE), logLines.join('\n'));
+    assert.match(logLines[failed], /first start: expected the shell's file to reach the stage within/);
+  });
+
+  it('logs them before the failure when a start ends while starting and its file is there', async () => {
+    const { world, calls, logLines } = fakeWorld({ report: { pageEvents: STARTING_ONLY } });
+    // The app writes its file and then ends: the start has ended by the time the run reads the file a second time.
+    const read = world.report;
+    let reads = 0;
+    world.report = (run) => {
+      reads += 1;
+      return read(run);
+    };
+    world.start = (run) => {
+      calls.push(`start ${run.name}`);
+      return { pid: undefined, get result() { return reads > 0 ? { code: 1, signal: null } : undefined; } };
+    };
+    assert.equal(await runApp(world), 1);
+    assert.deepEqual(eventsLines(logLines), [LINE]);
+    const failed = logLines.findIndex((l) => l.startsWith('preflight:app: FAILED at'));
+    assert.ok(failed > logLines.indexOf(LINE), logLines.join('\n'));
+    assert.match(logLines[failed], /first start: the app ended while starting/);
+  });
+
+  it('logs no events line when the start has no shell file at all', async () => {
+    const { world, logLines } = fakeWorld({ noReport: true });
+    assert.equal(await runApp(world), 1);
+    assert.deepEqual(eventsLines(logLines), []);
+  });
+
+  it('logs the line once on a first start that reaches its stage and fails the judgement (the other place says it)', async () => {
+    const { world, logLines } = fakeWorld({ report: { pageEvents: STARTING_ONLY, loads: ['http://127.0.0.1:56057/'], shellPages: [] } });
+    assert.equal(await runApp(world), 1);
+    assert.deepEqual(eventsLines(logLines), [LINE]);
+  });
+});
+
 describe('keptLogFiles: what a run keeps for a red build', () => {
   const run = (folder) => ({ name: 'main', workDir: path.join(folder, 'work'), logFile: path.join(folder, 'local', 'AIM', 'logs', 'aim.log'), shellFile: path.join(folder, 'work', 'shell.json'), outFile: path.join(folder, 'work', 'out.txt') });
 
