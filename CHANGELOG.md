@@ -11,6 +11,7 @@ AIM as a desktop app on Linux, and a desktop app that updates itself. The releas
 
 ### Added
 
+- **Keep the computer awake during imports** (Settings, Desktop app; on by default, `keepAwake` in `desktop.json`). While an import runs the desktop app asks the system not to sleep on its idle timer, also with the window closed to the tray; the screen may still turn off, and a sleep you ask for still happens. [docs/deploy.md](docs/deploy.md#keep-the-computer-awake-during-imports) says what it holds off and what it does not.
 - **The Linux desktop app, an AppImage** for x64 and for arm64: one file you make executable and run, built on Ubuntu 22.04 so it runs there and on newer systems. It is AIM with a window, AIM's own Node and every program the features start (ffmpeg, rclone, restic, dnglab, Hugin, gphoto2 and ExifTool on its own Perl). It adds itself to the applications menu, has a tray where the desktop has one (and quits when its window is closed where there is none), can start when you sign in, and sends notifications through the desktop. Cards come from the desktop's drives (`lsblk` and `udisksctl`), the Steam Deck's own card slot offers FAT and exFAT cards only, and Eject unmounts a card without powering the reader off ([docs/deploy.md](docs/deploy.md#the-linux-desktop-app)). The arm64 AppImage is built and checked to start on an arm64 board, and there has been no arm64 desktop test.
 - **Chromium's sandbox on Linux.** The app uses it where the system allows it. Where the system refuses it to an AppImage (Ubuntu 24.04 and newer), the launcher turns it off, Settings, Desktop app says so with a link, and [docs/deploy.md](docs/deploy.md#chromiums-sandbox-on-linux) has the one-time fix for an administrator.
 - **Cameras on Linux.** The AppImage carries gphoto2 and asks the desktop to let go of a camera it holds, and only of the camera AIM is about to read: a phone or another camera that the desktop has open stays open. A camera the user may not open is named in words, with the udev rule that fixes it ([docs/deploy.md](docs/deploy.md#cameras-on-linux)).
@@ -23,6 +24,9 @@ AIM as a desktop app on Linux, and a desktop app that updates itself. The releas
 
 ### Changed
 
+- **A camera that is busy in the middle of a download is waited for**, on every system and for every kind of camera. The files that landed stay; AIM pauses 1, 2, 4, 8 and 16 seconds, then 30 seconds each time, and asks for the files that are left, and gives up after 2 minutes without a file landing (`Download failed: the camera stayed busy for 2 minutes: <reason>`). Cancel and unplug end a wait at once. gphoto2's "I/O in progress" and "PTP I/O Error" count as busy during a download. [docs/operations.md](docs/operations.md#camera-busy-or-locked) has the details.
+- **The pages fill the window below 1536 pixels** (16 pixels on each side), where they sat in a centred column of 1024 pixels; from 1536 pixels the column is centred as before. The sign-in card and the forms with their own widths are unchanged.
+- **The Steam Deck's Game Mode is described**: AIM runs there as a non-Steam game, has no tray (closing its window quits AIM) and does not start at sign-in ([docs/deploy.md](docs/deploy.md#the-linux-desktop-app)).
 - **The desktop app is no longer Windows only.** The README, the deployment notes and the architecture notes describe both apps. macOS still has no app.
 - **A card on a Linux desktop is read through the desktop's drives** (`volumes`) in place of the raw block devices, and a mount is always read-only. Unmount decides from what the system says is mounted: a card that is mounted where AIM cannot read it is still unmounted, and a card that is not mounted is ejected without running anything. Settings, Tools on a Linux desktop no longer lists the programs of the server's card reader (`blkid`, `mount`, `umount`, `blockdev`).
 - **A rerun of a release leaves its files as they are.** A build that finds its tag already published writes the release notes again and attaches only a file the release lacks; it never replaces or deletes a file that was published, so a rebuild cannot change what people downloaded and checked. The one thing it deletes is an upload that never finished, and it attaches that file again.
@@ -33,6 +37,7 @@ AIM as a desktop app on Linux, and a desktop app that updates itself. The releas
 
 ### Fixed
 
+- **A downloaded update no longer stays in the update cache** after an update onto another disk (an AppImage on an SD card, for one): once the new file is in place AIM removes the downloaded file (about 436 MB) from `~/.cache/aim-updater/pending`. An update that is given up, refused or fails keeps its download.
 - **The real-tool lane on Windows** no longer reports the ExifTool-on-Perl suite as having run no case on every run.
 - **ExifTool on a Linux desktop starts only the script the app ships**, and a list of shipped programs that is there and cannot be read is said once in the log.
 - **A camera shown as held shows the holder the latest check names**, when another program or another process takes it.

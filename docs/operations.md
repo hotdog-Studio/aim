@@ -1492,7 +1492,7 @@ The Linux desktop app (an AppImage, [deploy.md](deploy.md#the-linux-desktop-app)
 | The default import folder | `AIM` in the Pictures folder as the desktop names it (what Electron reports), else `~/Pictures/AIM`. The shell hands it to the server as `AIM_IMPORT_ROOT`; a server run with `AIM_DESKTOP=1` and no shell uses `$HOME/Pictures/AIM` |
 | The applications-menu entry and its seven icons | `<data home>/applications/io.github.hotdog-studio.aim.desktop` and `<data home>/icons/hicolor/<n>x<n>/apps/io.github.hotdog-studio.aim.png`, with `<data home>` the `XDG_DATA_HOME` or `~/.local/share` (n is 16, 32, 48, 64, 128, 256 and 512) |
 | The start-at-sign-in entry | `$XDG_CONFIG_HOME/autostart/io.github.hotdog-studio.aim.desktop`, else `~/.config/autostart/…` |
-| The updater's cache (a downloaded update, until it is installed) | `$XDG_CACHE_HOME/aim-updater`, else `~/.cache/aim-updater` |
+| The updater's cache (a downloaded update, until it is installed; after an update onto another disk than this one the downloaded file is removed once the update is in place) | `$XDG_CACHE_HOME/aim-updater`, else `~/.cache/aim-updater` |
 
 The variables that move things: `XDG_DATA_HOME` (data, config, window, the menu entry and its icons), `XDG_STATE_HOME` (logs), `XDG_CONFIG_HOME` (the start entry) and `XDG_CACHE_HOME` (the updater's cache). `AIM_CONFIG_DIR`, `AIM_IMPORT_ROOT` and `AIM_LOG_FILE` in the environment the app is started in win over the defaults, as on Windows ([deploy.md](deploy.md#the-switches-of-the-server-under-the-app)). `HOME` must be an absolute path (else the system's own home folder is used); with no home at all the start fails with "AIM cannot find the user's home folder to keep its data in". A settings file that is read but unusable is moved to `desktop.json.bad` and AIM starts with the defaults; one that cannot be read stops the start. The menu and sign-in entries are rewritten by AIM when the file it runs from has another path (a move, or an update's rename).
 
@@ -3154,6 +3154,19 @@ A camera shows `Camera busy or locked` when `gphoto2` cannot claim it.
 - A camera that answers `--summary` but whose file listing is busy is asked again after 30
   seconds, then after 60, 120 and 300 seconds while its listing stays busy. Until then it stays
   `Camera busy or locked`, and no import starts.
+- **A camera that turns busy in the middle of a download** (a USB camera that answers "I/O in
+  progress", for one) is waited for, on every system and for every kind of camera (USB, a phone
+  and a network camera). The files that
+  already landed stay; AIM waits 1, 2, 4, 8 and 16 seconds, then 30 seconds each time, and asks
+  for the files that are left. It gives up when 2 minutes have passed since the busy answer that
+  began the wait with no file landing: each file left then reads
+  `Download failed: the camera stayed busy for 2 minutes: <detail>`. A file that lands ends the
+  wait, and a later busy answer begins a new one, with the pauses from 1 second again. A cancel,
+  or unplugging the camera, ends a wait at once (the files left read `Download failed: Cancelled`).
+  The server's own log has a line for each wait (`camera <name>: busy while downloading; trying the
+  <n> files left again in <s> s`) and one when it gives up (`camera <name>: still busy after 2
+  minutes; <n> files not downloaded`); the job's log has only the files' own text. gphoto2's
+  `-110` ("I/O in progress") and `-7` ("PTP I/O Error") during a download count as busy.
 - Re-plug it if it stays busy. A re-plugged camera is asked at once.
 - A camera that is busy when first seen is listed under `ptp-<model>-<port>`, without its card
   settings. Once it answers, it is listed under `ptp-<serial>`.
@@ -3280,6 +3293,9 @@ other two report the exact size and the camera's time: so **a camera first impor
   batch that runs out of time fails the files it did not download, as card read errors.
 - A cancel ends the batch in progress: gphoto2 is stopped, the files of that batch that had not landed read
   `Download failed: Cancelled`, and no further batch starts.
+- A camera that answers busy in the middle of a batch is waited for, not failed: the files that landed
+  stay, and the files left are asked for again after a pause, up to 2 minutes without a file landing
+  ([Camera busy or locked](#camera-busy-or-locked)).
 - A listed file whose folder or name is not a safe path is not downloaded. It is recorded as a read
   error, `unsafe path`.
 
