@@ -104,10 +104,24 @@ function findTrayHost(platform: DesktopPlatform): Promise<boolean> {
 /** Lines said before the log file can be made (the launch's wait for an old AIM to end): kept until `makeLogs` has the file, which is made once the plan is known. */
 const earlyLines: string[] = [];
 
+/** Where a line for the shell's log goes: into `earlyLines` until `makeLogs` has the file, then straight into it. Never the standard error. */
+let toShellLog: (line: string) => void = (line) => {
+  earlyLines.push(line);
+};
+
+// One of Chromium's helper processes ended (the GPU process, the network service): the shell's log says which and why, and the smoke's recorder keeps it with its time. Registered here and not in
+// `startShell`, so a helper that ends while the shell boots is kept too.
+app.on('child-process-gone', (_event, details) => {
+  smoke?.childGone(details);
+  const line = childGoneLine(details);
+  if (line !== undefined) toShellLog(line);
+});
+
 /** What the shell did and why also goes to `shell.log` beside the server's log: an installed Windows program writes its standard error nowhere (shell-log.ts). */
 function makeLogs(plan: Extract<BootPlan, { ok: true }>): { shellLog: ReturnType<typeof createShellLog>; log: (error: unknown) => void } {
   const shellLog = createShellLog(path.join(path.dirname(plan.paths.logFile), SHELL_LOG_NAME), nodeShellLogIo, () => new Date());
   for (const line of earlyLines.splice(0)) shellLog.line(line);
+  toShellLog = (line) => shellLog.line(line);
   const log = (error: unknown): void => {
     console.error('aim: something failed and AIM went on:', error);
     shellLog.failure('aim: something failed and AIM went on', error);
@@ -405,12 +419,6 @@ function startShell(plan: Extract<BootPlan, { ok: true }>, parts: StartParts): v
     if (!aim.mayQuit()) event.preventDefault();
   });
   app.on('window-all-closed', () => aim.windowsClosed());
-  // One of Chromium's helper processes ended (the GPU process, the network service): the shell's log says which and why, and the smoke's recorder keeps it with its time. Never the standard error.
-  app.on('child-process-gone', (_event, details) => {
-    smoke?.childGone(details);
-    const line = childGoneLine(details);
-    if (line !== undefined) shellLog.line(line);
-  });
   // A page may name an https host as a subresource: no certificate of the user's is offered to it.
   app.on('select-client-certificate', (event, _contents, _url, _list, callback) => declineClientCertificate(event, callback));
   // A Ctrl+C in a console, or a console that closes, ends AIM in order, as the window's close does.

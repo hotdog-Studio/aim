@@ -681,10 +681,9 @@ def desktopStages() {
                     }
                 }
             } finally {
-                archiveSmokeLogs('dist/desktop-smoke-logs/**')
                 try {
                     stage('Windows app: install check clean') {
-                        // It runs right after the archive of the kept logs, the first things the finally does, so a leftover AIM's windows are gone before ci-desktop judges the desktop, and in its own try, so that a failure of the clean-up that follows can never skip it and a failure of this one never skips that. A stage that ended before its own clean-up (its expiry, an abort, a killed node) leaves AIM, which "Run AIM" started through the shell, and its install, Run entry and data folder: this ends them (scripts/install-check.mjs --clean,
+                        // It runs FIRST in the finally, so a leftover AIM's windows are gone before ci-desktop judges the desktop, and in its own try, so that a failure of the clean-up that follows can never skip it and a failure of this one never skips that. A stage that ended before its own clean-up (its expiry, an abort, a killed node) leaves AIM, which "Run AIM" started through the shell, and its install, Run entry and data folder: this ends them (scripts/install-check.mjs --clean,
                         // from the state the check kept; nothing to do when none is there). 11: the closing of the windows and the removal of an install, 10 minutes of waits, and a minute over
                         stageTimeout('Windows app: install check clean', 11) {
                             if (fileExists('scripts/install-check.mjs')) {
@@ -720,6 +719,8 @@ def desktopStages() {
                         }
                     }
                 }
+                // Last: the shared desktop's clean-ups above come first, and an abort during this step cannot skip them. The logs and the shell files a red app check kept on this agent (the next build's first stage deletes them) are put on the build page.
+                archiveSmokeLogs('dist/desktop-smoke-logs/**')
             }
             if (leftover != null) {
                 error leftover
