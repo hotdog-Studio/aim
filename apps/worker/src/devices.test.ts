@@ -2849,6 +2849,71 @@ describe('what a source declares decides what the manager does (capabilities)', 
     expect(errors()).toHaveLength(2);
   });
 
+  describe('a poll that fails after AIM\'s own program files have gone (an AppImage closed under it)', () => {
+    const GONE_MESSAGE = 'spawn /tmp/.mount_AIM-1.x/gphoto2 ENOENT';
+
+    /** A manager over one source whose poll always throws the gone-file error; `lines` holds every line it logged with its level. */
+    function overGoneFiles(extra: Partial<DeviceManagerDeps>): { dm: DeviceManager; lines: string[] } {
+      const lines: string[] = [];
+      const broken = dropIn('b1', { instance: 'cam', name: 'Camera' });
+      broken.source.poll = async () => {
+        throw new Error(GONE_MESSAGE);
+      };
+      const dm = make([broken], { log: (level, line) => lines.push(`${level}: ${line}`), ...extra });
+      return { dm, lines };
+    }
+
+    const errorsRaised = (): NotifyEvent[] => notified.filter((n) => n.name === 'system.error');
+
+    it('writes one warn line for the streak and raises no system.error', async () => {
+      const { dm, lines } = overGoneFiles({ ownFilesGone: () => true });
+      await dm.tick();
+      await dm.tick();
+      await dm.tick();
+      expect(errorsRaised()).toEqual([]);
+      expect(lines.filter((l) => l.includes('device poll failed'))).toEqual([
+        `warn: device poll failed (weird) after AIM's own files went (AIM is closing): ${GONE_MESSAGE}`,
+      ]);
+    });
+
+    it('raises the error as before while the files are there', async () => {
+      const { dm, lines } = overGoneFiles({ ownFilesGone: () => false });
+      await dm.tick();
+      await dm.tick();
+      await dm.tick();
+      expect(errorsRaised().map((n) => n.message)).toEqual([`Source "Camera" (weird) failed to poll: ${GONE_MESSAGE}`]);
+      expect(lines.filter((l) => l.includes('device poll failed'))).toEqual([`error: device poll failed (weird): ${GONE_MESSAGE}`]);
+    });
+
+    it('raises the error as before when nothing says whether the files are there', async () => {
+      const { dm } = overGoneFiles({});
+      await dm.tick();
+      await dm.tick();
+      await dm.tick();
+      expect(errorsRaised().map((n) => n.message)).toEqual([`Source "Camera" (weird) failed to poll: ${GONE_MESSAGE}`]);
+    });
+
+    it('is asked only when a poll has failed, and once for the streak', async () => {
+      let asked = 0;
+      const { dm } = overGoneFiles({
+        ownFilesGone: () => {
+          asked++;
+          return true;
+        },
+      });
+      await dm.tick();
+      await dm.tick();
+      expect(asked).toBe(1);
+      await make([dropIn('w1')], {
+        ownFilesGone: () => {
+          asked++;
+          return true;
+        },
+      }).tick();
+      expect(asked).toBe(1);
+    });
+  });
+
   it('keeps the cards of a source whose poll throws', async () => {
     settingsDoc.general.auto_import = false;
     const entry = dropIn('w1');
@@ -3222,6 +3287,23 @@ describe('a source whose poll never returns', () => {
     const errors = notified.filter((n) => n.name === 'system.error');
     expect(errors.map((n) => n.message)).toEqual(['Source "Studio NAS" (fake) failed to poll: the source did not answer within 90 s']);
     expect([dm.get('fake-shoot') !== undefined, dm.get('fake-basic') !== undefined]).toEqual([true, true]);
+  });
+
+  it('raises nothing for a poll that outlives the bound while AIM\'s own files have gone', async () => {
+    const clock = fakeTimer();
+    const stuck = hanging(path.join(root, 'cards'));
+    stuck.hang = true;
+    const lines: string[] = [];
+    const dm = make([declared(stuck, { name: 'Studio NAS' })], {
+      timer: clock.timer,
+      ownFilesGone: () => true,
+      log: (level, line) => lines.push(`${level}: ${line}`),
+    });
+    await tickFiring(dm, clock, 'the poll of Studio NAS (fake)');
+    expect(notified.filter((n) => n.name === 'system.error')).toEqual([]);
+    expect(lines).toEqual([
+      "warn: device poll failed (fake) after AIM's own files went (AIM is closing): the source did not answer within 90 s",
+    ]);
   });
 
   it('raises the error once for a streak of hung polls', async () => {

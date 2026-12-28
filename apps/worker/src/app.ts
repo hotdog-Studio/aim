@@ -605,6 +605,8 @@ export async function createWorker(opts: WorkerOptions): Promise<WorkerHandle> {
       // A drop folder's auto job the queue held while the folder settled may start now.
       onSettled: () => queue.wake(),
       notify: (ev) => notify.dispatch(ev),
+      // The folder of the worker's own code lies inside an AppImage's mount (`<app>/worker/dist` in a build, `apps/worker/src` from source): it is gone, or broken, once that is closed under the worker.
+      ownFilesGone: () => !existsSync(import.meta.dirname),
       log: opts.log && ((_level, line) => opts.log?.(line)),
       // The after-import step proves a drop file against the card's enabled exporters that keep bytes, by the settings of the moment.
       keepers: (rules) => keepersOf(resolveSettings(settings.get(), rules).exporters, plugins),

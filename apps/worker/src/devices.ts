@@ -72,6 +72,8 @@ export interface DeviceManagerDeps {
   /** A drop folder's auto job the queue held while the folder settled may start now: the app wakes its queue. */
   onSettled?: () => void;
   notify?: (ev: NotifyEvent) => void;
+  /** Whether AIM's own program files have gone (an AppImage closed under the worker): a poll that fails then is logged, not raised. Absent: never. */
+  ownFilesGone?: () => boolean;
   now?: () => number;
   log?: (level: LogLevel, line: string) => void;
   /** Schedules a poll's deadline; `setTimeout` when omitted. A test fires it by the `what` label. */
@@ -490,7 +492,8 @@ export class DeviceManager {
 
   /**
    * Records what the entry's source reports in `present`. A source that fails is logged and raises one
-   * `system.error` for the streak, and never stops the others; its cards are kept.
+   * `system.error` for the streak, and never stops the others; its cards are kept. A failure after AIM's own
+   * program files have gone (`ownFilesGone`: AIM is being closed) is written to the log only.
    */
   private async pollSource(entry: SourceEntry, present: Map<string, PolledDevice>): Promise<void> {
     const { source } = entry;
@@ -507,8 +510,13 @@ export class DeviceManager {
     } catch (e) {
       if (!this.failingSources.has(source)) {
         this.failingSources.add(source);
-        this.log('error', `device poll failed (${source.kind}): ${messageOf(e)}`);
-        this.deps.notify?.({ name: 'system.error', at: isoAt(this.now()), message: `Source "${entry.name}" (${source.kind}) failed to poll: ${messageOf(e)}` });
+        if (this.deps.ownFilesGone?.() === true) {
+          // AIM is being closed (an AppImage's mount went under the worker): nothing is wrong with the source, so the log is all it gets.
+          this.log('warn', `device poll failed (${source.kind}) after AIM's own files went (AIM is closing): ${messageOf(e)}`);
+        } else {
+          this.log('error', `device poll failed (${source.kind}): ${messageOf(e)}`);
+          this.deps.notify?.({ name: 'system.error', at: isoAt(this.now()), message: `Source "${entry.name}" (${source.kind}) failed to poll: ${messageOf(e)}` });
+        }
       }
       this.keepCards(entry, present);
       return;

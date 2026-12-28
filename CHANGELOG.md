@@ -38,6 +38,7 @@ AIM as a desktop app on Linux, and a desktop app that updates itself. The releas
 
 ### Fixed
 
+- **No false "System error" when the AppImage is closed under AIM** (Game Mode closing it, for one): a check of a camera or card that fails because AIM's own files have gone is written to the log, not raised.
 - **A downloaded update no longer stays in the update cache** after an update onto another disk (an AppImage on an SD card, for one): once the new file is in place AIM removes the downloaded file (about 436 MB) from `~/.cache/aim-updater/pending`. An update that is given up, refused or fails keeps its download.
 - **The real-tool lane on Windows** no longer reports the ExifTool-on-Perl suite as having run no case on every run.
 - **ExifTool on a Linux desktop starts only the script the app ships**, and a list of shipped programs that is there and cannot be read is said once in the log.

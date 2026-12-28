@@ -1535,7 +1535,8 @@ An unhandled promise rejection or an uncaught exception in the worker is treated
 - An instance whose type is unknown (a drop-in that failed to load), whose settings fail its type's
   schema, or that cannot be started is left out and raises one `system.error` ("Source <name>
   (<type>): <problem>"). One whose poll fails raises one `system.error` for the streak, keeps the
-  cards it showed, and never stops the other sources.
+  cards it showed, and never stops the other sources. A poll that fails after AIM's own program
+  files have gone (an AppImage closed under it, as Game Mode does) is written to the log only.
 - A volume id belongs to one connected card. A card whose id another one already has, from the same
   or from another instance, is held and its row says so; across instances the row names the other
   instance.
