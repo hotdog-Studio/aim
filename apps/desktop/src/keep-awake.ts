@@ -19,8 +19,8 @@ export interface KeepAwake {
 }
 
 /** The two lines that say the request is held and let go. */
-export const KEEP_AWAKE_ON_LINE = 'keep awake: on while an import runs';
-export const KEEP_AWAKE_OFF_LINE = 'keep awake: off';
+const KEEP_AWAKE_ON_LINE = 'keep awake: on while an import runs';
+const KEEP_AWAKE_OFF_LINE = 'keep awake: off';
 
 /** The words of an error, for a log line. */
 const reasonOf = (error: unknown): string => (error instanceof Error ? error.message : String(error));

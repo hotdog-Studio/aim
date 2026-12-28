@@ -80,6 +80,24 @@ describe('the status line while a file is being finished', () => {
   });
 });
 
+describe('clearActivity', () => {
+  it('forgets the activity text and keeps the unread count, and shows the menu again', () => {
+    const w = world();
+    w.side.setUnread(3);
+    w.side.setActivity('Importing 3 of 9');
+    w.side.clearActivity();
+    expect(w.side.activityShown()).toBe(false);
+    expect(w.view().status).not.toBe('Importing 3 of 9');
+    expect(w.view().unread).toBe(true);
+  });
+
+  it('does nothing when there is no text', () => {
+    const w = world();
+    w.side.clearActivity();
+    expect(w.side.activityShown()).toBe(false);
+  });
+});
+
 describe('forgetActivity', () => {
   it('forgets the activity text', () => {
     const w = world();

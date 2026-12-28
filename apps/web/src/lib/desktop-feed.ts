@@ -198,7 +198,12 @@ export function startDesktopFeed(source: FeedSource, bridge: AimDesktop): () => 
   if (held !== undefined) takeState(held.devices);
   syncUnread();
   syncActivity();
-  return source.subscribe(onSignal);
+  const unsubscribe = source.subscribe(onSignal);
+  // A feed that stops (the layout it lives in is gone, as for a page outside the app's own layout) says nothing runs, so the shell does not keep a line that nobody follows.
+  return () => {
+    unsubscribe();
+    attempt(() => bridge.setActivity(''));
+  };
 }
 
 /**

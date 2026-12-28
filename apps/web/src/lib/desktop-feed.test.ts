@@ -525,6 +525,23 @@ describe('the feed as a whole', () => {
     expect(bridge.setUnread).toHaveBeenCalledTimes(before);
   });
 
+  it('tells the shell nothing runs when it is stopped, after it stopped listening, so a page that goes away leaves no line standing', () => {
+    const { hub, stop, bridge } = started();
+    hub.frame({ type: 'state', state: state({ jobs: [job(1, { files_done: 1, files_total: 5 })] }) });
+    bridge.setActivity.mockClear();
+    stop();
+    expect(bridge.setActivity).toHaveBeenCalledExactlyOnceWith('');
+    expect(hub.listening()).toBe(0);
+  });
+
+  it('does not throw out of the stop when the bridge does', () => {
+    const { stop, bridge } = started();
+    bridge.setActivity.mockImplementation(() => {
+      throw new Error('the bridge is gone');
+    });
+    expect(() => stop()).not.toThrow();
+  });
+
   it('never throws into the page when the bridge does, and goes on with the next call', () => {
     const hub = fakeHub();
     const { bridge, asBridge } = fakeBridge();

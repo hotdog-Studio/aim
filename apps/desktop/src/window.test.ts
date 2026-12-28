@@ -583,7 +583,7 @@ function shellWindow(handlers: Partial<WindowHandlers> = {}, now?: () => number)
   const poppedWith: PopupContext[] = [];
   const clipboard: string[] = [];
   let stored = { ...DEFAULT_SETTINGS, revision: 1 };
-  const full: WindowHandlers = { mayClose: () => true, holdSessionEnd: () => false, sessionEnded: () => undefined, pageLost: () => undefined, page: NO_PAGE_CALLS, otherDevices: NO_OTHER_DEVICES, logFolder: () => Promise.resolve(), updates: NO_UPDATES, stopping: NO_STOPPING_CALLS, ...handlers };
+  const full: WindowHandlers = { mayClose: () => true, holdSessionEnd: () => false, sessionEnded: () => undefined, pageLost: () => undefined, pageNavigated: () => undefined, page: NO_PAGE_CALLS, otherDevices: NO_OTHER_DEVICES, logFolder: () => Promise.resolve(), updates: NO_UPDATES, stopping: NO_STOPPING_CALLS, ...handlers };
   const shell = createShellWindow({
     win: fake.win,
     staticDir: process.platform === 'win32' ? String.raw`C:\app\static` : '/app/static',
@@ -603,6 +603,36 @@ function shellWindow(handlers: Partial<WindowHandlers> = {}, now?: () => number)
   });
   return { ...fake, shell, registered, openExternal, showOpenDialog, showMessageBox, popped, poppedWith, clipboard };
 }
+
+describe('a new document in the window', () => {
+  const navigate = (w: ReturnType<typeof shellWindow>, url: string): void => {
+    w.nav.emit('did-navigate', {}, url, 200, 'OK');
+  };
+
+  it('tells the shell when the main frame has finished a navigation to a new document, once for each', () => {
+    const pageNavigated = vi.fn();
+    const w = shellWindow({ pageNavigated });
+    navigate(w, `${ORIGIN}/jobs/4`);
+    navigate(w, `${ORIGIN}/no-such-page`);
+    expect(pageNavigated).toHaveBeenCalledTimes(2);
+  });
+
+  it('says nothing for a move inside the same document (the page changing its address with its history)', () => {
+    const pageNavigated = vi.fn();
+    const w = shellWindow({ pageNavigated });
+    w.nav.emit('did-navigate-in-page', {}, `${ORIGIN}/jobs/4`, true);
+    expect(pageNavigated).not.toHaveBeenCalled();
+  });
+
+  it('a handler that throws does not throw out of the event', () => {
+    const w = shellWindow({
+      pageNavigated: () => {
+        throw new Error('boom');
+      },
+    });
+    expect(() => navigate(w, `${ORIGIN}/`)).not.toThrow();
+  });
+});
 
 describe('a page that dies or does not load', () => {
   const ERR_ABORTED = -3;

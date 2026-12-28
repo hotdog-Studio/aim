@@ -69,6 +69,8 @@ export interface TraySide {
   activityShown: () => boolean;
   /** The app is no longer running: what the page said (the activity text and the unread count) is forgotten. */
   forgetActivity: () => void;
+  /** Forgets only the activity text (a new document in the window begins with nothing said; the unread count stays as the page last said it) and shows the menu again when there was one. */
+  clearActivity: () => void;
   /** The page's `setUnread`: the tray's picture follows, and the menu is built again only when the picture changes. Only a running AIM takes it. */
   setUnread: (count: number) => void;
 }
@@ -154,6 +156,12 @@ export function createTraySide(deps: TraySideDeps): TraySide {
     refresh();
   }
 
+  function clearActivity(): void {
+    if (activity === '') return;
+    activity = '';
+    refresh();
+  }
+
   function setUnread(count: number): void {
     if (deps.state() !== 'running') return;
     const before = unreadShown();
@@ -169,6 +177,7 @@ export function createTraySide(deps: TraySideDeps): TraySide {
     logFolder,
     setActivity,
     activityShown: () => activity !== '',
+    clearActivity,
     forgetActivity: () => {
       activity = '';
       unread = 0;

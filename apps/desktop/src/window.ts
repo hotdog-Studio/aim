@@ -177,6 +177,8 @@ export interface ContentsLike {
   on(event: 'will-redirect', listener: (details: NavigationDetails) => void): unknown;
   /** The page's renderer process ended: `details.reason` is `clean-exit`, `crashed`, `oom`, `killed` and so on. */
   on(event: 'render-process-gone', listener: (event: unknown, details: { reason: string }) => void): unknown;
+  /** The main frame finished a navigation to another document (not emitted for a move inside the same document). */
+  on(event: 'did-navigate', listener: () => void): unknown;
   /** A load failed: `errorCode` is Chromium's (-3 is a load that the next one cut off), `validatedURL` the address, `isMainFrame` false for a frame inside the page. */
   on(event: 'did-fail-load', listener: (event: unknown, errorCode: number, errorDescription: string, validatedURL: string, isMainFrame: boolean) => void): unknown;
   setWindowOpenHandler: (handler: (details: { url: string }) => { action: 'deny' }) => void;
@@ -404,6 +406,14 @@ export function createShellWindow(deps: ShellWindowDeps): ShellWindow {
   win.webContents.on('did-fail-load', (_event, errorCode, _description, validatedURL, isMainFrame) => {
     if (!isMainFrame || errorCode === ERR_ABORTED || appOrigin === undefined) return;
     if (originOf(validatedURL) === appOrigin) pageLost();
+  });
+  // A new document begins with nothing said: a page outside the app's own layout never says its activity is over, so the shell is told of each new document and forgets the line.
+  win.webContents.on('did-navigate', () => {
+    try {
+      deps.handlers.pageNavigated();
+    } catch (error) {
+      deps.log?.(error);
+    }
   });
   // The one budget of links that open in the system's browser: a clicked link (`guardNavigation`) and the right-click menu's "Open in browser" draw on it together.
   const open = createOpenBudget(deps.openExternal, deps.now);

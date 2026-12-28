@@ -52,6 +52,8 @@ export interface WindowHandlers {
    * a bounded reload while it runs, then a page of its own.
    */
   pageLost: () => void;
+  /** The main frame finished a navigation to another document (not a move inside one): the page it shows has said nothing yet, so what the last one said about the activity is forgotten. */
+  pageNavigated: () => void;
   /** The four calls by which the window's page tells the shell what is going on; the window's handlers pass them on. */
   page: PageCalls;
   /** The two calls of the switch for other devices; the window's handlers pass them on. */
@@ -219,7 +221,8 @@ export interface ShellDeps {
   lockToken?: () => Promise<string | undefined>;
   /**
    * The request that keeps the computer from sleeping while an import runs (`keep-awake.ts`): the shell asks for it while the page says an import runs and the switch is on, and
-   * lets it go otherwise, when the page is lost, and at quit. Absent: nothing is held.
+   * lets it go otherwise: when the page says none runs, when a new document begins and has said nothing yet, when the state leaves running, and at quit. A page that is lost keeps
+   * its line until the page that is loaded again says its first one. Absent: nothing is held.
    */
   keepAwake?: KeepAwake;
   /** Says one line in the main process's log (what the shell ended, and why): not an error, so not `log`. Absent: nothing is said. */

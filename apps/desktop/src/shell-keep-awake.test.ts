@@ -1,6 +1,7 @@
 // The computer stays awake while an import runs: the shell holds one request to the system while the page says an import runs and the switch is on, and lets it go when the page
-// says none runs, when the switch is turned off, when the page is lost, and when AIM stops. The shell, its server and window are the fakes of shell-harness.ts; the power service is
-// a recorder that counts the requests held.
+// says none runs, when the switch is turned off, when a new document begins in the window and has said nothing yet, when the state leaves running, and at quit. A page that is lost
+// keeps its line until the page that is loaded again says its first one. The shell, its server and window are the fakes of shell-harness.ts; the power service is a recorder that
+// counts the requests held.
 import { describe, expect, it } from 'vitest';
 import { PAGE_RELOAD_MAX } from './page-loss.ts';
 import { DEFAULT_SETTINGS } from './settings.ts';
@@ -116,6 +117,35 @@ describe('the computer stays awake while an import runs', () => {
     expect(h.shell.state()).toBe('failed');
     expect(h.awake.held()).toBe(0);
     expect(h.awake.stop).toHaveBeenCalledTimes(1);
+  });
+
+  it('lets go when the window starts a new document that says nothing (a page outside the app\'s own layout), keeps the unread picture, and holds again for a page that speaks', async () => {
+    const h = await running({ tray: true });
+    h.handlers().page.setUnread(3);
+    h.shell.setActivity('Importing 2 of 5');
+    expect(h.awake.held()).toBe(1);
+    h.handlers().pageNavigated();
+    expect(h.awake.held()).toBe(0);
+    expect(h.trayView().status).toBe('Idle');
+    expect(h.trayView().unread).toBe(true);
+    h.shell.setActivity('Importing 2 of 5');
+    expect(h.awake.held()).toBe(1);
+  });
+
+  it('holds nothing and changes nothing for a new document when no import runs', async () => {
+    const h = await running({ tray: true });
+    h.handlers().pageNavigated();
+    expect(h.awake.start).not.toHaveBeenCalled();
+    expect(h.awake.stop).not.toHaveBeenCalled();
+  });
+
+  it('asks the power service to let go at quit by its own call, whatever the state said before', async () => {
+    const h = await running();
+    h.shell.setActivity('Importing 1 of 5');
+    h.shell.requestStop();
+    h.server.exit(0);
+    await flush();
+    expect(h.awake.release).toHaveBeenCalled();
   });
 
   it('lets go of a page that is reloaded and says an empty first line, and holds for one that says an import runs', async () => {

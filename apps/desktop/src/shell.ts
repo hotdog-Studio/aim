@@ -174,6 +174,12 @@ export function createShell(deps: ShellDeps): Shell {
     attempt(() => deps.keepAwake?.set((store.current() ?? DEFAULT_SETTINGS).keepAwake && traySide.activityShown()));
   }
 
+  /** A new document in the window has said nothing yet: the activity text is forgotten (the unread count stays) and the request to stay awake follows. The page's first line renews both. */
+  function pageNavigated(): void {
+    traySide.clearActivity();
+    syncAwake();
+  }
+
   /** The page's line about what runs: the tray's status line and the request to stay awake follow it. */
   function setActivity(text: string): void {
     traySide.setActivity(text);
@@ -400,6 +406,7 @@ export function createShell(deps: ShellDeps): Shell {
     refusal?.box.abort();
     refusal?.wait.abort();
     setState('ended');
+    // The quit's own release: the state change above already asks to let go, and this makes sure no request outlives the app.
     attempt(() => deps.keepAwake?.release());
     traySide.remove();
     updateSide.stop();
@@ -1048,7 +1055,7 @@ export function createShell(deps: ShellDeps): Shell {
     attempt(() => deps.clearFinishing());
     try {
       const startHidden = deps.startHidden === true;
-      window = deps.createWindow({ mayClose: visibility.mayClose, holdSessionEnd: visibility.holdSessionEnd, sessionEnded: () => requestStop('other'), pageLost: pageLoss.lost, page: page.calls, otherDevices: trust.access, logFolder: traySide.logFolder, updates: updateSide.access, stopping: { view: stoppingSide.view, quitNow: stoppingSide.quitNow } }, pageSettings, { hidden: startHidden });
+      window = deps.createWindow({ mayClose: visibility.mayClose, holdSessionEnd: visibility.holdSessionEnd, sessionEnded: () => requestStop('other'), pageLost: pageLoss.lost, pageNavigated, page: page.calls, otherDevices: trust.access, logFolder: traySide.logFolder, updates: updateSide.access, stopping: { view: stoppingSide.view, quitNow: stoppingSide.quitNow } }, pageSettings, { hidden: startHidden });
       const tray = traySide.make({ open: visibility.reveal, otherDevices: () => openApp(OTHER_DEVICES_PATH), quit: quitFlow.quitFromTray, checkForUpdates: updateSide.access.check, updateAction: updateSide.access.act });
       // A start the sign-in entry made stays hidden, as after a close that hid it; with no tray there would be no way in, so the window is shown.
       if (startHidden) {

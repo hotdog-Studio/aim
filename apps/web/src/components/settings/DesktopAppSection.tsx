@@ -130,13 +130,14 @@ function Pane({ desktop, authDisabled, tz }: Readonly<{ desktop: AimDesktop; aut
       <ul className="space-y-2">
         {PANE_SWITCHES.map((item) => {
           const { key, label } = item;
-          const alwaysHint = 'hint' in item ? item.hint : undefined;
           const enabled = settings !== undefined && changing !== key && switchEnabled(key, settings);
-          const hinted = settings !== undefined && !switchEnabled(key, settings);
+          // The words under the switch: its own hint, or why it is greyed.
+          const greyed = settings !== undefined && !switchEnabled(key, settings);
+          const hint = ('hint' in item ? item.hint : undefined) ?? (greyed ? NEEDS_START_AT_SIGN_IN : undefined);
           const hintId = `${rows}-${key}-hint`;
           const errorId = `${rows}-${key}-error`;
           // The hint and the refusal are read with the switch they are about.
-          const describedBy = [hinted || alwaysHint !== undefined ? hintId : undefined, sentences[key] === undefined ? undefined : errorId].filter(Boolean).join(' ') || undefined;
+          const describedBy = [hint === undefined ? undefined : hintId, sentences[key] === undefined ? undefined : errorId].filter(Boolean).join(' ') || undefined;
           return (
             <li key={key} className="space-y-0.5">
               <label className="flex items-center gap-1.5">
@@ -150,9 +151,9 @@ function Pane({ desktop, authDisabled, tz }: Readonly<{ desktop: AimDesktop; aut
                 />
                 <span className={enabled ? undefined : MUTED}>{label}</span>
               </label>
-              {(hinted || alwaysHint !== undefined) && (
+              {hint !== undefined && (
                 <p id={hintId} className={HINT}>
-                  {alwaysHint ?? NEEDS_START_AT_SIGN_IN}
+                  {hint}
                 </p>
               )}
               {/* Always there, so the text put into it is spoken: a live region that is mounted already holding its text may not be. */}
