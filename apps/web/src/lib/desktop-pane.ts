@@ -23,12 +23,17 @@ export const OPEN_LOG_FOLDER = 'Open the log folder';
 /** What the pane says under "Show the window at sign-in" while it is greyed. */
 export const NEEDS_START_AT_SIGN_IN = `Available while "${START_AT_SIGN_IN}" is on.`;
 
-/** The switches of the pane that are settings of the shell, in the tray's order: the key each stores and the words beside it. */
+/** The switch that keeps the computer from going to sleep while an import runs (the shell's `keepAwake`; the tray has no item for it), and the line under it. */
+export const KEEP_AWAKE_LABEL = 'Keep the computer awake during imports';
+export const KEEP_AWAKE_HINT = 'The screen may still turn off.';
+
+/** The switches of the pane that are settings of the shell: the tray's three in its order, then the one that is the pane's own. Each has the key it stores and the words beside it, and may have a hint that is always shown. */
 export const PANE_SWITCHES = [
   { key: 'startAtSignIn', label: START_AT_SIGN_IN },
   { key: 'showWindowAtSignIn', label: SHOW_WINDOW_AT_SIGN_IN },
   { key: 'openOnCard', label: OPEN_ON_CARD },
-] as const satisfies ReadonlyArray<{ key: keyof DesktopSettings; label: string }>;
+  { key: 'keepAwake', label: KEEP_AWAKE_LABEL, hint: KEEP_AWAKE_HINT },
+] as const satisfies ReadonlyArray<{ key: keyof DesktopSettings; label: string; hint?: string }>;
 
 export type PaneSwitch = (typeof PANE_SWITCHES)[number]['key'];
 

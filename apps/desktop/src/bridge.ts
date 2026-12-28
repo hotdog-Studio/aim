@@ -40,7 +40,7 @@ export function desktopInfo(parts: AimDesktopInfo): AimDesktopInfo {
  * The settings the page may change: the shell's switches. The ports are the shell's to choose, and so is `otherDevices` (it is
  * written only after the native question, through `setOtherDevices`), so the type and the main process both refuse them. `menuEntryWritten` is the shell's own mark too.
  */
-export const PAGE_SETTINGS = ['startAtSignIn', 'showWindowAtSignIn', 'openOnCard', 'trayHintShown', 'menuEntry', 'autoUpdate'] as const;
+export const PAGE_SETTINGS = ['startAtSignIn', 'showWindowAtSignIn', 'openOnCard', 'trayHintShown', 'menuEntry', 'autoUpdate', 'keepAwake'] as const;
 
 export type PageSetting = (typeof PAGE_SETTINGS)[number];
 

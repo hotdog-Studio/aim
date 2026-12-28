@@ -9,7 +9,7 @@ import { accessSync, constants, existsSync, mkdirSync, writeFileSync, writeSync 
 import { hostname } from 'node:os';
 import path from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
-import { BrowserWindow, Menu, Notification, Tray, app, clipboard, dialog, ipcMain, nativeImage, shell as electronShell } from 'electron';
+import { BrowserWindow, Menu, Notification, Tray, app, clipboard, dialog, ipcMain, nativeImage, powerSaveBlocker, shell as electronShell } from 'electron';
 import { AppImageUpdater, NsisUpdater } from 'electron-updater';
 import { autostartFor, isHiddenStart } from './autostart.ts';
 import { autostartFile, linuxAutostart } from './autostart-linux.ts';
@@ -21,6 +21,7 @@ import { nodeEntryFs, nodeEntrySyncFs } from './desktop-file.ts';
 import { enter } from './entry.ts';
 import { installKindOf, ownAppImage } from './install-kind.ts';
 import { isPortFree } from './free-port.ts';
+import { createKeepAwake } from './keep-awake.ts';
 import { ACK_FOLDER, LAUNCH_FIELD, createAckFiles, nodeAckIo } from './launch-ack.ts';
 import { readLogTail } from './log-tail.ts';
 import { applyAppUserModelId, createNotifier, hasStartMenuEntry } from './notify.ts';
@@ -382,6 +383,8 @@ function startShell(plan: Extract<BootPlan, { ok: true }>, parts: StartParts): v
         }
       : {}),
     notify: (notice, tray, onClick) => notifier.notify(notice, tray, onClick),
+    // While an import runs the computer does not go to sleep on its idle timer; the screen may still turn off ('prevent-display-sleep' is never used).
+    keepAwake: createKeepAwake({ start: () => powerSaveBlocker.start('prevent-app-suspension'), stop: (id) => powerSaveBlocker.stop(id), log: note }),
     ...(menuEntry === undefined ? {} : { menuEntry }),
     startHidden: isHiddenStart(process.argv),
     autostart: autostartControl,

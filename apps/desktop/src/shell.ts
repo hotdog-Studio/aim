@@ -153,6 +153,8 @@ export function createShell(deps: ShellDeps): Shell {
       // A change of any key is the page's news too, whoever made it (the tray, the page, the real start entry); the first read of a run has nothing before it to differ from. Every change
       // grows the sequence number the page orders what it hears by (`PageSettings`), and the document and its number go out together.
       if (previous === undefined || !sameSettings(previous, next)) revision++;
+      // The switch that keeps the computer awake takes effect at once, also during an import.
+      if (previous?.keepAwake !== next.keepAwake) syncAwake();
       if (previous !== undefined && !sameSettings(previous, next)) attempt(() => window?.settingsChanged({ ...next, revision }));
     },
     saved: (next, previous) => {
@@ -163,6 +165,20 @@ export function createShell(deps: ShellDeps): Shell {
     },
     log: deps.log,
   });
+
+  /**
+   * Whether the computer is held awake follows the activity line the tray shows (an import runs) and the switch, and nothing else: it is asked for again at each change of either, and an
+   * ask that changes nothing costs nothing (`keep-awake.ts`). A refusal of the system is its own log line and never reaches the import.
+   */
+  function syncAwake(): void {
+    attempt(() => deps.keepAwake?.set((store.current() ?? DEFAULT_SETTINGS).keepAwake && traySide.activityShown()));
+  }
+
+  /** The page's line about what runs: the tray's status line and the request to stay awake follow it. */
+  function setActivity(text: string): void {
+    traySide.setActivity(text);
+    syncAwake();
+  }
 
   /** The tray's side: the tray itself, its menu's view, the activity text and the unread picture (`tray-side.ts`). */
   const traySide = createTraySide({
@@ -212,7 +228,7 @@ export function createShell(deps: ShellDeps): Shell {
     reveal: visibility.reveal,
     openApp: (path) => openApp(path),
     setUnread: traySide.setUnread,
-    setActivity: traySide.setActivity,
+    setActivity,
     monotonic: deps.monotonic,
     log: deps.log,
   });
@@ -300,6 +316,17 @@ export function createShell(deps: ShellDeps): Shell {
     },
   });
 
+  /**
+   * The page was lost (its renderer ended, or its main frame did not load): what it said about the activity is not known any more, so the activity is forgotten and a page that crashed holds
+   * the computer awake no longer. The page that is loaded again says its first line, which holds again when an import runs.
+   */
+  function pageLost(): void {
+    traySide.forgetActivity();
+    syncAwake();
+    if (state !== 'ended') traySide.refresh();
+    pageLoss.lost();
+  }
+
   const autostart = createAutostartFollow({ autostart: deps.autostart, store, log: deps.log });
 
   /**
@@ -366,6 +393,7 @@ export function createShell(deps: ShellDeps): Shell {
     state = next;
     if (next !== 'running') {
       traySide.forgetActivity();
+      syncAwake();
       trust.devices.forget();
     }
     if (next !== 'ended') traySide.refresh();
@@ -383,6 +411,7 @@ export function createShell(deps: ShellDeps): Shell {
     refusal?.box.abort();
     refusal?.wait.abort();
     setState('ended');
+    attempt(() => deps.keepAwake?.release());
     traySide.remove();
     updateSide.stop();
     if (heldTheLock) attempt(() => deps.clearFinishing());
@@ -1030,7 +1059,7 @@ export function createShell(deps: ShellDeps): Shell {
     attempt(() => deps.clearFinishing());
     try {
       const startHidden = deps.startHidden === true;
-      window = deps.createWindow({ mayClose: visibility.mayClose, holdSessionEnd: visibility.holdSessionEnd, sessionEnded: () => requestStop('other'), pageLost: pageLoss.lost, page: page.calls, otherDevices: trust.access, logFolder: traySide.logFolder, updates: updateSide.access, stopping: { view: stoppingSide.view, quitNow: stoppingSide.quitNow } }, pageSettings, { hidden: startHidden });
+      window = deps.createWindow({ mayClose: visibility.mayClose, holdSessionEnd: visibility.holdSessionEnd, sessionEnded: () => requestStop('other'), pageLost, page: page.calls, otherDevices: trust.access, logFolder: traySide.logFolder, updates: updateSide.access, stopping: { view: stoppingSide.view, quitNow: stoppingSide.quitNow } }, pageSettings, { hidden: startHidden });
       const tray = traySide.make({ open: visibility.reveal, otherDevices: () => openApp(OTHER_DEVICES_PATH), quit: quitFlow.quitFromTray, checkForUpdates: updateSide.access.check, updateAction: updateSide.access.act });
       // A start the sign-in entry made stays hidden, as after a close that hid it; with no tray there would be no way in, so the window is shown.
       if (startHidden) {
@@ -1123,6 +1152,6 @@ export function createShell(deps: ShellDeps): Shell {
     reveal: visibility.reveal,
     openApp,
     windowHidden: visibility.hidden,
-    setActivity: traySide.setActivity,
+    setActivity,
   };
 }

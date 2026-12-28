@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { APPIMAGE_CANNOT_REPLACE, canCheck, downloadPercent, hasAutoUpdateSwitch, updateActionText, updateLine, updateNote } from './desktop-pane.ts';
+import { APPIMAGE_CANNOT_REPLACE, KEEP_AWAKE_HINT, KEEP_AWAKE_LABEL, PANE_SWITCHES, canCheck, downloadPercent, hasAutoUpdateSwitch, switchEnabled, updateActionText, updateLine, updateNote } from './desktop-pane.ts';
 import type { InstallKind, UpdateState } from './desktop.ts';
 
 const AT = Date.UTC(2026, 11, 23, 9, 5);
@@ -80,5 +80,19 @@ describe('the buttons', () => {
     expect(canCheck({ kind: 'failed', what: 'check', message: 'x' })).toBe(true);
     expect(canCheck({ kind: 'available', version: '1', canInstall: false })).toBe(true);
     for (const state of [{ kind: 'off' }, { kind: 'checking' }, { kind: 'downloading', version: '1', percent: 1 }, { kind: 'ready', version: '1' }] as UpdateState[]) expect(canCheck(state), state.kind).toBe(false);
+  });
+});
+
+describe('the switch that keeps the computer awake during imports', () => {
+  it('is the pane\'s fourth switch, under the key the shell stores, with its label and its hint', () => {
+    expect(KEEP_AWAKE_LABEL).toBe('Keep the computer awake during imports');
+    expect(KEEP_AWAKE_HINT).toBe('The screen may still turn off.');
+    expect(PANE_SWITCHES.map((item) => item.key)).toEqual(['startAtSignIn', 'showWindowAtSignIn', 'openOnCard', 'keepAwake']);
+    expect(PANE_SWITCHES[3]).toEqual({ key: 'keepAwake', label: KEEP_AWAKE_LABEL, hint: KEEP_AWAKE_HINT });
+  });
+
+  it('is never greyed: it does not depend on another switch', () => {
+    expect(switchEnabled('keepAwake', { startAtSignIn: false })).toBe(true);
+    expect(switchEnabled('keepAwake', { startAtSignIn: true })).toBe(true);
   });
 });

@@ -34,8 +34,8 @@ function fakeSettings(start: DesktopSettings = { ...DEFAULT_SETTINGS }) {
   // What the handlers are given: the file's read and the shell's own `update` over the file's read and write (`settings-store.ts`), which the mocks stand behind.
   const store = createSettingsStore({
     read: async () => {
-      const { webPort, workerPort, startAtSignIn, showWindowAtSignIn, openOnCard, otherDevices, trayHintShown, menuEntry, menuEntryWritten, autoUpdate } = await read();
-      return { webPort, workerPort, startAtSignIn, showWindowAtSignIn, openOnCard, otherDevices, trayHintShown, menuEntry, menuEntryWritten, autoUpdate };
+      const { webPort, workerPort, startAtSignIn, showWindowAtSignIn, openOnCard, otherDevices, trayHintShown, menuEntry, menuEntryWritten, autoUpdate, keepAwake } = await read();
+      return { webPort, workerPort, startAtSignIn, showWindowAtSignIn, openOnCard, otherDevices, trayHintShown, menuEntry, menuEntryWritten, autoUpdate, keepAwake };
     },
     write,
     log: () => undefined,
@@ -90,13 +90,21 @@ describe('validatePatch', () => {
     expect(validatePatch({ trayHintShown: true, startAtSignIn: false })).toEqual({ trayHintShown: true, startAtSignIn: false });
     expect(validatePatch({})).toEqual({});
     expect(validatePatch(Object.assign(Object.create(null) as object, { openOnCard: true }))).toEqual({ openOnCard: true });
-    expect([...PAGE_SETTINGS].sort()).toEqual(['autoUpdate', 'menuEntry', 'openOnCard', 'showWindowAtSignIn', 'startAtSignIn', 'trayHintShown']);
+    expect([...PAGE_SETTINGS].sort()).toEqual(['autoUpdate', 'keepAwake', 'menuEntry', 'openOnCard', 'showWindowAtSignIn', 'startAtSignIn', 'trayHintShown']);
   });
 
   it('takes the switch for automatic updates, a true or false, and nothing that only looks like it', () => {
     expect(validatePatch({ autoUpdate: false })).toEqual({ autoUpdate: false });
     expect(() => validatePatch({ autoUpdate: 'off' })).toThrow(REFUSED);
     expect(() => validatePatch({ autoUpdated: true })).toThrow(REFUSED);
+  });
+
+  it('takes the switch that keeps the computer awake during imports, a true or false, and refuses another type', () => {
+    expect(validatePatch({ keepAwake: false })).toEqual({ keepAwake: false });
+    expect(validatePatch({ keepAwake: true })).toEqual({ keepAwake: true });
+    expect(() => validatePatch({ keepAwake: 'no' })).toThrow(REFUSED);
+    expect(() => validatePatch({ keepAwake: 0 })).toThrow(REFUSED);
+    expect(() => validatePatch({ keepAwake: null })).toThrow(REFUSED);
   });
 
   it('takes the menu entry\'s switch, and refuses the mark of whether AIM wrote it, which is the shell\'s own', () => {

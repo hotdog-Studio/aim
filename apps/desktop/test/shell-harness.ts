@@ -3,6 +3,7 @@
 import { vi } from 'vitest';
 import type { AutostartControl } from '../src/autostart.ts';
 import type { MenuEntryControl } from '../src/menu-entry-linux.ts';
+import { createKeepAwake } from '../src/keep-awake.ts';
 import { desktopPaths } from '../src/paths.ts';
 import type { DesktopPlatform } from '../src/paths.ts';
 import { expectedProof } from '../src/proof.ts';
@@ -274,6 +275,15 @@ export function harness(options: Options = {}) {
   const note = vi.fn<(line: string) => void>();
   const notify = vi.fn();
   const settingsSaved = vi.fn();
+  /** The computer's power service, as `createKeepAwake` reaches it: each request it takes gets the next id, and `awakeHeld` is what is held now. */
+  const awakeHeld = new Set<number>();
+  let awakeNext = 0;
+  const awakeStart = vi.fn(() => {
+    awakeNext += 1;
+    awakeHeld.add(awakeNext);
+    return awakeNext;
+  });
+  const awakeStop = vi.fn((id: number) => void awakeHeld.delete(id));
   const windowOptions: Array<{ hidden: boolean }> = [];
   const installLater = Promise.withResolvers<boolean>();
   const installUpdate = vi.fn((restart: boolean): boolean | Promise<boolean> => {
@@ -390,6 +400,7 @@ export function harness(options: Options = {}) {
     settingsSaved,
     monotonic: () => monotonicNow,
     note,
+    keepAwake: createKeepAwake({ start: awakeStart, stop: awakeStop, log: note }),
     ...(options.portHolders === undefined ? {} : { portHolders: options.portHolders }),
     ...(options.lockToken === undefined ? {} : { lockToken: options.lockToken }),
     ...(options.startHidden === undefined ? {} : { startHidden: options.startHidden }),
@@ -421,6 +432,8 @@ export function harness(options: Options = {}) {
     notify,
     openPath,
     settingsSaved,
+    /** The keep-awake requests the shell made of the system: how many are held now, and the calls. */
+    awake: { held: () => awakeHeld.size, start: awakeStart, stop: awakeStop },
     /** The updater's calls, when the shell was given them (`Options.update`). */
     installUpdate,
     settleInstall,

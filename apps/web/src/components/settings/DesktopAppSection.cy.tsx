@@ -40,14 +40,14 @@ describe('<DesktopAppSection> in the app window', () => {
     pane()
       .find('label')
       .then((labels) => [...labels].map((label) => label.textContent))
-      .should('deep.equal', ['Start when I sign in', 'Show the window at sign-in', 'Open when a card is plugged in', 'Let other devices open AIM']);
+      .should('deep.equal', ['Start when I sign in', 'Show the window at sign-in', 'Open when a card is plugged in', 'Keep the computer awake during imports', 'Let other devices open AIM']);
     pane().find('section#other-devices').should('exist');
     pane().find('h2, h3').then((headings) => [...headings].map((heading) => heading.textContent)).should('deep.equal', ['Desktop app', 'Other devices']);
     // The button comes after the switch for other devices, as the tray's "Open the log folder" comes after its "Other devices…".
     pane().find('section#other-devices + div').contains('button', 'Open the log folder').should('be.visible');
   });
 
-  it('on Linux shows the same three switches, then the menu switch, and no line that names Windows, a firewall or OneDrive', () => {
+  it('on Linux shows the same four switches, then the menu switch, and no line that names Windows, a firewall or OneDrive', () => {
     installBridge({ platform: 'linux', note: null });
     mount();
     toggle('Start when I sign in').should('exist');
@@ -56,7 +56,7 @@ describe('<DesktopAppSection> in the app window', () => {
     pane()
       .find('label')
       .then((labels) => [...labels].map((label) => label.textContent))
-      .should('deep.equal', ['Start when I sign in', 'Show the window at sign-in', 'Open when a card is plugged in', 'Show AIM in the applications menu', 'Let other devices open AIM']);
+      .should('deep.equal', ['Start when I sign in', 'Show the window at sign-in', 'Open when a card is plugged in', 'Keep the computer awake during imports', 'Show AIM in the applications menu', 'Let other devices open AIM']);
     pane().find('section#other-devices').should('exist');
     cy.get('section#desktop-app').invoke('text').should('not.match', /Windows|firewall|OneDrive/i);
   });
@@ -68,7 +68,35 @@ describe('<DesktopAppSection> in the app window', () => {
     cy.contains('label', 'applications menu').should('not.exist');
     cy.contains('Chromium').should('not.exist');
     cy.contains('a', 'How to turn it on').should('not.exist');
-    pane().find('p[role="status"]').should('have.length', 3);
+    pane().find('p[role="status"]').should('have.length', 4);
+  });
+
+  it('shows the switch that keeps the computer awake during imports on, with its hint, until it is turned off', () => {
+    installBridge();
+    mount();
+    toggle('Keep the computer awake during imports').should('be.checked').and('be.enabled');
+    cy.contains('li', 'Keep the computer awake during imports').contains('p', 'The screen may still turn off.').should('be.visible');
+    toggle('Keep the computer awake during imports').should('have.attr', 'aria-describedby').and('not.be.empty');
+  });
+
+  it('turns the keep-awake switch off and on through the shell, under its own key, and shows what the shell answers', () => {
+    installBridge();
+    mount();
+    toggle('Keep the computer awake during imports').click();
+    cy.get('@setSettings').should('have.been.calledOnceWithExactly', { keepAwake: false });
+    toggle('Keep the computer awake during imports').should('not.be.checked');
+    toggle('Keep the computer awake during imports').click();
+    cy.get('@setSettings').should('have.been.calledWithExactly', { keepAwake: true });
+    toggle('Keep the computer awake during imports').should('be.checked');
+  });
+
+  it('shows the keep-awake switch off when the shell holds it off, and a change in the tray or elsewhere at once', () => {
+    const shell = installBridge({ settings: { keepAwake: false } });
+    mount();
+    toggle('Keep the computer awake during imports').should('not.be.checked');
+    cy.then(() => shell.settings.change({ keepAwake: true }));
+    toggle('Keep the computer awake during imports').should('be.checked');
+    cy.get('@getSettings').should('have.been.calledOnce');
   });
 
   it('shows each switch as the shell holds it', () => {
@@ -295,7 +323,7 @@ describe('<DesktopAppSection> in the app window', () => {
     });
     mount();
     // The region is there before anything is said, empty, so the text put into it is spoken.
-    pane().find('p[role="status"]').should('have.length', 3).each(($region) => expect($region).to.have.attr('aria-live', 'polite').and.to.have.text(''));
+    pane().find('p[role="status"]').should('have.length', 4).each(($region) => expect($region).to.have.attr('aria-live', 'polite').and.to.have.text(''));
     toggle('Open when a card is plugged in').click();
     pane().contains('li', 'Open when a card is plugged in').find('p[role="status"]').should('have.text', 'Working…');
     cy.then(() => finish());

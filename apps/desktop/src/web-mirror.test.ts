@@ -115,7 +115,7 @@ describe('the web\'s mirror of the bridge', () => {
       // The drift mutual assignability cannot see: an optional member on one side only, and a readonly flip.
       'an optional member added to the folder options': real.replace('export interface PickFolderOptions {\n  defaultPath?: string;', 'export interface PickFolderOptions {\n  defaultPath?: string;\n  title?: string;'),
       'an optional member added to the file options': real.replace('  kind: FileKind;\n  defaultPath?: string;', '  kind: FileKind;\n  defaultPath?: string;\n  filters?: string[];'),
-      'an optional member added to the settings': real.replace('  autoUpdate: boolean;\n}', '  autoUpdate: boolean;\n  extra?: boolean;\n}'),
+      'an optional member added to the settings': real.replace('  keepAwake: boolean;\n}', '  keepAwake: boolean;\n  extra?: boolean;\n}'),
       'a settings document without the menu switch': real.replace('  menuEntry: boolean;\n  menuEntryWritten: boolean;\n', '  menuEntryWritten: boolean;\n'),
       'a settings document without the update switch': real.replace('  menuEntryWritten: boolean;\n  autoUpdate: boolean;\n', '  menuEntryWritten: boolean;\n'),
       'a menu switch that may be text': real.replace('  menuEntry: boolean;\n', '  menuEntry: boolean | string;\n'),
@@ -148,7 +148,9 @@ describe('the web\'s mirror of the bridge', () => {
       'a call that checks and takes an argument': real.replace('checkForUpdates: () => Promise<void>;', 'checkForUpdates: (force: boolean) => Promise<void>;'),
       'a dropped call for the update action': real.replace('  updateAction: () => Promise<void>;\n', ''),
       'a subscription to the updater whose listener gets text': real.replace('onUpdateState: (listener: (state: UpdateState) => void) => () => void;', 'onUpdateState: (listener: (state: string) => void) => () => void;'),
-      'a page that may not set the update switch': real.replace("'menuEntry' | 'autoUpdate';", "'menuEntry';"),
+      'a page that may not set the update switch': real.replace("'menuEntry' | 'autoUpdate' | 'keepAwake';", "'menuEntry' | 'keepAwake';"),
+      'a page that may not set the keep-awake switch': real.replace(" | 'keepAwake';", ';'),
+      'a settings document without the keep-awake switch': real.replace('  autoUpdate: boolean;\n  keepAwake: boolean;\n', '  autoUpdate: boolean;\n'),
       'a dropped log folder call': real.replace('  openLogFolder: () => Promise<void>;\n', ''),
       'a log folder call that takes a path': real.replace('openLogFolder: () => Promise<void>;', 'openLogFolder: (folder: string) => Promise<void>;'),
       'a state with a member more': real.replace('  warnings: string[];\n  problem: string | null;', '  warnings: string[];\n  problem: string | null;\n  extra: boolean;'),
@@ -272,7 +274,8 @@ describe('the pane "Desktop app" and the tray menu', () => {
     expect(SHOW_WINDOW_AT_SIGN_IN).toBe(TRAY_SHOW_WINDOW_AT_SIGN_IN);
     expect(OPEN_ON_CARD).toBe(TRAY_OPEN_ON_CARD);
     expect(OPEN_LOG_FOLDER).toBe(TRAY_LOG_FOLDER);
-    expect(PANE_SWITCHES.map((item) => item.label)).toEqual([TRAY_START_AT_SIGN_IN, TRAY_SHOW_WINDOW_AT_SIGN_IN, TRAY_OPEN_ON_CARD]);
+    // The fourth switch, which keeps the computer awake, is the shell's setting and not a tray item.
+    expect(PANE_SWITCHES.filter((item) => item.key !== 'keepAwake').map((item) => item.label)).toEqual([TRAY_START_AT_SIGN_IN, TRAY_SHOW_WINDOW_AT_SIGN_IN, TRAY_OPEN_ON_CARD]);
   });
 
   it("names the section the tray's \"Other devices…\" opens by the same words, without the ellipsis the menu item carries", () => {

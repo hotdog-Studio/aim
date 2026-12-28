@@ -97,7 +97,7 @@ describe('the bridge', () => {
     const bridge = createBridge(INFO, vi.fn(), vi.fn());
     // @ts-expect-error the ports are the shell's to choose
     void bridge.setSettings({ webPort: 9000 });
-    expect(PAGE_SETTINGS).toEqual(['startAtSignIn', 'showWindowAtSignIn', 'openOnCard', 'trayHintShown', 'menuEntry', 'autoUpdate']);
+    expect(PAGE_SETTINGS).toEqual(['startAtSignIn', 'showWindowAtSignIn', 'openOnCard', 'trayHintShown', 'menuEntry', 'autoUpdate', 'keepAwake']);
     // The shell alone knows whether it ever wrote the menu entry.
     // @ts-expect-error the menu entry's written mark is the shell's own
     void bridge.setSettings({ menuEntryWritten: true });
@@ -337,7 +337,7 @@ describe('the subscription to the settings', () => {
     bridge.onSettingsChanged(seen);
     expect(subscribe).toHaveBeenCalledTimes(1);
     expect(subscribe.mock.calls[0]?.[0]).toBe(SETTINGS_CHANGED);
-    const document = { webPort: 8000, workerPort: 8001, startAtSignIn: true, showWindowAtSignIn: false, openOnCard: true, otherDevices: false, trayHintShown: false, menuEntry: true, menuEntryWritten: false, autoUpdate: true, revision: 2 };
+    const document = { webPort: 8000, workerPort: 8001, startAtSignIn: true, showWindowAtSignIn: false, openOnCard: true, otherDevices: false, trayHintShown: false, menuEntry: true, menuEntryWritten: false, autoUpdate: true, keepAwake: true, revision: 2 };
     push(SETTINGS_CHANGED, document);
     push('aim:something-else', { startAtSignIn: false });
     expect(seen).toHaveBeenCalledExactlyOnceWith(document);
@@ -370,7 +370,7 @@ describe('the subscription to the settings', () => {
     const { subscribe, push } = pushes();
     const seen = vi.fn();
     createBridge(INFO, vi.fn(), subscribe).onSettingsChanged(seen);
-    const base = { webPort: 8000, workerPort: 8001, startAtSignIn: false, showWindowAtSignIn: false, openOnCard: true, otherDevices: false, trayHintShown: false, menuEntry: true, menuEntryWritten: false, autoUpdate: true };
+    const base = { webPort: 8000, workerPort: 8001, startAtSignIn: false, showWindowAtSignIn: false, openOnCard: true, otherDevices: false, trayHintShown: false, menuEntry: true, menuEntryWritten: false, autoUpdate: true, keepAwake: true };
     for (const revision of [undefined, null, 'x', '3', Number.NaN, Number.POSITIVE_INFINITY, {}, [3]]) push(SETTINGS_CHANGED, { ...base, revision });
     push(SETTINGS_CHANGED, base);
     expect(seen).not.toHaveBeenCalled();

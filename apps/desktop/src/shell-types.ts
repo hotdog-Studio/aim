@@ -1,6 +1,7 @@
 // The shell's types: where it is, what the window's close asks of it, the window as it uses it, what it is given and what it gives back.
 // Types only: `shell.ts` makes the shell, and re-exports these for the files that name them (`window.ts`, the tests' harness).
 import type { AutostartControl } from './autostart.ts';
+import type { KeepAwake } from './keep-awake.ts';
 import type { MenuEntryControl } from './menu-entry-linux.ts';
 import type { PageSettings } from './bridge.ts';
 import type { SettingsAccess, UpdatesAccess } from './ipc.ts';
@@ -216,6 +217,11 @@ export interface ShellDeps {
    * waits for that server's worker to take the folder, so that a web that answers before its worker was refused does not take the window to `running`. Absent: nothing is waited for.
    */
   lockToken?: () => Promise<string | undefined>;
+  /**
+   * The request that keeps the computer from sleeping while an import runs (`keep-awake.ts`): the shell asks for it while the page says an import runs and the switch is on, and
+   * lets it go otherwise, when the page is lost, and at quit. Absent: nothing is held.
+   */
+  keepAwake?: KeepAwake;
   /** Says one line in the main process's log (what the shell ended, and why): not an error, so not `log`. Absent: nothing is said. */
   note?: (line: string) => void;
   /** The system's start entry (`autostart.ts`): read once at each start, and made to follow every change of `startAtSignIn`. Absent: the switch is only stored. */

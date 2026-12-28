@@ -26,6 +26,8 @@ export interface DesktopSettings {
   menuEntryWritten: boolean;
   /** The app downloads an update by itself and installs it at the next quit or restart. Off: the update is only offered. The pane's switch is the page's; the shell reads it at each decision. */
   autoUpdate: boolean;
+  /** While an import runs the shell keeps the computer from going to sleep on its idle timer (the screen may still turn off). The pane's switch is the page's; the shell reads it at each change of the activity. */
+  keepAwake: boolean;
 }
 
 /** The first start's settings: the web on 8000 and the worker on 8001, the tray's switches as the sprint shares them. */
@@ -40,6 +42,7 @@ export const DEFAULT_SETTINGS: Readonly<DesktopSettings> = Object.freeze({
   menuEntry: true,
   menuEntryWritten: false,
   autoUpdate: true,
+  keepAwake: true,
 });
 
 /**
@@ -93,6 +96,7 @@ function settingsOf(parsed: Record<string, unknown>): DesktopSettings {
     menuEntry: flag(parsed.menuEntry, DEFAULT_SETTINGS.menuEntry),
     menuEntryWritten: flag(parsed.menuEntryWritten, DEFAULT_SETTINGS.menuEntryWritten),
     autoUpdate: flag(parsed.autoUpdate, DEFAULT_SETTINGS.autoUpdate),
+    keepAwake: flag(parsed.keepAwake, DEFAULT_SETTINGS.keepAwake),
   };
 }
 

@@ -1,0 +1,142 @@
+// The computer stays awake while an import runs: the shell holds one request to the system while the page says an import runs and the switch is on, and lets it go when the page
+// says none runs, when the switch is turned off, when the page is lost, and when AIM stops. The shell, its server and window are the fakes of shell-harness.ts; the power service is
+// a recorder that counts the requests held.
+import { describe, expect, it } from 'vitest';
+import { DEFAULT_SETTINGS } from './settings.ts';
+import { flush, running } from '../test/shell-harness.ts';
+
+const ON_LINE = 'keep awake: on while an import runs';
+const OFF_LINE = 'keep awake: off';
+
+type Running = Awaited<ReturnType<typeof running>>;
+const keepAwakeLines = (h: Running): string[] => h.note.mock.calls.map(([line]) => line).filter((line) => line.startsWith('keep awake: '));
+
+describe('the computer stays awake while an import runs', () => {
+  it('holds one request while the page says an import runs, and lets it go when it says none', async () => {
+    const h = await running();
+    expect(h.awake.held()).toBe(0);
+    h.shell.setActivity('Importing 1 of 5');
+    expect(h.awake.held()).toBe(1);
+    h.shell.setActivity('Importing 2 of 5');
+    h.shell.setActivity('2 imports running');
+    expect(h.awake.start).toHaveBeenCalledTimes(1);
+    expect(h.awake.held()).toBe(1);
+    h.shell.setActivity('');
+    expect(h.awake.held()).toBe(0);
+    expect(h.awake.stop).toHaveBeenCalledTimes(1);
+    expect(keepAwakeLines(h)).toEqual([ON_LINE, OFF_LINE]);
+  });
+
+  it('holds nothing while no import runs: a start of the app, a page that says nothing, a text that is only blanks', async () => {
+    const h = await running();
+    h.shell.setActivity('');
+    h.shell.setActivity('   ');
+    expect(h.awake.start).not.toHaveBeenCalled();
+  });
+
+  it('holds nothing when the switch is off', async () => {
+    const h = await running({ saved: { ...DEFAULT_SETTINGS, keepAwake: false } });
+    h.shell.setActivity('Importing 1 of 5');
+    expect(h.awake.start).not.toHaveBeenCalled();
+    expect(h.awake.held()).toBe(0);
+  });
+
+  it('holds from the first import when the file has no such switch (the default is on)', async () => {
+    const h = await running();
+    expect(h.file().keepAwake).toBe(true);
+    h.shell.setActivity('Importing');
+    expect(h.awake.held()).toBe(1);
+  });
+
+  it('lets go at once when the switch is turned off during an import, and holds again when it is turned on while the import still runs', async () => {
+    const h = await running();
+    h.shell.setActivity('Importing 1 of 5');
+    expect(h.awake.held()).toBe(1);
+    await h.pageSettings().update({ keepAwake: false });
+    expect(h.awake.held()).toBe(0);
+    h.shell.setActivity('Importing 2 of 5');
+    expect(h.awake.held()).toBe(0);
+    await h.pageSettings().update({ keepAwake: true });
+    expect(h.awake.held()).toBe(1);
+    expect(h.awake.start).toHaveBeenCalledTimes(2);
+  });
+
+  it('holds nothing when the switch is turned on and no import runs', async () => {
+    const h = await running({ saved: { ...DEFAULT_SETTINGS, keepAwake: false } });
+    await h.pageSettings().update({ keepAwake: true });
+    expect(h.awake.start).not.toHaveBeenCalled();
+  });
+
+  it('lets go when the page is lost during an import, and holds nothing for the page that is loaded again until that page says an import runs', async () => {
+    const h = await running();
+    h.shell.setActivity('Importing 1 of 5');
+    expect(h.awake.held()).toBe(1);
+    h.handlers().pageLost();
+    await flush();
+    expect(h.awake.held()).toBe(0);
+    // The page loaded again says its first line: an empty one clears, a line holds again.
+    h.shell.setActivity('');
+    expect(h.awake.held()).toBe(0);
+    h.shell.setActivity('Importing 2 of 5');
+    expect(h.awake.held()).toBe(1);
+  });
+
+  it('lets go when the page is lost, also when the shell gave up loading it again', async () => {
+    const h = await running();
+    h.shell.setActivity('Importing 1 of 5');
+    for (let loss = 0; loss < 4; loss++) h.handlers().pageLost();
+    await flush();
+    expect(h.shell.state()).toBe('failed');
+    expect(h.awake.held()).toBe(0);
+  });
+
+  it('lets go of a page that reloads and says it first line empty, and holds for one that says an import runs', async () => {
+    const h = await running();
+    h.shell.setActivity('Importing 1 of 5');
+    // A reload by the user sends no loss: the new page's first line is what the shell hears.
+    h.shell.setActivity('');
+    expect(h.awake.held()).toBe(0);
+    h.shell.setActivity('Importing 2 of 5');
+    expect(h.awake.held()).toBe(1);
+  });
+
+  it('lets go when AIM begins to stop, and takes no request for a line that comes while it stops', async () => {
+    const h = await running();
+    h.shell.setActivity('Importing 1 of 5');
+    h.shell.requestStop();
+    expect(h.awake.held()).toBe(0);
+    h.shell.setActivity('Importing 2 of 5');
+    expect(h.awake.held()).toBe(0);
+    expect(h.awake.start).toHaveBeenCalledTimes(1);
+  });
+
+  it('holds nothing at quit: the app ends with no request left', async () => {
+    const h = await running();
+    h.shell.setActivity('Importing 1 of 5');
+    h.shell.requestStop();
+    h.server.exit(0);
+    await flush();
+    expect(h.quits()).toBe(1);
+    expect(h.awake.held()).toBe(0);
+    expect(h.awake.stop).toHaveBeenCalledTimes(1);
+  });
+
+  it('lets go when the server ends on its own during an import', async () => {
+    const h = await running();
+    h.shell.setActivity('Importing 1 of 5');
+    h.server.exit(1);
+    await flush();
+    expect(h.shell.state()).toBe('failed');
+    expect(h.awake.held()).toBe(0);
+  });
+
+  it('is not undone by a window that is hidden in the tray: the page still says the import runs', async () => {
+    const h = await running({ tray: true });
+    h.shell.setActivity('Importing 1 of 5');
+    h.handlers().mayClose();
+    await flush();
+    expect(h.shell.windowHidden()).toBe(true);
+    h.shell.setActivity('Importing 2 of 5');
+    expect(h.awake.held()).toBe(1);
+  });
+});

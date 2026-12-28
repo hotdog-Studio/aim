@@ -20,10 +20,11 @@ export interface DesktopSettings {
   menuEntry: boolean;
   menuEntryWritten: boolean;
   autoUpdate: boolean;
+  keepAwake: boolean;
 }
 
 /** The settings the page may change: the shell's switches. The ports are the shell's to choose, and so is `otherDevices` (it is turned with `setOtherDevices`, after a question the shell asks); `menuEntryWritten` is the shell's own mark. */
-export type PageSetting = 'startAtSignIn' | 'showWindowAtSignIn' | 'openOnCard' | 'trayHintShown' | 'menuEntry' | 'autoUpdate';
+export type PageSetting = 'startAtSignIn' | 'showWindowAtSignIn' | 'openOnCard' | 'trayHintShown' | 'menuEntry' | 'autoUpdate' | 'keepAwake';
 
 /**
  * The settings document as the page gets it: every call that answers with it and the push of a change carry `revision`, a number that grows with each change of the document in the
