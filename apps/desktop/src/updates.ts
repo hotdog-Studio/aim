@@ -13,7 +13,7 @@ import path from 'node:path';
 import type { InstallKind } from './install-kind.ts';
 import { smokeIsOn } from './smoke.ts';
 import { stageAppImage, stagedIntact } from './update-install.ts';
-import type { DownloadedFile, InstallFiles, Refusal } from './update-install.ts';
+import type { DownloadedFile, InstallFiles, Refusal, Staged } from './update-install.ts';
 
 /** How long after a check ended the next one is made. */
 export const CHECK_EVERY_MS = 21_600_000;
@@ -285,7 +285,7 @@ export function createUpdates(deps: UpdatesDeps): Updates {
   /** The update file as the updater's last `update-downloaded` named it. */
   let downloaded: DownloadedFile = { path: undefined, size: undefined };
   /** The update file as AIM put it in the AppImage's own folder (`stageAppImage`): made when "Restart to update" is pressed (or at the install on a quit), used by the install, removed after it or when the update is given up. */
-  let staged: { file: string; size: number; cleanup: () => void } | undefined;
+  let staged: Extract<Staged, { ok: true }> | undefined;
 
   const dropStaged = (): void => {
     staged?.cleanup();
@@ -547,6 +547,21 @@ export function createUpdates(deps: UpdatesDeps): Updates {
     void check();
   }
 
+  /**
+   * After a staging by copy the downloaded file is still in the updater's cache (a rename takes it out). Once the updater's install has moved the staged file into place, the copy in the cache is
+   * not needed, so it is removed: best effort, a failure is logged and ignored. It is not done while the staged file is still where it was staged (nothing was moved into place), and not at
+   * the staging, so an install that is given up keeps its download.
+   */
+  function emptyUpdateCache(version: string, moved: Extract<Staged, { ok: true }>): void {
+    if (moved.how !== 'copy' || deps.files.stat(moved.file) !== undefined || deps.files.stat(moved.source) === undefined) return;
+    try {
+      deps.files.remove(moved.source);
+      say(`removed the downloaded ${version} from the update cache`);
+    } catch (error) {
+      say(`could not remove the downloaded ${version} from the update cache: ${firstLine(error)}`);
+    }
+  }
+
   /** Hands the staged file to the updater and lets it quit the app; `looked` is that the caller has just looked (`lookBeforeInstall`), so it is not done again. True when it took over. */
   function installNow(version: string, restart: boolean, looked: boolean): boolean {
     if (live === undefined || installing || held.state.kind !== 'ready' || (!looked && lookBeforeInstall(version) !== 'ready')) return false;
@@ -558,6 +573,7 @@ export function createUpdates(deps: UpdatesDeps): Updates {
     say(`installing ${version}${restart ? ' and starting it' : ''}`);
     try {
       live.quitAndInstall(true, restart);
+      if (moving !== undefined) emptyUpdateCache(version, moving);
     } catch (error) {
       delete deps.env.AIM_UPDATE_RESTART_PID;
       say(`install of ${version} failed: ${firstLine(error)}`);

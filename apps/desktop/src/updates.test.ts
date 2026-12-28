@@ -769,6 +769,7 @@ describe('an AppImage update that cannot be moved into place safely', () => {
     let seen: { file: string; staged: FileFacts | undefined; cache: boolean; oldFile: boolean } | undefined;
     h.updater.quitAndInstall.mockImplementation(() => {
       seen = { file: h.moving.file, staged: h.disk.entries.get(h.moving.file), cache: h.disk.entries.has(DOWNLOADED), oldFile: h.disk.entries.has(APPIMAGE) };
+      h.disk.entries.delete(h.moving.file);
     });
     expect(await h.updates.installAfterStop(true)).toBe(true);
     expect(seen).toEqual({ file: STAGED, staged: { size: SIZE, regular: true }, cache: false, oldFile: true });
@@ -777,6 +778,9 @@ describe('an AppImage update that cannot be moved into place safely', () => {
     expect(h.updater.quitAndInstall).toHaveBeenCalledExactlyOnceWith(true, true);
     expect(h.env.AIM_UPDATE_RESTART_PID).toBe('4242');
     expect(h.disk.entries.has(COPY)).toBe(false);
+    // The rename already took the download out of the cache: there is nothing to remove from it.
+    expect(h.disk.calls).not.toContain(`remove ${DOWNLOADED}`);
+    expect(h.lines.join('\n')).not.toMatch(/update cache/);
   });
 
   it('a rename that fails with EXDEV (another mount, even with one device number): the whole file is copied instead, and the updater is given the copy', async () => {
@@ -784,12 +788,51 @@ describe('an AppImage update that cannot be moved into place safely', () => {
     let seen: { file: string; staged: FileFacts | undefined; oldFile: boolean } | undefined;
     h.updater.quitAndInstall.mockImplementation(() => {
       seen = { file: h.moving.file, staged: h.disk.entries.get(h.moving.file), oldFile: h.disk.entries.has(APPIMAGE) };
+      // The updater's install moves the staged file into the old AppImage's place.
+      h.disk.entries.delete(h.moving.file);
     });
     expect(await h.updates.installAfterStop(true)).toBe(true);
     expect(h.disk.calls).toContain(`copy ${DOWNLOADED} ${STAGED}`);
     expect(seen).toEqual({ file: STAGED, staged: { size: SIZE, regular: true }, oldFile: true });
     expect(h.disk.entries.has(COPY)).toBe(false);
+    // The updater's move took the staged copy into place, so the download in its cache is not needed any more.
+    expect(h.disk.entries.has(DOWNLOADED)).toBe(false);
+    expect(h.lines).toContain('aim: update: removed the downloaded 1.20.4 from the update cache');
+  });
+
+  it('an install that leaves the staged copy in place keeps the download: nothing was moved into place', async () => {
+    const h = await readyAppImage({ renameFails: 'EXDEV', free: SIZE * 2 });
+    expect(await h.updates.installAfterStop(true)).toBe(true);
     expect(h.disk.entries.has(DOWNLOADED)).toBe(true);
+    expect(h.disk.calls).not.toContain(`remove ${DOWNLOADED}`);
+    expect(h.lines.join('\n')).not.toMatch(/update cache/);
+  });
+
+  it('an install that fails after the copy keeps the download, even when the staged copy is gone', async () => {
+    const h = await readyAppImage({ renameFails: 'EXDEV', free: SIZE * 2 });
+    h.updater.quitAndInstall.mockImplementation(() => {
+      h.disk.entries.delete(h.moving.file);
+      throw new Error('the updater could not install');
+    });
+    expect(await h.updates.installAfterStop(true)).toBe(false);
+    expect(h.disk.entries.has(DOWNLOADED)).toBe(true);
+    expect(h.lines.join('\n')).not.toMatch(/update cache/);
+  });
+
+  it('a download that cannot be removed from the update cache is logged and the install goes on', async () => {
+    const h = await readyAppImage({ renameFails: 'EXDEV', free: SIZE * 2 });
+    const remove = h.disk.files.remove;
+    h.disk.files.remove = (target) => {
+      if (target === DOWNLOADED) throw new Error('EBUSY: resource busy or locked');
+      remove(target);
+    };
+    h.updater.quitAndInstall.mockImplementation(() => {
+      h.disk.entries.delete(h.moving.file);
+    });
+    expect(await h.updates.installAfterStop(true)).toBe(true);
+    expect(h.disk.entries.has(DOWNLOADED)).toBe(true);
+    expect(h.lines).toContain('aim: update: could not remove the downloaded 1.20.4 from the update cache: EBUSY: resource busy or locked');
+    expect(h.lines.join('\n')).not.toMatch(/install of .* failed/);
   });
 
   it('a rename that fails with EXDEV and too little room: the copy is not tried, nothing is installed, the person is told', async () => {
@@ -833,6 +876,7 @@ describe('an AppImage update that cannot be moved into place safely', () => {
     expectRefused(h, /cannot be told which file/);
     expect(h.disk.calls).toEqual([]);
     expect(h.disk.entries.has(DOWNLOADED)).toBe(true);
+    expect(h.lines.join('\n')).not.toMatch(/update cache/);
   });
 
   it('the installer has no file of its own to replace: the file is not asked about', async () => {

@@ -50,8 +50,11 @@ export interface Refusal {
   detail: string;
 }
 
-/** What staging gave: the file the updater must move (in the AppImage's folder), its size, and what removes the staging folder. */
-export type Staged = { ok: true; file: string; size: number; how: 'rename' | 'copy'; cleanup: () => void } | ({ ok: false } & Refusal);
+/**
+ * What staging gave: the file the updater must move (in the AppImage's folder), its size, how it got there, the downloaded file it came from (`source`: after a rename it is gone from
+ * its folder, after a copy it is still there), and what removes the staging folder.
+ */
+export type Staged = { ok: true; file: string; size: number; how: 'rename' | 'copy'; source: string; cleanup: () => void } | ({ ok: false } & Refusal);
 
 /** The folder inside the AppImage's own folder that holds the staged file: the updater names the new AppImage after the file it moves, so the file keeps its name in a folder of its own. */
 export const COPY_FOLDER = '.aim-update-copy';
@@ -132,7 +135,7 @@ export async function stageAppImage(files: InstallFiles, appImage: string, downl
   if (staged?.regular !== true || staged.size !== checked.facts.size) {
     return failed(refusal('AIM could not copy the new version next to its AppImage.', `the staged file has ${staged?.size ?? 0} bytes, the downloaded file ${checked.facts.size}`));
   }
-  return { ok: true, file: target, size: checked.facts.size, how, cleanup };
+  return { ok: true, file: target, size: checked.facts.size, how, source: checked.file, cleanup };
 }
 
 /** Whether the staged file is still there with the size it had (it can be taken away between the staging and the install). */

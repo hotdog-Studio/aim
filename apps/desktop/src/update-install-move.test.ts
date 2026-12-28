@@ -68,7 +68,7 @@ describe('the move into the AppImage folder', () => {
   it('the staging stages the file by a move after one refused move (EPERM once, then through), and copies nothing', async () => {
     const rename = vi.fn<(from: string, to: string) => Promise<void>>().mockRejectedValueOnce(code('EPERM')).mockResolvedValue(undefined);
     const over = stagingOver(rename);
-    expect(await over.stage()).toMatchObject({ ok: true, how: 'rename', file: '/apps/.aim-update-copy/AIM-2.AppImage' });
+    expect(await over.stage()).toMatchObject({ ok: true, how: 'rename', source: '/cache/AIM-2.AppImage', file: '/apps/.aim-update-copy/AIM-2.AppImage' });
     expect(rename).toHaveBeenCalledTimes(2);
     expect(over.copied).toEqual([]);
   });
@@ -76,7 +76,7 @@ describe('the move into the AppImage folder', () => {
   it('the staging goes to the copy at once on EXDEV: one move, no wait, one copy', async () => {
     const rename = vi.fn<(from: string, to: string) => Promise<void>>().mockRejectedValue(code('EXDEV'));
     const over = stagingOver(rename);
-    expect(await over.stage()).toMatchObject({ ok: true, how: 'copy' });
+    expect(await over.stage()).toMatchObject({ ok: true, how: 'copy', source: '/cache/AIM-2.AppImage' });
     expect(rename).toHaveBeenCalledTimes(1);
     expect(over.wait).not.toHaveBeenCalled();
     expect(over.copied).toHaveLength(1);
