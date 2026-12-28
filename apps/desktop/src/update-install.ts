@@ -56,6 +56,9 @@ export interface Refusal {
  */
 export type Staged = { ok: true; file: string; size: number; how: 'rename' | 'copy'; source: string; cleanup: () => void } | ({ ok: false } & Refusal);
 
+/** A staging that worked. */
+export type StagedFile = Extract<Staged, { ok: true }>;
+
 /** The folder inside the AppImage's own folder that holds the staged file: the updater names the new AppImage after the file it moves, so the file keeps its name in a folder of its own. */
 export const COPY_FOLDER = '.aim-update-copy';
 

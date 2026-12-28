@@ -808,6 +808,18 @@ describe('an AppImage update that cannot be moved into place safely', () => {
     expect(h.lines.join('\n')).not.toMatch(/update cache/);
   });
 
+  it('a download that is already gone from the update cache is not removed and nothing is said about it', async () => {
+    const h = await readyAppImage({ renameFails: 'EXDEV', free: SIZE * 2 });
+    h.updater.quitAndInstall.mockImplementation(() => {
+      h.disk.entries.delete(h.moving.file);
+      h.disk.entries.delete(DOWNLOADED);
+    });
+    expect(await h.updates.installAfterStop(true)).toBe(true);
+    expect(h.disk.calls).not.toContain(`remove ${DOWNLOADED}`);
+    expect(h.lines.join('\n')).not.toMatch(/update cache/);
+  });
+
+  // The real updater catches an install error itself, so a throw is a stand-in: what holds in practice is that a failed install leaves the staged file where it was (the case above).
   it('an install that fails after the copy keeps the download, even when the staged copy is gone', async () => {
     const h = await readyAppImage({ renameFails: 'EXDEV', free: SIZE * 2 });
     h.updater.quitAndInstall.mockImplementation(() => {
