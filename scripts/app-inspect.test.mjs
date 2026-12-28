@@ -430,6 +430,77 @@ describe('linuxTreeOf and linuxTreeLines: where a launch that never answered was
     ]);
   });
 
+  describe('a process in an uninterruptible wait', () => {
+    const waiting = {
+      '/proc/602/syscall': '17 0x3 0x7ffd0000 0x1000 0x0 0x0 0x0 0x7ffd0001 0x7f0000001\n',
+      '/proc/602/io': 'rchar: 415236096\nwchar: 0\nsyscr: 52\nsyscw: 0\nread_bytes: 4096\nwrite_bytes: 0\ncancelled_write_bytes: 0\n',
+      '/proc/602/fdinfo/3': 'pos:\t415236096\nflags:\t0100000\nmnt_id:\t30\n',
+      '/proc/602/fdinfo/5': 'pos:\t0\nflags:\t02\n',
+    };
+    const links = {
+      '/proc/602/fd/0': '/dev/null',
+      '/proc/602/fd/1': 'pipe:[4021]',
+      '/proc/602/fd/3': '/w/dist/José Müller/AIM.AppImage',
+      '/proc/602/fd/4': 'socket:[4022]',
+      '/proc/602/fd/5': '/tmp/appimage_extracted_x/squashfs-root/aim (deleted)',
+    };
+    const dirs = { '/proc': ['1', '600', '601', '602', '777'], '/proc/602/fd': ['0', '1', '3', '4', '5'] };
+    const withDetails = fakeIo({ dirs, links, files: { ...procFiles, ...waiting } });
+
+    it('adds what it waits in, how much it has read and written, and each open regular file with its position', async () => {
+      const lines = await linuxTreeLines({ pid: 600, io: withDetails });
+      assert.equal(
+        lines[2],
+        'pid 602, parent 601, in an uninterruptible wait (D), no wait channel named, alive 9.5 s: (no command line); ' +
+          'syscall 17 0x3 0x7ffd0000 0x1000 0x0 0x0 0x0 0x7ffd0001 0x7f0000001; io rchar 415236096, read_bytes 4096, write_bytes 0; ' +
+          'open files: /w/dist/José Müller/AIM.AppImage at 415236096, /tmp/appimage_extracted_x/squashfs-root/aim (deleted) at 0',
+      );
+    });
+
+    it('reads nothing of a process that is not in that wait, so the lines of the others stay as they were', async () => {
+      const asked = [];
+      const watched = {
+        ...withDetails,
+        readFile: (file) => {
+          asked.push(file);
+          return withDetails.readFile(file);
+        },
+        readdir: (dir) => {
+          asked.push(dir);
+          return withDetails.readdir(dir);
+        },
+      };
+      const lines = await linuxTreeLines({ pid: 600, io: watched });
+      assert.doesNotMatch(`${lines[0]} ${lines[1]}`, /syscall|rchar|open files/);
+      assert.deepEqual(asked.filter((file) => /^\/proc\/(600|601)\/(syscall|io|fd|fdinfo)/.test(file)), []);
+    });
+
+    it('leaves out each part it cannot read and keeps the rest', async () => {
+      const onlyIo = fakeIo({ dirs: { '/proc': dirs['/proc'] }, files: { ...procFiles, '/proc/602/io': waiting['/proc/602/io'] } });
+      const [, , line] = await linuxTreeLines({ pid: 600, io: onlyIo });
+      assert.equal(line, 'pid 602, parent 601, in an uninterruptible wait (D), no wait channel named, alive 9.5 s: (no command line); io rchar 415236096, read_bytes 4096, write_bytes 0');
+    });
+
+    it('names at most sixteen open files and says how many it left out', async () => {
+      const many = Array.from({ length: 20 }, (_, i) => String(i + 3));
+      const manyLinks = Object.fromEntries(many.map((fd) => [`/proc/602/fd/${fd}`, `/data/file-${fd}`]));
+      const manyInfo = Object.fromEntries(many.map((fd) => [`/proc/602/fdinfo/${fd}`, `pos:\t${fd}\n`]));
+      const crowded = fakeIo({ dirs: { '/proc': dirs['/proc'], '/proc/602/fd': many }, links: manyLinks, files: { ...procFiles, ...manyInfo } });
+      const [, , line] = await linuxTreeLines({ pid: 600, io: crowded });
+      assert.match(line, /open files: \/data\/file-3 at 3, .*\/data\/file-18 at 18, and 4 more$/);
+      assert.doesNotMatch(line, /file-19/);
+    });
+
+    it('hands the lines over as the details come in, so a read that blocks leaves the others', async () => {
+      const blocked = { ...withDetails, readFile: (file) => (file === '/proc/602/io' ? new Promise(() => undefined) : withDetails.readFile(file)) };
+      const seen = [];
+      void linuxTreeLines({ pid: 600, io: blocked, onLines: (lines) => seen.push([...lines]) });
+      await sleep(100);
+      assert.match(seen.at(-1)[2], /syscall 17 /);
+      assert.doesNotMatch(seen.at(-1)[2], /rchar/);
+    });
+  });
+
   it('says so when the launch is no longer in /proc (it ended between the bound and the look)', async () => {
     assert.deepEqual(await linuxTreeLines({ pid: 999, io }), ['pid 999: no longer in /proc, nothing to list']);
   });

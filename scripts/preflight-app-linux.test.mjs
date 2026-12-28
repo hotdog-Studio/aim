@@ -239,6 +239,9 @@ function fakeLinuxWorld(mode = { expectSandbox: 'on', firstStartOnly: false }, f
   let standins = 0;
   let quitProc;
   let launchCount = 0;
+  /** How many launches made while AIM stops were cut at their bound (`relaunchHangs`), and the shell files that exist. */
+  let hung = 0;
+  const shellFiles = new Set();
   let stopping;
   let bigJob = 'none';
   let webUp = true;
@@ -371,6 +374,7 @@ function fakeLinuxWorld(mode = { expectSandbox: 'on', firstStartOnly: false }, f
       nextPid += 10;
       return quitProc;
     },
+    exists: (file) => shellFiles.has(file),
     launch: (run, args, limit, extraEnv) => {
       const what = args.length === 0 ? 'second' : args[0].slice(2);
       calls.push(extraEnv === undefined ? `launch ${what}` : `launch ${what} hostile`);
@@ -392,7 +396,13 @@ function fakeLinuxWorld(mode = { expectSandbox: 'on', firstStartOnly: false }, f
         const reportFile = path.posix.join(run.workDir, `shell-launch-${launchCount}.json`);
         const says = [`aim smoke: AIM_DESKTOP_SMOKE is set: this run writes ${fail.launchToldAppFile ? run.shellFile : reportFile} and opens no link of the page in the system's browser`, ...lockLines];
         // The relaunch made while AIM stops, cut at its bound with nothing printed (`fail.relaunchHangs` is what the world read of its tree then).
-        if (what === 'second' && stopping !== undefined && fail.relaunchHangs !== undefined) return { code: null, ms: LIMITS.secondLaunchMs, output: '', smokeLines: [], engineLines: [], timedOut: true, reportFile, ...fail.relaunchHangs };
+        // `times` limits how many of them hang (the next one is a launch like any other), `wroteFile` says the shell file of each of them is there.
+        if (what === 'second' && stopping !== undefined && fail.relaunchHangs !== undefined && hung < (fail.relaunchHangs.times ?? Infinity)) {
+          hung += 1;
+          if (fail.relaunchHangs.wroteFile === true) shellFiles.add(reportFile);
+          const tree = fail.relaunchHangs.tree === undefined ? {} : { tree: fail.relaunchHangs.tree };
+          return { code: null, ms: LIMITS.secondLaunchMs, output: '', smokeLines: [], engineLines: [], timedOut: true, reportFile, ...tree };
+        }
         return { code: 0, ms: 12, output: '', smokeLines: says, engineLines: [], timedOut: false, reportFile };
       });
     },
@@ -498,6 +508,22 @@ describe('runApp on Linux: the whole smoke with the sandbox on', () => {
     const text = failed(logLines);
     assert.match(text, /^preflight:app: FAILED at relaunch during a quit: expected the launch made while AIM stops to exit 0 within 20 s, observed no exit; its process tree when the bound ended: /);
     for (const line of tree) assert.ok(text.includes(line), line);
+  });
+
+  it('makes a launch that never reached the app once more and goes on when that one is acknowledged, keeping the first tree in the log', async () => {
+    const tree = ['its shell file shell-launch-5.json is not there', 'pid 701, parent 700, in an uninterruptible wait (D), waiting in folio_wait_bit_common, alive 20.0 s: AIM.AppImage --appimage-extract-and-run; syscall 17 0x3; io rchar 415236096, read_bytes 4096, write_bytes 0; open files: /w/dist/AIM.AppImage at 415236096'];
+    const { world, calls, logLines } = fakeLinuxWorld(undefined, { relaunchHangs: { tree, times: 1 } });
+    assert.equal(await runApp(world), 0, logLines.join('\n'));
+    assert.equal(calls.filter((c) => c === 'launch second').length, 3);
+    const said = logLines.find((l) => l.includes('the first launch made while AIM stops never reached AIM and is made once more'));
+    for (const line of tree) assert.ok(said.includes(line), line);
+  });
+
+  it('does not make a launch whose shell file is there once more on Linux either, and says so', async () => {
+    const { world, calls, logLines } = fakeLinuxWorld(undefined, { relaunchHangs: { tree: ['its shell file shell-launch-5.json is there'], wroteFile: true } });
+    assert.equal(await runApp(world), 1);
+    assert.equal(calls.filter((c) => c === 'launch second').length, 2);
+    assert.match(failed(logLines), /; not made again: its shell file shell-launch-\d+\.json is there, so AIM's own code ran$/);
   });
 
   it('says plain no exit, as before, when the world read no tree (a launch that was cut and has nothing more to say)', async () => {

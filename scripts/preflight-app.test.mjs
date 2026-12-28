@@ -471,10 +471,24 @@ function fakeWorld(fail = {}) {
   };
   /** As the real world does, each launch is told a shell file of its own (never the run's, which only the run's app writes), numbered over the whole run. */
   let launchCount = 0;
+  /** `relaunchHangs: n`: the first n launches made while AIM stops are cut at their bound with nothing printed (a launch that never reached the app); `relaunchWroteFile` gives each of them a shell file, `oldAimEndsFirst` ends the old AIM before the bound. */
+  let hangsLeft = fail.relaunchHangs ?? 0;
+  /** The shell files that exist (`exists`). */
+  const shellFiles = new Set();
   /** What a launch that ended (or was cut at its bound) came to: its code, its time, what smoke mode said, and the file it was told. */
   const outcomeOf = (what, run, limit, took) => {
     launchCount += 1;
     const reportFile = path.join(run.workDir, `shell-launch-${launchCount}.json`);
+    if (what === 'second' && calls.includes('start quit') && hangsLeft > 0) {
+      hangsLeft -= 1;
+      if (fail.relaunchWroteFile === true) shellFiles.add(reportFile);
+      if (fail.oldAimEndsFirst === true && exiting !== undefined) {
+        clock = Math.max(clock, exiting.at);
+        settle();
+      }
+      const tree = [`its shell file shell-launch-${launchCount}.json is ${shellFiles.has(reportFile) ? 'there' : 'not there'}`, `pid ${1000 + launchCount}, parent 21, in an uninterruptible wait (D), waiting in folio_wait_bit_common, alive 20.0 s: AIM.AppImage`];
+      return { code: null, ms: limit, output: '', smokeLines: [], engineLines: [], timedOut: true, reportFile, tree };
+    }
     const told = fail.otherFile === 'the app\'s' ? run.shellFile : (fail.otherFile ?? reportFile);
     const says = fail.noSmokeLine ? [] : [`aim smoke: AIM_DESKTOP_SMOKE is set: this run writes ${told} and opens no link of the page in the system's browser`];
     const timedOut = took > limit;
@@ -518,6 +532,7 @@ function fakeWorld(fail = {}) {
       return shellFile(run, { secondInstances: calls.filter((c) => c === 'launch second').length, ...(fail.report ?? {}) });
     },
     removeReport: () => {},
+    exists: (file) => shellFiles.has(file),
     list: () => {
       settle();
       return Promise.resolve(procs.map((p) => ({ ...p })));
@@ -1180,6 +1195,56 @@ describe('runApp', () => {
       const { world, logLines } = fakeWorld({ 'launch second during quit': 1, quitSecondLines: [LOCK_REFUSED_LINE, launchWaitLine({ kind: 'waiting' })] });
       assert.equal(await runApp(world), 1);
       assert.match(logLines.find((l) => l.includes('FAILED at')), new RegExp(`^preflight:app: FAILED at ${STEP}: expected the launch made while AIM stops to exit 0 within 20 s, observed exit 1`));
+    });
+
+    // A launch that never reached the app (the AppImage's runtime stalled on a busy disk before it started AIM) is made once more, but only when the AIM that is stopping still runs and the launch wrote no shell file.
+    describe('a launch that never reached the app', () => {
+      const launchesOf = (calls) => calls.filter((c) => c === 'launch second').length;
+
+      it('makes it once more with the same limit, logs where the first one was stuck, and judges the second as any other', async () => {
+        const { world, calls, limits, logLines } = fakeWorld({ relaunchHangs: 1 });
+        assert.equal(await runApp(world), 0, logLines.join('\n'));
+        assert.equal(launchesOf(calls), 3, 'the launch before the quit, the one that hung and the one made once more');
+        const made = limits.filter(([run, what]) => run === 'main' && what === 'second').map(([, , limit]) => limit);
+        assert.equal(made.length, 3);
+        assert.equal(made[2], made[1], 'the same limit');
+        const said = logLines.find((l) => l.includes(`${STEP}: the first launch made while AIM stops`));
+        assert.match(said, /^preflight:app: relaunch during a quit: the first launch made while AIM stops never reached AIM and is made once more: no exit; its process tree when the bound ended: its shell file shell-launch-\d+\.json is not there \/ pid 10\d\d, parent 21, in an uninterruptible wait \(D\), waiting in folio_wait_bit_common, alive 20\.0 s: AIM\.AppImage; the AIM that was stopping still ran$/);
+        assert.ok(logLines.some((l) => l.startsWith(`preflight:app: ${STEP}:`) && l.includes('loaded')), 'the rest of the step ran');
+      });
+
+      it('is red when the launch made once more hangs too, naming both ends', async () => {
+        const { world, calls, logLines } = fakeWorld({ relaunchHangs: 2 });
+        assert.equal(await runApp(world), 1);
+        assert.equal(launchesOf(calls), 3);
+        const failed = logLines.find((l) => l.includes('FAILED at'));
+        assert.match(failed, /^preflight:app: FAILED at relaunch during a quit: expected the launch made while AIM stops to exit 0 within 20 s, observed no exit; its process tree when the bound ended: its shell file shell-launch-\d+\.json is not there \/ pid 10\d\d, /);
+        assert.match(failed, /; the launch before it, made once more because it wrote no shell file while the AIM that was stopping still ran, ended with no exit; its process tree when the bound ended: its shell file shell-launch-\d+\.json is not there \/ pid 10\d\d, /);
+        const [later, earlier] = [...failed.matchAll(/pid (10\d\d), parent 21/g)].map((m) => Number(m[1]));
+        assert.equal(later, earlier + 1, 'the second try names the later launch first, the first try is named after it');
+      });
+
+      it('makes no second launch when the first wrote its shell file (AIM\'s own code ran), and says that in the failure', async () => {
+        const { world, calls, logLines } = fakeWorld({ relaunchHangs: 1, relaunchWroteFile: true });
+        assert.equal(await runApp(world), 1);
+        assert.equal(launchesOf(calls), 2, 'the launch before the quit and the one that hung');
+        assert.match(logLines.find((l) => l.includes('FAILED at')), /^preflight:app: FAILED at relaunch during a quit: expected the launch made while AIM stops to exit 0 within 20 s, observed no exit; .*; not made again: its shell file shell-launch-\d+\.json is there, so AIM's own code ran$/);
+        assert.ok(!logLines.some((l) => l.includes('is made once more')));
+      });
+
+      it('makes no second launch when the AIM that was stopping has already ended (it would start a second AIM), and says that in the failure', async () => {
+        const { world, calls, logLines } = fakeWorld({ relaunchHangs: 1, oldAimEndsFirst: true });
+        assert.equal(await runApp(world), 1);
+        assert.equal(launchesOf(calls), 2);
+        assert.match(logLines.find((l) => l.includes('FAILED at')), /^preflight:app: FAILED at relaunch during a quit: expected the launch made while AIM stops to exit 0 within 20 s, observed no exit; .*; not made again: the AIM that was stopping had already ended, so another launch would start a second AIM$/);
+      });
+
+      it('makes no second launch for a launch that ended with another code or could not be started', async () => {
+        const { world, calls, logLines } = fakeWorld({ 'launch second during quit': 1, quitSecondLines: [LOCK_REFUSED_LINE, launchWaitLine({ kind: 'waiting' })] });
+        assert.equal(await runApp(world), 1);
+        assert.equal(launchesOf(calls), 2);
+        assert.doesNotMatch(logLines.find((l) => l.includes('FAILED at')), /not made again|made once more/);
+      });
     });
 
     it('takes a launch that was acknowledged late, at a later ask, once the file was reported, and says so in the log', async () => {

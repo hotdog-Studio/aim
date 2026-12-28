@@ -416,10 +416,59 @@ const STATE_WORDS = {
   I: 'idle',
 };
 
+/** How many open files of a process in an uninterruptible wait a tree line names; the rest are counted. */
+const WAIT_FILES_LIMIT = 16;
+
+/** The folders whose entries are devices and kernel files, never the file a stuck read is reading. */
+const NOT_FILE_FOLDERS = ['/dev/', '/proc/', '/sys/'];
+
+/** The `rchar`, `read_bytes` and `write_bytes` of the text of `/proc/<pid>/io` (the bytes a process asked to read, and those that reached or left the disk); undefined when it holds none of them. */
+function ioCountsOf(text) {
+  const fields = new Map((text ?? '').split('\n').map((line) => line.split(':').map((part) => part.trim())));
+  const counts = ['rchar', 'read_bytes', 'write_bytes'].filter((name) => /^\d+$/.test(fields.get(name) ?? '')).map((name) => `${name} ${fields.get(name)}`);
+  return counts.length === 0 ? undefined : counts.join(', ');
+}
+
+/** Whether the target of an `fd` link is a file by path (not a pipe, a socket, an `anon_inode`, a device or a kernel file). */
+const isFileByPath = (target) => target.startsWith('/') && !NOT_FILE_FOLDERS.some((folder) => target.startsWith(folder));
+
+/**
+ * The open files of `pid` that have a path, each with the position its `fdinfo` gives: `{ files: [{ path, pos }], more }`, the first `WAIT_FILES_LIMIT` by descriptor number, `more` the number left out. A descriptor whose link or `fdinfo` cannot be read is left out (a position that cannot be read is `unknown`); undefined when the folder cannot be read.
+ */
+async function openFilesOf(io, proc, pid) {
+  const names = await io.readdir(`${proc}/${pid}/fd`).then((found) => found.filter((name) => /^\d+$/.test(name)).sort((a, b) => Number(a) - Number(b)), () => undefined);
+  if (names === undefined) return undefined;
+  const targets = await Promise.all(names.map((name) => io.readlink(`${proc}/${pid}/fd/${name}`).then((target) => ({ name, target }), () => undefined)));
+  const regular = targets.filter((entry) => entry !== undefined && isFileByPath(entry.target));
+  const files = await Promise.all(
+    regular.slice(0, WAIT_FILES_LIMIT).map(async ({ name, target }) => {
+      const info = await io.readFile(`${proc}/${pid}/fdinfo/${name}`).then((text) => text, () => '');
+      const pos = info.split('\n').find((line) => line.startsWith('pos:'))?.slice('pos:'.length).trim();
+      return { path: target, pos: /^\d+$/.test(pos ?? '') ? pos : 'unknown' };
+    }),
+  );
+  return { files, more: Math.max(0, regular.length - WAIT_FILES_LIMIT) };
+}
+
+/**
+ * What a process in an uninterruptible wait was doing, one part at a time as each read ends (`set(part, value)`): the system call it is in (`/proc/<pid>/syscall`), what it has read and written (`/proc/<pid>/io`)
+ * and the files it holds open with their positions. A part that cannot be read is not set. A caller that gives up on a read that never ends keeps the parts that came.
+ */
+function readWaitDetails(io, proc, pid, set) {
+  const known = (part, value) => {
+    if (value !== undefined) set(part, value);
+  };
+  return Promise.all([
+    io.readFile(`${proc}/${pid}/syscall`).then((text) => known('syscall', text.trim() === '' ? undefined : text.trim()), () => undefined),
+    io.readFile(`${proc}/${pid}/io`).then((text) => known('io', ioCountsOf(text)), () => undefined),
+    openFilesOf(io, proc, pid).then((open) => known('open', open), () => undefined),
+  ]);
+}
+
 /**
  * The process `pid` and every process below it, parents first: `[{ pid, ppid, state, name, wchan, wchanRead, aliveSeconds, commandLine, commandLineRead }]`. `name` is the program's name as /proc/<pid>/stat gives
  * it (the same text as `comm`), `wchan` the kernel function the process waits in (undefined when /proc will not say), `aliveSeconds` how long ago it was created, `commandLine` its arguments with a space for each
- * NUL, cut at `COMMAND_LINE_LIMIT`; `wchanRead` and `commandLineRead` say whether those two have been read. Empty when `pid` is not in /proc. `proc` is the folder read as /proc (a test gives a folder of its own).
+ * NUL, cut at `COMMAND_LINE_LIMIT`; `wchanRead` and `commandLineRead` say whether those two have been read; `details` is what a process in an uninterruptible wait (state D) was doing, as far as it could be read: `{ syscall, io, open }`. Empty when `pid` is not in /proc. `proc` is the folder read as /proc (a test gives a folder of its own).
  *
  * The rows are known first (every row has its name, parent, state and age) and `progress(rows)` is called with them at once, then again as each row's wait channel and command line come in: a caller that gives up
  * on a blocked read still has what was known. `/proc/<pid>/cmdline` is read through the target's memory (the kernel's `access_remote_vm`, under the target's `mmap_lock`), so it can wait for ever on a process
@@ -448,6 +497,7 @@ export async function linuxTreeOf({ pid, io = linuxIo, progress, proc = '/proc',
     aliveSeconds: Number.isFinite(uptime) && /^\d+$/.test(stat.started) ? Math.max(0, Math.round((uptime - Number(stat.started) / CLOCK_TICKS_PER_SECOND) * 10) / 10) : undefined,
     commandLine: '',
     commandLineRead: false,
+    details: {},
   }));
   progress?.(rows);
   const byRow = new Map(rows.map((row) => [row.pid, row]));
@@ -465,6 +515,13 @@ export async function linuxTreeOf({ pid, io = linuxIo, progress, proc = '/proc',
       row.wchan = await io.readFile(`${proc}/${row.pid}/wchan`).then((text) => text.trim(), () => undefined);
       row.wchanRead = true;
       progress?.(rows);
+      // A process in an uninterruptible wait is the one a stuck read leaves: what it is in and what it has read say what it waited on.
+      if (row.state === 'D') {
+        await readWaitDetails(io, proc, row.pid, (part, value) => {
+          row.details[part] = value;
+          progress?.(rows);
+        });
+      }
     }),
     // A reader that fails leaves the rows it did not read as not read yet.
     (readCommandLines ?? inHere)(rows.map((row) => row.pid), found).catch(() => undefined),
@@ -556,14 +613,29 @@ function waitWords(row) {
   return row.wchan === '0' || row.wchan === '' ? 'no wait channel named' : `waiting in ${row.wchan}`;
 }
 
+/** What a process in an uninterruptible wait was doing, as far as it could be read: `; syscall …; io rchar …, read_bytes …, write_bytes …; open files: <path> at <position>, …` (nothing for a process in another state). */
+function detailWords(row) {
+  const { syscall, io, open } = row.details ?? {};
+  const parts = [];
+  if (syscall !== undefined) parts.push(`syscall ${syscall}`);
+  if (io !== undefined) parts.push(`io ${io}`);
+  if (open !== undefined && open.files.length > 0) {
+    const named = open.files.map((file) => `${file.path} at ${file.pos}`);
+    if (open.more > 0) named.push(`and ${open.more} more`);
+    parts.push(`open files: ${named.join(', ')}`);
+  }
+  return parts.map((part) => `; ${part}`).join('');
+}
+
 /** One line for a row of `linuxTreeOf`: the process, its parent, what it is doing, where it waits, how long it has lived, and what it was started with (its program's name while that is not read yet). */
 function treeLine(row) {
   const word = STATE_WORDS[row.state];
   const state = word === undefined ? row.state : `${word} (${row.state})`;
   const age = row.aliveSeconds === undefined ? 'age unknown' : `alive ${row.aliveSeconds.toFixed(1)} s`;
   const head = `pid ${row.pid}, parent ${row.ppid}, ${state}`;
-  if (!row.commandLineRead) return row.wchanRead ? `${head}, ${waitWords(row)}, ${age}, program ${row.name}: command line not read yet` : `${head}, ${age}, program ${row.name}: wait channel and command line not read yet`;
-  return `${head}, ${waitWords(row)}, ${age}: ${row.commandLine === '' ? '(no command line)' : row.commandLine}`;
+  const details = detailWords(row);
+  if (!row.commandLineRead) return row.wchanRead ? `${head}, ${waitWords(row)}, ${age}, program ${row.name}: command line not read yet${details}` : `${head}, ${age}, program ${row.name}: wait channel and command line not read yet`;
+  return `${head}, ${waitWords(row)}, ${age}: ${row.commandLine === '' ? '(no command line)' : row.commandLine}${details}`;
 }
 
 /**

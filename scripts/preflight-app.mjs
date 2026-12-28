@@ -439,7 +439,7 @@ const KILL_GONE_MS = { win32: LIMITS.killGoneMs, linux: LIMITS.killGoneLinuxMs }
  * The whole run; resolves with the exit code. `deps` (the real ones are in `createWorld`):
  *   platform, log(line), now() ms, sleep(ms), interrupted() -> true once the run was told to stop, ownPid,
  *   build() -> the build's output text, prepare() (the copy of the app and the folders), setup(name) -> run (the paths, ports and expectations of one run),
- *   start(run) -> { pid, result } (result is undefined until the process ended; { code, signal } or { startFailure } when it could not be started), report(run) -> the shell's file or undefined, removeReport(run),
+ *   start(run) -> { pid, result } (result is undefined until the process ended; { code, signal } or { startFailure } when it could not be started), report(run) -> the shell's file or undefined, removeReport(run), exists(file) -> whether a file is there (a launch's own shell file: the relaunch made while AIM stops is made once more only when the first one wrote none),
  *   list() -> processes, lockPid(run), pidAlive(pid), inspect(pids, supervisor), commandLine(pid), kill(pid),
  *   startQuit(run) -> { pid, result } (`AIM.exe --quit` started and not waited for: the running AIM is asked to stop in order, and the launch goes on asking until it is ended),
  *   launch(run, args, limitMs, extraEnv) -> { code, ms, output, smokeLines, timedOut, startFailure, reportFile } (startFailure, when the program could not be started: { code, message, syscall, afterMs }; reportFile, the
@@ -994,6 +994,22 @@ export async function runApp(deps) {
   }
 
   /**
+   * The launch made at once while AIM stops. One that was cut at its bound and wrote no shell file never reached AIM's own code (on Linux the AppImage's runtime reads the whole file and walks its extraction folder before it
+   * starts anything, and a busy disk can hold it for longer than the bound), so it is made ONCE more with the same bound, but only while the AIM that was stopping still runs: an AIM that has ended no longer holds the lock, and a
+   * launch made then would start a second AIM. Returns the launch to be judged as `second`, and `again`, the words a failure adds: what the first try ended with when it was made once more, or why it was not.
+   */
+  async function launchedWhileStopping(run, proc, step) {
+    const first = await d.launch(run, [], LIMITS.secondLaunchMs);
+    if (!first.timedOut) return { second: first, again: '' };
+    const file = first.reportFile === undefined ? undefined : path.basename(first.reportFile);
+    if (first.reportFile !== undefined && d.exists(first.reportFile)) return { second: first, again: `; not made again: its shell file ${file} is there, so AIM's own code ran` };
+    if (proc.result !== undefined) return { second: first, again: '; not made again: the AIM that was stopping had already ended, so another launch would start a second AIM' };
+    d.log(`preflight:app: ${step}: the first launch made while AIM stops never reached AIM and is made once more: ${endOf(first)}; the AIM that was stopping still ran`);
+    const second = await d.launch(run, [], LIMITS.secondLaunchMs);
+    return { second, again: `; the launch before it, made once more because it wrote no shell file while the AIM that was stopping still ran, ended with ${endOf(first)}` };
+  }
+
+  /**
    * AIM quit while an import runs, and launched again AT ONCE: an AIM that is stopping in order acknowledges the launch (one AIM), so the launch is refused the lock, is acknowledged and ends with exit 0 by itself: its own
    * output shows the lock-refused and acknowledged lines, and it starts no AIM. The old AIM then ends with exit 0 and leaves nothing, and an app started after it (the relaunch's own files, `relaunchShellFile` and
    * `relaunchOutFile`, and no card) loads signed in, and the job the stop interrupted reads failed (interrupted). Returns that app, to be killed in its turn by the next step.
@@ -1020,10 +1036,10 @@ export async function runApp(deps) {
     // The launch made at once meets an AIM that is stopping in order and finishing a file: it is refused the lock and acknowledged (one AIM), at its first ask or, when the first report of the file came after it, at a later one,
     // and ends with exit 0 by itself. It starts no AIM. A launch that waited and was never acknowledged met an AIM that finished no file (the copy had already landed).
     const launchedAt = d.now();
-    const second = await d.launch(run, [], LIMITS.secondLaunchMs);
+    const { second, again } = await launchedWhileStopping(run, proc, step);
     const acked = stopLaunchProblems(second, 'its own output');
     const said = acked.length === 0 ? '' : `; ${acked.join('; ')}`;
-    check(exitedZero(second), `${step}: expected the launch made while AIM stops to exit 0 within ${seconds(LIMITS.secondLaunchMs)}, observed ${endOf(second)}${said}`);
+    check(exitedZero(second), `${step}: expected the launch made while AIM stops to exit 0 within ${seconds(LIMITS.secondLaunchMs)}, observed ${endOf(second)}${said}${again}`);
     demand(`${step}: the launch`, acked);
     // Nothing reads the old app's web from here until the app started after it has loaded: the stop ends that web within milliseconds (the job list is read at the end, from that app's, which serves the same folder).
     const ackedAt = d.now();
@@ -1866,6 +1882,7 @@ export async function createWorld({ argv, options = {}, env = process.env, platf
       }
     },
     removeReport: (run) => rmSync(run.shellFile, { force: true }),
+    exists: (file) => existsSync(file),
     list: () => listProcesses(platform, env, processIo),
     sample: (pids, signal) => sampleProcesses(env, { run: (file, args, aborted) => execBounded(file, args, LIMITS.sampleMs, 'the read of the killed process did not finish', undefined, aborted) }, pids, signal),
     defender: () => readDefender(env, { run: (file, args) => execBounded(file, args, LIMITS.sampleMs, 'the read of Defender\'s state did not finish') }),
