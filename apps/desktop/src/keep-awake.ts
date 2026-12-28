@@ -12,9 +12,9 @@ export interface KeepAwakeDeps {
 }
 
 export interface KeepAwake {
-  /** `true` holds the computer awake (one request, however often it is asked); `false` lets the request go. Never throws. */
-  set: (wanted: boolean) => void;
-  /** Lets the request go, if one is held (at quit). Never throws. */
+  /** Holds the computer awake: one request, however often it is asked. Never throws. */
+  hold: () => void;
+  /** Lets the request go, if one is held (when no import runs, and at quit). Never throws. */
   release: () => void;
 }
 
@@ -59,10 +59,7 @@ export function createKeepAwake(deps: KeepAwakeDeps): KeepAwake {
   }
 
   return {
-    set: (wanted) => {
-      if (wanted) take();
-      else letGo();
-    },
+    hold: take,
     release: letGo,
   };
 }

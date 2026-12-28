@@ -285,8 +285,9 @@ export function harness(options: Options = {}) {
   });
   const awakeStop = vi.fn((id: number) => void awakeHeld.delete(id));
   const awakeBlocker = createKeepAwake({ start: awakeStart, stop: awakeStop, log: note });
-  /** The shell's own calls to let go (at quit), apart from the asks it makes with `set(false)`. */
+  /** Every call to let go the shell made, and the shell's state at each (a state change asks, and the quit makes its own call after it). */
   const awakeRelease = vi.fn(() => awakeBlocker.release());
+  const awakeReleasedIn: string[] = [];
   const windowOptions: Array<{ hidden: boolean }> = [];
   const installLater = Promise.withResolvers<boolean>();
   const installUpdate = vi.fn((restart: boolean): boolean | Promise<boolean> => {
@@ -403,7 +404,13 @@ export function harness(options: Options = {}) {
     settingsSaved,
     monotonic: () => monotonicNow,
     note,
-    keepAwake: { set: (wanted: boolean) => awakeBlocker.set(wanted), release: awakeRelease },
+    keepAwake: {
+      hold: () => awakeBlocker.hold(),
+      release: () => {
+        awakeReleasedIn.push(shell.state());
+        awakeRelease();
+      },
+    },
     ...(options.portHolders === undefined ? {} : { portHolders: options.portHolders }),
     ...(options.lockToken === undefined ? {} : { lockToken: options.lockToken }),
     ...(options.startHidden === undefined ? {} : { startHidden: options.startHidden }),
@@ -436,7 +443,7 @@ export function harness(options: Options = {}) {
     openPath,
     settingsSaved,
     /** The keep-awake requests the shell made of the system: how many are held now, and the calls. */
-    awake: { held: () => awakeHeld.size, start: awakeStart, stop: awakeStop, release: awakeRelease },
+    awake: { held: () => awakeHeld.size, start: awakeStart, stop: awakeStop, release: awakeRelease, releasedIn: awakeReleasedIn },
     /** The updater's calls, when the shell was given them (`Options.update`). */
     installUpdate,
     settleInstall,

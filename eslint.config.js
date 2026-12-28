@@ -24,6 +24,7 @@ const sonarRules = {
   'sonarjs/single-char-in-character-classes': 'error', // S6397 (`[\w]`)
   'sonarjs/no-try-promise': 'error', // S4822 (a promise inside a `try` that is neither awaited nor given a `.catch`; `.then(a, b)` does not count)
   'sonarjs/no-inverted-boolean-check': 'error', // S1940 (`!(a === b)`)
+  'sonarjs/no-selector-parameter': 'error', // S2301 (a boolean parameter that picks which of two actions a function takes)
   // S7718 (a `catch` parameter named `e` or `error`): eslint-plugin-sonarjs has no such rule; unicorn's is the nearest, and only an approximation of Sonar's (the names the tree
   // uses today are allowed: `e`, `err`, anything ending in `Err` or `Error`, `thrown`, `refused`, and `win`, which is Cypress's `.then(options, (win) => ...)` and no catch at all). If it reports a `.catch()` handler's parameter, extend `ignore`, do not rename.
   'unicorn/catch-error-name': ['error', { name: 'error', ignore: ['^e$', '^err$', 'Err$', 'Error$', '^thrown$', '^refused$', '^win$'] }],

@@ -171,7 +171,11 @@ export function createShell(deps: ShellDeps): Shell {
    * ask that changes nothing costs nothing (`keep-awake.ts`). A refusal of the system is its own log line and never reaches the import.
    */
   function syncAwake(): void {
-    attempt(() => deps.keepAwake?.set((store.current() ?? DEFAULT_SETTINGS).keepAwake && traySide.activityShown()));
+    const wanted = (store.current() ?? DEFAULT_SETTINGS).keepAwake && traySide.activityShown();
+    attempt(() => {
+      if (wanted) deps.keepAwake?.hold();
+      else deps.keepAwake?.release();
+    });
   }
 
   /** A new document in the window has said nothing yet: the activity text is forgotten (the unread count stays) and the request to stay awake follows. The page's first line renews both. */

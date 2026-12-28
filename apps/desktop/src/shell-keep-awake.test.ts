@@ -139,13 +139,15 @@ describe('the computer stays awake while an import runs', () => {
     expect(h.awake.stop).not.toHaveBeenCalled();
   });
 
-  it('asks the power service to let go at quit by its own call, whatever the state said before', async () => {
+  it('lets go at quit by a call of its own, after the call the change of state makes: two let-go calls are made once the app has ended', async () => {
     const h = await running();
     h.shell.setActivity('Importing 1 of 5');
     h.shell.requestStop();
     h.server.exit(0);
     await flush();
-    expect(h.awake.release).toHaveBeenCalled();
+    expect(h.shell.state()).toBe('ended');
+    expect(h.awake.releasedIn.filter((state) => state === 'ended')).toHaveLength(2);
+    expect(h.awake.held()).toBe(0);
   });
 
   it('lets go of a page that is reloaded and says an empty first line, and holds for one that says an import runs', async () => {

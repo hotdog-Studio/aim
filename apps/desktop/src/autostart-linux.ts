@@ -33,7 +33,7 @@ export function linuxAutostart(deps: { file: string; appImage: string; fs: Entry
   const { file, appImage, fs, syncFs } = deps;
   const read = async (): Promise<EntryState> => stateOf(await fs.read(file), appImage);
   const apply = async (on: boolean): Promise<void> => {
-    if (on) {
+    if (on) { // eslint-disable-line sonarjs/no-selector-parameter -- NOSONAR: AutostartControl's one switch, shared by the three controls and their callers
       await fs.makeFolder(path.posix.dirname(file));
       await fs.write(file, desktopEntryText({ appImage, autostart: true }));
     } else {
