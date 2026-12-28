@@ -21,7 +21,7 @@ import {
 import type { Db } from '@aim/core/db';
 import type { MediaFile } from '@aim/core/plugins';
 import { TINY_JPEG } from '../../../test/helpers/media.ts';
-import { createWorker, migrationsBeside, thumbnailStep } from './app.ts';
+import { createWorker, migrationsBeside, programFilesGone, thumbnailStep } from './app.ts';
 import { AlreadyRunning, LOCK_FILE } from './config-dir.ts';
 import type { WorkerOptions } from './app.ts';
 import { Bus } from './bus.ts';
@@ -246,6 +246,16 @@ describe('createWorker migrations folder', { timeout: 20_000 }, () => {
     expect(migrationsBeside(configDir)).toBeUndefined();
     await mkdir(path.join(configDir, 'migrations'));
     expect(migrationsBeside(configDir)).toBe(path.join(configDir, 'migrations'));
+  });
+});
+
+describe('programFilesGone', () => {
+  it('is false while the folder of the worker\'s own code is there and true once it has gone', async () => {
+    const folder = path.join(configDir, 'worker-code');
+    await mkdir(folder);
+    const before = programFilesGone(folder);
+    await rm(folder, { recursive: true });
+    expect([before, programFilesGone(folder)]).toEqual([false, true]);
   });
 });
 

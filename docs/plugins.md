@@ -639,8 +639,9 @@ The rules:
 - `poll()` runs every `poll_interval_s` and returns every card the instance can see now. Cards that
   stop appearing are treated as pulled. Keep it quick: it shares the poll with the other sources.
   A throw from `poll()` raises one `system.error` per failing streak, `Source "<name>" (<type>)
-  failed to poll: <error>`, keeps the cards it reported before and stops no other source. A poll that fails after AIM's own
-  program files have gone (an AppImage closed under it, as Game Mode does) is written to the log only.
+  failed to poll: <error>`, keeps the cards it reported before and stops no other source. A poll
+  that fails after AIM's own program files have gone (an AppImage closed under it, as Game Mode
+  does) is written to the log only.
 - `create()` runs once per instance and again only when the instance's type or settings change; a
   rename keeps the source. An instance whose type is unknown, whose config fails the schema, or
   whose `create()` throws raises one `system.error`, `Source "<name>" (<type>): <problem>`, and is

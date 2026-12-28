@@ -156,6 +156,14 @@ export function migrationsBeside(dir: string): string | undefined {
   return existsSync(folder) ? folder : undefined;
 }
 
+/**
+ * Whether the folder of the worker's own code has gone (or is broken): an AppImage closed under the worker takes its mount, and with it
+ * every file of AIM, away before the worker stops. A source poll that fails then is logged, not raised.
+ */
+export function programFilesGone(dir: string): boolean {
+  return !existsSync(dir);
+}
+
 export interface WorkerHandle extends Stoppable {
   port: number;
   token: string;
@@ -606,7 +614,7 @@ export async function createWorker(opts: WorkerOptions): Promise<WorkerHandle> {
       onSettled: () => queue.wake(),
       notify: (ev) => notify.dispatch(ev),
       // The folder of the worker's own code lies inside an AppImage's mount (`<app>/worker/dist` in a build, `apps/worker/src` from source): it is gone, or broken, once that is closed under the worker.
-      ownFilesGone: () => !existsSync(import.meta.dirname),
+      ownFilesGone: () => programFilesGone(import.meta.dirname),
       log: opts.log && ((_level, line) => opts.log?.(line)),
       // The after-import step proves a drop file against the card's enabled exporters that keep bytes, by the settings of the moment.
       keepers: (rules) => keepersOf(resolveSettings(settings.get(), rules).exporters, plugins),
