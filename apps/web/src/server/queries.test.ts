@@ -940,6 +940,18 @@ describe('thumbStripFiles', () => {
       expect(thumbSource(db, 304)).toEqual({ jobId: 13, rowid: 314, thumb: 96, checksum: sum('d') });
     });
 
+    it('shows a skipped file the store thumbnail of its own checksum before the importing row’s, when the two differ', () => {
+      db.insert(jobFiles)
+        .values([
+          { id: 316, job_id: 12, relpath: 'DCIM/I3.JPG', size: 13, mtime: 13, status: 'imported', thumb: 0, checksum: sum('g') },
+          { id: 317, job_id: 13, relpath: 'DCIM/x5.JPG', size: 5, mtime: 5, status: 'imported', thumb: 160, checksum: sum('g') },
+          { id: 318, job_id: 13, relpath: 'DCIM/x6.JPG', size: 6, mtime: 6, status: 'imported', thumb: 160, checksum: sum('f') },
+          { id: 320, job_id: 11, relpath: 'DCIM/I3.JPG', size: 13, mtime: 13, ...again, checksum: sum('f') },
+        ])
+        .run();
+      expect(thumbSource(db, 320)).toEqual({ jobId: 13, rowid: 318, thumb: 160, checksum: sum('f') });
+    });
+
     it('shows nothing for a row with no thumbnail and no checksum, or a content nobody has a store thumbnail of', () => {
       expect(thumbSource(db, 305)).toBeNull();
       expect(thumbSource(db, 306)).toBeNull();

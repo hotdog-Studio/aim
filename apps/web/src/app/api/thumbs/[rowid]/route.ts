@@ -28,8 +28,9 @@ async function readThumb(file: string): Promise<Buffer<ArrayBuffer>> {
  */
 function thumbFile(source: ThumbSource): string {
   if (source.thumb === 1) return thumbPath(configDir(), source.jobId, source.rowid);
+  if (source.checksum === null) throw notFound(); // the store is kept by checksum: a row without one has no file
   try {
-    return thumbStorePath(configDir(), source.thumb, source.checksum ?? '');
+    return thumbStorePath(configDir(), source.thumb, source.checksum);
   } catch (e) {
     if (e instanceof RangeError) throw notFound();
     throw e;

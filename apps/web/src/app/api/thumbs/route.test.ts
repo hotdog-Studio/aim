@@ -47,12 +47,14 @@ beforeEach(async () => {
       { id: 20, job_id: 2, ...FILE, status: 'skipped', reason: 'already_imported', previous_job_id: 1 },
       { id: 21, job_id: 2, relpath: 'DCIM/100MSDCF/DSC00011.ARW', size: 5, mtime: 7, status: 'skipped', reason: 'already_imported', previous_job_id: 1 },
       { id: 22, job_id: 2, ...FILE, size: 1, status: 'skipped', reason: 'already_imported', previous_job_id: 1 },
-      // The store: 30 has its thumbnail by checksum, 31 has the file gone, 32 holds a checksum that is no checksum, 33 has none; 40 is an
+      // The store: 30 has its thumbnail by checksum, 31 has the file gone, 32 holds a checksum that is no checksum, 33 has none, 34 and 35 hold a valid checksum with a thumb that is no size; 40 is an
       // older row of 30's content with no thumbnail of its own.
       { id: 30, job_id: 1, relpath: 'DCIM/100MSDCF/DSC00030.ARW', size: 5, mtime: 7, status: 'imported', thumb: 160, checksum: SUM },
       { id: 31, job_id: 1, relpath: 'DCIM/100MSDCF/DSC00031.ARW', size: 5, mtime: 7, status: 'imported', thumb: 160, checksum: SUM_GONE },
       { id: 32, job_id: 1, relpath: 'DCIM/100MSDCF/DSC00032.ARW', size: 5, mtime: 7, status: 'imported', thumb: 160, checksum: '../../../etc/passwd' },
       { id: 33, job_id: 1, relpath: 'DCIM/100MSDCF/DSC00033.ARW', size: 5, mtime: 7, status: 'imported', thumb: 160, checksum: null },
+      { id: 34, job_id: 1, relpath: 'DCIM/100MSDCF/DSC00034.ARW', size: 5, mtime: 7, status: 'imported', thumb: 2, checksum: SUM },
+      { id: 35, job_id: 1, relpath: 'DCIM/100MSDCF/DSC00035.ARW', size: 5, mtime: 7, status: 'imported', thumb: 1000, checksum: SUM },
       { id: 40, job_id: 2, relpath: 'DCIM/100MSDCF/OLD.ARW', size: 5, mtime: 7, status: 'imported', thumb: 0, checksum: SUM },
     ])
     .run();
@@ -120,6 +122,8 @@ describe('GET /api/thumbs/{rowid}', () => {
     { rowid: '31', why: 'a row whose store file is missing' },
     { rowid: '32', why: 'a row whose checksum is not 32 lower-case hex (written straight into the table)' },
     { rowid: '33', why: 'a row with a store size and no checksum' },
+    { rowid: '34', why: 'a row whose thumb is neither 1 nor a store size (2), with a valid checksum' },
+    { rowid: '35', why: 'a row whose thumb is neither 1 nor a store size (1000), with a valid checksum' },
     { rowid: '99', why: 'an unknown row' },
     { rowid: 'abc', why: 'a rowid that is not a number' },
   ])('answers 404 for $why', async ({ rowid }) => {
