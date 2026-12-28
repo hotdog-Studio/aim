@@ -34,6 +34,8 @@ export interface HealthMonitorDeps {
   env?: NodeJS.ProcessEnv;
   /** What the default probes ask of a Windows drive or share root (`fs.stat` by default; it is bounded by `ROOT_STAT_TIMEOUT_MS`). A test passes its own. */
   statRoot?: RootStat;
+  /** What the walk to a missing root's nearest existing folder asks of each folder (`fs.stat` by default). A test passes its own, so no case reaches a real share. */
+  statPath?: (p: string) => Promise<unknown>;
   /** A root's free space in bytes. Default: the filesystem's (`statfs`). */
   freeBytes?: (root: string) => Promise<number>;
   /** Whether a path sits on a mounted filesystem other than the root one. Default: `onMountedFilesystem`. */
@@ -61,15 +63,19 @@ export interface HealthMonitorDeps {
   onChange?: (view: HealthView) => void;
 }
 
-/** `p`, or the closest folder above it that exists (the filesystem root at the last). */
-async function nearestExisting(p: string): Promise<string> {
-  let dir = path.resolve(p);
+/**
+ * `p`, or the closest folder above it that exists (the filesystem root at the last). Each folder is asked of `statPath`, and the
+ * path is cut by the rules of `platform`, so a Windows path is walked the same way on every system.
+ */
+async function nearestExisting(p: string, statPath: (p: string) => Promise<unknown>, platform: Platform): Promise<string> {
+  const rules = platform === 'win32' ? path.win32 : path.posix;
+  let dir = rules.resolve(p);
   for (;;) {
     try {
-      await stat(dir); // NOSONAR S9382: each step depends on the one before
+      await statPath(dir); // NOSONAR S9382: each step depends on the one before
       return dir;
     } catch {
-      const parent = path.dirname(dir);
+      const parent = rules.dirname(dir);
       if (parent === dir) return dir;
       dir = parent;
     }
@@ -163,6 +169,7 @@ export class HealthMonitor {
   private readonly now: () => Date;
   private readonly platform: Platform;
   private readonly freeBytes: (root: string) => Promise<number>;
+  private readonly statPath: (p: string) => Promise<unknown>;
   private readonly onMounted: (p: string) => Promise<boolean>;
   private readonly isMountpoint: (p: string) => Promise<boolean>;
   /** Instance id → the root of its last low-disk alert and when it went out (epoch ms). */
@@ -191,6 +198,7 @@ export class HealthMonitor {
     this.lowDiskBytes = deps.lowDiskBytes ?? DEFAULT_LOW_DISK_BYTES;
     this.now = deps.now ?? (() => new Date());
     this.freeBytes = deps.freeBytes ?? freeBytes;
+    this.statPath = deps.statPath ?? stat;
     this.platform = deps.platform ?? currentPlatform();
     this.onMounted = deps.onMounted ?? ((p) => onMountedFilesystem(p, undefined, this.platform, deps.statRoot));
     this.isMountpoint = deps.isMountpoint ?? ((p) => mountedNow(p, this.platform, deps.env ?? process.env, deps.statRoot));
@@ -381,7 +389,7 @@ export class HealthMonitor {
     } catch (e) {
       // A root that is not there yet is not an alarm: the Folder exporter creates it on the first copy.
       const gone = (e as NodeJS.ErrnoException | undefined)?.code === 'ENOENT';
-      const notCreated = gone && (await this.onMounted(await nearestExisting(root)));
+      const notCreated = gone && (await this.onMounted(await nearestExisting(root, this.statPath, this.platform)));
       return { path: root, free_bytes: 0, mounted: false, ...(notCreated ? { exists: false as const } : {}) };
     }
     this.warnLowDisk(instance.id, root, health.free_bytes);

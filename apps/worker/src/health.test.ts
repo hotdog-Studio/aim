@@ -700,17 +700,36 @@ describe('HealthMonitor', () => {
       const gone = (code: string) => (): Promise<unknown> => Promise.reject(Object.assign(new Error(`${code}: gone`), { code }));
       const disk = { freeBytes: () => Promise.reject(Object.assign(new Error('ENOENT: no such file'), { code: 'ENOENT' })) };
 
+      /** A stat of every folder of the walk that finds none, and the paths it was asked, in order. */
+      const walk = () => {
+        const asked: string[] = [];
+        const statPath = (p: string): Promise<unknown> => {
+          asked.push(p);
+          return Promise.reject(Object.assign(new Error('ENOENT: no such file'), { code: 'ENOENT' }));
+        };
+        return { asked, statPath };
+      };
+
       it.each(['ENOENT', 'UNKNOWN'])('an unplugged letter or an empty reader slot (%s) raises the alert and is not "folder not created yet"', async (code) => {
-        const m = monitorWith([cfg('E:\\Photos')], { platform: 'win32', statRoot: gone(code), ...disk });
+        const m = monitorWith([cfg('E:\\Photos')], { platform: 'win32', statRoot: gone(code), statPath: walk().statPath, ...disk });
         await m.check();
         expect(dispatched.map((e) => e.message)).toEqual([message('E:\\Photos')]);
         expect(m.view().roots.nas).toEqual({ path: 'E:\\Photos', free_bytes: 0, mounted: false });
       });
 
-      it('a share that does not answer is not mounted either', async () => {
-        const m = monitorWith([cfg('\\\\nas\\share\\photos')], { platform: 'win32', statRoot: gone('ENOENT'), ...disk });
+      it('an unplugged letter whose root is gone walks up with the monitor\u2019s own stat, from the folder to the drive root', async () => {
+        const { asked, statPath } = walk();
+        const m = monitorWith([cfg('E:\\Photos')], { platform: 'win32', statRoot: gone('ENOENT'), statPath, ...disk });
+        await m.check();
+        expect(asked).toEqual(['E:\\Photos', 'E:\\']);
+      });
+
+      it('a share that does not answer is not mounted either, and its walk never leaves the process', async () => {
+        const { asked, statPath } = walk();
+        const m = monitorWith([cfg('\\\\nas\\share\\photos')], { platform: 'win32', statRoot: gone('ENOENT'), statPath, ...disk });
         await m.check();
         expect(dispatched.map((e) => e.message)).toEqual([message('\\\\nas\\share\\photos')]);
+        expect(asked).toEqual(['\\\\nas\\share\\photos', '\\\\nas\\share\\']);
       });
 
       it('a present drive raises nothing and reads as mounted', async () => {
