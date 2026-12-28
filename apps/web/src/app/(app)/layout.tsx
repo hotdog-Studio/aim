@@ -1,6 +1,7 @@
 import { connection } from 'next/server.js';
 import type { ReactNode } from 'react';
 import { DesktopBridge } from '../../components/DesktopBridge.tsx';
+import { PageColumn } from '../../components/PageColumn.tsx';
 import { TabIcon } from '../../components/TabIcon.tsx';
 import { ThemeToggle } from '../../components/ThemeToggle.tsx';
 import { Toasts } from '../../components/Toasts.tsx';
@@ -36,7 +37,7 @@ export default async function AppLayout({ children }: Readonly<{ children: React
   // the browser sign-in instead, so it is told which user a browser signs in as (none yet, or the first one's name).
   const inWindow = session.desktop === true;
   return (
-    <div className="mx-auto max-w-5xl px-4">
+    <PageColumn>
       {/* React hoists this into <head>; under AIM_AUTH=off the token is 'off' and api() still sends it. */}
       <meta name="aim-csrf" content={session.csrf} />
       <EventsProvider initialUnread={unread}>
@@ -55,6 +56,6 @@ export default async function AppLayout({ children }: Readonly<{ children: React
         <TabIcon />
         <DesktopBridge />
       </EventsProvider>
-    </div>
+    </PageColumn>
   );
 }
