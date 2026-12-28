@@ -3155,18 +3155,17 @@ A camera shows `Camera busy or locked` when `gphoto2` cannot claim it.
   seconds, then after 60, 120 and 300 seconds while its listing stays busy. Until then it stays
   `Camera busy or locked`, and no import starts.
 - **A camera that turns busy in the middle of a download** (a USB camera that answers "I/O in
-  progress", for one) is waited for, on every system and for every kind of camera (USB, a phone
-  and a network camera). The files that
-  already landed stay; AIM waits 1, 2, 4, 8 and 16 seconds, then 30 seconds each time, and asks
-  for the files that are left. It gives up when 2 minutes have passed since the busy answer that
-  began the wait with no file landing: each file left then reads
+  progress", for one) is waited for, on every system and for every kind of camera (USB, a phone and
+  a network camera). The files that already landed stay; AIM waits 1, 2, 4, 8 and 16 seconds, then
+  30 seconds each time, and asks for the files that are left. It gives up when 2 minutes have passed
+  since the busy answer that began the wait with no file landing: each file left then reads
   `Download failed: the camera stayed busy for 2 minutes: <detail>`. A file that lands ends the
-  wait, and a later busy answer begins a new one, with the pauses from 1 second again. A cancel,
-  or unplugging the camera, ends a wait at once (the files left read `Download failed: Cancelled`).
-  The server's own log has a line for each wait (`camera <name>: busy while downloading; trying the
-  <n> files left again in <s> s`) and one when it gives up (`camera <name>: still busy after 2
-  minutes; <n> files not downloaded`); the job's log has only the files' own text. gphoto2's
-  `-110` ("I/O in progress") and `-7` ("PTP I/O Error") during a download count as busy.
+  wait, and a later busy answer begins a new one, with the pauses from 1 second again. A cancel, or
+  unplugging the camera, ends a wait at once (the files left read `Download failed: Cancelled`). The
+  server's own log has a line for each wait (`camera <name>: busy while downloading; trying the <n>
+  files left again in <s> s`) and one when it gives up (`camera <name>: still busy after 2 minutes;
+  <n> files not downloaded`); the job's log has only the files' own text. gphoto2's `-110` ("I/O in
+  progress") and `-7` ("PTP I/O Error") during a download count as busy.
 - Re-plug it if it stays busy. A re-plugged camera is asked at once.
 - A camera that is busy when first seen is listed under `ptp-<model>-<port>`, without its card
   settings. Once it answers, it is listed under `ptp-<serial>`.
