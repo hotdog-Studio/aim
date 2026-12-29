@@ -76,9 +76,9 @@ async function checkTicked(ctx: Context, input: SettingsFileApplyBody): Promise<
 /** The log line when the document came in and the cards did not; the reason follows. */
 const CARDS_NOT_WRITTEN_LOG = 'The settings came in, but the cards could not be written:';
 
-/** The cards the worker refused at the write, each as `<id>: <path>: <message>` for every error of it, joined with a semicolon. */
+/** The cards the worker refused at the write, each as `<id>: <path>: <message>` for every error of it, joined with a semicolon; what the worker quotes of the file is cut down like the rest of the load's log. */
 function refusedCards(answer: ImportAnswer): string {
-  const lines = answer.cards.flatMap((card) => card.errors.map((error) => `${plain(card.id)}: ${error.path}: ${error.message}`));
+  const lines = answer.cards.flatMap((card) => card.errors.map((error) => `${plain(card.id)}: ${plain(error.path)}: ${plain(error.message)}`));
   return lines.length === 0 ? 'the import service did not write them' : lines.join('; ');
 }
 

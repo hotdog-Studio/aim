@@ -1126,13 +1126,14 @@ describe('applying the ticked items', () => {
     });
     await startStub({
       'POST /volumes/import': (req, body) =>
-        (body as ImportBody).trial ? importAnswer(req, body) : { status: 200, body: { written: false, cards: [{ id: 'CARD-A', errors: [{ path: 'rules', message: 'a card connected meanwhile' }] }] } },
+        (body as ImportBody).trial ? importAnswer(req, body) : { status: 200, body: { written: false, cards: [{ id: 'CARD-A', errors: [{ path: 'rules', message: 'a card connected meanwhile' }, { path: 'rules.line\nbreak', message: 'one\r\ntwo' }] }] } },
     });
     logs.error.mockClear();
     const res = await apply(applyBody(file, { items: ['exporters:immich-pc'], cards: ['CARD-A'] }, { password }));
     expect(res.status).toBe(200);
     expect(((await res.json()) as Answer).cards).toEqual({ written: false, count: 1 });
-    expect(logs.error.mock.calls).toEqual([['The settings came in, but the cards could not be written:', 'CARD-A: rules: a card connected meanwhile']]);
+    // What the worker quotes of the file never splits the line: a line break comes out as a question mark, as in the load's other lines.
+    expect(logs.error.mock.calls).toEqual([['The settings came in, but the cards could not be written:', 'CARD-A: rules: a?card?connected?meanwhile; CARD-A: rules.line?break: one??two']]);
   }, 20_000);
 
   it('reads an unlocked file as holding no keys whatever its head says: a replacing item keeps this machine’s key', async () => {
