@@ -327,8 +327,10 @@ export const electronVersionOf = (desktopPackage) => desktopPackage.devDependenc
 function licenceTextCell(name, tool, key) {
   const folder = `resources/aim/tools/${key}/${name}`;
   const paths = licenceTextPaths(tool);
-  if (paths.length === 0) throw new Error(`${TOOLS_MANIFEST}: ${name} ships with no licence text (licenceFiles)`);
-  if (tool.kind !== 'deb-set') return paths.map((place) => `\`${folder}/${place}\``).join(', ');
+  if (tool.kind !== 'deb-set') {
+    if (paths.length === 0) throw new Error(`${TOOLS_MANIFEST}: ${name} ships with no licence text (licenceFiles)`);
+    return paths.map((place) => `\`${folder}/${place}\``).join(', ');
+  }
   if (tool.keepCopyright !== true) throw new Error(`${TOOLS_MANIFEST}: ${name} is a set that keeps no copyright files`);
   const common = paths.map((place) => `\`${place}/\``).join(', ');
   return `each package's \`usr/share/doc/<package>/copyright\`, with the common licence texts they point to in ${common}, in \`${folder}/\` (a package whose doc folder is a link has none of its own: the set's note in the manifest names them)`;
