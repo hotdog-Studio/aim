@@ -112,7 +112,7 @@ export interface ItemMark {
   type: string;
   name: string;
   mark: ItemMarkName;
-  /** Another item of the same list here has this name under another id. Never set on a replacing item. */
+  /** Another item of the same list here has this name under another id. Set on every mark but `replaces` (so also on `same` and `not_on_system`); the list shows it for a new item. */
   sameName: boolean;
   /** A new item whose id is used here by an item of another type or in another list: it comes in under a new id. */
   idTaken: boolean;
@@ -214,7 +214,7 @@ export interface CardMark {
 }
 
 /** The mark of each card of a file, in the file's order. A card matches by its id; it is the same when its nickname, ignored flag and rules (none and empty alike) are. */
-export function markCards(file: SettingsFileCard[], here: HereCard[]): CardMark[] {
+export function markCards(file: readonly SettingsFileCard[], here: readonly HereCard[]): CardMark[] {
   const known = new Map(here.map((card) => [card.id, card]));
   return file.map((card) => {
     const mine = known.get(card.id);

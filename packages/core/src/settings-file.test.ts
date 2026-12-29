@@ -118,6 +118,41 @@ describe('the file', () => {
     expect(readSettingsFile(JSON.stringify(odd))).toEqual({ ok: false, problem: NOT_A_FILE });
   });
 
+  it('drops a key it does not know in the body and still reads the file', () => {
+    const open = openFile();
+    const read = readSettingsFile(JSON.stringify({ ...open, body: { ...open.body, extra: 1 } }));
+    expect(read).toEqual({ ok: true, file: open, head: open.head });
+  });
+
+  it('reads a saved_at with an offset and refuses one that is no date and time', () => {
+    const offset = head({ saved_at: '2026-12-29T10:00:00+01:00' });
+    const read = readSettingsFile(JSON.stringify({ ...openFile(), head: offset }));
+    expect(read.ok && read.file.head.saved_at).toBe('2026-12-29T10:00:00+01:00');
+    for (const saved_at of ['yesterday', '2026-12-29', '']) {
+      expect(readSettingsFile(JSON.stringify({ ...openFile(), head: head({ saved_at }) }))).toEqual({ ok: false, problem: NOT_A_FILE });
+    }
+  });
+
+  it('refuses a card nickname over 80 characters and keeps one of 80', () => {
+    const withNickname = (nickname: string): string =>
+      JSON.stringify({ ...openFile(), body: { ...openFile().body, cards: [card('card-1', { nickname })] } });
+    expect(readSettingsFile(withNickname('n'.repeat(80))).ok).toBe(true);
+    expect(readSettingsFile(withNickname('n'.repeat(81)))).toEqual({ ok: false, problem: NOT_A_FILE });
+  });
+
+  it('refuses a format that is not a number, a text one included, as no AIM settings file', () => {
+    for (const format of ['2', '1', null, true]) {
+      const text = JSON.stringify({ ...openFile(), head: { ...head(), format } });
+      expect(readSettingsFile(text), String(format)).toEqual({ ok: false, problem: NOT_A_FILE });
+    }
+  });
+
+  it('judges a format between whole numbers by its size: above this one it is newer, below it is no file', () => {
+    const withFormat = (format: number): string => JSON.stringify({ ...openFile(), head: { ...head(), format } });
+    expect(readSettingsFile(withFormat(1.5))).toEqual({ ok: false, problem: TOO_NEW });
+    expect(readSettingsFile(withFormat(0.5))).toEqual({ ok: false, problem: NOT_A_FILE });
+  });
+
   it('hands back the head as it stands in the text', () => {
     const text = JSON.stringify(openFile());
     const parsedHead = (JSON.parse(text) as { head: unknown }).head;
@@ -201,6 +236,30 @@ describe('markItems', () => {
     const here = settings({ transforms: [transform('heic-a', 'heic', { group: { by: 'sequence' } })], notifiers: [notifier('ntfy-a', 'ntfy')] });
     const file = settings({ transforms: [transform('heic-a', 'heic', { group: { by: 'bracket' } })], notifiers: [notifier('ntfy-a', 'ntfy', { events: ['job.problem'] })] });
     expect(marksOf(file, here).map((m) => m.mark)).toEqual(['replaces', 'replaces']);
+  });
+
+  describe('how two values are compared', () => {
+    const marks = (file: Partial<ExporterInstance>, here: Partial<ExporterInstance>): string[] =>
+      marksOf(
+        settings({ exporters: [exporter('folder-a', 'folder', file)] }),
+        settings({ exporters: [exporter('folder-a', 'folder', here)] }),
+      ).map((m) => m.mark);
+
+    it('does not mind the order of the keys of an object', () => {
+      expect(marks({ config: { root: '/a', deep: { x: 1, y: 2 } } }, { config: { deep: { y: 2, x: 1 }, root: '/a' } })).toEqual(['same']);
+    });
+
+    it('counts a key holding undefined as a key that is not there', () => {
+      expect(marks({ config: { root: '/a', gone: undefined } }, { config: { root: '/a' } })).toEqual(['same']);
+      expect(marks({ config: { root: '/a' } }, { config: { root: '/a', gone: undefined } })).toEqual(['same']);
+      expect(marks({ config: { root: '/a', other: 1 } }, { config: { root: '/a' } })).toEqual(['replaces']);
+    });
+
+    it('minds the order of the items of a list', () => {
+      expect(marks({ config: { roots: ['/a', '/b'] } }, { config: { roots: ['/a', '/b'] } })).toEqual(['same']);
+      expect(marks({ config: { roots: ['/a', '/b'] } }, { config: { roots: ['/b', '/a'] } })).toEqual(['replaces']);
+      expect(marks({ config: { roots: ['/a'] } }, { config: { roots: ['/a', '/b'] } })).toEqual(['replaces']);
+    });
   });
 
   describe('the same, with and without secrets', () => {
@@ -323,6 +382,12 @@ describe('markCards', () => {
       here,
     );
     expect(marks.map((m) => m.mark)).toEqual(['replaces', 'replaces', 'replaces']);
+  });
+
+  it('takes arrays it may not change', () => {
+    const fileCards = Object.freeze([card('card-same', { nickname: 'Front', rules: { clock_offset: '+1h' } })]);
+    const hereCards = Object.freeze([Object.freeze({ id: 'card-same', nickname: 'Front', ignored: false, rules: null })]);
+    expect(markCards(fileCards, hereCards)).toEqual([{ id: 'card-same', mark: 'replaces' }]);
   });
 
   it('ignores the label, the vendor and the other facts of a card', () => {
