@@ -6,8 +6,8 @@
 
 # The rclone release the image ships: the official static build, newer than Debian's package.
 # The one place it is pinned: scripts/preflight-linux.mjs reads this line and runs the rclone
-# suites against the same release. Bump it on purpose (docs/deploy.md). RCLONE_LICENCE_SHA256 is the hash of the project's COPYING at that
-# release (below, the image downloads it): bump it with the version.
+# suites against the same release. Bump it on purpose (docs/deploy.md).
+# RCLONE_LICENCE_SHA256 is the hash of the project's COPYING at that release (below, the image downloads it): bump it with the version.
 ARG RCLONE_VERSION=1.75.2
 ARG RCLONE_LICENCE_SHA256=8cd2e9e750b90a04b7d82dbbca3930c696ae0309d7c10464f90a44f45754cd04
 

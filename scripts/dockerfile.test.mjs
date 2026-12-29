@@ -24,6 +24,22 @@ describe('the Linux Dockerfile', () => {
   });
 });
 
+/**
+ * What is wrong with the one RUN of the licences stage: every step after the first starts with ` && ` and every line but the last ends with ` \`, so a failed download or a hash
+ * that does not match ends the build instead of being followed by the next step.
+ */
+function chainProblems(text) {
+  const all = text.split('\n');
+  const first = all.findIndex((line) => line.startsWith('RUN mkdir -p /licences/'));
+  if (first === -1) return ['no RUN of the licences stage'];
+  const last = all.findIndex((line, i) => i >= first && !line.endsWith(' \\'));
+  const chain = all.slice(first, last + 1);
+  const problems = chain.filter((line, i) => i > 0 && !line.startsWith(' && ')).map((line) => `not chained with &&: ${line}`);
+  const checks = chain.filter((line) => line.includes('sha256sum -c -')).length;
+  if (checks !== 3) problems.push(`${checks} checks in the RUN, not 3`);
+  return problems;
+}
+
 describe('the licence texts of the programs the image downloads, and AIM\'s own licence and notices', () => {
   const dockerfile = read('Dockerfile');
   const lines = dockerfile.split('\n');
@@ -56,6 +72,16 @@ describe('the licence texts of the programs the image downloads, and AIM\'s own 
       assert.ok(runtime.includes(`COPY --from=licences /licences/${name}/${file} /usr/share/doc/${name}/${file}\n`), `the runtime stage copies ${name}'s ${file}`);
     });
   }
+
+  it('chains the downloads and their checks with && in one RUN, so a text that does not match fails the build', () => {
+    assert.deepEqual(chainProblems(dockerfile), []);
+    // The test has teeth: any one `&&` of the chain turned into `;` (the build would go on past a failed check) is found.
+    const chain = lines.slice(lines.findIndex((line) => line.startsWith('RUN mkdir -p /licences/')));
+    for (let i = 1; i < chain.findIndex((line) => !line.endsWith(' \\')) + 1; i += 1) {
+      const changed = dockerfile.replace(chain[i], chain[i].replace(' && ', ' ; '));
+      assert.notDeepEqual(chainProblems(changed), [], `line ${i + 1} of the RUN with ; instead of &&`);
+    }
+  });
 
   it('takes the three downloads in a stage of their own that starts from the dnglab stage, which has curl and the certificates', () => {
     const stage = lines.findIndex((line) => line === 'FROM dnglab AS licences');
