@@ -454,7 +454,7 @@ and the next job (`second-camera`) uses the saved settings only.
 `20-settings-file.cy.ts` copies a set-up from one AIM to another through a settings file. The stack is one machine, so "another AIM" is the same
 stack after `cy.resetAim()`. The spec sets up a Folder destination, a webhook destination with a bearer token and a card (seeded, with a nickname and
 rules that name both destinations), then saves two files from the Settings page, one without keys and one locked with a password, and takes each from
-Cypress's downloads folder (`cy.task('takeDownload')` waits for a `.json` file there, answers its name and text, and removes it, so a second download of the same
+Cypress's downloads folder (`cy.task('takeDownload')` waits for a `.json` file there that parses (one still being written is waited for), answers its name and text, and removes it, so a second download of the same
 day is found whatever name the browser gives it). The plain file holds no token and names the field it left out; the locked one has only its head in the clear and its
 sealed parts. After a reset the plain file is chosen in the Load window (`selectFile` on its hidden input): both destinations and the card come in as `new`, nothing
 is stored while the window only lists them, the token is typed into the box the list offers, and the stored token reads back masked (`••••` and its last four characters)

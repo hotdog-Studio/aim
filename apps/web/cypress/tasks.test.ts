@@ -326,7 +326,7 @@ describe('takeDownload (the file the browser saved into its downloads folder, re
 
   it('does not take the browser\'s temporary file, and waits for the one that is finished', async () => {
     const tasks = e2eTasks(repoRoot, '');
-    await writeFile(path.join(downloads, 'aim-settings-2026-12-29.json.crdownload'), '{"a');
+    await writeFile(path.join(downloads, 'aim-settings-2026-12-29.json.crdownload'), '{"a":1}');
     const taken = tasks.takeDownload({ dir: downloads, intervalMs: 5, timeoutMs: 5000 });
     setTimeout(() => {
       void rename(path.join(downloads, 'aim-settings-2026-12-29.json.crdownload'), path.join(downloads, 'aim-settings-2026-12-29.json'));
@@ -341,7 +341,47 @@ describe('takeDownload (the file the browser saved into its downloads folder, re
     await expect(tasks.takeDownload({ dir: path.join(downloads, 'nowhere'), intervalMs: 5, timeoutMs: 20 })).rejects.toThrow('it holds []');
   });
 
-  it.each([['..', 'x'], ['apps', 'web', 'src'], ['e2e', 'import']])('refuses the folder %s, which is not under apps/web/cypress/', async (...parts) => {
-    await expect(e2eTasks(repoRoot, '').takeDownload({ dir: path.join(repoRoot, ...parts), ...FAST })).rejects.toThrow('cy.task download folders stay under apps/web/cypress/');
+  it('takes a file of a folder under the downloads folder as well', async () => {
+    await mkdir(path.join(downloads, 'sub'), { recursive: true });
+    await writeFile(path.join(downloads, 'sub', 'a.json'), '{}');
+    await expect(e2eTasks(repoRoot, '').takeDownload({ dir: path.join(downloads, 'sub'), ...FAST })).resolves.toEqual({ name: 'a.json', text: '{}' });
+  });
+
+  it.each([['..', 'x'], ['apps', 'web', 'src'], ['e2e', 'import'], ['apps', 'web', 'cypress'], ['apps', 'web', 'cypress', 'e2e'], ['apps', 'web', 'cypress', 'downloads-not']])('refuses the folder %s, which is not the downloads folder or one under it', async (...parts) => {
+    await writeFile(path.join(repoRoot, 'apps', 'web', 'cypress', 'tsconfig.json'), '{}').catch(() => undefined);
+    await expect(e2eTasks(repoRoot, '').takeDownload({ dir: path.join(repoRoot, ...parts), ...FAST })).rejects.toThrow('cy.task download folders stay under apps/web/cypress/downloads/');
+    expect(await readdir(path.join(repoRoot, 'apps', 'web', 'cypress'))).toContain('downloads');
+  });
+
+  it('refuses a call that would take apps/web/cypress/tsconfig.json, and leaves the file', async () => {
+    const config = path.join(repoRoot, 'apps', 'web', 'cypress', 'tsconfig.json');
+    await writeFile(config, '{}');
+    await expect(e2eTasks(repoRoot, '').takeDownload({ dir: path.dirname(config), ...FAST })).rejects.toThrow('stay under apps/web/cypress/downloads/');
+    expect(await readFile(config, 'utf8')).toBe('{}');
+  });
+
+  it('waits for a file whose data is not all there yet, and takes it whole on a later look', async () => {
+    const tasks = e2eTasks(repoRoot, '');
+    const file = path.join(downloads, 'aim-settings-2026-12-29.json');
+    await writeFile(file, '{"head":{"kind":"aim-sett');
+    const taken = tasks.takeDownload({ dir: downloads, intervalMs: 5, timeoutMs: 5000 });
+    setTimeout(() => {
+      void writeFile(file, '{"head":{"kind":"aim-settings"}}');
+    }, 60);
+    await expect(taken).resolves.toEqual({ name: 'aim-settings-2026-12-29.json', text: '{"head":{"kind":"aim-settings"}}' });
+    expect(await readdir(downloads)).toEqual([]);
+  });
+
+  it('fails at its bound for a file that never parses, names what it last read, and leaves the file', async () => {
+    await writeFile(path.join(downloads, 'half.json'), '{"head":{"kind":"aim-sett');
+    await expect(e2eTasks(repoRoot, '').takeDownload({ dir: downloads, intervalMs: 5, timeoutMs: 50 })).rejects.toThrow(
+      'No .json file in the downloads folder within 50 ms; it holds ["half.json"], and half.json read as "{\\"head\\":{\\"kind\\":\\"aim-sett", which is not JSON',
+    );
+    expect(await readdir(downloads)).toEqual(['half.json']);
+  });
+
+  it('does not take a folder that is named like a file', async () => {
+    await mkdir(path.join(downloads, 'x.json'));
+    await expect(e2eTasks(repoRoot, '').takeDownload({ dir: downloads, intervalMs: 5, timeoutMs: 30 })).rejects.toThrow('No .json file in the downloads folder');
   });
 });

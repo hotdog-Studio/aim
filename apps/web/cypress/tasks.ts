@@ -322,6 +322,16 @@ async function existsAt(abs: string): Promise<boolean> {
   }
 }
 
+/** Whether `text` is JSON. */
+function parses(text: string): boolean {
+  try {
+    JSON.parse(text);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 /** Whether `rel`, a `path.relative` answer, leaves the folder it is relative to. */
 const leaves = (rel: string): boolean => rel === '..' || rel.startsWith(`..${path.sep}`) || path.isAbsolute(rel);
 
@@ -515,17 +525,23 @@ export function e2eTasks(
     },
     async takeDownload({ dir, intervalMs, timeoutMs }) {
       const root = path.resolve(dir);
-      if (leaves(path.relative(path.join(repoRoot, 'apps', 'web', 'cypress'), root))) {
-        throw new Error(`cy.task download folders stay under apps/web/cypress/: ${dir}`);
+      if (leaves(path.relative(path.join(repoRoot, 'apps', 'web', 'cypress', 'downloads'), root))) {
+        throw new Error(`cy.task download folders stay under apps/web/cypress/downloads/: ${dir}`);
       }
       const look: Look<TakenDownload> = async () => {
-        const names = await readdir(root).catch((e: unknown) => {
+        const entries = await readdir(root, { withFileTypes: true }).catch((e: unknown) => {
           if (isNotFound(e)) return [];
           throw e;
         });
-        const name = names.filter((n) => n.endsWith('.json')).toSorted(byCodePoint)[0];
+        const names = entries.map((e) => e.name);
+        const name = entries
+          .filter((e) => e.isFile() && e.name.endsWith('.json'))
+          .map((e) => e.name)
+          .toSorted(byCodePoint)[0];
         if (name === undefined) return { seen: JSON.stringify(names) };
         const text = await readFile(path.join(root, name), 'utf8');
+        // A settings file always parses: one that does not yet is the browser still writing it, and is waited for like its temporary file.
+        if (!parses(text)) return { seen: `${JSON.stringify(names)}, and ${name} read as ${JSON.stringify(text.slice(0, 200))}, which is not JSON` };
         await rm(path.join(root, name), RM);
         return { value: { name, text }, seen: name };
       };
