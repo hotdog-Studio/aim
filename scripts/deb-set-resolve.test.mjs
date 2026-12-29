@@ -245,7 +245,8 @@ describe('the resolver', () => {
     const parts = await resolveParts(request({ packages: ALL }), { fetchBytes, decompress: plain });
     const manifest = structuredClone(loadManifest());
     const { hugin } = manifest.platforms['linux-x64'].tools;
-    hugin.parts = parts;
+    // The resolver pins packages and says nothing of what stays from each: a shipped set names the one part that keeps the common licence texts.
+    hugin.parts = parts.map((part, i) => (i === 0 ? { ...part, keep: ['usr/share/common-licenses'] } : part));
     assert.deepEqual(manifestProblems(manifest), []);
   });
 });

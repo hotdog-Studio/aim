@@ -56,6 +56,9 @@ const DEVICE_NAME = /^(?:con|prn|aux|nul|com[\d\u00b9\u00b2\u00b3]|lpt[\d\u00b9\
 /** The longest a file or folder name may be on Windows (a name is cut off there; a longer one is a mistake or an attack). */
 const MAX_NAME = 255;
 
+/** The most bytes one licence text a tool downloads may be (1 MiB: a licence text is a few tens of kilobytes). */
+export const LICENCE_MAX_BYTES = 1048576;
+
 /** `<platform>-<arch>`, the key of a manifest and the name of a folder under `vendor/tools`. */
 export const platformKey = (platform, arch) => `${platform}-${arch}`;
 
@@ -216,6 +219,23 @@ function partProblems(label, part, tool, hosts) {
   return problems;
 }
 
+/** One folder of a part's `keep`: a safe relative folder, named once, and not inside a folder the set drops (that would contradict `drop`). */
+function keepFolderProblems(label, folder, index, keep, dropped) {
+  const named = JSON.stringify(folder);
+  if (!safeRelative(folder)) return [`${label}.keep: ${named} is not a safe relative folder (no .. segment, no leading or trailing /)`];
+  if (keep.indexOf(folder) !== index) return [`${label}.keep names ${named} twice`];
+  const inside = dropped.find((drop) => folder === drop || folder.startsWith(`${drop}/`));
+  return inside === undefined ? [] : [`${label}.keep: ${named} is inside the dropped folder ${inside}, which the set's drop removes`];
+}
+
+/** A part's optional `keep`: the folders of the package that stay (the rest of the package is left out), a non-empty list of safe relative folders. */
+function keepProblems(label, keep, tool) {
+  if (keep === undefined) return [];
+  if (!Array.isArray(keep) || keep.length === 0) return [`${label}.keep is a non-empty list of safe relative folders`];
+  const dropped = Array.isArray(tool.drop) ? tool.drop : [];
+  return keep.flatMap((folder, index) => keepFolderProblems(label, folder, index, keep, dropped));
+}
+
 /** The names and files of the parts of a set are each used once. */
 function partsUniqueProblems(label, parts) {
   const problems = [];
@@ -283,7 +303,12 @@ function setProblems(label, tool, manifest) {
   if (!Number.isInteger(tool.maxBytes) || tool.maxBytes <= 0) problems.push(`${label}.maxBytes is a positive integer (the cap of one part)`);
   if (!Number.isInteger(tool.limits?.maxEntries) || !Number.isInteger(tool.limits?.maxUnpackedBytes)) problems.push(`${label}.limits needs integer maxEntries and maxUnpackedBytes (of the whole set)`);
   if (!Array.isArray(tool.parts) || tool.parts.length === 0) return [...problems, `${label}.parts is a non-empty list`];
-  problems.push(...tool.parts.flatMap((part, i) => partProblems(`${label}.parts[${i}]`, part, tool, manifest.allowedHosts)), ...partsUniqueProblems(label, tool.parts), ...partsHostProblems(label, tool.parts), ...runProblems(label, tool));
+  problems.push(
+    ...tool.parts.flatMap((part, i) => [...partProblems(`${label}.parts[${i}]`, part, tool, manifest.allowedHosts), ...keepProblems(`${label}.parts[${i}]`, part.keep, tool)]),
+    ...partsUniqueProblems(label, tool.parts),
+    ...partsHostProblems(label, tool.parts),
+    ...runProblems(label, tool),
+  );
   return problems;
 }
 
@@ -387,12 +412,85 @@ function runtimeProblems(label, entry, tools = {}) {
   return [...runtimeCommonProblems(label, runtime), ...borrowProblems(label, runtime, tools)];
 }
 
+/** The folder of the common licence texts (`/usr/share/common-licenses`) that the copyright files of Debian and Ubuntu packages point to, which `base-files` carries. */
+const COMMON_LICENCES = 'usr/share/common-licenses';
+/** The five fields of a licence entry that the fetch downloads (a kept one has `kept` alone). */
+const LICENCE_FIELDS = new Set(['url', 'sha256', 'size', 'to', 'readOn']);
+
+/** The size of one downloaded licence text: a positive whole number of bytes, at most LICENCE_MAX_BYTES. */
+function licenceSizeProblems(at, size) {
+  if (!Number.isInteger(size) || size <= 0) return [`${at}.size is a positive whole number of bytes`];
+  return size > LICENCE_MAX_BYTES ? [`${at}.size ${size} is above the most a licence text may be (${LICENCE_MAX_BYTES} bytes)`] : [];
+}
+
+/** Where a downloaded text lands: a safe relative path that no kept file, no unpacked program and no other entry of the list takes. `taken` holds the paths the earlier entries took. */
+function licenceToProblems(at, to, tool, taken) {
+  if (!safeRelative(to)) return [`${at}.to ${JSON.stringify(to)} is not a safe relative path`];
+  const keptFiles = Array.isArray(tool.files) ? tool.files.map((file) => file.to) : [];
+  let problem;
+  if (keptFiles.includes(to)) problem = `${at}.to ${JSON.stringify(to)} is the path of a file the tool keeps (files[].to)`;
+  else if (tool.output === to) problem = `${at}.to ${JSON.stringify(to)} is the program the tool unpacks (output)`;
+  else if (taken.has(to)) problem = `${at}.to ${JSON.stringify(to)} is the path of another entry`;
+  taken.add(to);
+  return problem === undefined ? [] : [problem];
+}
+
+/** A text the fetch downloads: https from a host on the list, its SHA-256 and size, where it lands and the day it was read. */
+function licenceDownloadProblems(at, entry, tool, manifest, taken) {
+  const problems = Object.keys(entry).filter((key) => !LICENCE_FIELDS.has(key)).map((key) => `${at}: ${key} is no field of a licence entry (a download has url, sha256, size, to and readOn; a kept file has kept alone)`);
+  problems.push(...urlProblems(`${at}.url`, entry.url, manifest.allowedHosts));
+  if (typeof entry.sha256 !== 'string' || !SHA256.test(entry.sha256)) problems.push(`${at}.sha256 is not 64 lower-case hex digits`);
+  problems.push(...licenceSizeProblems(at, entry.size), ...licenceToProblems(at, entry.to, tool, taken));
+  if (!DATE.test(entry.readOn ?? '')) problems.push(`${at}.readOn is a date (YYYY-MM-DD)`);
+  return problems;
+}
+
+/** What the tool's own download holds: a file it keeps (`files[].to`), any safe path inside a folder kept whole (Hugin's installer), never a bz2 tool's (its one program). */
+function licenceKeptProblems(at, kept, tool, taken) {
+  const named = `${at}.kept ${JSON.stringify(kept)}`;
+  if (!safeRelative(kept)) return [`${named} is not a safe relative path`];
+  if (taken.has(kept)) return [`${named} is named twice`];
+  taken.add(kept);
+  if (tool.kind === 'bz2') return [`${named}: a bz2 tool unpacks one program and keeps no other file`];
+  if (tool.kind === 'msi-admin') return [];
+  const keptFiles = Array.isArray(tool.files) ? tool.files.map((file) => file.to) : [];
+  if (keptFiles.length === 0) return [`${named}: the tool keeps no files`];
+  return keptFiles.includes(kept) ? [] : [`${named} is none of the files the tool keeps (${keptFiles.join(', ')})`];
+}
+
+/** One entry of `licenceFiles`: exactly one of a download and a kept file. */
+function licenceEntryProblems(at, entry, tool, manifest, taken) {
+  if (!isObject(entry)) return [`${at} is an object (a download or a kept file)`];
+  if (entry.kept === undefined) return licenceDownloadProblems(at, entry, tool, manifest, taken);
+  if (Object.keys(entry).length > 1) return [`${at}: an entry is a download (url, sha256, size, to and readOn) or a kept file (kept alone), not both`];
+  return licenceKeptProblems(at, entry.kept, tool, taken);
+}
+
+/** The licence texts of a deb set: its packages' copyright files (`keepCopyright`) and the common texts one part keeps. A set has no `licenceFiles`. */
+function setLicenceProblems(label, tool) {
+  const problems = [];
+  if (tool.licenceFiles !== undefined) problems.push(`${label}: a deb set takes no licenceFiles (its texts are its packages' copyright files and the common licence texts one part keeps)`);
+  const parts = Array.isArray(tool.parts) ? tool.parts : [];
+  const keepsCommon = tool.keepCopyright === true && parts.some((part) => Array.isArray(part.keep) && part.keep.includes(COMMON_LICENCES));
+  if (tool.ships === true && !keepsCommon) problems.push(`${label} ships with no common licence texts: it keeps its copyright files and one part keeps ${COMMON_LICENCES}`);
+  return problems;
+}
+
+/** The licence texts of a tool: every tool that ships has some, a download or a file its own download holds; a set has its packages' and the common ones instead. */
+function licenceTextProblems(label, tool, manifest) {
+  if (tool.kind === 'deb-set') return setLicenceProblems(label, tool);
+  if (tool.licenceFiles === undefined) return tool.ships === true ? [`${label} ships with no licence text: give it licenceFiles (a text it downloads, or one its folder keeps)`] : [];
+  if (!Array.isArray(tool.licenceFiles) || tool.licenceFiles.length === 0) return [`${label}.licenceFiles is a non-empty list`];
+  const taken = new Set();
+  return tool.licenceFiles.flatMap((entry, i) => licenceEntryProblems(`${label}.licenceFiles[${i}]`, entry, tool, manifest, taken));
+}
+
 function toolProblems(label, tool, manifest, tools) {
   const problems = entryProblems(label, tool);
   if (typeof tool.ships !== 'boolean') problems.push(`${label}.ships is true or false`);
   if (tool.kind === 'deb-set') problems.push(...setProblems(label, tool, manifest));
   else if (KINDS.includes(tool.kind) && tool.kind !== 'pip-venv') problems.push(...downloadProblems(label, tool, manifest.allowedHosts));
-  problems.push(...runtimeProblems(label, tool, tools));
+  problems.push(...licenceTextProblems(label, tool, manifest), ...runtimeProblems(label, tool, tools));
   if (tool.kind === 'pip-venv') {
     if (!safeRelative(tool.requirements)) problems.push(`${label}.requirements ${JSON.stringify(tool.requirements)} is not a safe relative path`);
     if (!/^\d+\.\d+$/.test(tool.pythonMinimum ?? '')) problems.push(`${label}.pythonMinimum is major.minor`);
@@ -406,9 +504,10 @@ const isObject = (value) => value !== null && typeof value === 'object' && !Arra
 /** The program of the Node entry of `key`, as the `to` of one of its files: the one `build:app --with-node` leaves in `<out>/node/` and the app starts. */
 export const nodeProgramOf = (key) => (key.startsWith('win32-') ? 'node.exe' : 'bin/node');
 
-/** The fields a tool has and Node, which is not one, must not: `ships`, `alsoChecks` and `runtime`. */
+/** The fields a tool has and Node, which is not one, must not: `ships`, `alsoChecks`, `runtime` and `licenceFiles`. */
 function nodeRefusals(label, node) {
   const problems = [];
+  if (node.licenceFiles !== undefined) problems.push(`${label}.licenceFiles is refused: Node keeps its own LICENSE with its program`);
   if (node.ships !== undefined) problems.push(`${label} is not a tool: it has no ships field`);
   if (node.alsoChecks !== undefined) problems.push(`${label}.alsoChecks is refused: the fetch checks the programs Node provides and nothing else`);
   if (node.runtime !== undefined) problems.push(`${label}.runtime is refused: Node is not a tool and carries or borrows nothing`);

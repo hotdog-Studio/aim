@@ -9,7 +9,7 @@ import { describe, it } from 'node:test';
 import { URL } from 'node:url';
 import { git } from './git.mjs';
 import { ascmhlVersion, dockerfilePin } from './lane-tools.mjs';
-import { fetchedToolsDir, loadManifest, manifestProblems, MARKER, nodeOf, nodePinProblems, pinProblems, platformKey, runtimeFileName, safeRelative, SNAPSHOT_HOSTS, toolsOf, vendorToolsDir } from './tools-manifest.mjs';
+import { fetchedToolsDir, LICENCE_MAX_BYTES, loadManifest, manifestProblems, MARKER, nodeOf, nodePinProblems, pinProblems, platformKey, runtimeFileName, safeRelative, SNAPSHOT_HOSTS, toolsOf, vendorToolsDir } from './tools-manifest.mjs';
 import { probesFor } from './lane-tools.mjs';
 import { LANE_PROGRAMS, SYSTEM_PROGRAMS } from './tools-set-programs.mjs';
 
@@ -614,5 +614,160 @@ describe('a set whose run is not an object gives sentences and never throws', ()
       assert.equal(sentences.length, 1, JSON.stringify(run));
       assert.match(sentences[0], /hugin\.run is an object with libraryPath, path and env/, JSON.stringify(run));
     }
+  });
+});
+
+describe('the licence text of every shipped program (licenceFiles)', () => {
+  const KEYS = ['win32-x64', 'linux-x64', 'linux-arm64'];
+  const FFMPEG = 'https://github.com/FFmpeg/FFmpeg/raw/946fcce07b6dcd0331c8cc609192aeff5e1924f8';
+  /** The texts the fetch downloads, each as the manifest pins it (the date they were read is the same for all). */
+  const TEXTS = {
+    rclone: { url: 'https://github.com/rclone/rclone/raw/v1.75.2/COPYING', sha256: '8cd2e9e750b90a04b7d82dbbca3930c696ae0309d7c10464f90a44f45754cd04', size: 1095, to: 'COPYING', readOn: '2026-12-29' },
+    restic: { url: 'https://github.com/restic/restic/raw/v0.19.1/LICENSE', sha256: '6f08a01a9fab5b24e139a09f15cc24a73087c7bc09e3bacf099fdf2d767bf897', size: 1345, to: 'LICENSE', readOn: '2026-12-29' },
+    dnglab: { url: 'https://github.com/dnglab/dnglab/raw/v0.8.0/LICENSE', sha256: '20c17d8b8c48a600800dfd14f95d5cb9ff47066a9641ddeab48dc54aec96e331', size: 26526, to: 'LICENSE', readOn: '2026-12-29' },
+    gpl: { url: `${FFMPEG}/COPYING.GPLv3`, sha256: '8ceb4b9ee5adedde47b31e975c1d90c73ad27b6b165a1dcd80c7c545eb65b903', size: 35147, to: 'COPYING.GPLv3', readOn: '2026-12-29' },
+    md: { url: `${FFMPEG}/LICENSE.md`, sha256: '2e1d16c72fd74e12063776371da757322f8b77589386532f4fd8634bde7de1af', size: 4346, to: 'LICENSE.md', readOn: '2026-12-29' },
+  };
+  const COMMON = 'usr/share/common-licenses';
+  /** The problems of the manifest after `change(tools, manifest)` has broken the tools of `key`. */
+  const after = (key, change) => {
+    const m = win();
+    change(toolsOf(m, key), m);
+    return manifestProblems(m).join('\n');
+  };
+
+  it('is a megabyte at most for one text, and the real manifest has no problem', () => {
+    assert.equal(LICENCE_MAX_BYTES, 1_048_576);
+    assert.deepEqual(manifestProblems(manifest), []);
+  });
+
+  it('gives every shipped tool of the three platforms its licence text: a list for a tool, the packages\' copyright files and the common texts for a set, and none for a tool that is not shipped', () => {
+    let shipped = 0;
+    for (const key of KEYS) {
+      for (const [name, tool] of Object.entries(toolsOf(manifest, key))) {
+        if (tool.ships !== true) {
+          assert.equal(tool.licenceFiles, undefined, `${key}/${name} is not shipped and needs no text`);
+          continue;
+        }
+        shipped += 1;
+        if (tool.kind === 'deb-set') {
+          assert.equal(tool.licenceFiles, undefined, `${key}/${name}: a set has no licenceFiles`);
+          assert.equal(tool.keepCopyright, true, `${key}/${name} keeps its copyright files`);
+          assert.ok(tool.parts.some((p) => p.keep?.includes(COMMON)), `${key}/${name} has a part that keeps ${COMMON}`);
+        } else {
+          assert.ok(Array.isArray(tool.licenceFiles) && tool.licenceFiles.length > 0, `${key}/${name} has licenceFiles`);
+        }
+      }
+    }
+    assert.equal(shipped, 5 + 7 + 7, 'five shipped tools on Windows, seven on each Linux key');
+    assert.equal(toolsOf(manifest, 'win32-x64').ascmhl.ships, false);
+  });
+
+  it('names Windows ffmpeg\'s two texts (FFmpeg\'s, at the commit the entry\'s sourceUrl names), rclone\'s, restic\'s and dnglab\'s, and keeps Hugin\'s own two', () => {
+    const tools = toolsOf(manifest, 'win32-x64');
+    assert.deepEqual(tools.ffmpeg.licenceFiles, [TEXTS.gpl, TEXTS.md]);
+    assert.ok(tools.ffmpeg.sourceUrl.endsWith('/commit/946fcce07b'), 'the texts are read at the commit the source link names');
+    assert.ok(TEXTS.gpl.url.includes('/raw/946fcce07b'), 'the commit in the URL starts with the short one in sourceUrl');
+    assert.deepEqual(tools.rclone.licenceFiles, [TEXTS.rclone]);
+    assert.deepEqual(tools.restic.licenceFiles, [TEXTS.restic]);
+    assert.deepEqual(tools.dnglab.licenceFiles, [TEXTS.dnglab]);
+    assert.deepEqual(tools.hugin.licenceFiles, [{ kept: 'doc/hugin/COPYING.txt' }, { kept: 'doc/panotools/COPYING' }]);
+    assert.equal(tools.ascmhl.licenceFiles, undefined);
+  });
+
+  it('has no text for Node, whose own licence the entry keeps with its program', () => {
+    for (const key of KEYS) {
+      assert.equal(nodeOf(manifest, key).licenceFiles, undefined, key);
+      assert.ok(nodeOf(manifest, key).files.some((f) => f.to === 'LICENSE'), key);
+    }
+  });
+
+  it('says in the top-level note that a version bump re-reads the licence texts with the programs, and in the Windows ffmpeg note why its texts are FFmpeg\'s', () => {
+    assert.match(manifest.note, /A version bump re-reads the licence texts with the programs: each text's URL names its version or commit, so its sha256 and size change too\./);
+    const { builtByNote } = toolsOf(manifest, 'win32-x64').ffmpeg;
+    assert.match(builtByNote, /Its two licence texts are FFmpeg's, at the commit its sourceUrl names, because the zip's own licence file is not known here\./);
+  });
+
+  describe('refuses a list that breaks a rule (each rule has its mutation, each its sentence)', () => {
+    const text = (change) => after('win32-x64', (tools) => change(tools.rclone.licenceFiles[0], tools.rclone, tools));
+
+    it('an http URL, a host off the list, a URL that is none, and credentials', () => {
+      assert.match(text((e) => (e.url = e.url.replace('https:', 'http:'))), /win32-x64\/rclone\.licenceFiles\[0\]\.url: http:\/\/github\.com\/.* is not https/);
+      assert.match(text((e) => (e.url = 'https://example.org/COPYING')), /win32-x64\/rclone\.licenceFiles\[0\]\.url: host example\.org is not on the allow-list/);
+      assert.match(text((e) => (e.url = 'https://raw.githubusercontent.com/rclone/rclone/v1.75.2/COPYING')), /host raw\.githubusercontent\.com is not on the allow-list/);
+      assert.match(text((e) => delete e.url), /rclone\.licenceFiles\[0\]\.url: undefined is not a URL/);
+      assert.match(text((e) => (e.url = 'https://user:pw@github.com/rclone/rclone/raw/v1.75.2/COPYING')), /carries credentials/);
+    });
+
+    it('a sha256 that is not 64 lower-case hex digits', () => {
+      for (const bad of ['ABC', TEXTS.rclone.sha256.toUpperCase(), TEXTS.rclone.sha256.slice(1), undefined]) {
+        assert.match(text((e) => (e.sha256 = bad)), /rclone\.licenceFiles\[0\]\.sha256 is not 64 lower-case hex digits/, String(bad));
+      }
+    });
+
+    it('a size that is not a positive whole number, and one above LICENCE_MAX_BYTES', () => {
+      assert.match(text((e) => (e.size = LICENCE_MAX_BYTES + 1)), /rclone\.licenceFiles\[0\]\.size 1048577 is above the most a licence text may be \(1048576 bytes\)/);
+      assert.equal(text((e) => (e.size = LICENCE_MAX_BYTES)), '', 'exactly the most is allowed');
+      for (const bad of [0, -5, 1.5, '1095', null, undefined]) assert.match(text((e) => (e.size = bad)), /rclone\.licenceFiles\[0\]\.size is a positive whole number of bytes/, String(bad));
+    });
+
+    it('a readOn that is not a date', () => {
+      for (const bad of ['yesterday', '2026-12-29T00:00:00Z', undefined]) assert.match(text((e) => (e.readOn = bad)), /rclone\.licenceFiles\[0\]\.readOn is a date \(YYYY-MM-DD\)/, String(bad));
+    });
+
+    it('an unsafe to, one that is a kept file\'s, the program a bz2 tool unpacks, another text\'s, or a kept path', () => {
+      for (const bad of ['../COPYING', '/COPYING', 'C:/COPYING', 'a\\COPYING', 'a//b', '', undefined, 7]) {
+        assert.match(text((e) => (e.to = bad)), /rclone\.licenceFiles\[0\]\.to .* is not a safe relative path/, String(bad));
+      }
+      assert.match(text((e) => (e.to = 'rclone.exe')), /rclone\.licenceFiles\[0\]\.to "rclone\.exe" is the path of a file the tool keeps/);
+      assert.match(after('linux-x64', (tools) => (tools.restic.licenceFiles[0].to = 'restic')), /linux-x64\/restic\.licenceFiles\[0\]\.to "restic" is the program the tool unpacks/);
+      assert.match(after('win32-x64', (tools) => tools.ffmpeg.licenceFiles.push({ ...TEXTS.md, to: 'COPYING.GPLv3' })), /ffmpeg\.licenceFiles\[2\]\.to "COPYING\.GPLv3" is the path of another entry/);
+      assert.match(after('win32-x64', (tools) => (tools.hugin.licenceFiles = [{ kept: 'doc/hugin/COPYING.txt' }, { ...TEXTS.md, to: 'doc/hugin/COPYING.txt' }])), /hugin\.licenceFiles\[1\]\.to "doc\/hugin\/COPYING\.txt" is the path of another entry/);
+    });
+
+    it('an entry that is both a download and a kept file, one that is neither, one that carries a field no entry has, and one that is no object', () => {
+      assert.match(text((e) => (e.kept = 'rclone.exe')), /rclone\.licenceFiles\[0\]: an entry is a download \(url, sha256, size, to and readOn\) or a kept file \(kept alone\), not both/);
+      assert.match(after('win32-x64', (tools) => (tools.rclone.licenceFiles = [{ kept: 'rclone.exe', to: 'COPYING' }])), /rclone\.licenceFiles\[0\]: an entry is a download .* or a kept file .*, not both/);
+      assert.match(text((e) => (e.licence = 'MIT')), /rclone\.licenceFiles\[0\]: licence is no field of a licence entry/);
+      assert.match(after('win32-x64', (tools) => (tools.rclone.licenceFiles = [{}])), /rclone\.licenceFiles\[0\]\.url: undefined is not a URL/);
+      for (const bad of [null, 'COPYING', 7, ['COPYING']]) assert.match(after('win32-x64', (tools) => (tools.rclone.licenceFiles = [bad])), /rclone\.licenceFiles\[0\] is an object/, JSON.stringify(bad));
+    });
+
+    it('a kept path that is no file the tool keeps, one that is not safe, a second one, and a kept path on a tool that keeps nothing', () => {
+      assert.match(text((_, rclone) => (rclone.licenceFiles = [{ kept: 'COPYING' }])), /rclone\.licenceFiles\[0\]\.kept "COPYING" is none of the files the tool keeps \(rclone\.exe\)/);
+      assert.equal(text((_, rclone) => (rclone.licenceFiles = [{ kept: 'rclone.exe' }])), '', 'a file the tool keeps is one it may keep as its text');
+      assert.match(after('win32-x64', (tools) => (tools.hugin.licenceFiles = [{ kept: '../COPYING.txt' }])), /hugin\.licenceFiles\[0\]\.kept "\.\.\/COPYING\.txt" is not a safe relative path/);
+      assert.match(after('win32-x64', (tools) => (tools.hugin.licenceFiles = [{ kept: 'a\\b' }])), /hugin\.licenceFiles\[0\]\.kept .* is not a safe relative path/);
+      assert.match(after('win32-x64', (tools) => (tools.hugin.licenceFiles = [{ kept: 'doc/hugin/COPYING.txt' }, { kept: 'doc/hugin/COPYING.txt' }])), /hugin\.licenceFiles\[1\]\.kept "doc\/hugin\/COPYING\.txt" is named twice/);
+      assert.match(after('win32-x64', (tools) => (tools.ascmhl.licenceFiles = [{ kept: 'LICENSE' }])), /ascmhl\.licenceFiles\[0\]\.kept "LICENSE": the tool keeps no files/);
+      assert.equal(after('win32-x64', (tools) => (tools.hugin.licenceFiles = [{ kept: 'any/where/at-all.txt' }])), '', 'the fetch checks a path in a whole kept folder');
+    });
+
+    it('a bz2 tool, which unpacks one program, cannot keep a text', () => {
+      assert.match(after('linux-x64', (tools) => (tools.restic.licenceFiles = [{ kept: 'restic' }])), /linux-x64\/restic\.licenceFiles\[0\]\.kept "restic": a bz2 tool unpacks one program and keeps no other file/);
+      assert.match(after('linux-arm64', (tools) => (tools.restic.licenceFiles = [{ kept: 'LICENSE' }])), /linux-arm64\/restic\.licenceFiles\[0\]\.kept .*: a bz2 tool unpacks one program/);
+    });
+
+    it('a shipped tool with no licenceFiles, and a list that is empty or no list', () => {
+      for (const key of KEYS) {
+        assert.match(after(key, (tools) => delete tools.rclone.licenceFiles), new RegExp(`${key}/rclone ships with no licence text: give it licenceFiles \\(a text it downloads, or one its folder keeps\\)`), key);
+      }
+      assert.match(after('win32-x64', (tools) => delete tools.hugin.licenceFiles), /win32-x64\/hugin ships with no licence text/);
+      assert.match(after('win32-x64', (tools) => (tools.rclone.licenceFiles = [])), /win32-x64\/rclone\.licenceFiles is a non-empty list/);
+      assert.match(after('win32-x64', (tools) => (tools.rclone.licenceFiles = 'COPYING')), /win32-x64\/rclone\.licenceFiles is a non-empty list/);
+      assert.match(after('win32-x64', (tools) => (tools.rclone.licenceFiles = { kept: 'rclone.exe' })), /win32-x64\/rclone\.licenceFiles is a non-empty list/);
+      assert.equal(after('win32-x64', (tools) => delete tools.ascmhl.licenceFiles), '', 'a tool that is not shipped needs none');
+      assert.match(after('win32-x64', (tools) => (tools.ascmhl.licenceFiles = [])), /ascmhl\.licenceFiles is a non-empty list/);
+    });
+
+    it('a text twice at one path, and Node with a list of its own', () => {
+      assert.match(after('win32-x64', (tools) => tools.rclone.licenceFiles.push({ ...TEXTS.md, to: 'COPYING' })), /rclone\.licenceFiles\[1\]\.to "COPYING" is the path of another entry/);
+      assert.match(after('win32-x64', (_, m) => (nodeOf(m, 'win32-x64').licenceFiles = [TEXTS.rclone])), /win32-x64\/node\.licenceFiles is refused: Node keeps its own LICENSE with its program/);
+      assert.match(after('linux-arm64', (_, m) => (nodeOf(m, 'linux-arm64').licenceFiles = [{ kept: 'LICENSE' }])), /linux-arm64\/node\.licenceFiles is refused/);
+    });
+
+    it('a text with the same URL in two tools is no problem: each tool says its own', () => {
+      assert.equal(after('win32-x64', (tools) => (tools.restic.licenceFiles = [{ ...TEXTS.rclone, to: 'LICENSE' }])), '');
+    });
   });
 });

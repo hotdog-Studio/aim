@@ -56,6 +56,9 @@ const PART_BYTES = {
   libgomp1: fakeDeb({ 'usr/lib/x86_64-linux-gnu/libgomp.so.1': 'LIBGOMP' }),
 };
 
+/** A licence text the stand-in bz2 tool would download (its fetch is not exercised here). */
+const STAND_IN_TEXT = { url: 'https://example.org/LICENSE', sha256: 'a'.repeat(64), size: 100, to: 'LICENSE', readOn: '2026-12-29' };
+
 /** The Debian part of a made-up set. */
 const partOf = (name, bytes) => ({
   name,
@@ -76,7 +79,7 @@ function writeDownloads(extra = {}) {
 /** A linux-x64 manifest of one tool of each kind, over the fixtures. */
 function manifestFor({ hugin = {} } = {}) {
   const archive = (kind, file, bytes, fields) => own(fields.provides, { kind, url: `https://example.org/${file}`, file, sha256: sha(bytes), size: bytes.length, ...fields.rest });
-  const parts = Object.entries(PART_BYTES).map(([name, bytes]) => partOf(name, bytes));
+  const parts = Object.entries(PART_BYTES).map(([name, bytes]) => (name === 'hugin-tools' ? { ...partOf(name, bytes), keep: ['usr/share/common-licenses'] } : partOf(name, bytes)));
   return {
     schema: 1,
     allowedHosts: ['example.org', 'nodejs.org', 'snapshot.debian.org'],
@@ -85,10 +88,10 @@ function manifestFor({ hugin = {} } = {}) {
       'linux-x64': {
         node: { ...archive('tar.gz', 'node-v1-linux-x64.tar.gz', NODE, { provides: ['node'], rest: { files: [{ from: 'node-v1-linux-x64/bin/node', to: 'bin/node' }, { from: 'node-v1-linux-x64/LICENSE', to: 'LICENSE' }] } }), url: 'https://nodejs.org/dist/v1/node-v1-linux-x64.tar.gz', ships: undefined },
         tools: {
-          ffmpeg: archive('tar.xz', 'ffmpeg-1.tar.xz', FFMPEG, { provides: ['ffmpeg', 'ffprobe'], rest: { files: [{ from: 'ff/bin/ffmpeg', to: 'bin/ffmpeg' }, { from: 'ff/bin/ffprobe', to: 'bin/ffprobe' }] } }),
-          rclone: archive('zip', 'rclone-1.zip', RCLONE, { provides: ['rclone'], rest: { files: [{ from: 'rclone-1/rclone', to: 'rclone' }] } }),
-          restic: archive('bz2', 'restic_1_linux_amd64.bz2', RESTIC, { provides: ['restic'], rest: { output: 'restic' } }),
-          dnglab: archive('deb', 'dnglab_1_amd64.deb', DNGLAB, { provides: ['dnglab'], rest: { files: [{ from: 'usr/bin/dnglab', to: 'dnglab' }] } }),
+          ffmpeg: archive('tar.xz', 'ffmpeg-1.tar.xz', FFMPEG, { provides: ['ffmpeg', 'ffprobe'], rest: { files: [{ from: 'ff/bin/ffmpeg', to: 'bin/ffmpeg' }, { from: 'ff/bin/ffprobe', to: 'bin/ffprobe' }], licenceFiles: [{ kept: 'bin/ffmpeg' }] } }),
+          rclone: archive('zip', 'rclone-1.zip', RCLONE, { provides: ['rclone'], rest: { files: [{ from: 'rclone-1/rclone', to: 'rclone' }], licenceFiles: [{ kept: 'rclone' }] } }),
+          restic: archive('bz2', 'restic_1_linux_amd64.bz2', RESTIC, { provides: ['restic'], rest: { output: 'restic', licenceFiles: [STAND_IN_TEXT] } }),
+          dnglab: archive('deb', 'dnglab_1_amd64.deb', DNGLAB, { provides: ['dnglab'], rest: { files: [{ from: 'usr/bin/dnglab', to: 'dnglab' }], licenceFiles: [{ kept: 'dnglab' }] } }),
           hugin: own(['pto_gen'], {
             kind: 'deb-set',
             alsoChecks: ['nona'],

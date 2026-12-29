@@ -38,6 +38,11 @@ const part = (name, digit) => ({
   size: 1000,
 });
 
+/** A licence text a tool downloads, with the five fields of an entry. */
+const text = (to) => ({ url: `https://github.com/example/x/raw/v1/${to}`, sha256: hash('8'), size: 1000, to, readOn: '2026-12-29' });
+/** The package of the common licence texts a set carries: its folder alone stays from it. */
+const commonPart = () => ({ ...part('base-files', '9'), keep: ['usr/share/common-licenses'] });
+
 /** A linux-x64 platform with Node and one tool of each kind. */
 const sample = () => {
   const node = own(['node'], {
@@ -57,15 +62,15 @@ const sample = () => {
       'linux-x64': {
         node,
         tools: {
-          ffmpeg: own(['ffmpeg', 'ffprobe'], { kind: 'tar.xz', url: 'https://github.com/BtbN/x/ffmpeg-1.tar.xz', file: 'ffmpeg-1.tar.xz', sha256: hash('2'), size: 5000, files: [{ from: 'ffmpeg-1/bin/ffmpeg', to: 'bin/ffmpeg' }, { from: 'ffmpeg-1/bin/ffprobe', to: 'bin/ffprobe' }] }),
-          rclone: own(['rclone'], { kind: 'zip', url: 'https://github.com/rclone/x/rclone-1.zip', file: 'rclone-1.zip', sha256: hash('3'), size: 5000, files: [{ from: 'rclone-1/rclone', to: 'rclone' }] }),
-          restic: own(['restic'], { kind: 'bz2', url: 'https://github.com/restic/x/restic_1.bz2', file: 'restic_1.bz2', sha256: hash('4'), size: 5000, output: 'restic' }),
-          dnglab: own(['dnglab'], { kind: 'deb', url: 'https://github.com/dnglab/x/dnglab_1_amd64.deb', file: 'dnglab_1_amd64.deb', sha256: hash('5'), size: 5000, files: [{ from: 'usr/bin/dnglab', to: 'dnglab' }] }),
+          ffmpeg: own(['ffmpeg', 'ffprobe'], { kind: 'tar.xz', url: 'https://github.com/BtbN/x/ffmpeg-1.tar.xz', file: 'ffmpeg-1.tar.xz', sha256: hash('2'), size: 5000, files: [{ from: 'ffmpeg-1/bin/ffmpeg', to: 'bin/ffmpeg' }, { from: 'ffmpeg-1/bin/ffprobe', to: 'bin/ffprobe' }, { from: 'ffmpeg-1/LICENSE.txt', to: 'LICENSE.txt' }], licenceFiles: [{ kept: 'LICENSE.txt' }] }),
+          rclone: own(['rclone'], { kind: 'zip', url: 'https://github.com/rclone/x/rclone-1.zip', file: 'rclone-1.zip', sha256: hash('3'), size: 5000, files: [{ from: 'rclone-1/rclone', to: 'rclone' }], licenceFiles: [text('COPYING')] }),
+          restic: own(['restic'], { kind: 'bz2', url: 'https://github.com/restic/x/restic_1.bz2', file: 'restic_1.bz2', sha256: hash('4'), size: 5000, output: 'restic', licenceFiles: [text('LICENSE')] }),
+          dnglab: own(['dnglab'], { kind: 'deb', url: 'https://github.com/dnglab/x/dnglab_1_amd64.deb', file: 'dnglab_1_amd64.deb', sha256: hash('5'), size: 5000, files: [{ from: 'usr/bin/dnglab', to: 'dnglab' }], licenceFiles: [text('LICENSE')] }),
           hugin: own(['pto_gen', 'enfuse'], {
             kind: 'deb-set',
             alsoChecks: ['nona'],
             maxBytes: 8_388_608,
-            parts: [part('hugin-tools', '6'), part('libaec0', '7')],
+            parts: [part('hugin-tools', '6'), part('libaec0', '7'), commonPart()],
             run: { libraryPath: ['usr/lib/x86_64-linux-gnu', 'lib/x86_64-linux-gnu', 'usr/lib/hugin'], path: ['usr/bin'] },
             drop: ['usr/share/doc', 'usr/share/man', 'usr/share/locale'],
             keepCopyright: true,
@@ -157,6 +162,69 @@ describe('the Linux archive kinds of the tools manifest', () => {
     it('does not take the single-archive fields: a set has parts, not a url, file or sha256 of its own', () => {
       assert.match(problemsOf((t) => (t.hugin.sha256 = hash('a'))), /hugin: a set has parts, not a sha256/);
       assert.match(problemsOf((t) => (t.hugin.url = 'https://github.com/x')), /hugin: a set has parts, not a url/);
+    });
+  });
+
+  describe('the licence texts of a Linux tool: a list for a tool, the common texts one part keeps for a set', () => {
+    const NO_COMMON = /hugin ships with no common licence texts: it keeps its copyright files and one part keeps usr\/share\/common-licenses/;
+
+    it('accepts the sample: a text each tool downloads or keeps, and a set with one part that keeps usr/share/common-licenses', () => {
+      assert.deepEqual(manifestProblems(sample()), []);
+    });
+
+    it('refuses a shipped tool with no licenceFiles, whatever its kind, and an empty list; a tool that is not shipped needs none', () => {
+      for (const name of ['ffmpeg', 'rclone', 'restic', 'dnglab']) {
+        assert.match(problemsOf((t) => delete t[name].licenceFiles), new RegExp(`linux-x64/${name} ships with no licence text: give it licenceFiles \\(a text it downloads, or one its folder keeps\\)`), name);
+        assert.match(problemsOf((t) => (t[name].licenceFiles = [])), new RegExp(`linux-x64/${name}\\.licenceFiles is a non-empty list`), name);
+      }
+      assert.equal(problemsOf((t) => {
+        delete t.rclone.licenceFiles;
+        t.rclone.ships = false;
+      }), '');
+    });
+
+    it('refuses a set with no part that keeps usr/share/common-licenses: no part, no keep, another folder, or keepCopyright false', () => {
+      assert.match(problemsOf((t) => (t.hugin.parts = t.hugin.parts.filter((p) => p.name !== 'base-files'))), NO_COMMON);
+      assert.match(problemsOf((t) => delete t.hugin.parts.find((p) => p.name === 'base-files').keep), NO_COMMON);
+      assert.match(problemsOf((t) => (t.hugin.parts.find((p) => p.name === 'base-files').keep = ['usr/share/common-licenses/more'])), NO_COMMON);
+      assert.match(problemsOf((t) => (t.hugin.parts.find((p) => p.name === 'base-files').keep = ['usr/share/zoneinfo'])), NO_COMMON);
+      assert.match(problemsOf((t) => (t.hugin.keepCopyright = false)), NO_COMMON);
+      assert.match(problemsOf((t) => delete t.hugin.keepCopyright), NO_COMMON);
+      assert.equal(problemsOf((t) => (t.hugin.parts.find((p) => p.name === 'base-files').keep = ['usr/share/zoneinfo', 'usr/share/common-licenses'])), '', 'one of several folders is enough');
+      assert.equal(problemsOf((t) => {
+        t.hugin.parts = t.hugin.parts.filter((p) => p.name !== 'base-files');
+        t.hugin.ships = false;
+      }), '', 'a set that is not shipped needs none');
+    });
+
+    it('takes the keep of any part, not only the one named base-files', () => {
+      assert.equal(problemsOf((t) => {
+        t.hugin.parts = t.hugin.parts.filter((p) => p.name !== 'base-files');
+        t.hugin.parts[1].keep = ['usr/share/common-licenses'];
+      }), '');
+    });
+
+    it('refuses licenceFiles on a set: its texts are its packages\' copyright files and the common texts', () => {
+      assert.match(problemsOf((t) => (t.hugin.licenceFiles = [text('COPYING')])), /hugin: a deb set takes no licenceFiles \(its texts are its packages' copyright files and the common licence texts one part keeps\)/);
+      assert.match(problemsOf((t) => (t.hugin.licenceFiles = [])), /hugin: a deb set takes no licenceFiles/);
+    });
+
+    it('checks the keep of a part: a non-empty list of safe relative folders, none twice, none inside a dropped folder', () => {
+      const keepOf = (keep) => problemsOf((t) => (t.hugin.parts.find((p) => p.name === 'base-files').keep = keep));
+      for (const bad of [[], 'usr/share/common-licenses', null, {}]) assert.match(keepOf(bad), /parts\[2\]\.keep is a non-empty list of safe relative folders/, JSON.stringify(bad));
+      for (const bad of ['../etc', '/usr/share', 'usr/share/common-licenses/', 'usr//share', 'a\\b', 'C:/x', '', 7]) {
+        assert.match(keepOf(['usr/share/common-licenses', bad]), /parts\[2\]\.keep: .* is not a safe relative folder \(no \.\. segment, no leading or trailing \/\)/, JSON.stringify(bad));
+      }
+      assert.match(keepOf(['usr/share/common-licenses', 'usr/share/common-licenses']), /parts\[2\]\.keep names "usr\/share\/common-licenses" twice/);
+      assert.match(keepOf(['usr/share/common-licenses', 'usr/share/doc']), /parts\[2\]\.keep: "usr\/share\/doc" is inside the dropped folder usr\/share\/doc/);
+      assert.match(keepOf(['usr/share/common-licenses', 'usr/share/man/man1']), /parts\[2\]\.keep: "usr\/share\/man\/man1" is inside the dropped folder usr\/share\/man/);
+      assert.equal(keepOf(['usr/share/common-licenses', 'usr/share/docs']), '', 'a folder that only starts like a dropped one is fine');
+    });
+
+    it('checks keep only where the set has parts, and never throws on a drop that is no list', () => {
+      assert.equal(problemsOf((t) => (t.hugin.parts[0].keep = ['usr/bin'])), '');
+      assert.doesNotThrow(() => problemsOf((t) => (t.hugin.drop = 'usr/share/doc')));
+      assert.match(problemsOf((t) => (t.hugin.drop = 'usr/share/doc')), /hugin\.drop is a non-empty list/);
     });
   });
 
@@ -260,12 +328,12 @@ describe('the Linux entries of the real manifest (every pinned value: versions, 
   describe('the Hugin set: Ubuntu 20.04 packages from one stamp of Ubuntu\'s snapshot', () => {
     const HOST = 'snapshot.ubuntu.com';
     const STAMP = '20261222T000000Z';
-    const counts = { 'linux-x64': 81, 'linux-arm64': 80 };
-    const sums = { 'linux-x64': 29_794_266, 'linux-arm64': 26_432_256 };
+    const counts = { 'linux-x64': 82, 'linux-arm64': 81 };
+    const sums = { 'linux-x64': 29_854_598, 'linux-arm64': 26_492_444 };
     const largest = { 'linux-x64': 4_358_812, 'linux-arm64': 3_798_356 };
     const names = (key) => tools(key).hugin.parts.map((p) => `${p.name}@${p.version}`);
 
-    it('is 81 packages on x64 and 80 on arm64, with the byte sums and the largest part pinned, sorted by name, and no two with one hash', () => {
+    it('is 82 packages on x64 and 81 on arm64 (with base-files), with the byte sums and the largest part pinned, sorted by name, and no two with one hash', () => {
       for (const key of KEYS) {
         const { parts } = tools(key).hugin;
         assert.equal(parts.length, counts[key], key);
@@ -364,8 +432,8 @@ describe('the Linux entries of the real manifest (every pinned value: versions, 
 
   describe('gphoto2: the Ubuntu 22.04 packages of gphoto2 and libgphoto2, one set per Linux key', () => {
     const SNAPSHOT = 'https://snapshot.ubuntu.com/ubuntu/20261222T000000Z/';
-    const COUNTS = { 'linux-x64': 56, 'linux-arm64': 55 };
-    const SIZES = { 'linux-x64': 21_982_840, 'linux-arm64': 21_491_862 };
+    const COUNTS = { 'linux-x64': 57, 'linux-arm64': 56 };
+    const SIZES = { 'linux-x64': 22_044_734, 'linux-arm64': 21_553_660 };
     const LARGEST = { 'linux-x64': 10_582_876, 'linux-arm64': 10_511_390 };
     const dir = '$' + '{dir}';
     const names = (key) => tools(key).gphoto2.parts.map((p) => p.name);
@@ -456,9 +524,9 @@ describe('the Linux entries of the real manifest (every pinned value: versions, 
 
   describe("perl: the Ubuntu 22.04 packages of Perl, which run ExifTool in the Linux app, one set per Linux key", () => {
     const SNAPSHOT = 'https://snapshot.ubuntu.com/ubuntu/20261222T000000Z/';
-    const SIZES = { 'linux-x64': 10_418_758, 'linux-arm64': 10_263_376 };
+    const SIZES = { 'linux-x64': 10_480_652, 'linux-arm64': 10_325_174 };
     const LARGEST = { 'linux-x64': 4_796_988, 'linux-arm64': 4_696_038 };
-    const PACKAGES = ['libbz2-1.0', 'libcrypt1', 'libdb5.3', 'libgdbm-compat4', 'libgdbm6', 'libperl5.34', 'perl-base', 'perl-modules-5.34'];
+    const PACKAGES = ['base-files', 'libbz2-1.0', 'libcrypt1', 'libdb5.3', 'libgdbm-compat4', 'libgdbm6', 'libperl5.34', 'perl-base', 'perl-modules-5.34'];
     const dir = '$' + '{dir}';
     const parts = (key) => tools(key).perl.parts;
 
@@ -476,7 +544,7 @@ describe('the Linux entries of the real manifest (every pinned value: versions, 
       }
     });
 
-    it('carries eight packages as pinned by the resolved set of each key: every URL on snapshot.ubuntu.com at one stamp, no two parts alike, the three of Perl at one version', () => {
+    it('carries nine packages (base-files among them) as pinned by the resolved set of each key: every URL on snapshot.ubuntu.com at one stamp, no two parts alike, the three of Perl at one version', () => {
       for (const key of KEYS) {
         assert.deepEqual(parts(key).map((p) => p.name), PACKAGES, key);
         assert.equal(parts(key).reduce((sum, p) => sum + p.size, 0), SIZES[key], key);
@@ -532,7 +600,7 @@ describe('the Linux entries of the real manifest (every pinned value: versions, 
         assert.equal(perl.sourceUrl, `${SNAPSHOT}pool/main/p/perl/perl_5.34.0-3ubuntu1.13.dsc`);
         assert.equal(perl.readOn, '2026-12-23');
         assert.deepEqual(perl.sources, ['jammy', 'jammy-updates', 'jammy-security'].flatMap((suite) => ['main', 'universe'].map((component) => `${SNAPSHOT}dists/${suite}/${component}/binary-${arch[key][1]}/Packages.xz`)));
-        assert.match(perl.builtByNote, new RegExp(`^8 Ubuntu 22\\.04 \\(jammy\\) packages for ${arch[key][1]}, `));
+        assert.match(perl.builtByNote, new RegExp(`^9 Ubuntu 22\\.04 \\(jammy\\) packages for ${arch[key][1]}, `));
         for (const image of IMAGES) assert.ok(perl.builtByNote.includes(image), `${key}: the note names ${image}`);
         assert.equal(perl.builtByNote.includes(ARCH), key === 'linux-x64', `${key}: archlinux is named for x64 only`);
         assert.match(perl.builtByNote, /ldd of perl and of every compiled module the packages install \(64 files\) lists 8 libraries/);
@@ -545,6 +613,99 @@ describe('the Linux entries of the real manifest (every pinned value: versions, 
 
     it('says nothing in its note that a public file may not say: no number of a decision, a task or a sprint', () => {
       for (const key of KEYS) assert.doesNotMatch(tools(key).perl.builtByNote, /\b(?:R\d{3,4}|D\d{2,3}|Task \d+|[Ss]print \d+)\b/);
+    });
+  });
+
+  describe('base-files: the common licence texts the copyright files of a set point to, one part in each set of each key', () => {
+    const URL_OF = (file) => `https://snapshot.ubuntu.com/ubuntu/20261222T000000Z/pool/main/b/base-files/${file}`;
+    /** base-files of the set's own release (focal for Hugin's, jammy for the others), as the Ubuntu index of the snapshot lists it. */
+    const BASE = {
+      focal: {
+        'linux-x64': { version: '11ubuntu5.8', file: 'base-files_11ubuntu5.8_amd64.deb', sha256: 'f92bb87ad4347c4b9c33c3e4f013a483ac637d65e56d330f429b0be7c1739a74', size: 60_332 },
+        'linux-arm64': { version: '11ubuntu5.8', file: 'base-files_11ubuntu5.8_arm64.deb', sha256: 'd1217a4e1cb5c984ca1d92e8b16c71934b2e66831c3d7052f4d586cb4b3278f9', size: 60_188 },
+      },
+      jammy: {
+        'linux-x64': { version: '12ubuntu4.7', file: 'base-files_12ubuntu4.7_amd64.deb', sha256: '543f50e12da693710e1d606af61029fa599cde7eb0eaee2c0e34fa47848f4533', size: 61_894 },
+        'linux-arm64': { version: '12ubuntu4.7', file: 'base-files_12ubuntu4.7_arm64.deb', sha256: 'efeb75569bd6b3dae48094109c95f02d057cf5178c090c1a13670c613b101ec1', size: 61_798 },
+      },
+    };
+    const RELEASE = { hugin: 'focal', gphoto2: 'jammy', perl: 'jammy' };
+
+    it('is a part with the exact pinned values of its release and architecture, and the one folder it keeps, in every set of both keys', () => {
+      for (const key of KEYS) {
+        for (const [name, release] of Object.entries(RELEASE)) {
+          const wanted = BASE[release][key];
+          const base = tools(key)[name].parts.find((p) => p.name === 'base-files');
+          assert.deepEqual(base, { name: 'base-files', version: wanted.version, file: wanted.file, url: URL_OF(wanted.file), sha256: wanted.sha256, size: wanted.size, keep: ['usr/share/common-licenses'] }, `${key}/${name}`);
+        }
+      }
+    });
+
+    it('is the first part of its set (the parts are in name order), and the only part of a set that has a keep', () => {
+      for (const key of KEYS) {
+        for (const name of Object.keys(RELEASE)) {
+          const { parts } = tools(key)[name];
+          assert.equal(parts[0].name, 'base-files', `${key}/${name}`);
+          assert.deepEqual(parts.filter((p) => p.keep !== undefined).map((p) => p.name), ['base-files'], `${key}/${name}`);
+        }
+      }
+    });
+
+    it('is within every per-part cap, and is no larger than the largest part the set already had', () => {
+      for (const key of KEYS) {
+        for (const name of Object.keys(RELEASE)) {
+          const { parts, maxBytes } = tools(key)[name];
+          const base = parts.find((p) => p.name === 'base-files');
+          assert.ok(base.size <= maxBytes, `${key}/${name}`);
+          assert.ok(base.size < Math.max(...parts.map((p) => p.size)), `${key}/${name}`);
+        }
+      }
+    });
+
+    it('keeps the copyright files of the set and asks no licenceFiles of it', () => {
+      for (const key of KEYS) {
+        for (const name of Object.keys(RELEASE)) {
+          assert.equal(tools(key)[name].keepCopyright, true, `${key}/${name}`);
+          assert.equal(tools(key)[name].licenceFiles, undefined, `${key}/${name}`);
+        }
+      }
+    });
+
+    it('says in the note of each set how many packages it has with base-files, and that it is there for its common licence texts only', () => {
+      for (const key of KEYS) {
+        for (const name of Object.keys(RELEASE)) {
+          const { builtByNote, parts } = tools(key)[name];
+          assert.match(builtByNote, new RegExp(`^${parts.length} Ubuntu`), `${key}/${name}`);
+          assert.match(builtByNote, /base-files of (?:focal|jammy), which is there for its common licence texts only \(usr\/share\/common-licenses, the one folder its keep holds; the copyright files of the other packages point to those texts\)/, `${key}/${name}`);
+          assert.ok(builtByNote.includes(name === 'hugin' ? 'base-files of focal' : 'base-files of jammy'), `${key}/${name} names its own release`);
+        }
+      }
+    });
+  });
+
+  describe('the texts of the Linux tools that are not sets', () => {
+    const win = () => real.platforms['win32-x64'].tools;
+
+    it('downloads rclone\'s, restic\'s and dnglab\'s texts as Windows does (the same project, tag, file, hash and size)', () => {
+      for (const key of KEYS) {
+        for (const name of ['rclone', 'restic', 'dnglab']) {
+          assert.deepEqual(tools(key)[name].licenceFiles, win()[name].licenceFiles, `${key}/${name}`);
+          assert.equal(tools(key)[name].licenceFiles.length, 1, `${key}/${name}`);
+          assert.ok(tools(key)[name].licenceFiles[0].url.includes(`/v${tools(key)[name].version}/`), `${key}/${name}: the URL names the version`);
+        }
+      }
+    });
+
+    it('keeps ffmpeg\'s own LICENSE.txt, the one file of the archive its entry already keeps', () => {
+      for (const key of KEYS) {
+        const { ffmpeg } = tools(key);
+        assert.deepEqual(ffmpeg.licenceFiles, [{ kept: 'LICENSE.txt' }], key);
+        assert.ok(ffmpeg.files.some((f) => f.to === 'LICENSE.txt'), `${key}: the file is one the entry keeps`);
+      }
+    });
+
+    it('gives a bz2 tool a download and never a kept file (it unpacks one program)', () => {
+      for (const key of KEYS) assert.equal(tools(key).restic.licenceFiles[0].kept, undefined, key);
     });
   });
 

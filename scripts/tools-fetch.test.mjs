@@ -80,7 +80,7 @@ const LIMITS = { maxEntries: 1000, maxUnpackedBytes: 10_000_000 };
 
 /** A manifest of four stand-in tools (a zip by name, a zip by find+beside, an MSI, a pip environment) served by the test's listener. */
 function manifestFor({ key = 'win32-x64', exe = '.exe', alpha = ALPHA, beta = BETA, msi = GAMMA_MSI } = {}) {
-  const zip = (name, buffer, files) => common([name], { kind: 'zip', url: server.url(`/${name}.zip`), file: `${name}-1.0.zip`, sha256: sha(buffer), size: buffer.length, maxBytes: 50_000_000, files, limits: LIMITS });
+  const zip = (name, buffer, files) => common([name], { kind: 'zip', url: server.url(`/${name}.zip`), file: `${name}-1.0.zip`, sha256: sha(buffer), size: buffer.length, maxBytes: 50_000_000, files, limits: LIMITS, licenceFiles: [{ kept: files[0].to }] });
   return {
     schema: 1,
     allowedHosts: ['127.0.0.1'],
@@ -90,7 +90,7 @@ function manifestFor({ key = 'win32-x64', exe = '.exe', alpha = ALPHA, beta = BE
         tools: {
           alpha: zip('alpha', alpha, [{ from: `alpha-1.0/alpha${exe}`, to: `alpha${exe}` }]),
           beta: zip('beta', beta, [{ find: `beta${exe}`, to: `bin/beta${exe}`, beside: true }]),
-          gamma: common(['gamma'], { kind: 'msi-admin', url: server.url('/gamma.msi'), file: 'gamma-1.0.msi', sha256: sha(msi), size: null, maxBytes: 1_000_000, root: { containing: 'bin/gamma' + exe }, alsoChecks: ['nona'], limits: LIMITS }),
+          gamma: common(['gamma'], { kind: 'msi-admin', url: server.url('/gamma.msi'), file: 'gamma-1.0.msi', sha256: sha(msi), size: null, maxBytes: 1_000_000, root: { containing: 'bin/gamma' + exe }, alsoChecks: ['nona'], limits: LIMITS, licenceFiles: [{ kept: 'bin/gamma' + exe }] }),
           delta: common(['delta', 'delta-debug'], { kind: 'pip-venv', requirements: 'scripts/delta-requirements.txt', pythonMinimum: '3.11', ships: false }),
         },
       },
