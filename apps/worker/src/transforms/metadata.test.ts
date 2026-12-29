@@ -972,6 +972,32 @@ describe('validate and create', () => {
     expect(await problems({ gpx_dir: path.join(roots, 'file.gpx') })).toEqual([{ path: 'gpx_dir', message: 'Not a folder' }]);
   });
 
+  it('saves a switched-off stamp whose tracks folder is missing, and tells a switched-on one it is not found', async () => {
+    const roots = path.join(dir, 'roots');
+    await mkdir(roots, { recursive: true });
+    vi.stubEnv('AIM_ALLOWED_ROOTS', roots);
+    const missing = path.join(roots, 'nope');
+    const config = MetadataConfigSchema.parse({ gpx_dir: missing });
+    expect(await metadataTransformer.validate!(config, {} as never, { enabled: false })).toEqual([]);
+    expect(await metadataTransformer.validate!(config, {} as never, { enabled: true })).toEqual([{ path: 'gpx_dir', message: 'Folder not found' }]);
+    // A file named as the folder is "Not a folder" only once the stamp is switched on.
+    await writeFile(path.join(roots, 'file.gpx'), 'x');
+    const file = MetadataConfigSchema.parse({ gpx_dir: path.join(roots, 'file.gpx') });
+    expect(await metadataTransformer.validate!(file, {} as never, { enabled: false })).toEqual([]);
+    expect(await metadataTransformer.validate!(file, {} as never, { enabled: true })).toEqual([{ path: 'gpx_dir', message: 'Not a folder' }]);
+  });
+
+  it('still refuses a relative tracks folder and one outside the allowed roots while switched off, and a missing folder at create()', async () => {
+    const roots = path.join(dir, 'roots');
+    await mkdir(roots, { recursive: true });
+    vi.stubEnv('AIM_ALLOWED_ROOTS', roots);
+    const off = { enabled: false };
+    const outside = await gpxDir('day.gpx', []);
+    expect(await metadataTransformer.validate!(MetadataConfigSchema.parse({ gpx_dir: 'tracks' }), {} as never, off)).toEqual([{ path: 'gpx_dir', message: 'Must be an absolute path' }]);
+    expect(await metadataTransformer.validate!(MetadataConfigSchema.parse({ gpx_dir: outside }), {} as never, off)).toEqual([{ path: 'gpx_dir', message: 'Must be under AIM_ALLOWED_ROOTS' }]);
+    expect(() => metadataTransformer.create('x', MetadataConfigSchema.parse({ gpx_dir: path.join(roots, 'nope') }))).toThrow('gpx_dir: Folder not found');
+  });
+
   it('refuses the config folder as the tracks folder when any folder is allowed', async () => {
     const configDir = path.join(dir, 'cfg');
     await mkdir(path.join(configDir, 'tracks'), { recursive: true });

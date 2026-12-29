@@ -87,7 +87,7 @@ interface ExporterType<C extends z.ZodType = z.ZodType> {
   supportsTest?: boolean;
   hint?: string; // a sentence Settings shows under each instance's name, see Exporters
   create(instanceId: string, config: z.infer<C>): Exporter;
-  validate?(config: z.infer<C>, settings: AppSettings): Problems | Promise<Problems>; // on save, see Exporters
+  validate?(config: z.infer<C>, settings: AppSettings, context?: { enabled: boolean }): Problems | Promise<Problems>; // on save, see Exporters
 }
 interface Exporter {
   validate(ctx?: Pick<ExportContext, 'bytesTotal'>): Promise<string[]>;
@@ -102,7 +102,7 @@ interface TransformerType<C extends z.ZodType = z.ZodType> {
   displayName: string;
   config: C;
   create(instanceId: string, config: z.infer<C>, group?: ResolvedGroup): Transformer; // `group`: see Groups
-  validate?(config: z.infer<C>, settings: AppSettings): Problems | Promise<Problems>; // see Transforms
+  validate?(config: z.infer<C>, settings: AppSettings, context?: { enabled: boolean }): Problems | Promise<Problems>; // see Transforms
   groups?: true | GroupDefaults; // the type takes one group of files per call (Groups)
 }
 interface GroupDefaults { by?: 'sequence' | 'bracket' | 'folder'; max_gap_s?: number; min_files?: number; same_camera?: boolean }
@@ -132,7 +132,7 @@ interface SourceType<C extends z.ZodType = z.ZodType> {
   config: C;
   capabilities: SourceCapabilities;
   create(instanceId: string, config: z.infer<C>, deps: SourceDeps): Source;
-  validate?(config: z.infer<C>, settings: AppSettings): Problems | Promise<Problems>;
+  validate?(config: z.infer<C>, settings: AppSettings, context?: { enabled: boolean }): Problems | Promise<Problems>;
 }
 type Problems = Array<{ path: string; message: string }>;
 interface SourceCapabilities {
@@ -313,7 +313,11 @@ The Settings form for an instance is generated from the input JSON Schema of `co
   config (the Script exporter refuses a script outside `/config/scripts` there, at `script`, and the
   Manifest exporter a folder outside `AIM_ALLOWED_ROOTS`, at `root`). It
   is the same hook transforms and sources have, and may be async. The instance's own `validate()`
-  still runs at job start.
+  still runs at job start. The hook's third argument, `context`, says whether the instance is switched
+  on (`{ enabled: boolean }`); it is absent when the caller does not know, and a hook written with two
+  parameters keeps working. A check that looks for a folder or file on this machine should skip that look
+  while `enabled` is false: a switched-off instance is saved even when its folder or file is missing, and
+  the check runs when it is switched on. Checks of a value's shape stay the same either way.
 - An exporter instance gets one `export(files, ctx)` call per job, with the job's files (on a
   retry, only the ones it failed) and the files transforms derived from them. Instances run one
   after another, in their `order`.
@@ -470,7 +474,10 @@ an earlier one derived.
 - `validate(config, settings)` is optional, as for a source type (see Sources): it runs when Settings
   are saved, after the config passed its schema, with the whole settings document, and may be
   `async`. It returns `{ path, message }` problems, `path` relative to the config. A built-in
-  transform uses it to refuse a path option (a LUT file, a GPX folder) outside `AIM_ALLOWED_ROOTS`.
+  transform uses it to refuse a path option (a LUT file, a GPX folder) outside `AIM_ALLOWED_ROOTS`. As
+  for an exporter, a third argument `{ enabled: boolean }` says whether the instance is switched on: the
+  built-in transforms leave a missing GPX folder or LUT file unreported while it is off and report it
+  when it is switched on.
 - A transform that throws fails that file only. The original goes on to the exporters unchanged,
   and the job ends `partial` at best.
 - The job log names the failure, with the variant for a derived file:
@@ -689,9 +696,10 @@ The rules:
 - A source that has something to plug in (`mounts`, `camera` or `removable`) names the hardware in
   `vendor` and `model`, and Dashboard shows those. For any other source the Dashboard row shows the
   instance's name ("Studio NAS"), so `vendor` and `model` can stay empty.
-- `validate(config, settings)` is optional. It runs when Settings are saved, after the config has
+- `validate(config, settings, context)` is optional. It runs when Settings are saved, after the config has
   passed its schema. `settings` is the whole settings document being saved (`exporters`, `sources`,
-  …), so a type can check its config against the rest. It returns problems as `{ path, message }` with `path` relative to the config
+  …), so a type can check its config against the rest. `context` is `{ enabled: boolean }`, whether the
+  instance is switched on, as for an exporter (a check of two parameters never sees it). It returns problems as `{ path, message }` with `path` relative to the config
   (`dir`, or `''` for the whole config); Settings shows them under the field. The built-in `drop`
   type uses it to refuse a folder that overlaps a folder exporter's root. It may be an `async`
   function: AIM awaits it. A throw or a rejection, or an answer that is not a list of such problems,

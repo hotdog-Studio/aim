@@ -39,6 +39,9 @@ function CardDeleted(): ReactElement {
   );
 }
 
+/** Where the last-seen time goes for a card whose row came from a settings file and has not been plugged in here. */
+const NOT_SEEN_YET = 'Not seen on this machine yet';
+
 const counted = (n: number, noun: string): string => `${n} ${noun}${n === 1 ? '' : 's'}`;
 
 export interface CardRowProps {
@@ -52,7 +55,7 @@ export interface CardRowProps {
 /**
  * One bordered block per card ever seen. Line one: the name with its inline edit, label,
  * vendor and model, size, id, the rules tags and the Ignored toggle; line two: last seen (in
- * `tz`), imports and files. Under them the history and the rules form, and Forget history and
+ * `tz`, or "Not seen on this machine yet" for a card never plugged in here), imports and files. Under them the history and the rules form, and Forget history and
  * Delete card. A deleted card's row is replaced by one "Card deleted" line; its `<li>` stays until the next load.
  * The row keeps the card in its own state and takes each PATCH's answer, so no reload is needed.
  * Its controls' names end with the card's for screen readers (OfCard), as every row has the same.
@@ -123,8 +126,14 @@ export function CardRow({ volume: initial, rules: initialRules, context, tz }: R
         </ul>
       )}
       <p className={MUTED}>
-        {'last seen '}
-        <span data-volatile>{formatTimestamp(volume.last_seen, tz)}</span>
+        {volume.last_seen === null ? (
+          NOT_SEEN_YET
+        ) : (
+          <>
+            {'last seen '}
+            <span data-volatile>{formatTimestamp(volume.last_seen, tz)}</span>
+          </>
+        )}
         {` · ${counted(volume.job_count, 'import')} · ${counted(volume.file_count, 'file')}`}
       </p>
       <div className="mt-1 flex flex-wrap items-start gap-x-4 gap-y-1">

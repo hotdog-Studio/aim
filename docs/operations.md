@@ -1814,6 +1814,8 @@ only to lock it; no data goes through that handle, [above](#unmount-and-eject-on
   Delete card. Each takes an inline confirmation; none opens a dialog.
 - Under a card's row, **History** lists its latest 20 imports (date, status, files, size), each linking to the job, and a link to all of
   them on the Jobs page filtered to the card.
+- A card that has not been plugged in on this machine yet (its record came from a settings file) reads "Not seen on this machine yet"
+  where the last-seen time goes. At its first plug-in its first-seen time is set, and it counts as a known card: "Ask on new card" does not hold it.
 - A card's rules are what it overrides of the settings: see [A card's rules](#a-cards-rules).
 - Delete card, Forget history and Clear thumbnails (Settings, Account and storage) wait up to 30 seconds for the import service
   (other calls to it wait 10).
@@ -2346,7 +2348,8 @@ saying why. On Windows and macOS (macOS: same code, not tried on a Mac) the opti
 (`Hardware encoding (vaapi) is not available: VAAPI and QSV need a Linux render device, which Windows does not have; encoding in software`, `qsv` in place of `vaapi` for that option), without asking ffmpeg which encoders it has. The setting's text in Settings begins "Linux only".
 
 **LUT.** The file must be a `.cube` under `AIM_ALLOWED_ROOTS` and exist; Settings refuses it
-otherwise when you save, and the transform checks again when the job starts.
+otherwise when you save, and the transform checks again when the job starts. A switched-off transform is saved even
+when its LUT file is missing (the name and place are still checked); the check for the file runs when it is switched on.
 
 ### HEIC and HEIF to JPEG
 
@@ -2558,7 +2561,7 @@ Applies to photos and videos; an audio file passes through.
 | Copyright | empty | The rights notice (XMP `Rights`), also a template: `© {YYYY} Jane Doe` gives each photo its own year. |
 | Keywords | none | One per line, added to the keywords the file has (XMP `Subject`). Templates work: `{card}`, `{camera}`. |
 | Tag the job and the card | off | Adds the keywords `aim:job=<id>` and the card's nickname (its label when it has no nickname). |
-| GPX tracks folder | none | A folder under `AIM_ALLOWED_ROOTS` with `.gpx` files. A photo taken while a track covers it is geotagged. |
+| GPX tracks folder | none | A folder under `AIM_ALLOWED_ROOTS` with `.gpx` files. A photo taken while a track covers it is geotagged. A switched-off stamp is saved even when its folder is missing; the check runs when it is switched on. |
 | Let a track replace the camera’s position | off | Off: a file that already has a GPS position (a phone, a camera with GPS) keeps it, and the track geotags only the others. On: the track’s position replaces it. |
 | Longest gap to a track point (s) | 300 | A photo further than this from the nearest track point gets no position. |
 | Write | Sidecar | **Sidecar**: an `.xmp` beside each file. **Copy**: a stamped copy of each file (variant `stamped`, or `<variant>-stamped` for a derived file such as a share copy). |

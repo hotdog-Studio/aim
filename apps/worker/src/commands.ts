@@ -2,6 +2,7 @@ import { mkdir } from 'node:fs/promises';
 import path from 'node:path';
 import type { Readable } from 'node:stream';
 import { and, desc, eq, isNull, ne, or } from 'drizzle-orm';
+import { z } from 'zod';
 import { importedFileExporters, importedFiles, indexedFilesSql, jobFiles, jobs, volumes } from '@aim/core/db';
 import type { Db, JobFileRow, VolumeRow } from '@aim/core/db';
 import { isDropVolume } from '@aim/core/drop';
@@ -16,7 +17,10 @@ import { CAMERA_BUSY_MESSAGE, CAMERA_UNREACHABLE_MESSAGE } from '@aim/core/plugi
 import type { TestResult } from '@aim/core/plugins';
 import { VolumePatchSchema, parseRules, resolveSettings, validateRules } from '@aim/core/rules';
 import type { CardRules, VolumePatch } from '@aim/core/rules';
+import { AppSettingsSchema } from '@aim/core/settings';
 import type { AppSettings } from '@aim/core/settings';
+import { SettingsFileCardSchema } from '@aim/core/settings-file';
+import type { SettingsFileCard } from '@aim/core/settings-file';
 import { UploadManifestSchema, uploadVolumeId } from '@aim/core/upload';
 import type { UploadCheck, UploadManifest, UploadOffsets } from '@aim/core/upload';
 import type { Bus } from './bus.ts';
@@ -29,6 +33,8 @@ import { keepCameraState } from './sources/ptpip-guids.ts';
 import { listDirs, pickerRoots } from './fsdirs.ts';
 import type { DirListing } from './fsdirs.ts';
 import { scrubUserinfo } from './http-url.ts';
+import { missingPaths } from './missing-paths.ts';
+import type { MissingPath } from './missing-paths.ts';
 import { freeBytes } from './fsutil.ts';
 import { pickInstances } from './importer/instances.ts';
 import { cardName } from './importer/state.ts';
@@ -65,6 +71,20 @@ export interface WorkerCommands {
    * `clock_offset` is stored inside the rules.
    */
   patchVolume(id: string, patch: VolumePatch): Promise<VolumeRow>;
+  /**
+   * Several cards at once, from a settings file. Each card's rules are checked against `input.settings`, the document as it will be after the
+   * load (not the loaded one): the rules' own check, the exporter overrides and the after-import rule, as `patchVolume` checks them. A trial
+   * writes nothing. Otherwise, when no card has an error, one transaction writes them all: a new row gets the id, nickname, ignored flag,
+   * rules, label, vendor, model, file system and size, and no first-seen or last-seen time; a known row gets its nickname, ignored flag and
+   * rules replaced and nothing else. Each connected card is then judged again. With any error nothing is written (`written` false) and every
+   * card's errors are given, in the order sent. A body that does not parse is a ZodError (400).
+   */
+  importCards(input: ImportCardsInput): Promise<ImportCardsAnswer>;
+  /**
+   * The folder and file fields of the document (by the marks in each type's schema, and the script exporter's `script`) whose local path is not
+   * on this machine. A remote value (`s3:`, `https://…`) is never reported. A body that does not parse is a ZodError (400).
+   */
+  missingPaths(settings: AppSettings): Promise<MissingPath[]>;
   /**
    * Forgets the card's dedupe index, and a drop folder's stored fingerprint, so its next job
    * imports it in full; ConflictError while a job for it is queued or running.
@@ -117,6 +137,21 @@ export interface WorkerCommands {
   /** Goes on with what has arrived: the files not received fail `not_received`. */
   finishUpload(jobId: number): Promise<void>;
 }
+
+/** What `importCards` takes: the cards of a settings file, the document as it will be after the load, and whether this is only a check. */
+export interface ImportCardsInput {
+  cards: SettingsFileCard[];
+  settings: AppSettings;
+  trial: boolean;
+}
+
+/** `written` is true only when the cards were written; each card's errors are `{ path, message }` as `patchVolume`'s. */
+export interface ImportCardsAnswer {
+  written: boolean;
+  cards: Array<{ id: string; errors: FieldError[] }>;
+}
+
+const ImportCardsBodySchema = z.object({ cards: z.array(SettingsFileCardSchema), settings: AppSettingsSchema, trial: z.boolean() });
 
 export interface CommandDeps {
   db: Db;
@@ -237,6 +272,40 @@ async function overrideErrors(rules: CardRules, app: AppSettings, plugins: Plugi
       .map((issue) => ({ path: `${at}.${issue.path}`, message: issue.message }));
   });
   return (await Promise.all(checks)).flat();
+}
+
+/** A card's rules as they are stored: the text, or none when nothing is set in them. */
+function storedRules(rules: CardRules | null): string | null {
+  return rules !== null && Object.values(rules).some((v) => v !== undefined) ? JSON.stringify(rules) : null;
+}
+
+/** What is wrong with a card's rules under `app`, the document it will be in: the three checks `patchVolume` makes. */
+async function cardErrors(card: SettingsFileCard, app: AppSettings, deps: CommandDeps): Promise<FieldError[]> {
+  const { rules } = card;
+  if (rules === null) return [];
+  return [
+    ...validateRules(rules, app).map((message) => ({ path: 'rules', message })),
+    ...(await overrideErrors(rules, app, deps.plugins)),
+    ...(await afterImportErrors(rules, card.id, deps.devices)),
+  ];
+}
+
+/**
+ * Writes the cards in one transaction. A card with no row gets one: no first-seen and no last-seen time, so the Cards page shows it as not seen
+ * here yet and its first plug-in sets them. A card with a row has its nickname, ignored flag and rules replaced and nothing else.
+ */
+function writeCards(db: Db, cards: SettingsFileCard[]): void {
+  db.transaction((tx) => {
+    for (const card of cards) {
+      const own = { nickname: card.nickname === '' ? null : card.nickname, ignored: Number(card.ignored), rules: storedRules(card.rules) };
+      if (tx.select({ id: volumes.id }).from(volumes).where(eq(volumes.id, card.id)).get() === undefined) {
+        const { id, label, vendor, model, fstype, size } = card;
+        tx.insert(volumes).values({ id, label, vendor, model, fstype, size, ...own }).run();
+      } else {
+        tx.update(volumes).set(own).where(eq(volumes.id, card.id)).run();
+      }
+    }
+  });
 }
 
 interface SampleBase {
@@ -423,6 +492,24 @@ export function makeCommands(deps: CommandDeps): WorkerCommands {
       if (!(await devices.reevaluate(id))) devices.announce(id);
       return volumeRow(db, id)!;
     },
+
+    async importCards(input) {
+      const { cards, settings: app, trial } = ImportCardsBodySchema.parse(input);
+      const answered = await Promise.all(cards.map(async (card) => ({ id: card.id, errors: await cardErrors(card, app, deps) })));
+      if (trial || answered.some((c) => c.errors.length > 0)) return { written: false, cards: answered };
+      writeCards(db, cards);
+      // As a patch does: a connected card is judged again, and shown again when that changed nothing it shows (its nickname).
+      await Promise.all(
+        cards
+          .filter((card) => devices.get(card.id) !== undefined)
+          .map(async (card) => {
+            if (!(await devices.reevaluate(card.id))) devices.announce(card.id);
+          }),
+      );
+      return { written: true, cards: answered };
+    },
+
+    missingPaths: (given) => missingPaths(AppSettingsSchema.parse(given), deps.plugins, deps.env),
 
     forgetHistory: (id) =>
       afterTick(() => {

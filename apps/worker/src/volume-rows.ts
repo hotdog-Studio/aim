@@ -10,7 +10,8 @@ export function volumeRow(db: Db, volumeId: string): VolumeRow | undefined {
 
 /**
  * Writes the card's row from what `info` reports, at `at`: inserted when it has none (`isNew`), else
- * updated and seen again (its nickname, rules and ignored flag are kept). Returns the row as written.
+ * updated and seen again (its nickname, rules and ignored flag are kept). A row with no first-seen time is one a settings file
+ * made before the card was ever plugged in here: it gets the time now and counts as known (`isNew` stays false). Returns the row as written.
  */
 export function writeVolume(
   db: Db,
@@ -24,14 +25,15 @@ export function writeVolume(
     fstype: info.fstype,
     size: info.size,
   };
-  const isNew = volumeRow(db, info.id) === undefined;
+  const existing = volumeRow(db, info.id);
+  const isNew = existing === undefined;
   if (isNew) {
     db.insert(volumes)
       .values({ id: info.id, ...meta, first_seen: at, last_seen: at })
       .run();
   } else {
     db.update(volumes)
-      .set({ ...meta, last_seen: at })
+      .set({ ...meta, last_seen: at, first_seen: existing.first_seen ?? at })
       .where(eq(volumes.id, info.id))
       .run();
   }

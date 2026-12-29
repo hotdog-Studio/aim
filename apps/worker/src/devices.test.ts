@@ -168,6 +168,34 @@ describe('DeviceManager', () => {
     expect(enqueued).toEqual([['fake-basic', 'auto']]);
   });
 
+  it('sets the first-seen time of a card whose row came from a settings file at its first plug-in, and keeps what the file brought', async () => {
+    await card('basic');
+    // A row as the settings file's write makes it: no first-seen and no last-seen time.
+    db.insert(volumes).values({ id: 'fake-basic', nickname: 'From file', ignored: 0, rules: JSON.stringify({ auto_import: false }), label: 'FILE_LABEL' }).run();
+    const dm = make();
+    await dm.tick();
+    const row = db.select().from(volumes).where(eq(volumes.id, 'fake-basic')).get();
+    expect(row?.first_seen).toBe('2026-01-01T00:00:00.000Z');
+    expect(row?.last_seen).toBe('2026-01-01T00:00:00.000Z');
+    expect(row).toMatchObject({ nickname: 'From file', rules: JSON.stringify({ auto_import: false }) });
+    // Seen again later, the first-seen time stays.
+    const first = row?.first_seen;
+    clock += 60_000;
+    await dm.tick();
+    expect(db.select().from(volumes).where(eq(volumes.id, 'fake-basic')).get()?.first_seen).toBe(first);
+  });
+
+  it('imports at once a card whose row came from a settings file, though "Ask on new card" is on, and does not wait', async () => {
+    await card('basic');
+    settingsDoc.general.ask_on_new_card = true;
+    db.insert(volumes).values({ id: 'fake-basic', nickname: 'From file', ignored: 0 }).run();
+    const dm = make();
+    await dm.tick();
+    expect(dm.get('fake-basic')?.state).toBe('importing');
+    expect(dm.get('fake-basic')?.message).not.toBe('New card: set rules or import');
+    expect(enqueued).toEqual([['fake-basic', 'auto']]);
+  });
+
   it('waits when auto_import is off', async () => {
     await card('basic');
     settingsDoc.general.auto_import = false;

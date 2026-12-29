@@ -177,6 +177,48 @@ paths:
                 properties:
                   warnings: { type: array, items: { type: string } }
         '401': { $ref: '#/components/responses/Unauthorized' }
+  /settings/missing-paths:
+    post:
+      operationId: settingsMissingPaths
+      tags: [Settings]
+      summary: Which folders and files a settings document names that are not on this machine
+      description: |
+        Called by the web when it reads a settings file. Looks, for every instance in the document (switched on or off), at each field its
+        type marks as a folder or a file (a Folder exporter's `root`, the Metadata transform's GPX folder, the Video transform's LUT file, a
+        drop folder's `dir`, a Restic repository, a Manifest's folder) and at the Script exporter's `script`, which is looked for in the
+        scripts folder as the exporter finds it when it runs. Only a non-empty local path that does not exist is named; a remote value
+        (`s3:`, `b2:`, `rest:`, `rclone:`, `sftp:`, `<scheme>://`) never is. The answer is yes or no for each field and nothing else about
+        the path. The body may be up to 8 MiB.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [settings]
+              properties:
+                settings: { $ref: 'openapi.yaml#/components/schemas/AppSettings' }
+      responses:
+        '200':
+          description: The fields whose path is not here, in list order (exporters, transforms, notifiers, sources); empty when none.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [missing]
+                properties:
+                  missing:
+                    type: array
+                    items:
+                      type: object
+                      required: [list, id, field, path]
+                      properties:
+                        list: { type: string, enum: [exporters, transforms, notifiers, sources] }
+                        id: { type: string, description: The instance's id. }
+                        field: { type: string, description: The field inside the instance's config, as a dotted path. }
+                        path: { type: string, description: The value the document has. }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
   /plugins:
     get:
       operationId: listPlugins
@@ -288,6 +330,49 @@ paths:
         '401': { $ref: '#/components/responses/Unauthorized' }
         '404': { $ref: '#/components/responses/NotFound' }
         '409': { $ref: '#/components/responses/Conflict' }
+  /volumes/import:
+    post:
+      operationId: importCards
+      tags: [Commands]
+      summary: Write several cards at once, from a settings file
+      description: |
+        Each card's rules are checked against `settings`, the document as it will be after the load, not the one the worker has loaded:
+        the rules' own check, the exporter overrides and the after-import rule, as a change of one card is checked. A trial writes nothing.
+        Otherwise, when no card has an error, one transaction writes them all: a card the worker has no row for gets one with its nickname,
+        ignored flag, rules, label, vendor, model, file system and size and no first-seen or last-seen time; a card it has gets its
+        nickname, ignored flag and rules replaced and nothing else. Each connected card is then judged again. When any card has an error
+        nothing is written. A card with errors is still a 200; only a body that does not parse is a 400. The body may be up to 8 MiB.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [cards, settings, trial]
+              properties:
+                cards: { type: array, items: { $ref: '#/components/schemas/SettingsFileCard' } }
+                settings: { $ref: 'openapi.yaml#/components/schemas/AppSettings' }
+                trial: { type: boolean, description: Only check the cards and write nothing. }
+      responses:
+        '200':
+          description: Whether the cards were written, and each card's errors in the order sent.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [written, cards]
+                properties:
+                  written: { type: boolean, description: False for a trial and when any card has an error. }
+                  cards:
+                    type: array
+                    items:
+                      type: object
+                      required: [id, errors]
+                      properties:
+                        id: { type: string }
+                        errors: { type: array, items: { $ref: 'openapi.yaml#/components/schemas/FieldError' } }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
   /volumes/{id}:
     parameters:
       - $ref: '#/components/parameters/Id'
@@ -712,6 +797,20 @@ components:
         application/json:
           schema: { $ref: '#/components/schemas/Error' }
   schemas:
+    SettingsFileCard:
+      description: One card as a settings file holds it. The clock offset and the after-import rule are inside `rules`.
+      type: object
+      required: [id, nickname, ignored, rules, label, vendor, model, fstype, size]
+      properties:
+        id: { type: string, minLength: 1 }
+        nickname: { type: [string, 'null'], maxLength: 80 }
+        ignored: { type: boolean }
+        rules: { $ref: 'openapi.yaml#/components/schemas/VolumePatch/properties/rules' }
+        label: { type: [string, 'null'] }
+        vendor: { type: [string, 'null'] }
+        model: { type: [string, 'null'] }
+        fstype: { type: [string, 'null'] }
+        size: { type: [number, 'null'] }
     Error:
       type: object
       required: [error]

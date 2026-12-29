@@ -634,6 +634,26 @@ describe('video transformer: the config checks', () => {
     expect(await problems({ lut: 'luts/a.cube' })).toEqual([{ path: 'lut', message: 'Must be an absolute path' }]);
   });
 
+  it('saves a switched-off transform whose LUT file is missing, and tells a switched-on one it is not found', async () => {
+    const gone = videoTransformer.config.parse({ lut: path.join(roots, 'luts', 'gone.cube') });
+    expect(await videoTransformer.validate!(gone, settings, { enabled: false })).toEqual([]);
+    expect(await videoTransformer.validate!(gone, settings, { enabled: true })).toEqual([{ path: 'lut', message: 'File not found' }]);
+    // A folder named as the file is "Not a file" only once the transform is switched on.
+    const folder = videoTransformer.config.parse({ lut: path.join(roots, 'luts', 'folder.cube') });
+    await mkdir(path.join(roots, 'luts', 'folder.cube'));
+    expect(await videoTransformer.validate!(folder, settings, { enabled: false })).toEqual([]);
+    expect(await videoTransformer.validate!(folder, settings, { enabled: true })).toEqual([{ path: 'lut', message: 'Not a file' }]);
+  });
+
+  it('still refuses a LUT of the wrong kind, a relative one and one outside the roots while switched off', async () => {
+    const off = { enabled: false };
+    const check = (cfg: Record<string, unknown>) => videoTransformer.validate!(videoTransformer.config.parse(cfg), settings, off);
+    expect(await check({ lut: path.join(roots, 'luts', 'a.txt') })).toEqual([{ path: 'lut', message: 'Must be a .cube file' }]);
+    expect(await check({ lut: 'luts/a.cube' })).toEqual([{ path: 'lut', message: 'Must be an absolute path' }]);
+    expect(await check({ lut: path.join(dir, 'elsewhere.cube') })).toEqual([{ path: 'lut', message: 'Must be under AIM_ALLOWED_ROOTS' }]);
+    expect(await check({ max_height: 100 })).toEqual([{ path: 'max_height', message: 'Must be at least 240' }]);
+  });
+
   it('rejects a max_height under 240', async () => {
     expect(await problems({ max_height: 239 })).toEqual([{ path: 'max_height', message: 'Must be at least 240' }]);
     expect(await problems({ max_height: 240 })).toEqual([]);

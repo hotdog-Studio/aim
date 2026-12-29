@@ -701,8 +701,8 @@ export async function createWorker(opts: WorkerOptions): Promise<WorkerHandle> {
       settings,
       plugins: () => plugins.describe(),
       pluginErrors: () => plugins.errors,
-      validateInstanceConfig: (kind, typeId, config, settings) =>
-        plugins.validateInstanceConfig(kind, typeId, config, settings),
+      validateInstanceConfig: (kind, typeId, config, settings, context) =>
+        plugins.validateInstanceConfig(kind, typeId, config, settings, context),
       toolLookup,
       platform: opts.platform,
       env,

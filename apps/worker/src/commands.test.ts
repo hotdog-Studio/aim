@@ -198,7 +198,7 @@ async function held(worker: TestWorker, id: number): Promise<void> {
 
 // Each case plugs a card in and imports it over HTTP: file copies and child processes, which a loaded box needs longer than vitest's 5 s for.
 describe('worker commands', { timeout: 20_000 }, () => {
-  const CARDS = ['import', 'busy', 'holder', 'queued', 'pulled', 'failing', 'retry', 'patch', 'rules', 'ignore', 'skipped', 'reignore', 'history', 'floor', 'forget', 'twice', 'subset', 'erase', 'erase2', 'renew', 'preview', 'unmount', 'plugme', 'guid'];
+  const CARDS = ['import', 'busy', 'holder', 'queued', 'pulled', 'failing', 'retry', 'patch', 'rules', 'ignore', 'skipped', 'reignore', 'history', 'floor', 'forget', 'twice', 'subset', 'erase', 'erase2', 'renew', 'preview', 'unmount', 'plugme', 'guid', 'impknown', 'impconn'];
   let scratch: string;
   let cards: string;
   let roots: string;
@@ -403,6 +403,118 @@ describe('worker commands', { timeout: 20_000 }, () => {
       expect(deviceIn(await stateOf(worker), 'fake-ignore')).toMatchObject({ state: 'ignored' });
       await send(worker, 'PATCH', '/volumes/fake-ignore', { ignored: false });
       expect(deviceIn(await stateOf(worker), 'fake-ignore')).toMatchObject({ state: 'waiting', message: 'Auto-import is off' });
+    });
+  });
+
+  describe('POST /volumes/import', () => {
+    type Answer = { written: boolean; cards: Array<{ id: string; errors: Array<{ path: string; message: string }> }> };
+    const fileCard = (id: string, extra: Record<string, unknown> = {}) => ({
+      id,
+      nickname: 'From file',
+      ignored: false,
+      rules: null,
+      label: 'FILE_LABEL',
+      vendor: 'FileVendor',
+      model: 'FileModel',
+      fstype: 'exfat',
+      size: 1234,
+      ...extra,
+    });
+    const folderAt = (id: string, root: string) => ({ id, type: 'folder', name: id, order: 0, enabled: true, config: { root } });
+    const importCards = (cardsIn: unknown[], doc: Record<string, unknown> = {}, trial = false) =>
+      json<Answer>(worker.post('/volumes/import', { cards: cardsIn, settings: doc, trial }));
+
+    it('writes a new card with its nickname, ignored flag and rules, and no seen times', async () => {
+      const rules = { auto_import: false, clock_offset: '+1h' };
+      const answer = await importCards([fileCard('imp-new', { rules, ignored: true })]);
+      expect(answer).toEqual({ written: true, cards: [{ id: 'imp-new', errors: [] }] });
+      expect(volumeOf(worker, 'imp-new')).toEqual({
+        id: 'imp-new',
+        label: 'FILE_LABEL',
+        vendor: 'FileVendor',
+        model: 'FileModel',
+        fstype: 'exfat',
+        size: 1234,
+        nickname: 'From file',
+        ignored: 1,
+        rules: JSON.stringify(rules),
+        first_seen: null,
+        last_seen: null,
+        source_state: null,
+        history_floor: null,
+      });
+    });
+
+    it('stores no rules for a card whose rules are empty', async () => {
+      await importCards([fileCard('imp-bare', { rules: {} })]);
+      expect(volumeOf(worker, 'imp-bare')?.rules).toBeNull();
+    });
+
+    it('replaces a known card\'s nickname, ignored flag and rules, and nothing else of it', async () => {
+      await plug(worker, 'impknown');
+      const before = volumeOf(worker, 'fake-impknown')!;
+      worker.db.update(volumes).set({ nickname: 'Old', rules: JSON.stringify({ auto_import: true }) }).where(eq(volumes.id, 'fake-impknown')).run();
+      const answer = await importCards([fileCard('fake-impknown', { rules: { auto_import: false }, nickname: 'New' })]);
+      expect(answer.written).toBe(true);
+      expect(volumeOf(worker, 'fake-impknown')).toEqual({ ...before, nickname: 'New', ignored: 0, rules: JSON.stringify({ auto_import: false }) });
+    });
+
+    it('checks the rules against the document as it will be, not the one loaded', async () => {
+      // `extra` is in the document sent, not in the loaded one; `nas` is loaded, not in the one sent.
+      const doc = { exporters: [folderAt('extra', path.join(scratch, 'extra'))] };
+      const accepted = await importCards([fileCard('imp-extra', { rules: { exporters: ['extra'] } })], doc);
+      expect(accepted).toEqual({ written: true, cards: [{ id: 'imp-extra', errors: [] }] });
+      expect(JSON.parse(volumeOf(worker, 'imp-extra')?.rules ?? 'null')).toEqual({ exporters: ['extra'] });
+      const refused = await importCards([fileCard('imp-loaded', { rules: { exporters: ['nas'] } })], doc);
+      expect(refused).toEqual({ written: false, cards: [{ id: 'imp-loaded', errors: [{ path: 'rules', message: 'Exporter "nas" no longer exists' }] }] });
+      expect(volumeOf(worker, 'imp-loaded')).toBeUndefined();
+    });
+
+    it('refuses rules naming an exporter that is in neither document, and writes no card at all, giving every card\'s errors', async () => {
+      worker.db.insert(volumes).values({ id: 'imp-known-row', nickname: 'Before' }).run();
+      const answer = await importCards([
+        fileCard('imp-fine', { nickname: 'Fine' }),
+        fileCard('imp-bad', { rules: { exporters: ['nope'] } }),
+        fileCard('imp-known-row', { nickname: 'Not written' }),
+        fileCard('imp-after', { rules: { after_import: 'move' } }),
+      ]);
+      expect(answer).toEqual({
+        written: false,
+        cards: [
+          { id: 'imp-fine', errors: [] },
+          { id: 'imp-bad', errors: [{ path: 'rules', message: 'Exporter "nope" no longer exists' }] },
+          { id: 'imp-known-row', errors: [] },
+          { id: 'imp-after', errors: [{ path: 'rules', message: 'After import applies to drop folder cards only' }] },
+        ],
+      });
+      expect(volumeOf(worker, 'imp-fine')).toBeUndefined();
+      expect(volumeOf(worker, 'imp-bad')).toBeUndefined();
+      expect(volumeOf(worker, 'imp-known-row')?.nickname).toBe('Before');
+    });
+
+    it("checks an exporter override with the type's own config schema, on the document sent", async () => {
+      const doc = { exporters: [folderAt('extra', path.join(scratch, 'extra'))] };
+      const answer = await importCards([fileCard('imp-override', { rules: { exporter_overrides: { extra: { folder_template: '{YYYY}/{nope}' } } } })], doc);
+      expect(answer.written).toBe(false);
+      expect(answer.cards[0]?.errors).toEqual([{ path: 'rules.exporter_overrides.extra.folder_template', message: expect.any(String) }]);
+    });
+
+    it('writes nothing in a trial and answers no errors for valid cards, and the errors for invalid ones', async () => {
+      const valid = await importCards([fileCard('imp-trial')], {}, true);
+      expect(valid).toEqual({ written: false, cards: [{ id: 'imp-trial', errors: [] }] });
+      expect(volumeOf(worker, 'imp-trial')).toBeUndefined();
+      const invalid = await importCards([fileCard('imp-trial-bad', { rules: { exporters: ['nope'] } })], {}, true);
+      expect(invalid.cards[0]?.errors).toEqual([{ path: 'rules', message: 'Exporter "nope" no longer exists' }]);
+      expect(volumeOf(worker, 'imp-trial-bad')).toBeUndefined();
+    });
+
+    it('re-evaluates a connected card: the nickname shows and an ignored flag takes it off the waiting list', async () => {
+      await plug(worker, 'impconn');
+      const answer = await importCards([fileCard('fake-impconn', { nickname: 'Plugged', ignored: true })]);
+      expect(answer.written).toBe(true);
+      expect(deviceIn(await stateOf(worker), 'fake-impconn')).toMatchObject({ nickname: 'Plugged', state: 'ignored' });
+      await importCards([fileCard('fake-impconn', { nickname: 'Plugged', ignored: false })]);
+      expect(deviceIn(await stateOf(worker), 'fake-impconn')).toMatchObject({ state: 'waiting', message: 'Auto-import is off' });
     });
   });
 
@@ -1785,3 +1897,100 @@ async function* afterGate<T>(gate: Promise<void>, items: AsyncIterable<T>): Asyn
   await gate;
   yield* items;
 }
+
+describe('POST /settings/missing-paths', { timeout: 20_000 }, () => {
+  type Missing = Array<{ list: string; id: string; field: string; path: string }>;
+  let scratch: string;
+  let configDir: string;
+  let worker: TestWorker;
+
+  beforeAll(async () => {
+    scratch = await mkdtemp(path.join(tmpdir(), 'aim-missing-'));
+    configDir = path.join(scratch, 'config');
+    await mkdir(path.join(configDir, 'scripts'), { recursive: true });
+    // The scripts folder is the config folder's, read from the environment as the Script exporter reads it.
+    worker = await startWorker({ configDir, env: { AIM_CONFIG_DIR: configDir } });
+  }, 60_000);
+
+  afterAll(async () => {
+    await worker?.stop();
+    await rm(scratch, { recursive: true, force: true });
+  });
+
+  const missingIn = async (doc: Record<string, unknown>): Promise<Missing> => {
+    const res = await worker.post('/settings/missing-paths', { settings: { version: 1, ...doc } });
+    expect(res.status, await res.clone().text()).toBe(200);
+    return ((await res.json()) as { missing: Missing }).missing;
+  };
+  const instance = (id: string, type: string, config: Record<string, unknown>) => ({ id, type, name: id, config });
+
+  it('reports a Folder exporter whose root is missing, and not one whose root exists', async () => {
+    const here = path.join(scratch, 'here');
+    const gone = path.join(scratch, 'gone');
+    await mkdir(here);
+    const missing = await missingIn({ exporters: [instance('present', 'folder', { root: here }), instance('absent', 'folder', { root: gone })] });
+    expect(missing).toEqual([{ list: 'exporters', id: 'absent', field: 'root', path: gone }]);
+  });
+
+  it('reports each marked field of an instance on its own, and never an empty or unset one', async () => {
+    const videos = path.join(scratch, 'videos-gone');
+    const missing = await missingIn({ exporters: [instance('nas', 'folder', { root: scratch, videos_root: videos, audio_root: '' })] });
+    expect(missing).toEqual([{ list: 'exporters', id: 'nas', field: 'videos_root', path: videos }]);
+  });
+
+  it('reports a restic folder repository that is missing and never a remote one', async () => {
+    const local = path.join(scratch, 'restic-gone');
+    const remotes = ['s3:s3.example.com/bucket', 'b2:bucket:path', 'rest:https://host/repo', 'rclone:remote:path', 'sftp:user@host:/srv/repo', 'azure:container:/', 'https://host/path'];
+    const exporters = [
+      instance('local', 'restic', { repository: local, password: 'pw' }),
+      ...remotes.map((repository, i) => instance(`remote${i}`, 'restic', { repository, password: 'pw' })),
+    ];
+    expect(await missingIn({ exporters })).toEqual([{ list: 'exporters', id: 'local', field: 'repository', path: local }]);
+  });
+
+  it('counts a Windows drive path as local', async () => {
+    const drive = 'Z:\\no\\such\\place';
+    const missing = await missingIn({ exporters: [instance('drive', 'restic', { repository: drive, password: 'pw' })] });
+    expect(missing).toEqual([{ list: 'exporters', id: 'drive', field: 'repository', path: drive }]);
+  });
+
+  it('reports a script that is not in the scripts folder, with its field, and not one that is', async () => {
+    await writeFile(path.join(configDir, 'scripts', 'there.sh'), '#!/bin/sh\n');
+    await mkdir(path.join(configDir, 'scripts', 'team'));
+    await writeFile(path.join(configDir, 'scripts', 'team', 'deep.sh'), '#!/bin/sh\n');
+    const missing = await missingIn({
+      exporters: [instance('here', 'script', { script: 'there.sh' }), instance('deep', 'script', { script: 'team/deep.sh' }), instance('gone', 'script', { script: 'gone.sh' })],
+    });
+    expect(missing).toEqual([{ list: 'exporters', id: 'gone', field: 'script', path: 'gone.sh' }]);
+  });
+
+  it('does not report a script the type itself refuses by its place: an absolute path or one with ..', async () => {
+    const missing = await missingIn({
+      exporters: [instance('abs', 'script', { script: path.join(scratch, 'nowhere.sh') }), instance('up', 'script', { script: '../up.sh' })],
+    });
+    expect(missing).toEqual([]);
+  });
+
+  it('walks every list: a transform folder, a transform file and a drop folder, in list order', async () => {
+    const tracks = path.join(scratch, 'tracks-gone');
+    const lut = path.join(scratch, 'gone.cube');
+    const drop = path.join(scratch, 'drop-gone');
+    const missing = await missingIn({
+      transforms: [instance('stamp', 'metadata', { gpx_dir: tracks }), instance('video', 'video', { lut })],
+      sources: [instance('watch', 'drop', { dir: drop })],
+    });
+    expect(missing).toEqual([
+      { list: 'transforms', id: 'stamp', field: 'gpx_dir', path: tracks },
+      { list: 'transforms', id: 'video', field: 'lut', path: lut },
+      { list: 'sources', id: 'watch', field: 'dir', path: drop },
+    ]);
+  });
+
+  it('reports a switched-off instance too, and passes over an instance of a type nobody provides', async () => {
+    const gone = path.join(scratch, 'off-gone');
+    const missing = await missingIn({
+      exporters: [{ ...instance('off', 'folder', { root: gone }), enabled: false }, instance('mystery', 'no-such-type', { root: path.join(scratch, 'x') })],
+    });
+    expect(missing).toEqual([{ list: 'exporters', id: 'off', field: 'root', path: gone }]);
+  });
+});

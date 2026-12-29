@@ -693,6 +693,34 @@ describe('settings routes', () => {
     expect(errors.map((e) => e.path)).toEqual(['exporters.1.config.path']);
   });
 
+  it("POST /settings/validate tells each instance's check whether the instance is switched on", async () => {
+    worker = await startWorker();
+    const told: Array<[string, boolean | undefined]> = [];
+    const probe: ExporterType = {
+      pluginKind: 'exporter',
+      typeId: 'probe',
+      displayName: 'Probe',
+      config: z.object({}),
+      validate: (_config, _settings, context) => {
+        told.push(['exporter', context?.enabled]);
+        return [];
+      },
+      create: () => ({ validate: async () => [], export: async function* () {} }),
+    };
+    worker.plugins.register(probe);
+    const res = await worker.post('/settings/validate', {
+      exporters: [
+        { id: 'on', type: 'probe', name: 'On', config: {} },
+        { id: 'off', type: 'probe', name: 'Off', enabled: false, config: {} },
+      ],
+    });
+    expect(await res.json()).toEqual({ errors: [] });
+    expect(told.toSorted()).toEqual([
+      ['exporter', false],
+      ['exporter', true],
+    ]);
+  });
+
   it('POST /settings/validate refuses one camera address on two enabled camera instances, whichever types they are, and not when one is disabled', async () => {
     worker = await startWorker();
     const camera = (id: string, type: 'ptp' | 'ptpip', address: string, enabled = true) => ({
@@ -788,6 +816,88 @@ describe('settings routes', () => {
         { path: 'exporters.1.config.filename_template', message: 'Unbalanced or malformed token near "{YYYY"' },
       ],
     });
+  });
+});
+
+describe('POST /volumes/import', () => {
+  const card = (id: string, extra: Record<string, unknown> = {}) => ({
+    id,
+    nickname: 'Studio A',
+    ignored: false,
+    rules: null,
+    label: 'SONY',
+    vendor: 'Sony',
+    model: 'SF-G64',
+    fstype: 'exfat',
+    size: 64_000_000_000,
+    ...extra,
+  });
+
+  it('needs the token, and answers 400 for a body that does not parse, writing nothing', async () => {
+    worker = await startWorker();
+    expect((await fetch(`${worker.url}/volumes/import`, { method: 'POST' })).status).toBe(401);
+    for (const body of [{}, { cards: [], settings: {} }, { cards: [{ id: '' }], settings: {}, trial: true }, { cards: [card('x')], settings: { general: { poll_interval_s: 99 } }, trial: false }]) {
+      const res = await worker.post('/volumes/import', body);
+      expect(res.status, JSON.stringify(body)).toBe(400);
+      expect(await res.json()).toEqual({ errors: expect.any(Array) });
+    }
+    expect(worker.db.sqlite.prepare('select count(*) as n from volumes').get()).toEqual({ n: 0 });
+  });
+
+  it('answers 200 { written, cards } with each card in the order sent, and a card with errors is still a 200', async () => {
+    worker = await startWorker();
+    const good = await worker.post('/volumes/import', { cards: [card('b'), card('a')], settings: {}, trial: false });
+    expect(good.status).toBe(200);
+    expect(await good.json()).toEqual({
+      written: true,
+      cards: [
+        { id: 'b', errors: [] },
+        { id: 'a', errors: [] },
+      ],
+    });
+    const bad = await worker.post('/volumes/import', { cards: [card('c', { rules: { exporters: ['nope'] } })], settings: {}, trial: false });
+    expect(bad.status).toBe(200);
+    expect(await bad.json()).toEqual({ written: false, cards: [{ id: 'c', errors: [{ path: 'rules', message: 'Exporter "nope" no longer exists' }] }] });
+  });
+
+  it('reads a body over the 1 MiB default, as far as 8 MiB', async () => {
+    worker = await startWorker();
+    const cards = Array.from({ length: 1500 }, (_, i) => card(`big-${i}`, { label: 'L'.repeat(1000) }));
+    const res = await worker.post('/volumes/import', { cards, settings: {}, trial: true });
+    expect(res.status).toBe(200);
+    expect(((await res.json()) as { cards: unknown[] }).cards).toHaveLength(1500);
+    const over = await postClaiming(worker, '/volumes/import', 9 * 1024 * 1024);
+    expect(over.status).toBe(413);
+  });
+});
+
+describe('POST /settings/missing-paths', () => {
+  it('needs the token, and answers 400 for a settings document the schema refuses', async () => {
+    worker = await startWorker();
+    expect((await fetch(`${worker.url}/settings/missing-paths`, { method: 'POST' })).status).toBe(401);
+    const res = await worker.post('/settings/missing-paths', { settings: { general: { poll_interval_s: 99 } } });
+    expect(res.status).toBe(400);
+    expect(await res.json()).toEqual({ errors: [expect.objectContaining({ path: 'settings.general.poll_interval_s' })] });
+    expect((await worker.post('/settings/missing-paths', {})).status).toBe(400);
+  });
+
+  it('answers { missing } with the folder that is not here, and nothing for one that is', async () => {
+    worker = await startWorker();
+    const here = path.join(worker.configDir, 'here');
+    const gone = path.join(worker.configDir, 'gone');
+    await mkdir(here);
+    const folder = (id: string, root: string) => ({ id, type: 'folder', name: id, config: { root } });
+    const res = await worker.post('/settings/missing-paths', { settings: { exporters: [folder('present', here), folder('absent', gone)] } });
+    expect(res.status).toBe(200);
+    expect(await res.json()).toEqual({ missing: [{ list: 'exporters', id: 'absent', field: 'root', path: gone }] });
+  });
+
+  it('reads a document over the 1 MiB default', async () => {
+    worker = await startWorker();
+    const exporters = Array.from({ length: 1500 }, (_, i) => ({ id: `s${i}`, type: 'webhook', name: 'N'.repeat(1000), config: { url: 'https://example.com/hook' } }));
+    const res = await worker.post('/settings/missing-paths', { settings: { exporters } });
+    expect(res.status).toBe(200);
+    expect(await res.json()).toEqual({ missing: [] });
   });
 });
 

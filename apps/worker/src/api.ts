@@ -13,7 +13,7 @@ import type { VolumePatch } from '@aim/core/rules';
 import { AppSettingsSchema } from '@aim/core/settings';
 import { MAX_CHUNK_BYTES, MAX_MANIFEST_BYTES } from '@aim/core/upload';
 import type { Bus } from './bus.ts';
-import type { WorkerCommands } from './commands.ts';
+import type { ImportCardsInput, WorkerCommands } from './commands.ts';
 import { dropRootProblems } from './drop-roots.ts';
 import {
   ChunkRangeError,
@@ -86,6 +86,9 @@ const JobParamsSchema = z.object({ id: wholeNumber('Job id') });
 const UploadParamsSchema = z.object({ job: wholeNumber('Job id') });
 const ChunkParamsSchema = UploadParamsSchema.extend({ n: wholeNumber('File number') });
 const DirsQuerySchema = z.object({ path: z.string().optional() });
+const MissingPathsBodySchema = z.object({ settings: AppSettingsSchema });
+/** The most a settings file's cards or document may weigh in a request: above Fastify's 1 MiB default, as a document with many cards or instances is. */
+const SETTINGS_FILE_BODY_BYTES = 8 * 1024 * 1024;
 /** The body `POST /shutdown` may carry: `{ "now": true }` is Quit now. No body is the orderly stop. */
 const ShutdownBodySchema = z.object({ now: z.boolean().optional() });
 
@@ -132,7 +135,7 @@ async function validateSettings(body: unknown, deps: ApiDeps): Promise<FieldErro
   // A type's `validate` hook may be asynchronous: every instance is checked at once, the errors kept in list order.
   const checks = INSTANCE_LISTS.flatMap(({ list, kind }) =>
     parsed.data[list].map(async (instance, i): Promise<FieldError[]> => {
-      const result = await deps.validateInstanceConfig(kind, instance.type, instance.config, parsed.data);
+      const result = await deps.validateInstanceConfig(kind, instance.type, instance.config, parsed.data, { enabled: instance.enabled });
       if (result === 'unknown_type') {
         if (stored[list].some((s) => s.id === instance.id && s.type === instance.type)) return [];
         return [{ path: `${list}.${i}.type`, message: `Unknown ${kind} type "${instance.type}"` }];
@@ -214,6 +217,13 @@ function commandRoutes(app: FastifyInstance, commands: WorkerCommands): void {
   app.patch<{ Params: IdParams; Body: VolumePatch }>('/volumes/:id', (request) =>
     commands.patchVolume(request.params.id, request.body),
   );
+
+  // Only a POST: `PATCH` and `DELETE /volumes/:id` take a card's id, and a card is never called `import` by a request for it.
+  app.post<{ Body: ImportCardsInput }>('/volumes/import', { bodyLimit: SETTINGS_FILE_BODY_BYTES }, (request) => commands.importCards(request.body));
+
+  app.post('/settings/missing-paths', { bodyLimit: SETTINGS_FILE_BODY_BYTES }, async (request) => ({
+    missing: await commands.missingPaths(MissingPathsBodySchema.parse(request.body ?? {}).settings),
+  }));
 
   app.delete<{ Params: IdParams }>('/volumes/:id/history', (request) =>
     commands.forgetHistory(request.params.id),

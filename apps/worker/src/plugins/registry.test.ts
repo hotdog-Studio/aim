@@ -237,7 +237,7 @@ describe('PluginRegistry', () => {
     reg.register({ ...sampleSource, validate });
     const settings = AppSettingsSchema.parse({});
     expect(await reg.validateInstanceConfig('source', 'sample', { dir: '/a' }, settings)).toEqual([{ path: 'dir', message: 'no /a' }]);
-    expect(validate).toHaveBeenCalledWith({ dir: '/a' }, settings);
+    expect(validate).toHaveBeenCalledWith({ dir: '/a' }, settings, undefined);
   });
 
   it('asks an exporter type to validate a config that passed its schema, with the settings being saved', async () => {
@@ -246,7 +246,7 @@ describe('PluginRegistry', () => {
     reg.register({ ...sampleExporter, validate });
     const settings = AppSettingsSchema.parse({});
     expect(await reg.validateInstanceConfig('exporter', 'sample', { path: '/a' }, settings)).toEqual([{ path: 'path', message: 'no /a' }]);
-    expect(validate).toHaveBeenCalledWith({ path: '/a', depth: expect.anything() }, settings);
+    expect(validate).toHaveBeenCalledWith({ path: '/a', depth: expect.anything() }, settings, undefined);
     // Not asked without settings, nor for a config the schema refused; a throw is a problem of the config as a whole.
     validate.mockClear();
     expect(await reg.validateInstanceConfig('exporter', 'sample', { path: '/a' })).toEqual([]);
@@ -291,11 +291,24 @@ describe('PluginRegistry', () => {
     reg.register({ ...sampleTransformer, validate });
     const settings = AppSettingsSchema.parse({});
     expect(await reg.validateInstanceConfig('transformer', 'tsample', { lut: '/x' }, settings)).toEqual([{ path: 'lut', message: 'outside /x' }]);
-    expect(validate).toHaveBeenCalledWith({ lut: '/x' }, settings);
+    expect(validate).toHaveBeenCalledWith({ lut: '/x' }, settings, undefined);
     // The schema first, and the hook only with settings.
     expect(await reg.validateInstanceConfig('transformer', 'tsample', { lut: 1 }, settings)).toEqual([expect.objectContaining({ path: 'lut' })]);
     expect(await reg.validateInstanceConfig('transformer', 'tsample', { lut: '/x' })).toEqual([]);
     expect(validate).toHaveBeenCalledTimes(1);
+  });
+
+  it('hands the instance\'s switch to a type\'s validate hook as its third argument, for every kind that has one', async () => {
+    const reg = new PluginRegistry();
+    const settings = AppSettingsSchema.parse({});
+    const source = vi.fn(() => []);
+    const transformer = vi.fn(() => []);
+    reg.register({ ...sampleSource, validate: source });
+    reg.register({ ...sampleTransformer, validate: transformer });
+    await reg.validateInstanceConfig('source', 'sample', { dir: '/a' }, settings, { enabled: false });
+    await reg.validateInstanceConfig('transformer', 'tsample', { lut: '/x' }, settings, { enabled: true });
+    expect(source).toHaveBeenCalledWith({ dir: '/a' }, settings, { enabled: false });
+    expect(transformer).toHaveBeenCalledWith({ lut: '/x' }, settings, { enabled: true });
   });
 
   it('awaits an async source hook, and reports a rejected hook as a config problem instead of throwing', async () => {

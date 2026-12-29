@@ -99,6 +99,14 @@ describe('<CardRow>', () => {
     cy.contains('label', 'Ignored').find('input[type=checkbox]').should('not.be.checked');
   });
 
+  it('says "Not seen on this machine yet" where the last-seen time goes for a card that came from a settings file', () => {
+    mountRow({ last_seen: null, first_seen: null, job_count: 0, file_count: 0 });
+    cy.contains('Not seen on this machine yet · 0 imports · 0 files').should('be.visible');
+    cy.contains('last seen').should('not.exist');
+    mountRow();
+    cy.contains('Not seen on this machine yet').should('not.exist');
+  });
+
   it('names a card by its nickname, then its label, then its id; one import is singular', () => {
     mountRow({ nickname: 'Holiday card', job_count: 1, file_count: 1 });
     cy.get('h2').should('have.text', 'Holiday card');

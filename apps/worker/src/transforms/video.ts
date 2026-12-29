@@ -1,7 +1,7 @@
 import { access, copyFile, mkdir, rm, stat } from 'node:fs/promises';
 import path from 'node:path';
 import { z } from 'zod';
-import type { ExportContext, MediaFile, SourceConfigProblem, Transformer, TransformerType } from '@aim/core/plugins';
+import type { ConfigCheckContext, ExportContext, MediaFile, SourceConfigProblem, Transformer, TransformerType } from '@aim/core/plugins';
 import { currentPlatform } from '@aim/core/platform';
 import type { Platform } from '@aim/core/platform';
 import { existingSource, sidecarSources } from '../exporters/sidecar-paths.ts';
@@ -126,11 +126,14 @@ async function lutFileProblem(lut: string): Promise<string | undefined> {
   }
 }
 
-/** The save-time hook: the disk-free problems, then, when the LUT's name is fine, whether its file is there. */
-async function validate(given: VideoConfig): Promise<SourceConfigProblem[]> {
+/**
+ * The save-time hook: the disk-free problems, then, when the LUT's name is fine and the transform is switched on, whether its file is
+ * there. A switched-off transform is saved with a LUT that is not on this machine; the file is looked for when it is switched on.
+ */
+async function validate(given: VideoConfig, context: ConfigCheckContext | undefined): Promise<SourceConfigProblem[]> {
   const problems = configProblems(given);
   const { lut } = normalised(given);
-  if (lut === undefined || problems.some((p) => p.path === 'lut')) return problems;
+  if (lut === undefined || problems.some((p) => p.path === 'lut') || context?.enabled === false) return problems;
   const missing = await lutFileProblem(lut);
   return missing === undefined ? problems : [...problems, { path: 'lut', message: missing }];
 }
@@ -304,7 +307,7 @@ export function createVideoTransformer(overrides: Partial<VideoDeps> = {}): Vide
     typeId: VIDEO_TYPE,
     displayName: 'Video proxy / compatible MP4',
     config: VideoConfigSchema,
-    validate: (config) => validate(config),
+    validate: (config, _settings, context) => validate(config, context),
     create: (instanceId, config) => makeTransformer(instanceId, config, deps),
   };
 }

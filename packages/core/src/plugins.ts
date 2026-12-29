@@ -218,7 +218,7 @@ export interface ExporterType<C extends z.ZodType = z.ZodType> { pluginKind: 'ex
    * script must be under the scripts folder). Called by `POST /settings/validate` for every instance of the type; empty when all is
    * well. May answer asynchronously.
    */
-  validate?(config: z.infer<C>, settings: AppSettings): SourceConfigProblem[] | Promise<SourceConfigProblem[]> }
+  validate?(config: z.infer<C>, settings: AppSettings, context?: ConfigCheckContext): SourceConfigProblem[] | Promise<SourceConfigProblem[]> }
 /**
  * What a transform yields besides files: `{ path, role: 'sidecar' }` is a sidecar of the file it was given, not media. The stage
  * records it on that file's `derivedSidecars`; it is never exported as a file of its own. `path` must exist when it is yielded.
@@ -269,7 +269,7 @@ export interface TransformerType<C extends z.ZodType = z.ZodType> { pluginKind: 
    * transform's path option is checked against the allowed roots). Called by `POST /settings/validate` for every instance
    * of the type; empty when all is well. May answer asynchronously.
    */
-  validate?(config: z.infer<C>, settings: AppSettings): SourceConfigProblem[] | Promise<SourceConfigProblem[]> }
+  validate?(config: z.infer<C>, settings: AppSettings, context?: ConfigCheckContext): SourceConfigProblem[] | Promise<SourceConfigProblem[]> }
 export interface NotifyMessage { event: NotifyEvent; title: string; body: string; url?: string; priority: 'default' | 'high' }
 export interface Notifier { validate(): Promise<string[]>; test(): Promise<TestResult>; send(msg: NotifyMessage): Promise<void> }
 export interface NotifierType<C extends z.ZodType = z.ZodType> { pluginKind: 'notifier'; typeId: string; displayName: string; config: C; create(instanceId: string, config: z.infer<C>): Notifier }
@@ -300,6 +300,13 @@ export type SourceRunner = (
 export interface SourceDeps { run: SourceRunner; log(line: string): void }
 /** A problem with a source instance's config found beyond its schema: `path` is relative to the config object (`dir`), '' for the config as a whole. */
 export interface SourceConfigProblem { path: string; message: string }
+/**
+ * What a type's save-time check is told about the instance beside its config: `enabled` is whether the instance is switched on. A
+ * switched-off instance may be saved with a folder or file that is not on this machine (a settings file brings such items in), so a
+ * check that looks for one skips that look while `enabled` is false; the check runs when the instance is switched on. A check written
+ * with two parameters never sees it, and the argument is absent when a caller does not know.
+ */
+export interface ConfigCheckContext { enabled: boolean }
 export interface SourceType<C extends z.ZodType = z.ZodType> {
   pluginKind: 'source';
   typeId: string;
@@ -312,7 +319,7 @@ export interface SourceType<C extends z.ZodType = z.ZodType> {
    * saved (the drop folder checks its `dir` against the exporter roots). Called by
    * `POST /settings/validate` for every instance of the type; empty when all is well. May answer asynchronously.
    */
-  validate?(config: z.infer<C>, settings: AppSettings): SourceConfigProblem[] | Promise<SourceConfigProblem[]>;
+  validate?(config: z.infer<C>, settings: AppSettings, context?: ConfigCheckContext): SourceConfigProblem[] | Promise<SourceConfigProblem[]>;
 }
 export type PluginType = ExporterType | TransformerType | NotifierType | SourceType;
 export type PluginKind = 'exporter' | 'transformer' | 'notifier' | 'source';

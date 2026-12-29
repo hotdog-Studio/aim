@@ -295,17 +295,24 @@ interface Job {
 }
 
 /** The problems with a config that passed the schema; used by the save-time hook and again by `create()`. */
-function configProblems(config: MetadataConfig): SourceConfigProblem[] {
+function configProblems(config: MetadataConfig, problemOf: (dir: string) => string | undefined = gpxDirProblem): SourceConfigProblem[] {
   const dir = config.gpx_dir?.trim() ?? '';
   if (dir === '') return [];
-  const problem = gpxDirProblem(dir);
+  const problem = problemOf(dir);
   return problem === undefined ? [] : [{ path: 'gpx_dir', message: problem }];
+}
+
+/** Why `dir` cannot be the tracks folder by its name and place alone (no disk), or undefined. */
+function gpxDirShapeProblem(dir: string): string | undefined {
+  if (!path.isAbsolute(dir)) return 'Must be an absolute path';
+  if (!underAllowedFolders(dir, process.env)) return 'Must be under AIM_ALLOWED_ROOTS';
+  return undefined;
 }
 
 /** Why `dir` cannot be the tracks folder, or undefined. Synchronous so `create()` can check it too. */
 function gpxDirProblem(dir: string): string | undefined {
-  if (!path.isAbsolute(dir)) return 'Must be an absolute path';
-  if (!underAllowedFolders(dir, process.env)) return 'Must be under AIM_ALLOWED_ROOTS';
+  const shape = gpxDirShapeProblem(dir);
+  if (shape !== undefined) return shape;
   try {
     return statSync(dir).isDirectory() ? undefined : 'Not a folder';
   } catch {
@@ -553,7 +560,8 @@ export function createMetadataTransformer(overrides: Partial<MetadataDeps> = {})
     typeId: METADATA_TYPE,
     displayName: 'Metadata stamp',
     config: MetadataConfigSchema,
-    validate: (config) => configProblems(config),
+    // A switched-off stamp is saved with a tracks folder that is not on this machine; the folder is looked for when it is switched on.
+    validate: (config, _settings, context) => configProblems(config, context?.enabled === false ? gpxDirShapeProblem : gpxDirProblem),
     create: (instanceId, config) => makeTransformer(instanceId, config, deps),
   };
 }

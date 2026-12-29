@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import type {
+  ConfigCheckContext,
   ExporterType,
   NotifierType,
   PluginDescription,
@@ -110,13 +111,15 @@ export class PluginRegistry {
    * Issues from the type's config schema, paths relative to the config object. A source, exporter or
    * transformer type's own `validate` hook is asked too, once the config passed its schema and when
    * the settings being saved are given, and awaited when it answers asynchronously; one
-   * that throws or rejects is a problem of the config as a whole, never an error.
+   * that throws or rejects is a problem of the config as a whole, never an error. `context` tells the hook whether the instance is
+   * switched on (`ConfigCheckContext`); it reaches a hook as the third argument.
    */
   async validateInstanceConfig(
     kind: PluginKind,
     typeId: string,
     config: Record<string, unknown>,
     settings?: AppSettings,
+    context?: ConfigCheckContext,
   ): Promise<Array<{ path: string; message: string }> | 'unknown_type'> {
     const t = this.get(kind, typeId);
     if (!t) return 'unknown_type';
@@ -129,7 +132,7 @@ export class PluginRegistry {
     }
     if (t.pluginKind === 'notifier' || t.validate === undefined || settings === undefined) return [];
     try {
-      return problemsOf(await t.validate(result.data, settings));
+      return problemsOf(await t.validate(result.data, settings, context));
     } catch (err) {
       return [{ path: '', message: `Could not be checked: ${messageOf(err)}` }];
     }
