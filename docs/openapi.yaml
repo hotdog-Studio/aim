@@ -872,7 +872,7 @@ paths:
         a key for any other path is ignored.
 
         In order: the whole of what is ticked is checked (the document by the worker's validate, the cards by its trial), and a refusal
-        is 400 `{error: validation, items, cards, errors}` with each error on its item and nothing saved; then the document is written
+        is 400 `{error: validation, items, cards, errors}` with each error on its item (the general settings are the item `general`) and nothing saved; then the document is written
         (one compare-and-swap on `revision`, then the worker reloads it); then the cards, in one call. A `revision` other than the stored
         one is 409 `{error: stale, list}` with a new list and nothing saved. A worker that is down before the document is written is 503
         and nothing is saved. A worker lost after it is 200 with `cards.written: false` and `message`: the settings came in and the
@@ -2039,10 +2039,11 @@ components:
           oneOf:
             - type: 'null'
             - type: object
-              required: [mark, changes]
+              required: [mark, changes, errors]
               properties:
                 mark: {type: string, enum: [replaces]}
                 changes: {type: array, items: {type: string}, description: The settings whose values would change.}
+                errors: {type: array, items: {type: string}, description: 'What the checks found on the general settings of the file, as the worker words it; when there is any they cannot come in.'}
         cards: {type: array, items: {$ref: '#/components/schemas/SettingsFileCard'}}
         errors: {type: array, items: {type: string}, description: 'What the checks found that is on no item of the file, as the worker words it (the stored document is already invalid). The apply refuses on these, so a load cannot be made until they are put right.'}
     SettingsFileApplyReply:
@@ -2082,7 +2083,7 @@ components:
         message: {type: string, description: With `locked` and `file`.}
         items: {type: array, items: {type: object, required: [key, errors], properties: {key: {type: string}, errors: {type: array, items: {type: string}}}}}
         cards: {type: array, items: {type: object, required: [id, errors], properties: {id: {type: string}, errors: {type: array, items: {type: string}}}}}
-        errors: {type: array, items: {$ref: '#/components/schemas/FieldError'}, description: What the check found that is on no item.}
+        errors: {type: array, items: {$ref: '#/components/schemas/FieldError'}, description: 'What the check found that is on no item of the file, and on none of its general settings (those are the item `general` of `items`).'}
     PluginDescription:
       type: object
       required: [kind, typeId, displayName, schema, producesLocalCopy, supportsTest, builtin]

@@ -56,11 +56,11 @@ async function checkTicked(ctx: Context, input: SettingsFileApplyBody): Promise<
     if (e instanceof MergeRefusedError) return { kind: 'refused', items: [], cards: [], errors: [{ path: '', message: e.message }] };
     throw e;
   }
-  const blamed = blame(await validateDocument(plan.settings), ctx, plan, new Set(input.ticked.items));
+  const general = input.ticked.general && markGeneral(ctx.opened.body.settings.general, ctx.here.general).mark === 'replaces';
+  const blamed = blame(await validateDocument(plan.settings), ctx, plan, new Set(input.ticked.items), general);
   const cards = cardsToWrite(ctx.opened.body.cards, input.ticked.cards, presentOf(plan.settings), plan.ids);
   const refused = (await trialCards(cards, plan.settings)).filter((one) => one.errors.length > 0);
   if (blamed.byItem.size === 0 && blamed.loose.length === 0 && refused.length === 0) {
-    const general = input.ticked.general && markGeneral(ctx.opened.body.settings.general, ctx.here.general).mark === 'replaces';
     const ticked = new Set(input.ticked.items);
     return { plan, cards, marks, general, changesDocument: general || marks.some((mark) => comes(mark.mark) && ticked.has(mark.key)) };
   }

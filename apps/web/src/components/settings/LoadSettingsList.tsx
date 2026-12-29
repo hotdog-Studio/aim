@@ -4,6 +4,7 @@ import { Fragment, useId } from 'react';
 import type { ReactElement, ReactNode } from 'react';
 import { CARD_MARK_TEXT, ITEM_GROUPS, MARK_TEXT, canTick, cardName, cardNotes, rowLines } from '../../lib/settings-file-client.ts';
 import type { HereIds, Ticks, Typed } from '../../lib/settings-file-client.ts';
+import { GENERAL_KEY, PROBLEM, problemLines } from '../../lib/settings-file-notes.ts';
 import type { CardView, FileList, ItemView } from '../../server/settings-file-list.ts';
 import { Details } from '../ui/Details.tsx';
 import { Field } from '../ui/Field.tsx';
@@ -17,13 +18,13 @@ export interface Refusal {
   errors: readonly string[];
 }
 
-const PROBLEM = 'cannot come in';
-
 interface Tick {
   checked: boolean;
   disabled: boolean;
   /** Some but not all of what the box stands for is ticked. */
   mixed?: boolean;
+  /** The id of the line that says why the box is off, so a screen reader hears it with the box. */
+  describedBy?: string;
   onChange(on: boolean): void;
 }
 
@@ -40,6 +41,7 @@ function RowHead({ name, mark, tick }: Readonly<{ name: string; mark: string; ti
             type="checkbox"
             checked={tick.checked}
             disabled={tick.disabled}
+            aria-describedby={tick.describedBy}
             ref={(box) => {
               if (box !== null) box.indeterminate = tick.mixed === true;
             }}
@@ -54,10 +56,10 @@ function RowHead({ name, mark, tick }: Readonly<{ name: string; mark: string; ti
 }
 
 /** Lines under a row, small and indented under its name. */
-function RowNotes({ lines, tone = HINT }: Readonly<{ lines: readonly string[]; tone?: string }>): ReactElement | null {
+function RowNotes({ lines, tone = HINT, id }: Readonly<{ lines: readonly string[]; tone?: string; id?: string }>): ReactElement | null {
   if (lines.length === 0) return null;
   return (
-    <ul className={`ml-5 ${tone}`}>
+    <ul id={id} className={`ml-5 ${tone}`}>
       {lines.map((line) => (
         <li key={line}>{line}</li>
       ))}
@@ -109,16 +111,23 @@ function ItemRow({
   onType(item: ItemView, path: string, text: string): void;
 }>): ReactElement {
   const lines = rowLines(MARK_TEXT[item.mark], item.notes);
+  const neededId = useId();
   const needed = item.keys.filter((box) => box.required && (typed[item.key]?.[box.path] ?? '') === '').map((box) => `${box.label} is needed to load this`);
+  const describedBy = needed.length === 0 ? undefined : neededId;
   return (
     <li aria-label={item.name} className="space-y-1 py-1.5">
       <RowHead
         name={item.name}
         mark={lines.mark}
-        tick={item.tickable ? { checked: ticked, disabled: !canTick(item, typed), onChange: (on) => onTick(item.key, on) } : undefined}
+        tick={
+          item.tickable
+            ? { checked: ticked, disabled: !canTick(item, typed), describedBy, onChange: (on) => onTick(item.key, on) }
+            : undefined
+        }
       />
-      <RowNotes lines={[...lines.notes, ...needed]} />
-      <RowNotes lines={refused.map((message) => `${PROBLEM}: ${message}`)} tone={`text-xs ${ERROR}`} />
+      <RowNotes lines={lines.notes} />
+      <RowNotes id={neededId} lines={needed} />
+      <RowNotes lines={problemLines(refused)} tone={`text-xs ${ERROR}`} />
       {item.keys.map((box) => (
         <div key={box.path} className="ml-5 max-w-sm">
           <Field label={box.label}>
@@ -148,15 +157,20 @@ function ItemRow({
   );
 }
 
-function GeneralRow({ changes, ticked, onTick }: Readonly<{ changes: readonly string[]; ticked: boolean; onTick(on: boolean): void }>): ReactElement {
+/** The general settings as one row: its values that would change, or, when the check refused them, why they cannot come in (no box). */
+function GeneralRow({
+  general,
+  ticked,
+  refused,
+  onTick,
+}: Readonly<{ general: NonNullable<FileList['general']>; ticked: boolean; refused: readonly string[]; onTick(on: boolean): void }>): ReactElement {
+  const { changes, errors } = general;
   const noun = changes.length === 1 ? 'value' : 'values';
+  const mark = errors.length === 0 ? `changes ${changes.length} ${noun}: ${changes.map((key) => generalLabel(key)).join(', ')}` : `${PROBLEM}: ${errors.join('; ')}`;
   return (
     <li aria-label="General settings" className="py-1.5">
-      <RowHead
-        name="General settings"
-        mark={`changes ${changes.length} ${noun}: ${changes.map((key) => generalLabel(key)).join(', ')}`}
-        tick={{ checked: ticked, disabled: false, onChange: onTick }}
-      />
+      <RowHead name="General settings" mark={mark} tick={errors.length === 0 ? { checked: ticked, disabled: false, onChange: onTick } : undefined} />
+      <RowNotes lines={problemLines(refused)} tone={`text-xs ${ERROR}`} />
     </li>
   );
 }
@@ -174,8 +188,33 @@ function CardRow({
     <li aria-label={name} className="py-1.5">
       <RowHead name={name} mark={lines.mark} tick={card.tickable ? { checked: ticked, disabled: false, onChange: (on) => onTick(card.id, on) } : undefined} />
       <RowNotes lines={lines.notes} />
-      <RowNotes lines={refused.map((message) => `${PROBLEM}: ${message}`)} tone={`text-xs ${ERROR}`} />
+      <RowNotes lines={problemLines(refused)} tone={`text-xs ${ERROR}`} />
     </li>
+  );
+}
+
+/** A card of the list as its row, with the notes and the refusal the list holds for it. */
+function ListedCard({
+  card,
+  ticks,
+  notes,
+  refusal,
+  onTickCards,
+}: Readonly<{
+  card: CardView;
+  ticks: Ticks;
+  notes: Readonly<Record<string, readonly string[]>>;
+  refusal: Refusal | undefined;
+  onTickCards(ids: readonly string[], on: boolean): void;
+}>): ReactElement {
+  return (
+    <CardRow
+      card={card}
+      ticked={ticks.cards.has(card.id)}
+      notes={notes[card.id] ?? []}
+      refused={refusal?.cards[card.id] ?? []}
+      onTick={(id, on) => onTickCards([id], on)}
+    />
   );
 }
 
@@ -205,14 +244,7 @@ function NewCards({
         <Details summary="See the cards…">
           <ul>
             {cards.map((card) => (
-              <CardRow
-                key={card.id}
-                card={card}
-                ticked={ticks.cards.has(card.id)}
-                notes={notes[card.id] ?? []}
-                refused={refusal?.cards[card.id] ?? []}
-                onTick={(id, on) => onTickCards([id], on)}
-              />
+              <ListedCard key={card.id} card={card} ticks={ticks} notes={notes} refusal={refusal} onTickCards={onTickCards} />
             ))}
           </ul>
         </Details>
@@ -249,16 +281,6 @@ export function ListView({
   const notes = Object.fromEntries(list.cards.map((card) => [card.id, cardNotes(list, card, ticks, here)]));
   const fresh = list.cards.filter((card) => card.mark === 'new');
   const folded = fresh.length > 1;
-  const single = (card: CardView): ReactElement => (
-    <CardRow
-      key={card.id}
-      card={card}
-      ticked={ticks.cards.has(card.id)}
-      notes={notes[card.id] ?? []}
-      refused={refusal?.cards[card.id] ?? []}
-      onTick={(id, on) => onTickCards([id], on)}
-    />
-  );
   return (
     <div className="space-y-3">
       {ITEM_GROUPS.map(({ list: which, title }) => {
@@ -274,13 +296,17 @@ export function ListView({
       })}
       {list.general !== null && (
         <Group title="General">
-          <GeneralRow changes={list.general.changes} ticked={ticks.general} onTick={onTickGeneral} />
+          <GeneralRow general={list.general} ticked={ticks.general} refused={refusal?.items[GENERAL_KEY] ?? []} onTick={onTickGeneral} />
         </Group>
       )}
       {list.cards.length > 0 && (
         <Group title="Cards">
           {folded && <NewCards cards={fresh} ticks={ticks} notes={notes} refusal={refusal} onTickCards={onTickCards} />}
-          {list.cards.filter((card) => !folded || card.mark !== 'new').map((card) => single(card))}
+          {list.cards
+            .filter((card) => !folded || card.mark !== 'new')
+            .map((card) => (
+              <ListedCard key={card.id} card={card} ticks={ticks} notes={notes} refusal={refusal} onTickCards={onTickCards} />
+            ))}
         </Group>
       )}
     </div>

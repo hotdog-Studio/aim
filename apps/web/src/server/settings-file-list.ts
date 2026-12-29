@@ -8,6 +8,7 @@ import type { JsonSchema } from '@aim/core/secrets';
 import type { AppSettings } from '@aim/core/settings';
 import { cardsToWrite, markCards, markGeneral } from '@aim/core/settings-file';
 import type { CardMark, ItemMark, MergeChoice, SettingsFileHead } from '@aim/core/settings-file';
+import { GENERAL_KEY } from '../lib/settings-file-notes.ts';
 import { needsNotes } from '../lib/tools.ts';
 import { settingsHealth } from './dashboard.ts';
 import { MergeRefusedError, mapLists, NEED_KIND, blame, comes, instancesOf, keysOf, loadContext, marksOf, openFile, planMerge, presentOf, trialCards, trimNotes, unboxedNote } from './settings-file-plan.ts';
@@ -45,7 +46,8 @@ export interface FileList {
   head: Pick<SettingsFileHead, 'aim_version' | 'platform' | 'packaging' | 'saved_at' | 'secrets'>;
   revision: number;
   items: ItemView[];
-  general: { mark: 'replaces'; changes: string[] } | null;
+  /** The general settings as one item that would change values; `errors` is what the check found on them (they then cannot come in). */
+  general: { mark: 'replaces'; changes: string[]; errors: string[] } | null;
   cards: CardView[];
   /** What the check found that is on no item of the file (a stored document that is already invalid); the apply refuses on it. */
   errors: string[];
@@ -143,7 +145,7 @@ export async function buildList(db: Db, ctx: Context): Promise<FileList> {
   const general = markGeneral(body.settings.general, ctx.here.general);
   const choice: MergeChoice = { items: marks.filter((mark) => comes(mark.mark)).map((mark) => mark.key), general: general.mark === 'replaces' };
   const plan = await planOrRefuse(ctx, choice, {});
-  const blamed = blame(await validateDocument(plan.settings), ctx, plan, new Set(choice.items));
+  const blamed = blame(await validateDocument(plan.settings), ctx, plan, new Set(choice.items), choice.general);
   const states = marks.map((mark) => stateOf(ctx, mark, blamed.byItem.get(mark.key) ?? []));
   const gone = new Set(states.filter((state) => state.problem !== undefined && state.mark.mark === 'new').map((state) => plan.ids[state.mark.id] ?? state.mark.id));
   const here = volumeCards(db);
@@ -155,7 +157,7 @@ export async function buildList(db: Db, ctx: Context): Promise<FileList> {
     head: { aim_version: head.aim_version, platform: head.platform, packaging: head.packaging, saved_at: head.saved_at, secrets: ctx.opened.secrets },
     revision: ctx.revision,
     items: states.map((state) => itemView(ctx, state, plan, tools)),
-    general: general.mark === 'replaces' ? { mark: 'replaces', changes: general.changes } : null,
+    general: general.mark === 'replaces' ? { mark: 'replaces', changes: general.changes, errors: (blamed.byItem.get(GENERAL_KEY) ?? []).map((one) => one.message) } : null,
     cards: cardViews(ctx, cardMarks, written, trial),
     errors: blamed.loose.map((error) => error.message),
   };

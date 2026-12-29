@@ -28,7 +28,7 @@ export function SettingsFileSection({
   tz: string;
   /** The destinations and transforms this machine has, which a card's rules may name. */
   here: HereIds;
-  /** Runs once a load has put its items in the stored settings, so the page can read them again. */
+  /** Runs when the stored settings changed under a load (it put its items in, or found they had changed meanwhile), so the page can read them again. */
   onLoaded(): void | Promise<void>;
 }>): ReactElement {
   const id = useId();

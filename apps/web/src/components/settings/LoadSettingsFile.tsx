@@ -34,18 +34,21 @@ function readFailure(err: unknown): ReadFailure {
   return { locked: false, line: typeof message === 'string' ? message : errorMessages(err).join(' ') };
 }
 
-/** The first step: "Choose a file…" opens a hidden file input, and the text of the file is what is read. */
-function ChooseFile({ onText }: Readonly<{ onText(text: string): void }>): ReactElement {
+/** What the window says when the file the person chose could not be read at all (the server words every other refusal). */
+const UNREADABLE = 'This file could not be read';
+
+/** The first step: "Choose a file…" opens a hidden file input, and the file chosen goes to `onFile`. */
+function ChooseFile({ onFile }: Readonly<{ onFile(file: File): void }>): ReactElement {
   const input = useRef<HTMLInputElement>(null);
-  async function picked(e: ChangeEvent<HTMLInputElement>): Promise<void> {
+  function picked(e: ChangeEvent<HTMLInputElement>): void {
     const file = e.target.files?.[0];
     e.target.value = ''; // so picking the same file again is a change again
-    if (file !== undefined) onText(await file.text());
+    if (file !== undefined) onFile(file);
   }
   return (
     <div>
       <Button onClick={() => input.current?.click()}>Choose a file…</Button>
-      <input ref={input} type="file" accept=".json,application/json" hidden aria-label="Settings file" onChange={(e) => void picked(e)} />
+      <input ref={input} type="file" accept=".json,application/json" hidden aria-label="Settings file" onChange={picked} />
     </div>
   );
 }
@@ -103,10 +106,23 @@ function ReadFile({ onRead, onClose }: Readonly<{ onRead(loaded: Loaded): void; 
     }
   }
 
+  /** The text of the file the person chose is what is read; a file that cannot be read at all says so, as a refused one does. */
+  async function readChosen(file: File): Promise<void> {
+    setProblem(undefined);
+    let text: string;
+    try {
+      text = await file.text();
+    } catch {
+      setProblem(UNREADABLE);
+      return;
+    }
+    await read(parsed(text), undefined);
+  }
+
   return (
     <div className="space-y-3">
       {waiting === undefined ? (
-        <ChooseFile onText={(text) => void read(parsed(text), undefined)} />
+        <ChooseFile onFile={(file) => void readChosen(file)} />
       ) : (
         <AskPassword busy={busy} onPassword={(password) => void read(waiting, password)} />
       )}
@@ -152,6 +168,7 @@ function LoadBody({
       here={here}
       onClose={onClose}
       onBusy={onBusy}
+      onStale={onLoaded}
       onApplied={(answer, list) => {
         void onLoaded();
         // What the window held is let go: the file, the password and every key typed.
@@ -165,7 +182,8 @@ function LoadBody({
 /**
  * The "Load settings from a file" window: choose a file (a locked one asks for its password), see what it would bring in as a list with a
  * tick box per item and per card, then load what is ticked. The window holds the file, the password and every key typed only while it is
- * open. `onLoaded` runs once the settings are stored, so the page reads them again.
+ * open. `onLoaded` runs when the stored settings changed under the window, once a load put its items in and when a load found they had
+ * changed meanwhile, so the page reads them again.
  */
 export function LoadSettingsFile({
   open,

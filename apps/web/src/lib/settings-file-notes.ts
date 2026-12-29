@@ -1,5 +1,15 @@
-// The words about names taken out of a card's rules when a settings file is loaded. The server says them in its list and in what it
-// reports after a load; the page says them as the ticks change. One place, so a note never changes its words on the first tick.
+// The words a settings file load says in the same way on the server and in the page: names taken out of a card's rules, a row that
+// cannot come in, and the key the general settings go by. The server says them in its list and in what it reports after a load; the page
+// says them as the ticks change. One place, so a note never changes its words on the first tick.
+
+/** The key the general settings go by among the file's items: in the refusal of an apply, and in the page's reading of it. */
+export const GENERAL_KEY = 'general';
+
+/** How a row says it cannot come in; the reason follows after a colon. */
+export const PROBLEM = 'cannot come in';
+
+/** A row's reasons as lines: `cannot come in: <reason>`. */
+export const problemLines = (reasons: readonly string[]): string[] => reasons.map((reason) => `${PROBLEM}: ${reason}`);
 
 /** What follows when no destination is left in a card's rules. */
 export const NOTHING_UNTIL_SET = 'copies nothing here until set';

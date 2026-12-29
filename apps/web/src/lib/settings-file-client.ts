@@ -5,7 +5,7 @@ import type { ItemList } from '@aim/core/settings-file';
 import { trimRules } from '@aim/core/rules';
 import type { CardView, FileList, ItemView } from '../server/settings-file-list.ts';
 import { formatTimestamp } from './format.ts';
-import { trimmedLines } from './settings-file-notes.ts';
+import { PROBLEM, trimmedLines } from './settings-file-notes.ts';
 
 /** The keys typed in the list: item key, then the secret field's dotted path, then the text. */
 export type Typed = Record<string, Record<string, string>>;
@@ -67,6 +67,9 @@ export const cardName = (card: Pick<CardView, 'id' | 'nickname' | 'label'>): str
 
 // ── The ticks ────────────────────────────────────────────────────────────────
 
+/** Whether the general settings can be ticked: the file changes some, and the check found nothing wrong with them. */
+export const generalTickable = (list: FileList): boolean => list.general !== null && list.general.errors.length === 0;
+
 /** The list's own ticks: the new items and cards are ticked, whatever would replace something is not, and the general settings never are. */
 export function initialTicks(list: FileList): Ticks {
   return {
@@ -82,7 +85,7 @@ export function keepTicks(before: FileList, mine: Ticks, after: FileList): Ticks
   const knownCards = new Set(before.cards.map((card) => card.id));
   return {
     items: new Set(after.items.filter((item) => (knownItems.has(item.key) ? mine.items.has(item.key) && item.tickable : item.ticked)).map((item) => item.key)),
-    general: after.general !== null && mine.general,
+    general: generalTickable(after) && mine.general,
     cards: new Set(after.cards.filter((card) => (knownCards.has(card.id) ? mine.cards.has(card.id) && card.tickable : card.ticked)).map((card) => card.id)),
   };
 }
@@ -120,7 +123,7 @@ export function afterTyping(ticks: Ticks, typed: Typed, item: ItemView, path: st
 export function ticksInEffect(list: FileList, ticks: Ticks, typed: Typed): Ticks {
   return {
     items: new Set(list.items.filter((item) => ticks.items.has(item.key) && canTick(item, typed)).map((item) => item.key)),
-    general: list.general !== null && ticks.general,
+    general: generalTickable(list) && ticks.general,
     cards: new Set(list.cards.filter((card) => ticks.cards.has(card.id) && card.tickable).map((card) => card.id)),
   };
 }
@@ -162,8 +165,6 @@ export function applyBody(file: unknown, password: string | undefined, list: Fil
 }
 
 // ── The notes on a card ──────────────────────────────────────────────────────
-
-const PROBLEM = 'cannot come in';
 
 /** The ids of the destinations and transforms that will be here once what is ticked has come in. */
 function presentAfter(list: FileList, ticks: Ticks, here: HereIds): { exporters: ReadonlySet<string>; transforms: ReadonlySet<string> } {

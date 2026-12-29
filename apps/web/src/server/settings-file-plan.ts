@@ -10,7 +10,7 @@ import { cardsToWrite, itemKey, markItems, mergeSettings, readSettingsFile } fro
 import type { ItemList, ItemMark, MergeChoice, MergeOptions, SettingsFileBody, SettingsFileCard, SettingsFileHead } from '@aim/core/settings-file';
 import { isRecord } from '@aim/core/util';
 import type { FieldError } from '@aim/core/util';
-import { trimmedLines } from '../lib/settings-file-notes.ts';
+import { GENERAL_KEY, trimmedLines } from '../lib/settings-file-notes.ts';
 import { readStoredSettingsRow } from './queries.ts';
 import { SettingsFileLockError, unlockBody } from './settings-lock.ts';
 import { SLOW_TIMEOUT_MS, workerJson } from './worker-client.ts';
@@ -233,6 +233,7 @@ interface Blamed {
   loose: FieldError[];
 }
 
+const GENERAL_ERROR = /^general(?:\.(.*))?$/;
 const ITEM_ERROR = /^(exporters|transforms|notifiers|sources)\.(\d+)(?:\.(.*))?$/;
 
 /** The instance an error's path points into (`exporters.2.config.api_key`), and the rest of the path after `exporters.2.`. */
@@ -243,16 +244,22 @@ function itemAt(settings: AppSettings, path: string): { list: ItemList; item: In
   return list === undefined || item === undefined ? undefined : { list, item, rest: found?.[3] ?? '' };
 }
 
-export function blame(errors: readonly FieldError[], ctx: Context, plan: Plan, ticked: ReadonlySet<string>): Blamed {
+/**
+ * Each error of the worker's check on the file item it is about, put on its key. An error on a general setting goes on `general` when
+ * the file's general settings are in the document (`general`), and is loose when they are not: then it is this machine's own.
+ */
+export function blame(errors: readonly FieldError[], ctx: Context, plan: Plan, ticked: ReadonlySet<string>, general: boolean): Blamed {
   const blamed: Blamed = { byItem: new Map(), loose: [] };
+  const put = (key: string, rest: string, message: string): void => {
+    blamed.byItem.set(key, [...(blamed.byItem.get(key) ?? []), { rest, message }]);
+  };
   for (const error of errors) {
+    const onGeneral = GENERAL_ERROR.exec(error.path);
     const target = itemAt(plan.settings, error.path);
     const key = target === undefined ? undefined : fileKeyOf(ctx.opened.body.settings, ticked, plan.ids, target.list, target.item.id);
-    if (target === undefined || key === undefined) {
-      blamed.loose.push(error);
-    } else {
-      blamed.byItem.set(key, [...(blamed.byItem.get(key) ?? []), { rest: target.rest, message: error.message }]);
-    }
+    if (general && onGeneral !== null) put(GENERAL_KEY, onGeneral[1] ?? '', error.message);
+    else if (target === undefined || key === undefined) blamed.loose.push(error);
+    else put(key, target.rest, error.message);
   }
   return blamed;
 }

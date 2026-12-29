@@ -60,7 +60,7 @@ const LIST: FileList = {
   head: { aim_version: '1.20.9', platform: 'win32', packaging: 'desktop', saved_at: '2026-12-28T10:30:00.000Z', secrets: false },
   revision: 7,
   items: [IMMICH, NAS, RESTIC, OLD, PROXY, HEIC, NTFY, BAD, READER, WIFI],
-  general: { mark: 'replaces', changes: ['unmount_when_done', 'thumb_size'] },
+  general: { mark: 'replaces', changes: ['unmount_when_done', 'thumb_size'], errors: [] },
   cards: [A7, A6, B1, REPLACED],
   errors: [],
 };
@@ -114,6 +114,24 @@ describe('<LoadSettingsFile> picking the file', () => {
     cy.contains('h4', 'Destinations').should('be.visible');
     // The button that opened the picker is gone: the focus is on the first line of the list.
     cy.focused().should('contain.text', 'From: AIM 1.20.9');
+  });
+
+  it('says so on the window’s line when the file cannot be read at all, sends nothing, and lets another be chosen', () => {
+    cy.intercept(READ, { body: LIST }).as('read');
+    mountWindow();
+    cy.window().then((win) => {
+      cy.stub(win.File.prototype, 'text').as('text').rejects(new Error('NotReadableError'));
+    });
+    chooseFile();
+    cy.get('[role=alert]').should('contain.text', 'This file could not be read');
+    cy.focused().should('have.attr', 'role', 'alert');
+    cy.contains('button', 'Choose a file…').should('be.visible');
+    cy.get('@read.all').should('have.length', 0);
+    cy.get('@text').invoke('restore');
+    chooseFile();
+    cy.wait('@read');
+    cy.get('[role=alert]').should('not.exist');
+    cy.contains('h4', 'Destinations').should('be.visible');
   });
 
   it('sends a text that is not JSON as it is, so the server says what is wrong, and shows its words', () => {
@@ -204,11 +222,39 @@ describe('<LoadSettingsFile> the list', () => {
     cy.contains('h4', 'General').should('not.exist');
   });
 
-  it('opens each item to its values, with no secret in them', () => {
+  it('opens each item to its values as text', () => {
     mountList();
     cy.get(row('Immich (home)')).contains('summary', 'See details').click();
-    cy.get(row('Immich (home)')).should('contain.text', 'url').and('contain.text', 'http://immich.lan').and('contain.text', 'concurrency');
-    cy.get(row('Immich (home)')).should('not.contain.text', 'api_key');
+    cy.get(row('Immich (home)')).find('details').should('contain.text', 'url').and('contain.text', 'http://immich.lan').and('contain.text', 'concurrency').and('contain.text', '4');
+  });
+
+  it('never shows a key typed into a box in the item’s details', () => {
+    mountList();
+    cy.get(row('Immich (home)')).contains('label', 'API key').find('input').type('the typed key');
+    cy.get(row('Immich (home)')).contains('summary', 'See details').click();
+    cy.get(row('Immich (home)')).find('details').should('be.visible').and('contain.text', 'http://immich.lan').and('not.contain.text', 'the typed key');
+    cy.get(row('Immich (home)')).find('details').invoke('html').should('not.contain', 'the typed key');
+    // It is in its box, and nowhere else the person can read in the list.
+    cy.get(row('Immich (home)')).contains('label', 'API key').find('input').should('have.value', 'the typed key');
+    cy.get('dialog').invoke('text').should('not.contain', 'the typed key');
+  });
+
+  it('says why a tick box is off by the line that names the key it needs, for a screen reader too', () => {
+    mountList();
+    tick('Immich (home)').should('be.disabled').and('have.attr', 'aria-describedby').then((id) => {
+      cy.get(`[id="${String(id)}"]`).should('contain.text', 'API key is needed to load this');
+    });
+    cy.get(row('Immich (home)')).contains('label', 'API key').find('input').type('the key');
+    tick('Immich (home)').should('be.enabled').and('not.have.attr', 'aria-describedby');
+    tick('NAS folder').should('not.have.attr', 'aria-describedby');
+  });
+
+  it('puts what the checks found on the general settings on their row, with no tick box, and still loads the rest', () => {
+    mountList({ ...LIST, general: { mark: 'replaces', changes: ['thumb_size'], errors: ['Thumbnail size is too small', 'Unmount is not allowed'] } });
+    cy.contains('li', 'General settings').should('contain.text', 'cannot come in: Thumbnail size is too small; Unmount is not allowed');
+    cy.contains('li', 'General settings').find('input[type=checkbox]').should('not.exist');
+    cy.contains("This machine's settings do not pass their checks").should('not.exist');
+    loadButton('Load 5 items and 3 cards').should('be.enabled');
   });
 
   it('shows a key box for what needs one, which can be ticked only once it is filled', () => {
@@ -362,7 +408,8 @@ describe('<LoadSettingsFile> loading', () => {
     tick('Old destination').should('be.checked');
     tick('NAS folder').should('not.be.checked');
     tick('HEIC to JPEG').should('be.checked');
-    cy.get('@loaded').should('not.have.been.called');
+    // The stored settings changed under the window: the page is told, so it reads them again.
+    cy.get('@loaded').should('have.been.calledOnce');
     cy.intercept(APPLY, { body: APPLIED }).as('again');
     loadButton('Load 4 items and 3 cards').click();
     cy.wait('@again').its('request.body.revision').should('equal', 9);
@@ -375,7 +422,7 @@ describe('<LoadSettingsFile> loading', () => {
         error: 'validation',
         items: [{ key: 'exporters:nas', errors: ['Root is not a folder', 'Root is empty'] }],
         cards: [{ id: 'A7', errors: ['rules refused'] }],
-        errors: [{ path: 'general.thumb_size', message: 'Thumbnail size is too small' }],
+        errors: [{ path: 'exporters.0.name', message: 'Destination name is empty' }],
       },
     }).as('apply');
     mountList();
@@ -385,11 +432,32 @@ describe('<LoadSettingsFile> loading', () => {
     cy.get(row('NAS folder')).should('contain.text', 'cannot come in: Root is not a folder').and('contain.text', 'cannot come in: Root is empty');
     cy.get(row('SONY_A7')).should('contain.text', 'cannot come in: rules refused');
     cy.contains("This machine's settings do not pass their checks; fix them on the Settings page, then load the file again:").scrollIntoView().should('be.visible');
-    cy.contains('li', 'Thumbnail size is too small').should('be.visible');
+    cy.contains('li', 'Destination name is empty').should('be.visible');
+    // The error is on this machine's own settings: nothing here can be unticked to put it right, so Load waits for the file to be read again.
+    loadButton('Load 5 items and 3 cards').should('be.disabled');
     cy.contains('Nothing was loaded').scrollIntoView().should('be.visible');
     cy.focused().should('have.text', 'Nothing was loaded.');
     cy.get('@loaded').should('not.have.been.called');
     cy.contains('h4', 'Came in').should('not.exist');
+  });
+
+  it('shows a refusal of the general settings on their row, which load again once they are unticked', () => {
+    cy.intercept(APPLY, {
+      statusCode: 400,
+      body: { error: 'validation', items: [{ key: 'general', errors: ['Thumbnail size is too small'] }], cards: [], errors: [] },
+    }).as('apply');
+    mountList();
+    cy.contains('li', 'General settings').find('input[type=checkbox]').check();
+    loadButton('Load 6 items and 3 cards').click();
+    cy.wait('@apply');
+    cy.contains('li', 'General settings').should('contain.text', 'cannot come in: Thumbnail size is too small');
+    cy.contains("This machine's settings do not pass their checks").should('not.exist');
+    cy.contains('Nothing was loaded').scrollIntoView().should('be.visible');
+    cy.contains('li', 'General settings').find('input[type=checkbox]').uncheck();
+    cy.intercept(APPLY, { body: APPLIED }).as('again');
+    loadButton('Load 5 items and 3 cards').should('be.enabled').click();
+    cy.wait('@again').its('request.body.ticked.general').should('equal', false);
+    cy.contains('h4', 'Came in').should('be.visible');
   });
 
   it('shows why a load could not be made when the service did not answer, and keeps the list', () => {
@@ -433,6 +501,57 @@ describe('<LoadSettingsFile> loading', () => {
   });
 
   for (const scheme of ['light', 'dark'] as const) {
+    it(`passes axe on the password step, with a wrong password, ${scheme}`, () => {
+      cy.emulateColorScheme(scheme);
+      cy.intercept(READ, (req) => {
+        if ((req.body as { password?: string }).password === undefined) req.reply({ statusCode: 400, body: { error: 'password' } });
+        else req.reply({ statusCode: 400, body: { error: 'locked', message: 'Wrong password, or the file is damaged' } });
+      }).as('read');
+      mountWindow();
+      chooseFile(LOCKED);
+      cy.contains('This file is locked').should('be.visible');
+      cy.checkA11y();
+      cy.contains('label', 'Password').find('input').type('wrong one');
+      cy.contains('button', 'Read the file').click();
+      cy.get('[role=alert]').should('contain.text', 'Wrong password, or the file is damaged');
+      cy.checkA11y();
+    });
+
+    it(`passes axe with a file that cannot be read, ${scheme}`, () => {
+      cy.emulateColorScheme(scheme);
+      cy.intercept(READ, { statusCode: 400, body: { error: 'file', message: 'This is not an AIM settings file' } }).as('read');
+      mountWindow();
+      chooseFile('not json');
+      cy.get('[role=alert]').should('contain.text', 'This is not an AIM settings file');
+      cy.checkA11y();
+    });
+
+    it(`passes axe with a refused load, with the line that settings changed, and with a load that failed, ${scheme}`, () => {
+      cy.emulateColorScheme(scheme);
+      cy.intercept(APPLY, {
+        statusCode: 400,
+        body: { error: 'validation', items: [{ key: 'exporters:nas', errors: ['Root is not a folder'] }], cards: [{ id: 'A7', errors: ['rules refused'] }], errors: [{ path: 'exporters.0.name', message: 'Destination name is empty' }] },
+      }).as('apply');
+      mountList();
+      cy.contains('summary', 'See the cards').click();
+      loadButton('Load 5 items and 3 cards').click();
+      cy.contains('Nothing was loaded').scrollIntoView().should('be.visible');
+      cy.checkA11y();
+    });
+
+    it(`passes axe with the new list after the settings changed meanwhile, and with a load that failed, ${scheme}`, () => {
+      cy.emulateColorScheme(scheme);
+      cy.intercept(APPLY, { statusCode: 409, body: { error: 'stale', list: { ...LIST, revision: 9 } } }).as('apply');
+      mountList();
+      loadButton('Load 5 items and 3 cards').click();
+      cy.contains('The settings changed meanwhile; here is the list again').scrollIntoView().should('be.visible');
+      cy.checkA11y();
+      cy.intercept(APPLY, { statusCode: 503, body: { error: 'Import service restarting' } }).as('down');
+      loadButton('Load 5 items and 3 cards').click();
+      cy.get('[role=alert]').should('contain.text', 'Import service restarting');
+      cy.checkA11y();
+    });
+
     it(`passes axe with the list, and with what came in, ${scheme}`, () => {
       cy.emulateColorScheme(scheme);
       cy.intercept(APPLY, { body: APPLIED }).as('apply');

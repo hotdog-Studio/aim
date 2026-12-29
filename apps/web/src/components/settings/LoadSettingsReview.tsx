@@ -72,6 +72,7 @@ export function LoadSettingsReview({
   tz,
   here,
   onApplied,
+  onStale,
   onBusy,
   onClose,
 }: Readonly<{
@@ -79,6 +80,8 @@ export function LoadSettingsReview({
   tz: string;
   here: HereIds;
   onApplied(answer: ApplyAnswer, list: FileList): void;
+  /** Told when an apply found the settings changed meanwhile, so the page reads them again (`here` follows what is stored). */
+  onStale(): void | Promise<void>;
   /** Told when a load starts and when it is over, so the window can stay open while one runs. */
   onBusy(busy: boolean): void;
   onClose(): void;
@@ -111,6 +114,7 @@ export function LoadSettingsReview({
         setList(failure.list);
         setTicks(keepTicks(list, live, failure.list));
         setNotice(STALE);
+        void onStale();
       } else if (failure.kind === 'refused') {
         setRefusal(failure.refusal);
       } else {

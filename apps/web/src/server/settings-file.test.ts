@@ -203,7 +203,7 @@ interface List {
   head: Record<string, unknown>;
   revision: number;
   items: ListItem[];
-  general: { mark: string; changes: string[] } | null;
+  general: { mark: string; changes: string[]; errors: string[] } | null;
   cards: ListCard[];
   errors: string[];
 }
@@ -485,7 +485,7 @@ describe('reading a file into a list', () => {
     remote.general.poll_interval_s = 7;
     remote.general.thumbnails = false;
     const { file } = await scenario(remote, docOf());
-    expect((await listOf(file)).general).toEqual({ mark: 'replaces', changes: ['poll_interval_s', 'thumbnails'] });
+    expect((await listOf(file)).general).toEqual({ mark: 'replaces', changes: ['poll_interval_s', 'thumbnails'], errors: [] });
     const same = await scenario(docOf(), docOf());
     expect((await listOf(same.file)).general).toBeNull();
   });
@@ -545,10 +545,22 @@ describe('reading a file into a list', () => {
     await startStub();
     const { file } = await scenario(docOf({ exporters: [immichHome, immichPc] }), docOf({ exporters: [immichHome] }), { secrets: true });
     expect((await listOf(file, PASSWORD)).errors).toEqual([]);
-    await startStub({ 'POST /settings/validate': () => ({ status: 200, body: { errors: [{ path: 'general.thumbnails', message: 'cannot be off here' }] } }) });
+    await startStub({ 'POST /settings/validate': () => ({ status: 200, body: { errors: [{ path: 'revision', message: 'cannot be set here' }] } }) });
     const list = await listOf(file, PASSWORD);
-    expect(list.errors).toEqual(['cannot be off here']);
+    expect(list.errors).toEqual(['cannot be set here']);
     expect(itemOf(list, 'exporters:immich-pc')).toMatchObject({ mark: 'new', tickable: true });
+  });
+
+  it('puts an error on a general setting on the General row, not among the errors on no item', async () => {
+    const remote = docOf({ exporters: [immichHome] });
+    remote.general.thumbnails = false;
+    await startStub();
+    const { file } = await scenario(remote, docOf({ exporters: [immichHome] }));
+    expect((await listOf(file)).general).toEqual({ mark: 'replaces', changes: ['thumbnails'], errors: [] });
+    await startStub({ 'POST /settings/validate': () => ({ status: 200, body: { errors: [{ path: 'general.thumbnails', message: 'cannot be off here' }] } }) });
+    const list = await listOf(file);
+    expect(list.general).toEqual({ mark: 'replaces', changes: ['thumbnails'], errors: ['cannot be off here'] });
+    expect(list.errors).toEqual([]);
   });
 
   it('gives the same list for a locked file and for one without keys, apart from the keys', async () => {
@@ -662,6 +674,21 @@ describe('applying the ticked items', () => {
     expect(callsOf(s)).not.toContain('POST /settings/reload');
   });
 
+  it('refuses the ticked general settings on the item general, and an error on a general setting nobody ticked as one on no item', async () => {
+    const remote = docOf({ exporters: [immichHome] });
+    remote.general.thumbnails = false;
+    await startStub({ 'POST /settings/validate': () => ({ status: 200, body: { errors: [{ path: 'general.thumbnails', message: 'cannot be off here' }] } }) });
+    const { file } = await scenario(remote, docOf({ exporters: [immichHome] }));
+    const before = [storedRow(), revisionOf()];
+    const ticked = await apply(applyBody(file, { general: true }));
+    expect(ticked.status).toBe(400);
+    expect(await ticked.json()).toEqual({ error: 'validation', items: [{ key: 'general', errors: ['cannot be off here'] }], cards: [], errors: [] });
+    const unticked = await apply(applyBody(file, {}));
+    expect(unticked.status).toBe(400);
+    expect(await unticked.json()).toEqual({ error: 'validation', items: [], cards: [], errors: [{ path: 'general.thumbnails', message: 'cannot be off here' }] });
+    expect([storedRow(), revisionOf()]).toEqual(before);
+  });
+
   it('ignores a typed key for a path it did not offer a box for', async () => {
     await startStub();
     const hookTwo = { id: 'hook-2', type: 'webhook', name: 'Second phone', enabled: true, config: { url: 'http://two.lan', headers: { authorization: SECRET } } };
@@ -684,6 +711,15 @@ describe('applying the ticked items', () => {
     ]);
     const written = readStoredSettings(getDb());
     expect(written.notifiers.map((item) => item.id)).toContain('hook-2');
+  });
+
+  it('says both lines of a card’s trimmed rules in its left-out reason, joined with a semicolon, when its last destination is taken out', async () => {
+    await startStub();
+    const { file } = await scenario(docOf({ exporters: [immichHome, resticB] }), docOf({ exporters: [immichHome] }), {
+      cards: [{ id: 'CARD', nickname: 'Body', rules: { exporters: ['restic-b'] } }],
+    });
+    const answer = (await (await apply(applyBody(file, { cards: ['CARD'] }))).json()) as Answer;
+    expect(answer.left_out).toEqual([{ key: 'cards:CARD', why: '"Backup (restic)" is taken out of its rules; copies nothing here until set' }]);
   });
 
   it('gives an item whose id is used here by an item of another type a new id, and the cards’ rules follow it', async () => {

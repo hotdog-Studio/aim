@@ -158,6 +158,44 @@ describe('<SettingsPage>', () => {
     cy.get(section('Pipeline')).find('li[aria-label="Loaded destination"]').should('exist');
   });
 
+  it('reads the document again when a load finds the settings changed meanwhile, and the notes on a card follow what is stored now', () => {
+    const changed: AppSettings = AppSettingsSchema.parse({
+      exporters: [
+        { id: 'nas', type: 'folder', name: 'NAS', order: 0, config: { root: '/mnt/nas' } },
+        { id: 'new-one', type: 'folder', name: 'Loaded destination', order: 1, config: { root: '/mnt/loaded' } },
+      ],
+    });
+    const list = {
+      head: { aim_version: '1.20.9', platform: 'linux', packaging: 'server', saved_at: '2026-12-28T10:00:00.000Z', secrets: false },
+      revision: REVISION,
+      items: [
+        {
+          key: 'exporters:new-one', list: 'exporters', id: 'new-one', type: 'folder', name: 'Loaded destination', mark: 'new', sameName: false, idTaken: false,
+          notes: [], keys: [], values: {}, tickable: true, ticked: true,
+        },
+      ],
+      general: null,
+      cards: [{ id: 'CARD', mark: 'new', label: null, nickname: 'Body 1', rules: { exporters: ['nas', 'new-one'] }, notes: [], tickable: true, ticked: true }],
+      errors: [],
+    };
+    cy.intercept('POST', '/api/settings/file/read', { body: list });
+    cy.intercept('POST', '/api/settings/file/apply', { statusCode: 409, body: { error: 'stale', list } }).as('apply');
+    stored(changed);
+    mount();
+    cy.get(section('Settings file')).contains('button', 'Load from a file…').click();
+    cy.get('input[type=file]').selectFile({ contents: Cypress.Buffer.from('{}'), fileName: 'aim-settings.json' }, { force: true });
+    cy.contains('dialog li', 'Loaded destination').find('input[type=checkbox]').uncheck();
+    // This page has not got the destination, so the card's rules lose it.
+    cy.contains('dialog li', 'Body 1').should('contain.text', '"Loaded destination" is taken out of its rules');
+    cy.contains('dialog button', 'Load 0 items and 1 card').click();
+    cy.wait('@apply');
+    cy.wait('@get');
+    cy.contains('The settings changed meanwhile; here is the list again').should('be.visible');
+    // The page read the document again: the destination is here now, so the card keeps its name for it.
+    cy.get(section('Pipeline')).find('li[aria-label="Loaded destination"]').should('exist');
+    cy.contains('dialog li', 'Body 1').should('not.contain.text', 'is taken out of its rules');
+  });
+
   it('lists what the worker repaired in the stored settings above the sections', () => {
     mountWithRepairs(['exporters[0]: Invalid input; this one is not in use', 'and 3 more']);
     cy.get('output').should('contain.text', 'could not be used').and('contain.text', 'add a missing destination').and('be.visible');

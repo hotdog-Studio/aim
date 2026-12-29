@@ -1,3 +1,4 @@
+import { downloadJson } from '../../lib/download.ts';
 import { SaveSettingsFile } from './SaveSettingsFile.tsx';
 
 const POST = { method: 'POST', pathname: '/api/settings/file' };
@@ -65,6 +66,20 @@ describe('<SaveSettingsFile>', () => {
     cy.contains(`Saved as ${NAME}`).should('be.visible');
     cy.contains('dialog button', 'Close').click();
     cy.get('@close').should('have.been.calledOnce');
+  });
+
+  it('lets the object URL go only in a later turn, after the link was clicked, so no browser cancels the download', () => {
+    stubDownload();
+    cy.get('@revoke').then((revoke) => {
+      downloadJson(NAME, FILE);
+      expect(revoke, 'revoked in the same turn as the click').to.have.property('callCount', 0);
+    });
+    cy.get('@revoke').should('have.been.calledOnceWith', 'blob:aim-test');
+    cy.get('@click').then((click) => {
+      cy.get('@revoke').then((revoke) => {
+        expect(click).to.have.been.calledBefore(revoke as never);
+      });
+    });
   });
 
   it('moves the focus to the line that says it is saved, when the button that had it goes', () => {
@@ -144,6 +159,23 @@ describe('<SaveSettingsFile>', () => {
   });
 
   for (const scheme of ['light', 'dark'] as const) {
+    it(`passes axe with the refused password fields and with a refused save, ${scheme}`, () => {
+      cy.emulateColorScheme(scheme);
+      cy.intercept(POST, { statusCode: 503, body: { error: 'Import service restarting' } }).as('save');
+      stubDownload();
+      mountWindow();
+      cy.contains('label', WITH_KEYS).find('input').check();
+      typePasswords('short', 'other');
+      cy.contains('button', 'Save').click();
+      cy.contains('Use at least 8 characters').should('be.visible');
+      cy.checkA11y();
+      cy.contains('label', /^Password$/).find('input').clear().type('long enough');
+      cy.contains('label', 'Password again').find('input').clear().type('long enough');
+      cy.contains('button', 'Save').click();
+      cy.get('[role=alert]').should('contain.text', 'Import service restarting');
+      cy.checkA11y();
+    });
+
     it(`passes axe with the password fields and with the left-out list, ${scheme}`, () => {
       cy.emulateColorScheme(scheme);
       cy.intercept(POST, { body: { name: NAME, file: FILE, left_out: ['Old one (gone)'] } }).as('save');

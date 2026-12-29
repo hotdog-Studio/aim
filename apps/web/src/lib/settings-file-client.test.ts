@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { CardView, FileList, ItemView } from '../server/settings-file-list.ts';
-import { afterTyping, applyBody, canTick, cardNotes, headLine, initialTicks, keepTicks, loadCounts, loadLabel, rowLines, ticksInEffect, withCardTicks, withItemTick } from './settings-file-client.ts';
+import { afterTyping, applyBody, canTick, cardNotes, generalTickable, headLine, initialTicks, keepTicks, loadCounts, loadLabel, rowLines, ticksInEffect, withCardTicks, withItemTick } from './settings-file-client.ts';
 
 function item(over: Partial<ItemView> & Pick<ItemView, 'list' | 'id' | 'name'>): ItemView {
   return {
@@ -50,7 +50,7 @@ describe('the ticks', () => {
   it('start as the list says: ticked items and cards, the general settings never', () => {
     const list = listOf({
       items: [NAS, IMMICH, SAME],
-      general: { mark: 'replaces', changes: ['thumbnails'] },
+      general: { mark: 'replaces', changes: ['thumbnails'], errors: [] },
       cards: [card({ id: 'A' }), card({ id: 'B', mark: 'replaces', ticked: false })],
     });
     const ticks = initialTicks(list);
@@ -60,12 +60,12 @@ describe('the ticks', () => {
   });
 
   it('are kept across a new list for what is still in it, and take the new list’s word for what is new', () => {
-    const before = listOf({ items: [NAS, RESTIC], cards: [card({ id: 'A' }), card({ id: 'B' })], general: { mark: 'replaces', changes: ['thumbnails'] } });
+    const before = listOf({ items: [NAS, RESTIC], cards: [card({ id: 'A' }), card({ id: 'B' })], general: { mark: 'replaces', changes: ['thumbnails'], errors: [] } });
     const mine = { items: new Set(['exporters:nas']), general: true, cards: new Set<string>() };
     const after = listOf({
       items: [NAS, RESTIC, HEIC],
       cards: [card({ id: 'A' }), card({ id: 'B' }), card({ id: 'C' })],
-      general: { mark: 'replaces', changes: ['thumbnails'] },
+      general: { mark: 'replaces', changes: ['thumbnails'], errors: [] },
     });
     const kept = keepTicks(before, mine, after);
     expect([...kept.items]).toEqual(['exporters:nas', 'transforms:heic']);
@@ -74,11 +74,34 @@ describe('the ticks', () => {
   });
 
   it('drop an item that is no longer in the new list, and the general settings once they are the same', () => {
-    const before = listOf({ items: [NAS, RESTIC], general: { mark: 'replaces', changes: ['thumbnails'] } });
+    const before = listOf({ items: [NAS, RESTIC], general: { mark: 'replaces', changes: ['thumbnails'], errors: [] } });
     const mine = { items: new Set(['exporters:nas', 'exporters:restic']), general: true, cards: new Set<string>() };
     const kept = keepTicks(before, mine, listOf({ items: [NAS], general: null }));
     expect([...kept.items]).toEqual(['exporters:nas']);
     expect(kept.general).toBe(false);
+  });
+});
+
+describe('the general settings when the check refused them', () => {
+  const refused = { mark: 'replaces' as const, changes: ['thumbnails'], errors: ['cannot be off here'] };
+  const ticked = { items: new Set<string>(), general: true, cards: new Set<string>() };
+
+  it('are never ticked at the start, whatever the list says', () => {
+    expect(initialTicks(listOf({ general: refused })).general).toBe(false);
+  });
+
+  it('count as unticked even when ticked before a new list came, and cannot be ticked', () => {
+    const fresh = listOf({ general: refused });
+    expect(generalTickable(fresh)).toBe(false);
+    expect(ticksInEffect(fresh, ticked, {}).general).toBe(false);
+    expect(keepTicks(listOf({ general: { ...refused, errors: [] } }), ticked, fresh).general).toBe(false);
+    expect(loadCounts(fresh, ticked, {})).toEqual({ items: 0, cards: 0 });
+  });
+
+  it('are ticked as before when nothing is wrong with them', () => {
+    const fine = listOf({ general: { ...refused, errors: [] } });
+    expect(generalTickable(fine)).toBe(true);
+    expect(ticksInEffect(fine, ticked, {}).general).toBe(true);
   });
 });
 
@@ -105,7 +128,7 @@ describe('an item with a key box', () => {
 
 describe('the Load button', () => {
   it('counts the ticked items, one more for the general settings, and the ticked cards', () => {
-    const list = listOf({ items: [NAS, RESTIC, IMMICH], general: { mark: 'replaces', changes: ['thumbnails'] }, cards: [card({ id: 'A' }), card({ id: 'B' })] });
+    const list = listOf({ items: [NAS, RESTIC, IMMICH], general: { mark: 'replaces', changes: ['thumbnails'], errors: [] }, cards: [card({ id: 'A' }), card({ id: 'B' })] });
     const ticks = { items: new Set(['exporters:nas', 'exporters:restic']), general: true, cards: new Set(['A']) };
     expect(loadCounts(list, ticks, {})).toEqual({ items: 3, cards: 1 });
   });
@@ -121,7 +144,7 @@ describe('what the apply is sent', () => {
   const file = { head: HEAD, body: {} };
 
   it('is the file, the revision, exactly the ticked keys and the typed keys of the ticked items', () => {
-    const list = listOf({ items: [NAS, IMMICH, RESTIC], general: { mark: 'replaces', changes: ['thumbnails'] }, cards: [card({ id: 'A' }), card({ id: 'B' })] });
+    const list = listOf({ items: [NAS, IMMICH, RESTIC], general: { mark: 'replaces', changes: ['thumbnails'], errors: [] }, cards: [card({ id: 'A' }), card({ id: 'B' })] });
     const ticks = { items: new Set(['exporters:nas', 'exporters:immich']), general: true, cards: new Set(['B']) };
     const typed = { 'exporters:immich': { api_key: 'secret' }, 'exporters:restic': { api_key: 'not ticked' } };
     expect(applyBody(file, undefined, list, ticks, typed)).toEqual({

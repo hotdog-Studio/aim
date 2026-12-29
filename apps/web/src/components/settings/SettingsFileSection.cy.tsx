@@ -1,5 +1,7 @@
 import { FakeEventSource, holdStateFetches, installFakeEventSource, streamsOpened } from '../../../cypress/support/fake-event-source.ts';
 import { pressEscape } from '../../../cypress/support/escape.ts';
+import { useState } from 'react';
+import type { ReactElement } from 'react';
 import { EventsProvider } from '../../hooks/EventsProvider.tsx';
 import { SettingsFileSection } from './SettingsFileSection.tsx';
 
@@ -14,6 +16,38 @@ function mountSection(props: { unsaved?: boolean } = {}): void {
       <SettingsFileSection unsaved={props.unsaved ?? false} tz="UTC" here={{ exporters: ['nas'], transforms: [] }} onLoaded={cy.stub()} />
     </EventsProvider>,
   );
+}
+
+const READ = { method: 'POST', pathname: '/api/settings/file/read' };
+const FILE = { head: { kind: 'aim-settings', format: 1, secrets: false }, body: { settings: {}, left_out: {}, cards: [] } };
+const LOCKED = { head: { kind: 'aim-settings', format: 1, secrets: true }, locked: { kdf: 'scrypt' } };
+const LIST = {
+  head: { aim_version: '1.20.9', platform: 'linux', packaging: 'server', saved_at: '2026-12-28T10:00:00.000Z', secrets: false },
+  revision: 1,
+  items: [
+    {
+      key: 'exporters:immich', list: 'exporters', id: 'immich', type: 'immich', name: 'Immich (home)', mark: 'new', sameName: false, idTaken: false, notes: [],
+      keys: [{ path: 'api_key', label: 'API key', required: true }], values: {}, tickable: true, ticked: false,
+    },
+  ],
+  general: null,
+  cards: [],
+  errors: [],
+};
+
+/** The section mounted only when asked: the stream can have dropped before the page that holds it opens. */
+function Later(): ReactElement {
+  const [shown, setShown] = useState(false);
+  return (
+    <>
+      <button onClick={() => setShown(true)}>Show the section</button>
+      {shown && <SettingsFileSection unsaved={false} tz="UTC" here={{ exporters: [], transforms: [] }} onLoaded={cy.stub()} />}
+    </>
+  );
+}
+
+function chooseFile(file: unknown): void {
+  cy.get('dialog[open] input[type=file]').selectFile({ contents: Cypress.Buffer.from(JSON.stringify(file)), fileName: 'aim-settings.json', mimeType: 'application/json' }, { force: true });
 }
 
 describe('<SettingsFileSection>', () => {
@@ -53,6 +87,19 @@ describe('<SettingsFileSection>', () => {
     cy.contains(DOWN).should('not.exist');
   });
 
+  it('reads the service as down when the page mounts after the stream already dropped', () => {
+    cy.mount(
+      <EventsProvider>
+        <Later />
+      </EventsProvider>,
+    );
+    streamsOpened(1).then(() => FakeEventSource.latest().fail());
+    cy.contains('button', 'Show the section').click();
+    cy.contains('button', SAVE).should('be.disabled');
+    cy.contains('button', LOAD).should('be.disabled');
+    cy.contains(DOWN).should('be.visible');
+  });
+
   it('says both when both hold', () => {
     mountSection({ unsaved: true });
     streamsOpened(1).then(() => FakeEventSource.latest().fail());
@@ -81,6 +128,49 @@ describe('<SettingsFileSection>', () => {
     cy.contains('dialog[open] button', 'Cancel').click();
     cy.get('dialog[open]').should('not.exist');
     cy.focused().should('have.text', LOAD);
+  });
+
+  it('lets go of the passwords typed in the Save window when it is closed, and opens it clean', () => {
+    mountSection();
+    cy.contains('button', SAVE).click();
+    cy.contains('dialog[open] label', 'With passwords and keys').find('input').check();
+    cy.contains('dialog[open] label', /^Password$/).find('input').type('a password nobody keeps');
+    cy.contains('dialog[open] label', 'Password again').find('input').type('a password nobody keeps');
+    cy.contains('dialog[open] button', 'Cancel').click();
+    cy.get('dialog[open]').should('not.exist');
+    cy.contains('button', SAVE).click();
+    cy.contains('dialog[open] label', 'Without passwords and keys').find('input').should('be.checked');
+    cy.get('dialog[open] input[type=password]').should('not.exist');
+    cy.contains('dialog[open] label', 'With passwords and keys').find('input').check();
+    cy.contains('dialog[open] label', /^Password$/).find('input').should('have.value', '');
+    cy.contains('dialog[open] label', 'Password again').find('input').should('have.value', '');
+  });
+
+  it('lets go of the password and of a key typed in the Load window when it is closed, and opens it at its first step', () => {
+    cy.intercept(READ, (req) => {
+      const file = (req.body as { file: { head?: { secrets?: boolean } } }).file;
+      if (file.head?.secrets === true) req.reply({ statusCode: 400, body: { error: 'password' } });
+      else req.reply({ body: LIST });
+    }).as('read');
+    mountSection();
+    cy.contains('button', LOAD).click();
+    chooseFile(LOCKED);
+    cy.contains('dialog[open] label', 'Password').find('input').type('a password nobody keeps').should('have.value', 'a password nobody keeps');
+    cy.contains('dialog[open] button', 'Cancel').click();
+    cy.get('dialog[open]').should('not.exist');
+    cy.contains('button', LOAD).click();
+    cy.contains('dialog[open] button', 'Choose a file…').should('be.visible');
+    cy.get('dialog[open] input[type=password]').should('not.exist');
+    cy.contains('This file is locked').should('not.exist');
+
+    chooseFile(FILE);
+    cy.contains('dialog[open] label', 'API key').find('input').type('a key nobody keeps').should('have.value', 'a key nobody keeps');
+    cy.contains('dialog[open] button', 'Cancel').click();
+    cy.get('dialog[open]').should('not.exist');
+    cy.contains('button', LOAD).click();
+    cy.contains('dialog[open] button', 'Choose a file…').should('be.visible');
+    chooseFile(FILE);
+    cy.contains('dialog[open] label', 'API key').find('input').should('have.value', '');
   });
 
   it('closes a window on Escape, with the focus back on its button', () => {
