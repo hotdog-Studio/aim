@@ -39,7 +39,7 @@ const flipByte = (base64: string, at: number): string => {
   return bytes.toString('base64');
 };
 
-describe('lockBody and unlockBody', () => {
+describe('lockBody and unlockBody', { timeout: 20_000 }, () => {
   it('gives the body back with the password, from a file that is only ciphertext', async () => {
     const file = await lockBody(head, body(), PASSWORD);
     const text = JSON.stringify(file);

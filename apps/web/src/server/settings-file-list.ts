@@ -6,9 +6,9 @@ import type { CardRules } from '@aim/core/rules';
 import { stripSecrets } from '@aim/core/secrets';
 import type { JsonSchema } from '@aim/core/secrets';
 import type { AppSettings } from '@aim/core/settings';
-import { cardsToWrite, markCards, markGeneral } from '@aim/core/settings-file';
-import type { CardMark, ItemMark, MergeChoice, SettingsFileHead } from '@aim/core/settings-file';
-import { GENERAL_KEY } from '../lib/settings-file-notes.ts';
+import { cardsToWrite, itemRemovesFiles, markCards, markGeneral, removingAfterImport } from '@aim/core/settings-file';
+import type { CardMark, ItemMark, MergeChoice, RemovingAfterImport, SettingsFileHead } from '@aim/core/settings-file';
+import { GENERAL_KEY, afterImportLine, switchedOffNote } from '../lib/settings-file-notes.ts';
 import { needsNotes } from '../lib/tools.ts';
 import { settingsHealth } from './dashboard.ts';
 import { MergeRefusedError, mapLists, NEED_KIND, blame, comes, instancesOf, keysOf, loadContext, marksOf, openFile, planMerge, presentOf, trialCards, trimNotes, unboxedNote } from './settings-file-plan.ts';
@@ -82,11 +82,18 @@ function valuesOf(item: Instance, schema: JsonSchema | undefined): Config {
   return schema === undefined ? {} : stripSecrets(declaredOnly(item.config, schema) as Config, schema);
 }
 
-function noteLines(state: ItemState, plan: Plan, tools: readonly ToolView[]): string[] {
+/** What the file's item does to the files after an import when it takes them away, for an item that can come in; else nothing. */
+function removalOf(ctx: Context, mark: ItemMark): RemovingAfterImport | undefined {
+  const item = comes(mark.mark) ? instancesOf(ctx.opened.body.settings, mark.list).find((one) => one.id === mark.id) : undefined;
+  return item === undefined ? undefined : itemRemovesFiles(mark.list, item.config);
+}
+
+function noteLines(state: ItemState, plan: Plan, tools: readonly ToolView[], removes: RemovingAfterImport | undefined): string[] {
   const { mark } = state;
   const needs = NEED_KIND[mark.list];
   return [
-    ...(plan.off.get(mark.key) ?? []).map((path) => `comes in switched off: ${path} is not on this machine`),
+    ...(plan.off.get(mark.key) ?? []).map((reason) => switchedOffNote(reason)),
+    ...afterImportLine(removes),
     ...(comes(mark.mark) && needs !== undefined ? needsNotes(tools, needs, mark.type) : []),
     ...(mark.mark === 'new' && mark.sameName ? ['another one here has the same name'] : []),
     ...state.unboxed.map((path) => unboxedNote(path)),
@@ -99,14 +106,16 @@ function itemView(ctx: Context, state: ItemState, plan: Plan, tools: readonly To
   const item = instancesOf(ctx.opened.body.settings, mark.list).find((one) => one.id === mark.id);
   const blocked = state.problem !== undefined;
   const tickable = comes(mark.mark) && !blocked;
+  const removes = removalOf(ctx, mark);
   return {
     ...mark,
     mark: blocked ? 'cannot_come_in' : mark.mark,
-    notes: noteLines(state, plan, tools),
+    notes: noteLines(state, plan, tools, removes),
     keys: state.boxes.map((box) => ({ ...box, required: state.required.has(box.path) })),
     values: item === undefined ? {} : valuesOf(item, ctx.schemaOf(mark.list, mark.type)),
     tickable,
-    ticked: tickable && mark.mark === 'new' && state.required.size === 0,
+    // A new item starts ticked, unless it needs a key still or takes the files away after an import: that takes a tick given on purpose.
+    ticked: tickable && mark.mark === 'new' && state.required.size === 0 && removes === undefined,
   };
 }
 
@@ -121,15 +130,17 @@ function cardViews(ctx: Context, marks: readonly CardMark[], written: readonly C
     const mine = written.find((one) => one.card.id === mark.id);
     const problem = trial.find((one) => one.id === mark.id)?.errors[0]?.message;
     const tickable = mark.mark !== 'same' && problem === undefined;
+    const removes = mark.mark === 'same' ? undefined : removingAfterImport(card?.rules?.after_import);
     return {
       ...mark,
       mark: problem === undefined ? mark.mark : 'cannot_come_in',
       label: card?.label ?? null,
       nickname: card?.nickname ?? null,
       rules: card?.rules ?? null,
-      notes: [...(card === undefined || mine === undefined ? [] : trimNotes(ctx, card, mine)), ...(problem === undefined ? [] : [`cannot come in: ${problem}`])],
+      notes: [...(card === undefined || mine === undefined ? [] : trimNotes(ctx, card, mine)), ...afterImportLine(removes), ...(problem === undefined ? [] : [`cannot come in: ${problem}`])],
       tickable,
-      ticked: tickable && mark.mark === 'new',
+      // A new card starts ticked, unless its rules take the files away after an import: that takes a tick given on purpose.
+      ticked: tickable && mark.mark === 'new' && removes === undefined,
     };
   });
 }

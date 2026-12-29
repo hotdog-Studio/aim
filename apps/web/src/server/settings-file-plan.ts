@@ -2,15 +2,15 @@ import type { Db } from '@aim/core/db';
 import { HttpError } from '@aim/core/events';
 import type { PluginDescription, PluginKind } from '@aim/core/plugins';
 import type { PresentInstances } from '@aim/core/rules';
-import { secretPaths } from '@aim/core/secrets';
+import { leftOutPaths } from '@aim/core/secrets';
 import type { JsonSchema } from '@aim/core/secrets';
 import { instanceId } from '@aim/core/settings';
 import type { AppSettings } from '@aim/core/settings';
-import { cardsToWrite, itemKey, markItems, mergeSettings, readSettingsFile } from '@aim/core/settings-file';
+import { cardsToWrite, itemKey, markItems, mergeSettings, networkFolders, readSettingsFile } from '@aim/core/settings-file';
 import type { ItemList, ItemMark, MergeChoice, MergeOptions, SettingsFileBody, SettingsFileCard, SettingsFileHead } from '@aim/core/settings-file';
 import { isRecord } from '@aim/core/util';
 import type { FieldError } from '@aim/core/util';
-import { GENERAL_KEY, trimmedLines } from '../lib/settings-file-notes.ts';
+import { GENERAL_KEY, missingReason, networkReason, trimmedLines } from '../lib/settings-file-notes.ts';
 import { readStoredSettingsRow } from './queries.ts';
 import { SettingsFileLockError, unlockBody } from './settings-lock.ts';
 import { SLOW_TIMEOUT_MS, workerJson } from './worker-client.ts';
@@ -117,7 +117,8 @@ function nodeAt(schema: JsonSchema, path: readonly string[]): unknown {
   return node;
 }
 
-function labelOf(schema: JsonSchema, path: readonly string[]): string {
+/** The name a field goes by in a box: its schema title, else its last segment as words. */
+export function labelOf(schema: JsonSchema, path: readonly string[]): string {
   const title = nodeAt(schema, path);
   if (isRecord(title) && typeof title['title'] === 'string') return title['title'];
   const text = (path.at(-1) ?? '').replaceAll('_', ' ');
@@ -130,16 +131,17 @@ export interface KeyBox {
 }
 
 /**
- * For a new item of a file without secrets: the left-out secret fields that are one text value get a box (`boxes`); the others
- * (`unboxed`, as the file names them) are set on the Settings page after the load. A box is at a path `mergeSettings` can set: a secret
- * path of the type's schema with no `*` in it.
+ * For a new item of a file without secrets: the left-out fields (secret ones, and those marked `omit_from_file`) that are one text value
+ * get a box (`boxes`); the others (`unboxed`, as the file names them) are set on the Settings page after the load. A box is at a path
+ * `mergeSettings` can set: a left-out path of the type's schema with no `*` in it.
  */
 export function keysOf(ctx: Context, mark: ItemMark): { boxes: KeyBox[]; unboxed: string[] } {
   const none = { boxes: [], unboxed: [] };
   const schema = ctx.schemaOf(mark.list, mark.type);
   if (ctx.opened.secrets || mark.mark !== 'new' || schema === undefined) return none;
-  const leftOut = ctx.opened.body.left_out[mark.id] ?? [];
-  const offered = new Map(secretPaths(schema).map((path) => [path.join('.'), path]));
+  const { left_out: all } = ctx.opened.body;
+  const leftOut = Object.hasOwn(all, mark.id) ? (all[mark.id] ?? []) : [];
+  const offered = new Map(leftOutPaths(schema).map((path) => [path.join('.'), path]));
   const boxes: KeyBox[] = [];
   const unboxed: string[] = [];
   for (const dotted of leftOut) {
@@ -168,11 +170,11 @@ export function offeredKeys(ctx: Context, marks: readonly ItemMark[], typed: Typ
 /** A merge the file's items do not fit (a duplicate id, say). */
 export class MergeRefusedError extends Error {}
 
-/** What a merge made: the document, the new ids (file id → id here), and per ticked item whose folder is missing the paths. */
+/** What a merge made: the document, the new ids (file id → id here), and per ticked item that comes in switched off the reasons. */
 export interface Plan {
   settings: AppSettings;
   ids: Record<string, string>;
-  /** File item key → the paths of its that are not on this machine. */
+  /** File item key → why it comes in switched off, one line per folder or file: not on this machine, or a network folder that was not looked for. */
   off: Map<string, string[]>;
 }
 
@@ -203,25 +205,55 @@ function mergeOrRefuse(ctx: Context, choice: MergeChoice, options: MergeOptions)
   }
 }
 
+/** The ticked items of the file that name a network folder, each with the values: such an item comes in switched off and is never looked up. */
+function networkItems(ctx: Context, ticked: ReadonlySet<string>): Map<string, string[]> {
+  const found = new Map<string, string[]>();
+  for (const list of LISTS) {
+    for (const item of instancesOf(ctx.opened.body.settings, list)) {
+      const key = itemKey(list, item.id);
+      const schema = ctx.schemaOf(list, item.type);
+      const folders = ticked.has(key) && schema !== undefined ? networkFolders(item.config, schema) : [];
+      if (folders.length > 0) found.set(key, folders);
+    }
+  }
+  return found;
+}
+
+/** The ticked items of the file as they stand in the merged document (a new item may have another id): the only ones the worker looks at. */
+function loadedItems(file: AppSettings, ticked: ReadonlySet<string>, ids: Record<string, string>): Array<{ list: ItemList; id: string }> {
+  return LISTS.flatMap((list) =>
+    instancesOf(file, list)
+      .filter((item) => ticked.has(itemKey(list, item.id)))
+      .map((item) => ({ list, id: Object.hasOwn(ids, item.id) ? (ids[item.id] ?? item.id) : item.id })),
+  );
+}
+
 /**
- * The document with the ticked items merged in. The worker says which folders and files of the merged document are not on this machine
- * (one call); each ticked item that has one comes in switched off (`mergeSettings` does it, new or replacing).
+ * The document with the ticked items merged in. A ticked item that names a network folder comes in switched off before anything else is
+ * asked, and nothing looks the folder up (looking contacts that machine, with this person's sign-in). The worker says which folders and
+ * files of the loaded items are not on this machine (one call, about those items alone); each ticked item that has one comes in switched
+ * off too (`mergeSettings` does it, new or replacing).
  */
 export async function planMerge(ctx: Context, choice: MergeChoice, keys: Typed): Promise<Plan> {
   const file = ctx.opened.body.settings;
   const options = (switchOff: ReadonlySet<string>): MergeOptions => ({ schemaOf: ctx.schemaOf, switchOff, keys, newId: (type) => instanceId(type) });
   const ticked = new Set(choice.items);
-  const probe = mergeOrRefuse(ctx, choice, options(new Set()));
+  const network = networkItems(ctx, ticked);
+  const probe = mergeOrRefuse(ctx, choice, options(new Set(network.keys())));
   const { missing } = await workerJson<{ missing: Missing[] }>('/settings/missing-paths', {
     method: 'POST',
-    body: JSON.stringify({ settings: probe.settings }),
+    body: JSON.stringify({ settings: probe.settings, only: loadedItems(file, ticked, probe.ids) }),
     timeoutMs: SLOW_TIMEOUT_MS,
   });
   const off = new Map<string, string[]>();
+  const because = (key: string, reason: string): void => {
+    off.set(key, [...(off.get(key) ?? []), reason]);
+  };
   for (const one of missing) {
     const key = fileKeyOf(file, ticked, probe.ids, one.list, one.id);
-    if (key !== undefined) off.set(key, [...(off.get(key) ?? []), one.path]);
+    if (key !== undefined) because(key, missingReason(one.path));
   }
+  for (const [key, folders] of network) for (const folder of folders) because(key, networkReason(folder));
   const merged = mergeOrRefuse(ctx, choice, options(new Set(off.keys())));
   return { settings: merged.settings, ids: merged.ids, off };
 }
@@ -264,10 +296,14 @@ export function blame(errors: readonly FieldError[], ctx: Context, plan: Plan, t
   return blamed;
 }
 
-export const presentOf = (settings: AppSettings): PresentInstances => ({
-  exporters: new Set(settings.exporters.map((item) => item.id)),
-  transforms: new Set(settings.transforms.map((item) => item.id)),
-});
+/** The file items that are not ticked and whose id an item here has already: a card of the file that names that id meant the file's item, not this machine's. */
+export const unclaimed = (marks: readonly ItemMark[], ticked: ReadonlySet<string>): ItemMark[] => marks.filter((mark) => mark.idTaken && !ticked.has(mark.key));
+
+/** The destinations and transforms a card's rules may keep: those of `settings`, but for an id that an item of the file (`hidden`) meant, which is not coming in. */
+export function presentOf(settings: AppSettings, hidden: readonly ItemMark[] = []): PresentInstances {
+  const ids = (list: 'exporters' | 'transforms'): Set<string> => new Set(settings[list].map((item) => item.id).filter((id) => !hidden.some((mark) => mark.list === list && mark.id === id)));
+  return { exporters: ids('exporters'), transforms: ids('transforms') };
+}
 
 export interface ImportAnswer {
   written: boolean;

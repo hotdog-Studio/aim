@@ -5,7 +5,7 @@ import type { AppSettings } from '@aim/core/settings';
 import type { FieldError } from '@aim/core/util';
 import { buildList } from './settings-file-list.ts';
 import type { FileList } from './settings-file-list.ts';
-import { MergeRefusedError, blame, comes, keysOf, loadContext, marksOf, offeredKeys, openFile, planMerge, presentOf, trialCards, trimNotes, unboxedNote } from './settings-file-plan.ts';
+import { MergeRefusedError, blame, comes, keysOf, loadContext, marksOf, offeredKeys, openFile, planMerge, presentOf, trialCards, trimNotes, unboxedNote, unclaimed } from './settings-file-plan.ts';
 import type { CardToWrite, Context, ImportAnswer, Plan } from './settings-file-plan.ts';
 import type { SettingsFileApplyBody } from './settings-file.ts';
 import { persistSettings, validateDocument } from './settings.ts';
@@ -58,7 +58,8 @@ async function checkTicked(ctx: Context, input: SettingsFileApplyBody): Promise<
   }
   const general = input.ticked.general && markGeneral(ctx.opened.body.settings.general, ctx.here.general).mark === 'replaces';
   const blamed = blame(await validateDocument(plan.settings), ctx, plan, new Set(input.ticked.items), general);
-  const cards = cardsToWrite(ctx.opened.body.cards, input.ticked.cards, presentOf(plan.settings), plan.ids);
+  const hidden = unclaimed(marks, new Set(input.ticked.items));
+  const cards = cardsToWrite(ctx.opened.body.cards, input.ticked.cards, presentOf(plan.settings, hidden), plan.ids);
   const refused = (await trialCards(cards, plan.settings)).filter((one) => one.errors.length > 0);
   if (blamed.byItem.size === 0 && blamed.loose.length === 0 && refused.length === 0) {
     const ticked = new Set(input.ticked.items);
@@ -108,7 +109,7 @@ function answerOf(ctx: Context, input: SettingsFileApplyBody, checked: Checked, 
     revision: written.revision,
     reloaded: written.reloaded,
     came_in: [...members.filter((mark) => comes(mark.mark)).map((mark) => mark.key), ...(checked.general ? ['general'] : [])],
-    switched_off: [...checked.plan.off].map(([key, paths]) => ({ key, why: paths.map((path) => `${path} is not on this machine`).join('; ') })),
+    switched_off: [...checked.plan.off].map(([key, reasons]) => ({ key, why: reasons.join('; ') })),
     left_out: [...unlisted, ...unboxed, ...trimmed],
     cards,
     ...(cards.written ? {} : { message: CARDS_NOT_WRITTEN }),

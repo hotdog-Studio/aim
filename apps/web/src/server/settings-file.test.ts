@@ -25,6 +25,9 @@ const SECRET = 'fixture-secret-7f3a';
 const TYPED = 'typed-secret-9c1d';
 const PASSWORD = 'correct horse battery';
 const LEAKS = [SECRET, TYPED, '••••'];
+/** The token a hook address carries, and an ntfy topic: neither is marked a secret, and both work as a password. */
+const TOKEN = 'hook-token-b81e';
+const TOPIC = 'topic-name-5c0a';
 
 const described = (kind: PluginDescription['kind'], typeId: string, config: z.ZodType): PluginDescription => ({
   kind,
@@ -42,6 +45,9 @@ const plugins = [
   described('transformer', 'convert', z.object({ profile: z.string() })),
   described('notifier', 'webhook', z.object({ url: z.string(), headers: z.record(z.string(), z.string()).default({}).meta({ secret: true }) })),
   described('source', 'block', z.object({})),
+  described('exporter', 'webhook', z.object({ url: z.string().meta({ title: 'URL', omit_from_file: true }), token: z.string().optional().meta({ secret: true }) })),
+  described('notifier', 'ntfy', z.object({ server: z.string().default('https://ntfy.sh'), topic: z.string().min(1).meta({ title: 'Topic', omit_from_file: true }) })),
+  described('source', 'drop', z.object({ dir: z.string().meta({ widget: 'dir' }), after_import: z.enum(['keep', 'move', 'delete']).default('keep') })),
 ];
 
 const exporter = (id: string, type: string, name: string, order: number, config: Record<string, unknown>) => ({ id, type, name, enabled: true, order, config });
@@ -49,6 +55,10 @@ const immichHome = exporter('immich-home', 'immich', 'Immich (home)', 0, { url: 
 const resticB = exporter('restic-b', 'restic', 'Backup (restic)', 1, { repo: '/backups', password: SECRET });
 const nas = exporter('nas', 'folder', 'NAS folder', 2, { root: '/mnt/nas' });
 const hook = { id: 'hook', type: 'webhook', name: 'Phone', enabled: true, config: { url: 'http://hook.lan', headers: { authorization: SECRET } } };
+const hookAddress = `https://hook.lan/api/webhook/${TOKEN}?token=${TOKEN}`;
+const webhookHook = exporter('webhook-hook', 'webhook', 'Home hook', 6, { url: hookAddress });
+const ntfyPhone = { id: 'ntfy-phone', type: 'ntfy', name: 'Phone alerts', enabled: true, config: { server: 'https://ntfy.sh', topic: TOPIC } };
+const dropSource = (id: string, name: string, config: Record<string, unknown>) => ({ id, type: 'drop', name, enabled: true, config });
 
 /** A document from parts; the defaults fill the rest, and no source: the default pair is not what these cases are about. */
 const docOf = (parts: Record<string, unknown> = {}): AppSettings =>
@@ -66,6 +76,8 @@ function errorsOf(body: unknown): Array<{ path: string; message: string }> {
   return ['exporters', 'transforms', 'notifiers', 'sources'].flatMap((list) =>
     (doc[list] ?? []).flatMap((item, i) => [
       ...(item.type === 'immich' && !item.config['api_key'] ? [{ path: `${list}.${i}.config.api_key`, message: 'Required' }] : []),
+      ...(list === 'exporters' && item.type === 'webhook' && !item.config['url'] ? [{ path: `${list}.${i}.config.url`, message: 'Required' }] : []),
+      ...(item.type === 'ntfy' && !item.config['topic'] ? [{ path: `${list}.${i}.config.topic`, message: 'Required' }] : []),
       ...(item.config['reject'] === true ? [{ path: `${list}.${i}.config.reject`, message: 'rejected' }] : []),
     ]),
   );
@@ -170,6 +182,7 @@ interface Saved {
   name: string;
   file: Record<string, unknown>;
   left_out: string[];
+  left_out_fields: string[];
 }
 /** The file this AIM would save now (as the browser holds it after the answer). */
 async function savedFile(body: unknown = { secrets: false }): Promise<Saved> {
@@ -268,6 +281,57 @@ describe('saving to a file', () => {
     expect(file.body.settings.exporters.map((item) => item.config)).toEqual([{ url: 'http://immich.lan' }, { repo: '/backups' }, { root: '/mnt/nas' }]);
     expect(file.body.settings.notifiers[0]?.config).toEqual({ url: 'http://hook.lan' });
     expect(readSettingsFile(JSON.stringify(saved.file)).ok).toBe(true);
+  });
+
+  it('without keys: leaves out a webhook link and an ntfy topic, which work as a password, names them in left_out and in the answer, and keeps them in the stored document', async () => {
+    await startStub();
+    useDoc(docOf({ exporters: [immichHome, webhookHook], notifiers: [hook, ntfyPhone] }));
+    const stored = storedRow();
+    const saved = await savedFile();
+    const text = JSON.stringify(saved.file);
+    expect(text).not.toContain(TOKEN);
+    expect(text).not.toContain(TOPIC);
+    const body = (saved.file as { body: { settings: AppSettings; left_out: unknown } }).body;
+    expect(body.left_out).toEqual({ 'immich-home': ['api_key'], 'webhook-hook': ['url'], hook: ['headers'], 'ntfy-phone': ['topic'] });
+    expect(body.settings.exporters.find((item) => item.id === 'webhook-hook')?.config).toEqual({});
+    expect(body.settings.notifiers.find((item) => item.id === 'ntfy-phone')?.config).toEqual({ server: 'https://ntfy.sh' });
+    expect(saved.left_out_fields).toEqual(['Home hook (webhook): URL', 'Phone alerts (ntfy): Topic']);
+    expect(saved.left_out).toEqual([]);
+    expect(storedRow()).toBe(stored);
+  });
+
+  it('without keys: names no link and no topic that was never set', async () => {
+    await startStub();
+    useDoc(docOf({ exporters: [immichHome, exporter('webhook-hook', 'webhook', 'Home hook', 6, {})], notifiers: [hook, { ...ntfyPhone, config: { server: 'https://ntfy.sh' } }] }));
+    const saved = await savedFile();
+    expect(saved.left_out_fields).toEqual([]);
+    expect((saved.file as { body: { left_out: object } }).body.left_out).toEqual({ 'immich-home': ['api_key'], hook: ['headers'] });
+  });
+
+  it('with keys: the locked file keeps the link and the topic whole, and the answer lists nothing left out', async () => {
+    await startStub();
+    useDoc(docOf({ exporters: [immichHome, webhookHook], notifiers: [hook, ntfyPhone] }));
+    const saved = await savedFile({ secrets: true, password: PASSWORD });
+    const text = JSON.stringify(saved.file);
+    expect(text).not.toContain(TOKEN);
+    expect(saved.left_out_fields).toEqual([]);
+    const file = readSettingsFile(text);
+    if (!file.ok || !('locked' in file.file)) throw new Error('not a locked file');
+    const body = await unlockBody(file.head, file.file.locked, PASSWORD);
+    expect(body.settings.exporters.find((item) => item.id === 'webhook-hook')?.config).toEqual({ url: hookAddress });
+    expect(body.settings.notifiers.find((item) => item.id === 'ntfy-phone')?.config).toEqual({ server: 'https://ntfy.sh', topic: TOPIC });
+    expect(body.left_out).toEqual({});
+  }, 20_000);
+
+  it('without keys: an item id that is a property name of every object is left out under its own key', async () => {
+    await startStub();
+    const odd = exporter('constructor', 'immich', 'Odd', 7, { url: 'http://odd.lan', api_key: SECRET });
+    const proto = exporter('__proto__', 'webhook', 'Proto', 8, { url: hookAddress });
+    useDoc(docOf({ exporters: [immichHome, odd, proto] }));
+    const left = ((await savedFile()).file as { body: { left_out: Record<string, string[]> } }).body.left_out;
+    expect(Object.keys(left)).toEqual(['immich-home', 'constructor', '__proto__', 'hook']);
+    expect(Object.hasOwn(left, '__proto__')).toBe(true);
+    expect(left['constructor']).toEqual(['api_key']);
   });
 
   it('names the version dev when the build carries none, and the desktop packaging when the web runs in the desktop app', async () => {
@@ -414,6 +478,45 @@ describe('reading a file into a list', () => {
     expect([optional.tickable, optional.ticked]).toEqual([true, true]);
   });
 
+  it('asks for the link and the topic in a box, required, and shows no token in the list', async () => {
+    await startStub();
+    const { file } = await scenario(docOf({ exporters: [immichHome, resticB, nas, webhookHook], notifiers: [hook, ntfyPhone] }), docOf());
+    expect(JSON.stringify(file)).not.toContain(TOKEN);
+    const list = await listOf(file);
+    const link = itemOf(list, 'exporters:webhook-hook');
+    expect(link.keys).toEqual([{ path: 'url', label: 'URL', required: true }]);
+    expect([link.mark, link.tickable, link.ticked, link.notes]).toEqual(['new', true, false, []]);
+    expect(link.values).toEqual({});
+    const topic = itemOf(list, 'notifiers:ntfy-phone');
+    expect(topic.keys).toEqual([{ path: 'topic', label: 'Topic', required: true }]);
+    expect([topic.mark, topic.tickable, topic.ticked]).toEqual(['new', true, false]);
+    expect(JSON.stringify(list)).not.toContain(TOKEN);
+    expect(JSON.stringify(list)).not.toContain(TOPIC);
+  });
+
+  it('reads a file whose item id is a property name of every object, and offers its key box', async () => {
+    await startStub();
+    const odd = exporter('constructor', 'immich', 'Odd', 7, { url: 'http://odd.lan', api_key: SECRET });
+    const { file } = await scenario(docOf({ exporters: [immichHome, resticB, nas, odd] }), docOf());
+    const item = itemOf(await listOf(file), 'exporters:constructor');
+    expect(item.keys).toEqual([{ path: 'api_key', label: expect.any(String), required: true }]);
+  });
+
+  it('gives no box and keeps the link whole for an item from a locked file', async () => {
+    await startStub();
+    const { file, password } = await scenario(docOf({ exporters: [immichHome, resticB, nas, webhookHook] }), docOf(), { secrets: true });
+    const link = itemOf(await listOf(file, password), 'exporters:webhook-hook');
+    expect(link.keys).toEqual([]);
+    expect([link.tickable, link.ticked]).toEqual([true, true]);
+  }, 20_000);
+
+  it('marks an item that differs from this machine\'s only in its link as already the same', async () => {
+    await startStub();
+    const elsewhere = exporter('webhook-hook', 'webhook', 'Home hook', 6, { url: 'https://other.lan/h/KEY' });
+    const { file } = await scenario(docOf({ exporters: [immichHome, resticB, nas, webhookHook] }), docOf({ exporters: [immichHome, resticB, nas, elsewhere] }));
+    expect(itemOf(await listOf(file), 'exporters:webhook-hook')).toMatchObject({ mark: 'same', tickable: false });
+  });
+
   it('gives no box for a left-out secret that is not one text value, and says to set it on the Settings page', async () => {
     await startStub();
     const hookTwo = { id: 'hook-2', type: 'webhook', name: 'Second phone', enabled: true, config: { url: 'http://two.lan', headers: { authorization: SECRET } } };
@@ -440,6 +543,55 @@ describe('reading a file into a list', () => {
     const item = itemOf(await listOf(file), 'exporters:nas-d');
     expect(item.notes).toEqual(['comes in switched off: D:\\Photos is not on this machine', 'another one here has the same name']);
     expect(item.sameName).toBe(true);
+  });
+
+  it('brings an item that names a network folder in switched off with a note, and the check and the trial see it switched off', async () => {
+    const s = await startStub();
+    const share = exporter('share-a', 'folder', 'Share', 6, { root: '\\\\nas\\photos' });
+    const slashes = exporter('share-b', 'folder', 'Slashes', 7, { root: '//nas/photos' });
+    const long = exporter('share-c', 'folder', 'Long form', 8, { root: '\\\\?\\UNC\\nas\\photos' });
+    const drive = exporter('drive-d', 'folder', 'Drive in long form', 9, { root: '\\\\?\\C:\\photos' });
+    const { file } = await scenario(docOf({ exporters: [immichHome, resticB, nas, share, slashes, long, drive] }), docOf());
+    s.calls.length = 0;
+    const list = await listOf(file);
+    expect(itemOf(list, 'exporters:share-a')).toMatchObject({
+      mark: 'new',
+      tickable: true,
+      ticked: true,
+      notes: ['comes in switched off: \\\\nas\\photos is a network folder, which AIM did not look for; switch it on in Settings'],
+    });
+    expect(itemOf(list, 'exporters:share-b').notes).toEqual(['comes in switched off: //nas/photos is a network folder, which AIM did not look for; switch it on in Settings']);
+    expect(itemOf(list, 'exporters:share-c').notes).toHaveLength(1);
+    // A drive path in the long form is on this machine.
+    expect(itemOf(list, 'exporters:drive-d').notes).toEqual([]);
+    const sentToCheck = (s.calls.filter((call) => call.path === '/settings/validate')[0]?.body as AppSettings).exporters;
+    expect(sentToCheck.filter((item) => !item.enabled).map((item) => item.id)).toEqual(['share-a', 'share-b', 'share-c']);
+    const sentToTrial = s.calls.find((call) => call.path === '/settings/missing-paths')?.body as { settings: AppSettings };
+    expect(sentToTrial.settings.exporters.filter((item) => !item.enabled).map((item) => item.id)).toEqual(['share-a', 'share-b', 'share-c']);
+  });
+
+  it('asks the worker about the items being loaded only, never this machine’s own, under the ids they come in with', async () => {
+    const s = await startStub();
+    const clash = exporter('shared', 'folder', 'A folder', 5, { root: '/mnt/x' });
+    const mine = [immichHome, resticB, nas, exporter('shared', 'immich', 'Immich', 0, { url: 'http://x.lan', api_key: SECRET })];
+    const { file } = await scenario(docOf({ exporters: [immichHome, resticB, nas, clash] }), docOf({ exporters: mine }));
+    s.calls.length = 0;
+    await listOf(file);
+    const asked = s.calls.find((call) => call.path === '/settings/missing-paths')?.body as { settings: AppSettings; only: Array<{ list: string; id: string }> };
+    expect(asked.only).toEqual([{ list: 'exporters', id: expect.stringMatching(/^folder-[0-9a-f]{6}$/) }]);
+    expect(asked.settings.exporters.map((item) => item.id)).toContain(asked.only[0]?.id);
+    expect(asked.settings.exporters.map((item) => item.id)).toContain('nas');
+  });
+
+  it('says both things of a drop folder source on a network folder that deletes: it is switched off, and it deletes', async () => {
+    await startStub();
+    const { file } = await scenario(docOf({ sources: [dropSource('drop-net', 'Network drop', { dir: '\\\\nas\\drop', after_import: 'delete' })] }), docOf());
+    const item = itemOf(await listOf(file), 'sources:drop-net');
+    expect(item.ticked).toBe(false);
+    expect(item.notes).toEqual([
+      'comes in switched off: \\\\nas\\drop is a network folder, which AIM did not look for; switch it on in Settings',
+      'deletes its files from the drop folder after import',
+    ]);
   });
 
   it('asks the worker once about the folders and once for the check, and sends it the document as it would be', async () => {
@@ -506,6 +658,59 @@ describe('reading a file into a list', () => {
     ]);
     expect(cards[1]).toMatchObject({ label: 'EOS', nickname: 'Body 1', notes: [], rules: null });
     expect(cards[0]?.notes).toEqual(['cannot come in: rules refused']);
+  });
+
+  it('says on a card whose rules move or delete after import what happens to the files, and starts it unticked, new or replacing', async () => {
+    await startStub();
+    const { file } = await scenario(docOf(), docOf(), {
+      cards: [
+        { id: 'drop-del', nickname: 'Delete', rules: { after_import: 'delete' } },
+        { id: 'drop-mov', nickname: 'Move', rules: { exporters: ['nas'], after_import: 'move' } },
+        { id: 'drop-keep', nickname: 'Keep', rules: { after_import: 'keep' } },
+        { id: 'drop-none', nickname: 'None', rules: { clock_offset: '+1h' } },
+        { id: 'drop-old', nickname: 'From the file', rules: { after_import: 'delete' } },
+      ],
+      hereCards: [{ id: 'drop-old', nickname: 'From here' }],
+    });
+    const cards = (await listOf(file)).cards;
+    const byId = (id: string): ListCard => cards.find((card) => card.id === id) ?? cards[0]!;
+    expect(byId('drop-del')).toMatchObject({ mark: 'new', tickable: true, ticked: false, notes: ['deletes its files from the drop folder after import'] });
+    expect(byId('drop-mov')).toMatchObject({ mark: 'new', tickable: true, ticked: false, notes: ['moves its files to the done folder after import'] });
+    expect(byId('drop-keep')).toMatchObject({ mark: 'new', tickable: true, ticked: true, notes: [] });
+    expect(byId('drop-none')).toMatchObject({ ticked: true, notes: [] });
+    expect(byId('drop-old')).toMatchObject({ mark: 'replaces', tickable: true, ticked: false, notes: ['deletes its files from the drop folder after import'] });
+  });
+
+  it('puts the note on a card after the names taken out of its rules', async () => {
+    await startStub();
+    const { file } = await scenario(docOf(), docOf(), { cards: [{ id: 'drop-x', nickname: 'X', rules: { exporters: ['ghost'], after_import: 'delete' } }] });
+    expect((await listOf(file)).cards[0]?.notes).toEqual(['"ghost" is taken out of its rules', 'copies nothing here until set', 'deletes its files from the drop folder after import']);
+  });
+
+  it('says the same of a new drop folder source, and starts it unticked; a source that keeps its files starts ticked', async () => {
+    await startStub();
+    const remote = docOf({
+      sources: [
+        dropSource('drop-del', 'Delete source', { dir: '/srv/del', after_import: 'delete' }),
+        dropSource('drop-mov', 'Move source', { dir: '/srv/mov', after_import: 'move' }),
+        dropSource('drop-keep', 'Keep source', { dir: '/srv/keep', after_import: 'keep' }),
+      ],
+    });
+    const { file } = await scenario(remote, docOf());
+    const list = await listOf(file);
+    expect(itemOf(list, 'sources:drop-del')).toMatchObject({ mark: 'new', tickable: true, ticked: false, notes: ['deletes its files from the drop folder after import'] });
+    expect(itemOf(list, 'sources:drop-mov')).toMatchObject({ ticked: false, notes: ['moves its files to the done folder after import'] });
+    expect(itemOf(list, 'sources:drop-keep')).toMatchObject({ ticked: true, notes: [] });
+  });
+
+  it('says it of a replacing source too, and not of an item that is already the same', async () => {
+    await startStub();
+    const mine = dropSource('drop-a', 'Source', { dir: '/srv/a', after_import: 'keep' });
+    const same = dropSource('drop-b', 'Same', { dir: '/srv/b', after_import: 'delete' });
+    const { file } = await scenario(docOf({ sources: [{ ...mine, config: { dir: '/srv/a', after_import: 'delete' } }, same] }), docOf({ sources: [mine, same] }));
+    const list = await listOf(file);
+    expect(itemOf(list, 'sources:drop-a')).toMatchObject({ mark: 'replaces', ticked: false, notes: ['deletes its files from the drop folder after import'] });
+    expect(itemOf(list, 'sources:drop-b')).toMatchObject({ mark: 'same', tickable: false, notes: [] });
   });
 
   it('says which names are taken out of a card’s rules, and that it copies nothing here until set', async () => {
@@ -651,6 +856,35 @@ describe('applying the ticked items', () => {
     expect(readStoredSettings(getDb()).exporters[2]).toMatchObject({ id: 'nas', enabled: false, config: { root: 'D:\\Moved' } });
   }, 20_000);
 
+  it('brings an item that names a network folder in switched off, replacing or new, and says why, and never asks about the folder', async () => {
+    const s = await startStub({ 'POST /settings/missing-paths': () => ({ status: 200, body: { missing: [] } }) });
+    const moved = exporter('nas', 'folder', 'NAS folder', 2, { root: '\\\\nas\\moved' });
+    const share = exporter('share-a', 'folder', 'Share', 6, { root: '//nas/photos' });
+    const { file, password } = await scenario(docOf({ exporters: [immichHome, resticB, moved, share] }), docOf(), { secrets: true });
+    s.calls.length = 0;
+    const res = await apply(applyBody(file, { items: ['exporters:nas', 'exporters:share-a'] }, { password }));
+    expect(res.status).toBe(200);
+    const answer = (await res.json()) as Answer;
+    expect(answer.switched_off).toEqual([
+      { key: 'exporters:nas', why: '\\\\nas\\moved is a network folder, which AIM did not look for; switch it on in Settings' },
+      { key: 'exporters:share-a', why: '//nas/photos is a network folder, which AIM did not look for; switch it on in Settings' },
+    ]);
+    const stored = readStoredSettings(getDb()).exporters;
+    expect(stored.find((item) => item.id === 'nas')).toMatchObject({ enabled: false, config: { root: '\\\\nas\\moved' } });
+    expect(stored.find((item) => item.id === 'share-a')).toMatchObject({ enabled: false, config: { root: '//nas/photos' } });
+    const checked = s.calls.filter((call) => call.path === '/settings/validate').map((call) => (call.body as AppSettings).exporters.filter((item) => !item.enabled).map((item) => item.id));
+    expect(checked).toEqual([['nas', 'share-a']]);
+  }, 20_000);
+
+  it('leaves an item that is not ticked alone, even when it names a network folder', async () => {
+    await startStub();
+    const share = exporter('share-a', 'folder', 'Share', 6, { root: '//nas/photos' });
+    const { file } = await scenario(docOf({ exporters: [immichHome, resticB, nas, share] }), docOf());
+    const answer = (await (await apply(applyBody(file, {}))).json()) as Answer;
+    expect(answer.switched_off).toEqual([]);
+    expect(rowIds('exporters')).not.toContain('share-a');
+  });
+
   it('keeps this machine’s keys for an item a file without keys replaces, and sets a key typed for a new item', async () => {
     await startStub();
     const changed = exporter('immich-home', 'immich', 'Immich (home)', 0, { url: 'http://elsewhere.lan', api_key: 'whatever' });
@@ -661,6 +895,56 @@ describe('applying the ticked items', () => {
     expect(stored[0]?.config).toEqual({ url: 'http://elsewhere.lan', api_key: SECRET });
     expect(stored[3]?.config).toEqual({ url: 'http://pc.lan', api_key: TYPED });
   });
+
+  it('brings in the link and the topic as typed, and refuses the items on their boxes while nothing is typed', async () => {
+    await startStub();
+    const { file } = await scenario(docOf({ exporters: [immichHome, resticB, nas, webhookHook], notifiers: [hook, ntfyPhone] }), docOf());
+    const before = [storedRow(), revisionOf()];
+    const ticked = { items: ['exporters:webhook-hook', 'notifiers:ntfy-phone'] };
+    const refused = await apply(applyBody(file, ticked));
+    expect(refused.status).toBe(400);
+    expect(await refused.json()).toEqual({
+      error: 'validation',
+      items: [
+        { key: 'exporters:webhook-hook', errors: ['Required'] },
+        { key: 'notifiers:ntfy-phone', errors: ['Required'] },
+      ],
+      cards: [],
+      errors: [],
+    });
+    expect([storedRow(), revisionOf()]).toEqual(before);
+    const typed = { 'exporters:webhook-hook': { url: 'https://typed.lan/h/KEY' }, 'notifiers:ntfy-phone': { topic: 'typed-topic' } };
+    const res = await apply(applyBody(file, ticked, { keys: typed }));
+    expect(res.status).toBe(200);
+    const stored = readStoredSettings(getDb());
+    expect(stored.exporters.find((item) => item.id === 'webhook-hook')?.config).toEqual({ url: 'https://typed.lan/h/KEY' });
+    expect(stored.notifiers.find((item) => item.id === 'ntfy-phone')?.config).toEqual({ server: 'https://ntfy.sh', topic: 'typed-topic' });
+  });
+
+  it('keeps this machine\'s link and topic for items a file without keys replaces', async () => {
+    await startStub();
+    const here = docOf({ exporters: [immichHome, resticB, nas, webhookHook], notifiers: [hook, ntfyPhone] });
+    const remote = docOf({
+      exporters: [immichHome, resticB, nas, { ...webhookHook, name: 'Renamed hook', config: { url: 'https://remote.lan/h/OTHER' } }],
+      notifiers: [hook, { ...ntfyPhone, name: 'Renamed phone', config: { server: 'https://ntfy.example', topic: 'remote-topic' } }],
+    });
+    const { file } = await scenario(remote, here);
+    const list = await listOf(file);
+    expect(itemOf(list, 'exporters:webhook-hook')).toMatchObject({ mark: 'replaces', keys: [], ticked: false });
+    const res = await apply(applyBody(file, { items: ['exporters:webhook-hook', 'notifiers:ntfy-phone'] }));
+    expect(res.status).toBe(200);
+    const stored = readStoredSettings(getDb());
+    expect(stored.exporters.find((item) => item.id === 'webhook-hook')).toMatchObject({ name: 'Renamed hook', config: { url: hookAddress } });
+    expect(stored.notifiers.find((item) => item.id === 'ntfy-phone')).toMatchObject({ name: 'Renamed phone', config: { server: 'https://ntfy.example', topic: TOPIC } });
+  });
+
+  it('brings in the link whole from a locked file', async () => {
+    await startStub();
+    const { file, password } = await scenario(docOf({ exporters: [immichHome, resticB, nas, webhookHook] }), docOf(), { secrets: true });
+    const res = await apply(applyBody(file, { items: ['exporters:webhook-hook'] }, { password }));
+    expect(res.status).toBe(200);
+    expect(readStoredSettings(getDb()).exporters.find((item) => item.id === 'webhook-hook')?.config).toEqual({ url: hookAddress });
+  }, 20_000);
 
   it('refuses a new item that needs a key when none was typed, on that item, and saves nothing', async () => {
     const s = await startStub();
@@ -739,6 +1023,23 @@ describe('applying the ticked items', () => {
     expect(stored[0]?.type).toBe('immich');
     const written = s.calls.at(-1)?.body as { cards: Array<{ rules: { exporters: string[] } }> };
     expect(written.cards[0]?.rules.exporters).toEqual([stored[1]?.id]);
+  }, 20_000);
+
+  it('takes a name out of a card’s rules when it is an unticked file item whose id another item here already has, so the card never copies to that one', async () => {
+    const s = await startStub();
+    const clash = exporter('shared', 'folder', 'A folder', 5, { root: '/mnt/x' });
+    const mine = exporter('shared', 'immich', 'Immich', 1, { url: 'http://x.lan', api_key: SECRET });
+    const { file, password } = await scenario(docOf({ exporters: [immichHome, clash] }), docOf({ exporters: [immichHome, mine] }), {
+      secrets: true,
+      cards: [{ id: 'CARD', rules: { exporters: ['shared', 'immich-home'] } }],
+    });
+    s.calls.length = 0;
+    const res = await apply(applyBody(file, { cards: ['CARD'] }, { password }));
+    expect(res.status).toBe(200);
+    const answer = (await res.json()) as Answer;
+    expect(answer.left_out).toEqual([{ key: 'cards:CARD', why: '"A folder" is taken out of its rules' }]);
+    const written = s.calls.at(-1)?.body as { cards: Array<{ rules: { exporters: string[] } }> };
+    expect(written.cards[0]?.rules.exporters).toEqual(['immich-home']);
   }, 20_000);
 
   it('answers 409 with a new list when the revision has moved, and writes nothing', async () => {

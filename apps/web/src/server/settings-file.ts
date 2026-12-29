@@ -3,14 +3,14 @@ import type { Db } from '@aim/core/db';
 import { currentPlatform, isDesktop } from '@aim/core/platform';
 import type { PluginDescription } from '@aim/core/plugins';
 import { parseRules } from '@aim/core/rules';
-import { secretPaths, stripSecrets } from '@aim/core/secrets';
+import { fileOnlyPaths, leftOutPaths, stripLeftOut } from '@aim/core/secrets';
 import type { AppSettings } from '@aim/core/settings';
 import { SETTINGS_FILE_FORMAT } from '@aim/core/settings-file';
 import type { ItemList, SettingsFile, SettingsFileCard, SettingsFileHead } from '@aim/core/settings-file';
 import { isRecord } from '@aim/core/util';
 import { PasswordSchema } from './auth.ts';
 import { readStoredSettingsRow } from './queries.ts';
-import { LISTS, mapLists, schemaFinder } from './settings-file-plan.ts';
+import { LISTS, labelOf, mapLists, schemaFinder } from './settings-file-plan.ts';
 import type { Config, Instance, PluginsReply } from './settings-file-plan.ts';
 import { declaredOnly } from './settings.ts';
 import { lockBody } from './settings-lock.ts';
@@ -66,16 +66,27 @@ function filled(value: unknown): boolean {
   return value !== undefined && value !== null;
 }
 
+/** What `withoutSecrets` made: the settings, what it left out of each kept instance, and what it left out whole or in part by name. */
+interface WithoutSecrets {
+  settings: AppSettings;
+  /** Instance id → the dotted paths of the fields left out of it that held a value. */
+  leftOut: Record<string, string[]>;
+  /** The instances left out whole, as "<name> (<type>)". */
+  omitted: string[];
+  /** The fields marked `omit_from_file` that held a value, as "<name> (<type>): <label>": a link or a name that works as a password, not a secret field. */
+  fields: string[];
+}
+
 /**
- * The settings without a secret. A key the type's schema does not declare is dropped first (an older version of the type may have kept
- * one), then each secret field by the schema. An instance of a type this AIM does not describe is left out whole: nothing says which of
- * its fields are secret. `leftOut` names, per kept instance, the dotted paths of the secret fields that held a value; `omitted` the
- * instances left out, as "<name> (<type>)".
+ * The settings without a secret, and without the fields a type marks `omit_from_file` (a hook address and an ntfy topic work as a password).
+ * A key the type's schema does not declare is dropped first (an older version of the type may have kept one), then each field to leave
+ * out by the schema. An instance of a type this AIM does not describe is left out whole: nothing says which of its fields are secret.
  */
-function withoutSecrets(settings: AppSettings, plugins: readonly PluginDescription[]): { settings: AppSettings; leftOut: Record<string, string[]>; omitted: string[] } {
+function withoutSecrets(settings: AppSettings, plugins: readonly PluginDescription[]): WithoutSecrets {
   const schemaOf = schemaFinder(plugins);
-  const leftOut: Record<string, string[]> = {};
+  const leftOut: Array<[string, string[]]> = [];
   const omitted: string[] = [];
+  const fields: string[] = [];
   const strip = <T extends Instance>(list: ItemList, items: readonly T[]): T[] =>
     items.flatMap((item) => {
       const schema = schemaOf(list, item.type);
@@ -84,11 +95,14 @@ function withoutSecrets(settings: AppSettings, plugins: readonly PluginDescripti
         return [];
       }
       const declared = declaredOnly(item.config, schema) as Config;
-      const paths = secretPaths(schema).filter((path) => holdsValue(declared, path));
-      if (paths.length > 0) leftOut[item.id] = paths.map((path) => path.join('.'));
-      return [{ ...item, config: stripSecrets(declared, schema) }];
+      const paths = leftOutPaths(schema).filter((path) => holdsValue(declared, path));
+      if (paths.length > 0) leftOut.push([item.id, paths.map((path) => path.join('.'))]);
+      const asFields = new Set(fileOnlyPaths(schema).map((path) => path.join('.')));
+      fields.push(...paths.filter((path) => asFields.has(path.join('.'))).map((path) => `${item.name} (${item.type}): ${labelOf(schema, path)}`));
+      return [{ ...item, config: stripLeftOut(declared, schema) }];
     });
-  return { settings: mapLists(settings, strip), leftOut, omitted };
+  // An id from anywhere is a key like any other, `__proto__` too: the record is made by its entries.
+  return { settings: mapLists(settings, strip), leftOut: Object.fromEntries(leftOut), omitted, fields };
 }
 
 interface VolumeRow {
@@ -130,9 +144,10 @@ const countItems = (settings: AppSettings): number => LISTS.reduce((sum, list) =
 /**
  * The file this AIM would save now: the stored document and the cards that have something set on them. With a password the whole
  * content is locked; without one every secret is taken out and the head says so. Only the first needs no worker. The answer's
- * `left_out` names the instances a file without keys left out because this AIM cannot describe their type.
+ * `left_out` names the instances a file without keys left out because this AIM cannot describe their type, and `left_out_fields` the
+ * links and names (not secrets) it left out because they work as a password.
  */
-export async function saveToFile(db: Db, body: SettingsFileSaveBody): Promise<{ name: string; file: SettingsFile; left_out: string[] }> {
+export async function saveToFile(db: Db, body: SettingsFileSaveBody): Promise<{ name: string; file: SettingsFile; left_out: string[]; left_out_fields: string[] }> {
   const at = new Date();
   const head: SettingsFileHead = {
     kind: 'aim-settings',
@@ -147,14 +162,16 @@ export async function saveToFile(db: Db, body: SettingsFileSaveBody): Promise<{ 
   const cards = volumeCards(db).filter((card) => hasSettings(card));
   let file: SettingsFile;
   let omitted: string[] = [];
+  let fields: string[] = [];
   if (body.secrets) {
     file = await lockBody(head, { settings, left_out: {}, cards }, body.password);
   } else {
     const { plugins } = await workerJson<PluginsReply>('/plugins');
     const stripped = withoutSecrets(settings, plugins);
     omitted = stripped.omitted;
+    fields = stripped.fields;
     file = { head, body: { settings: stripped.settings, left_out: stripped.leftOut, cards } };
   }
   console.info(`Settings saved to a file: ${countItems(settings) - omitted.length} items, ${cards.length} cards, ${body.secrets ? 'with' : 'without'} passwords and keys`);
-  return { name: fileName(at), file, left_out: omitted };
+  return { name: fileName(at), file, left_out: omitted, left_out_fields: fields };
 }

@@ -1977,11 +1977,12 @@ components:
         revision: {type: integer, description: The stored document's revision; send it back with a save.}
     SettingsFileSaveReply:
       type: object
-      required: [name, file, left_out]
+      required: [name, file, left_out, left_out_fields]
       properties:
         name: {type: string, description: 'The name to save the file as, `aim-settings-<YYYY-MM-DD>.json`.'}
         file: {type: object, description: 'The file. `head` is always readable (`kind`, `format`, `aim_version`, `platform`, `packaging`, `saved_at`, `secrets`); the content is `body` (no secrets) or `locked` (ciphertext).'}
         left_out: {type: array, items: {type: string}, description: 'Instances a file without keys left out because this AIM cannot describe their type, as `<name> (<type>)`.'}
+        left_out_fields: {type: array, items: {type: string}, description: 'The links and names (not secrets) a file without keys left out of an instance because they can work as a password (a webhook link, an ntfy topic) and held a value, as `<name> (<type>): <field>`. Empty for a locked file.'}
     SettingsFileItem:
       type: object
       required: [key, list, id, type, name, mark, sameName, idTaken, notes, keys, values, tickable, ticked]
