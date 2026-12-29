@@ -1118,6 +1118,23 @@ describe('applying the ticked items', () => {
     expect(rowIds('exporters')).toContain('immich-pc');
   }, 20_000);
 
+  it('logs which card the worker refused at the real write, with its errors, and tells the person the cards did not come in', async () => {
+    await startStub();
+    const { file, password } = await scenario(docOf({ exporters: [immichHome, resticB, nas, immichPc] }), docOf(), {
+      secrets: true,
+      cards: [{ id: 'CARD-A', nickname: 'A7' }],
+    });
+    await startStub({
+      'POST /volumes/import': (req, body) =>
+        (body as ImportBody).trial ? importAnswer(req, body) : { status: 200, body: { written: false, cards: [{ id: 'CARD-A', errors: [{ path: 'rules', message: 'a card connected meanwhile' }] }] } },
+    });
+    logs.error.mockClear();
+    const res = await apply(applyBody(file, { items: ['exporters:immich-pc'], cards: ['CARD-A'] }, { password }));
+    expect(res.status).toBe(200);
+    expect(((await res.json()) as Answer).cards).toEqual({ written: false, count: 1 });
+    expect(logs.error.mock.calls).toEqual([['The settings came in, but the cards could not be written:', 'CARD-A: rules: a card connected meanwhile']]);
+  }, 20_000);
+
   it('reads an unlocked file as holding no keys whatever its head says: a replacing item keeps this machine’s key', async () => {
     await startStub();
     const changed = exporter('immich-home', 'immich', 'Immich (home)', 0, { url: 'http://elsewhere.lan', api_key: 'whatever' });

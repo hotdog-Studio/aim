@@ -73,6 +73,15 @@ async function checkTicked(ctx: Context, input: SettingsFileApplyBody): Promise<
   };
 }
 
+/** The log line when the document came in and the cards did not; the reason follows. */
+const CARDS_NOT_WRITTEN_LOG = 'The settings came in, but the cards could not be written:';
+
+/** The cards the worker refused at the write, each as `<id>: <path>: <message>` for every error of it, joined with a semicolon. */
+function refusedCards(answer: ImportAnswer): string {
+  const lines = answer.cards.flatMap((card) => card.errors.map((error) => `${plain(card.id)}: ${error.path}: ${error.message}`));
+  return lines.length === 0 ? 'the import service did not write them' : lines.join('; ');
+}
+
 /** The cards written in one call after the document was. Whatever goes wrong here is told, never thrown: the settings are already in. */
 async function writeCards(cards: readonly CardToWrite[], settings: AppSettings): Promise<{ written: boolean; count: number }> {
   if (cards.length === 0) return { written: true, count: 0 };
@@ -83,8 +92,10 @@ async function writeCards(cards: readonly CardToWrite[], settings: AppSettings):
       timeoutMs: SLOW_TIMEOUT_MS,
     });
     if (answer.written) return { written: true, count: cards.length };
+    // A card's check failed at the real write (something changed since the trial): say which card and why, as a thrown error is said.
+    console.error(CARDS_NOT_WRITTEN_LOG, refusedCards(answer));
   } catch (e) {
-    if (!(e instanceof WorkerDownError)) console.error('The settings came in, but the cards could not be written:', e);
+    if (!(e instanceof WorkerDownError)) console.error(CARDS_NOT_WRITTEN_LOG, e);
   }
   return { written: false, count: cards.length };
 }
