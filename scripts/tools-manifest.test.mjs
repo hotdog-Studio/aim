@@ -779,6 +779,34 @@ describe('the licence text of every shipped program (licenceFiles)', () => {
       }
     });
 
+    it('paths compared as Windows compares them: twins in another letter case, whether two texts, a text and a kept file, a bz2 tool\'s program or a kept text', () => {
+      assert.match(after('win32-x64', (tools) => tools.rclone.licenceFiles.push({ ...TEXTS.md, to: 'copying' })), /rclone\.licenceFiles\[1\]\.to "copying" is the same file as "COPYING" \(another entry\), letter case aside: on Windows LICENSE and license are one file/);
+      assert.match(text((e) => (e.to = 'RCLONE.EXE')), /rclone\.licenceFiles\[0\]\.to "RCLONE\.EXE" is the path of a file the tool keeps \(files\[\]\.to\), letter case aside \(on Windows LICENSE and license are one file\)/);
+      assert.match(after('linux-x64', (tools) => (tools.restic.licenceFiles[0].to = 'Restic')), /linux-x64\/restic\.licenceFiles\[0\]\.to "Restic" is the program the tool unpacks \(output\), letter case aside/);
+      assert.match(after('win32-x64', (tools) => (tools.hugin.licenceFiles = [{ kept: 'doc/hugin/COPYING.txt' }, { ...TEXTS.md, to: 'DOC/hugin/copying.txt' }])), /hugin\.licenceFiles\[1\]\.to "DOC\/hugin\/copying\.txt" is the same file as "doc\/hugin\/COPYING\.txt" \(another entry\)/);
+      assert.match(after('win32-x64', (tools) => (tools.hugin.licenceFiles = [{ ...TEXTS.md, to: 'COPYING' }, { kept: 'copying' }])), /hugin\.licenceFiles\[1\]\.kept "copying" is the same file as "COPYING" \(another entry\)/);
+      assert.match(after('win32-x64', (tools) => (tools.hugin.licenceFiles = [{ kept: 'doc/a' }, { kept: 'DOC/A' }])), /hugin\.licenceFiles\[1\]\.kept "DOC\/A" is the same file as "doc\/a"/);
+      assert.equal(after('win32-x64', (tools) => (tools.hugin.licenceFiles = [{ kept: 'doc/a' }, { kept: 'doc/b' }])), '', 'two names that differ are two files');
+    });
+
+    it('a folder above another licence path: a file cannot also be a folder (either order, any letter case)', () => {
+      const FOLDER = /is a folder above or inside "[^"]+" \(another entry\): a file cannot also be a folder/;
+      assert.match(after('win32-x64', (tools) => (tools.hugin.licenceFiles = [{ kept: 'doc' }, { kept: 'doc/COPYING' }])), new RegExp(`hugin\\.licenceFiles\\[1\\]\\.kept "doc/COPYING" ${FOLDER.source}`));
+      assert.match(after('win32-x64', (tools) => (tools.hugin.licenceFiles = [{ kept: 'doc/COPYING' }, { kept: 'doc' }])), new RegExp(`hugin\\.licenceFiles\\[1\\]\\.kept "doc" ${FOLDER.source}`));
+      assert.match(after('win32-x64', (tools) => (tools.hugin.licenceFiles = [{ kept: 'doc/hugin/COPYING.txt' }, { ...TEXTS.md, to: 'DOC' }])), new RegExp(`hugin\\.licenceFiles\\[1\\]\\.to "DOC" ${FOLDER.source}`));
+      assert.match(after('win32-x64', (tools) => (tools.ffmpeg.licenceFiles = [{ ...TEXTS.gpl, to: 'legal' }, { ...TEXTS.md, to: 'LEGAL/LICENSE.md' }])), new RegExp(`ffmpeg\\.licenceFiles\\[1\\]\\.to "LEGAL/LICENSE\\.md" ${FOLDER.source}`));
+      assert.equal(after('win32-x64', (tools) => (tools.hugin.licenceFiles = [{ kept: 'doc' }, { kept: 'docs/COPYING' }])), '', 'a name that only starts like a folder is another name');
+    });
+
+    it('a text that lands where the tool\'s runtime places a file, in any letter case', () => {
+      const RUNTIME = /licenceFiles\[0\]\.to "[^"]+" is a file the tool's runtime places \(runtime\.into with runtime\.files\)/;
+      assert.match(after('win32-x64', (tools) => (tools.hugin.licenceFiles = [{ ...TEXTS.md, to: 'bin/vcruntime140.dll' }])), /hugin\.licenceFiles\[0\]\.to "bin\/vcruntime140\.dll" is a file the tool's runtime places \(runtime\.into with runtime\.files\)$/m);
+      assert.match(after('win32-x64', (tools) => (tools.hugin.licenceFiles = [{ ...TEXTS.md, to: 'BIN/VCRUNTIME140.DLL' }])), /hugin\.licenceFiles\[0\]\.to "BIN\/VCRUNTIME140\.DLL" is a file the tool's runtime places \(runtime\.into with runtime\.files\), letter case aside/);
+      assert.match(after('win32-x64', (tools) => (tools.dnglab.licenceFiles[0].to = 'VCRuntime140.dll')), RUNTIME, 'a runtime into the folder top');
+      assert.equal(after('win32-x64', (tools) => (tools.hugin.licenceFiles = [{ ...TEXTS.md, to: 'bin/other.dll' }])), '');
+      assert.equal(after('win32-x64', (tools) => (tools.hugin.licenceFiles = [{ ...TEXTS.md, to: 'vcruntime140.dll' }])), '', 'the file is placed in bin, not at the top');
+    });
+
     it('a text with the same URL in two tools is no problem: each tool says its own', () => {
       assert.equal(after('win32-x64', (tools) => (tools.restic.licenceFiles = [{ ...TEXTS.rclone, to: 'LICENSE' }])), '');
     });

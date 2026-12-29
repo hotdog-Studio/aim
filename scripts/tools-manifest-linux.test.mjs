@@ -197,6 +197,11 @@ describe('the Linux archive kinds of the tools manifest', () => {
       }), '', 'a set that is not shipped needs none');
     });
 
+    it('refuses a text that is the kept LICENSE.txt in another letter case, and one that lands in a folder above or inside a text', () => {
+      assert.match(problemsOf((t) => (t.ffmpeg.licenceFiles = [{ kept: 'LICENSE.txt' }, text('license.TXT')])), /ffmpeg\.licenceFiles\[1\]\.to "license\.TXT" is the path of a file the tool keeps \(files\[\]\.to\), letter case aside/);
+      assert.match(problemsOf((t) => (t.rclone.licenceFiles = [text('legal'), text('Legal/COPYING')])), /rclone\.licenceFiles\[1\]\.to "Legal\/COPYING" is a folder above or inside "legal" \(another entry\)/);
+    });
+
     it('takes the keep of any part, not only the one named base-files', () => {
       assert.equal(problemsOf((t) => {
         t.hugin.parts = t.hugin.parts.filter((p) => p.name !== 'base-files');

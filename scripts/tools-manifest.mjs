@@ -428,15 +428,41 @@ function licenceSizeProblems(at, size) {
   return size > LICENCE_MAX_BYTES ? [`${at}.size ${size} is above the most a licence text may be (${LICENCE_MAX_BYTES} bytes)`] : [];
 }
 
-/** Where a downloaded text lands: a safe relative path that no kept file, no unpacked program and no other entry of the list takes. `taken` holds the paths the earlier entries took. */
+/** Paths compare as Windows compares them: the tool folder can be on NTFS, where `LICENSE` and `license` are the same file. */
+const folded = (p) => p.toLowerCase();
+
+/** The paths a tool's own download puts in its folder, each with what it is: the kept files, a bz2 tool's program and the files `runtime` places (`runtime.into` joined with each of `runtime.files`, `.` being the folder's top). */
+function placedPaths(tool) {
+  const places = (Array.isArray(tool.files) ? tool.files : []).map((file) => ({ path: file.to, is: 'the path of a file the tool keeps (files[].to)' }));
+  if (typeof tool.output === 'string') places.push({ path: tool.output, is: 'the program the tool unpacks (output)' });
+  const { runtime } = tool;
+  if (isObject(runtime) && typeof runtime.into === 'string' && Array.isArray(runtime.files)) {
+    places.push(...runtime.files.filter((file) => typeof file === 'string').map((file) => ({ path: runtime.into === '.' ? file : `${runtime.into}/${file}`, is: "a file the tool's runtime places (runtime.into with runtime.files)" })));
+  }
+  return places;
+}
+
+/**
+ * The problem when `path` (the licence entry's `field`, `to` or `kept`) is the path of an earlier entry, its twin in another letter case, or a folder above or inside one: a file cannot also be a folder.
+ * `same` finishes the sentence for the exact same path. `taken` holds the paths the earlier entries took.
+ */
+function licenceClash(at, field, path, taken, same) {
+  const head = `${at}.${field} ${JSON.stringify(path)}`;
+  for (const other of taken) {
+    if (other === path) return `${head} ${same}`;
+    if (folded(other) === folded(path)) return `${head} is the same file as ${JSON.stringify(other)} (another entry), letter case aside: on Windows LICENSE and license are one file`;
+    if (folded(path).startsWith(`${folded(other)}/`) || folded(other).startsWith(`${folded(path)}/`)) return `${head} is a folder above or inside ${JSON.stringify(other)} (another entry): a file cannot also be a folder`;
+  }
+  return undefined;
+}
+
+/** Where a downloaded text lands: a safe relative path that no kept file, no unpacked program, no file `runtime` places and no other entry of the list takes (letter case aside). `taken` holds the paths the earlier entries took. */
 function licenceToProblems(at, to, tool, taken) {
   if (!safeRelative(to)) return [`${at}.to ${JSON.stringify(to)} is not a safe relative path`];
   if (isMarkerName(to)) return [markerNamed(`${at}.to`)];
-  const keptFiles = Array.isArray(tool.files) ? tool.files.map((file) => file.to) : [];
-  let problem;
-  if (keptFiles.includes(to)) problem = `${at}.to ${JSON.stringify(to)} is the path of a file the tool keeps (files[].to)`;
-  else if (tool.output === to) problem = `${at}.to ${JSON.stringify(to)} is the program the tool unpacks (output)`;
-  else if (taken.has(to)) problem = `${at}.to ${JSON.stringify(to)} is the path of another entry`;
+  const owner = placedPaths(tool).find((place) => folded(place.path) === folded(to));
+  const aside = owner?.path === to ? '' : ', letter case aside (on Windows LICENSE and license are one file)';
+  const problem = owner === undefined ? licenceClash(at, 'to', to, taken, 'is the path of another entry') : `${at}.to ${JSON.stringify(to)} is ${owner.is}${aside}`;
   taken.add(to);
   return problem === undefined ? [] : [problem];
 }
@@ -456,8 +482,9 @@ function licenceKeptProblems(at, kept, tool, taken) {
   const named = `${at}.kept ${JSON.stringify(kept)}`;
   if (!safeRelative(kept)) return [`${named} is not a safe relative path`];
   if (isMarkerName(kept)) return [markerNamed(`${at}.kept`)];
-  if (taken.has(kept)) return [`${named} is named twice`];
+  const clash = licenceClash(at, 'kept', kept, taken, 'is named twice');
   taken.add(kept);
+  if (clash !== undefined) return [clash];
   if (tool.kind === 'bz2') return [`${named}: a bz2 tool unpacks one program and keeps no other file`];
   if (tool.kind === 'msi-admin') return [];
   const keptFiles = Array.isArray(tool.files) ? tool.files.map((file) => file.to) : [];
