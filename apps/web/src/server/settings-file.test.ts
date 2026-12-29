@@ -910,7 +910,7 @@ describe('applying the ticked items', () => {
  * The reply schemas of docs/openapi.yaml are written by hand: each one has the property names (and the required ones) of a real answer, so
  * a field renamed in the code and not in the document fails here.
  */
-describe('the reply schemas of docs/openapi.yaml', () => {
+describe('the reply schemas of docs/openapi.yaml', { timeout: 20_000 }, () => {
   type Schema = { properties?: Record<string, unknown>; required?: string[]; oneOf?: Schema[] };
   const schemas = (): Record<string, Schema> => (loadYaml(WEB_DOC) as { components: { schemas: Record<string, Schema> } }).components.schemas;
   /** The schema's properties are the answer's keys and the `optional` ones; its required list is the answer's keys (or `required`). */

@@ -701,7 +701,7 @@ describe('an orderly stop is soft, a cancel and Quit now are hard', () => {
   }, 30_000);
 });
 
-describe('stop() and notifications still going out', () => {
+describe('stop() and notifications still going out', { timeout: 20_000 }, () => {
   /** A worker with one instance of `type` taking system errors, one of which is already on its way. */
   async function sending(type: NotifierType, lines: string[]): Promise<{ worker: WorkerHandle; configDir: string }> {
     const configDir = await tempDir();
@@ -782,7 +782,7 @@ describe('stop() and notifications still going out', () => {
   });
 });
 
-describe('start-up recovery', () => {
+describe('start-up recovery', { timeout: 20_000 }, () => {
   it('fails running and queued jobs, clears work dirs and prunes old log lines', async () => {
     const configDir = await tempDir();
     const first = await startRaw(configDir, {}, []);

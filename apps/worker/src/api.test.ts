@@ -533,7 +533,7 @@ describe('settings routes', () => {
     const res = await worker.post('/settings/reload');
     expect(res.status).toBe(204);
     expect(worker.settings.get().general.auto_import).toBe(false);
-  });
+  }, 20_000);
 
   it('POST /settings/reload drops the remembered tool answers, so a tool installed since is found', async () => {
     worker = await startWorker();

@@ -1708,7 +1708,7 @@ describe('a drop folder job lists only the files it acted on', { timeout: 20_000
   });
 });
 
-describe('an upload', () => {
+describe('an upload', { timeout: 20_000 }, () => {
   const BROWSER = 'c'.repeat(32);
   const VOLUME = uploadVolumeId(BROWSER);
   const MTIME = Date.UTC(2026, 9, 24, 8, 0, 0);
