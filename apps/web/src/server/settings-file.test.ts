@@ -1126,14 +1126,19 @@ describe('applying the ticked items', () => {
     });
     await startStub({
       'POST /volumes/import': (req, body) =>
-        (body as ImportBody).trial ? importAnswer(req, body) : { status: 200, body: { written: false, cards: [{ id: 'CARD-A', errors: [{ path: 'rules', message: 'a card connected meanwhile' }, { path: 'rules.line\nbreak', message: 'one\r\ntwo' }] }] } },
+        (body as ImportBody).trial ? importAnswer(req, body) : { status: 200, body: { written: false, cards: [{ id: 'CARD-A', errors: [{ path: 'rules', message: 'a card connected meanwhile' }, { path: 'rules.line\nbreak', message: 'one\r\ntwo' }, { path: 'name', message: 'spoofed\u202Etxt.exe and\u2028another line, with café' }, { path: 'long', message: 'x'.repeat(300) }] }] } },
     });
     logs.error.mockClear();
     const res = await apply(applyBody(file, { items: ['exporters:immich-pc'], cards: ['CARD-A'] }, { password }));
     expect(res.status).toBe(200);
     expect(((await res.json()) as Answer).cards).toEqual({ written: false, count: 1 });
-    // What the worker quotes of the file never splits the line: a line break comes out as a question mark, as in the load's other lines.
-    expect(logs.error.mock.calls).toEqual([['The settings came in, but the cards could not be written:', 'CARD-A: rules: a?card?connected?meanwhile; CARD-A: rules.line?break: one??two']]);
+    // The worker's words stay readable; what could split or forge a line (a line break, a control character, a bidirectional override) becomes a space, and a long message is cut with a mark.
+    expect(logs.error.mock.calls).toEqual([
+      [
+        'The settings came in, but the cards could not be written:',
+        `CARD-A: rules: a card connected meanwhile; CARD-A: rules.line break: one two; CARD-A: name: spoofed txt.exe and another line, with café; CARD-A: long: ${'x'.repeat(200)}…`,
+      ],
+    ]);
   }, 20_000);
 
   it('reads an unlocked file as holding no keys whatever its head says: a replacing item keeps this machine’s key', async () => {

@@ -76,9 +76,21 @@ async function checkTicked(ctx: Context, input: SettingsFileApplyBody): Promise<
 /** The log line when the document came in and the cards did not; the reason follows. */
 const CARDS_NOT_WRITTEN_LOG = 'The settings came in, but the cards could not be written:';
 
-/** The cards the worker refused at the write, each as `<id>: <path>: <message>` for every error of it, joined with a semicolon; what the worker quotes of the file is cut down like the rest of the load's log. */
+/** The longest a worker's sentence is logged: well above any it says, so none is cut in practice. */
+const LOGGED_SENTENCE_MAX = 200;
+
+/**
+ * A worker's words as one line of the log, readable: what could split or forge a line (control characters, line and paragraph separators, the
+ * bidirectional overrides and isolates) becomes a space, and a text over `LOGGED_SENTENCE_MAX` characters ends with a mark where it is cut.
+ */
+function oneLine(text: string): string {
+  const clean = text.replaceAll(/[\p{Cc}\p{Zl}\p{Zp}\u202A-\u202E\u2066-\u2069]+/gu, ' ').trim();
+  return clean.length > LOGGED_SENTENCE_MAX ? `${clean.slice(0, LOGGED_SENTENCE_MAX)}…` : clean;
+}
+
+/** The cards the worker refused at the write, each as `<id>: <path>: <message>` for every error of it, joined with a semicolon. */
 function refusedCards(answer: ImportAnswer): string {
-  const lines = answer.cards.flatMap((card) => card.errors.map((error) => `${plain(card.id)}: ${plain(error.path)}: ${plain(error.message)}`));
+  const lines = answer.cards.flatMap((card) => card.errors.map((error) => `${plain(card.id)}: ${oneLine(error.path)}: ${oneLine(error.message)}`));
   return lines.length === 0 ? 'the import service did not write them' : lines.join('; ');
 }
 
