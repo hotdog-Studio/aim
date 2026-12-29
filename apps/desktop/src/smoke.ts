@@ -7,11 +7,13 @@
 // in-memory session, its own window) and on calls the page could make itself; nothing that changes the user's files. So: it reads (the page's own
 // state route, the window's menu, title and input, the process list); it opens no link in the user's browser (it records the address that would have
 // opened); the header probes (`runHeaderProbes`) run two loopback servers and a hidden window of an in-memory session with a made-up secret, and
-// answer only requests that carry their own random token; the page is asked to try to leave its origin. It never calls anything that writes a
+// answer only requests that carry their own random token; the page is asked to try to leave its origin; the Settings page is asked to save a settings file
+// without keys, which the window writes into the folder of the smoke file itself (a file the shell made, with no dialog). It never calls anything that writes a
 // setting. It is switched on by one variable, and says so in the main process's log.
 import { randomBytes } from 'node:crypto';
 import http from 'node:http';
 import type { IncomingMessage, ServerResponse } from 'node:http';
+import path from 'node:path';
 import type { LaunchMode } from './boot.ts';
 import { childName } from './child-gone.ts';
 import type { ChildGoneDetails } from './child-gone.ts';
@@ -29,8 +31,23 @@ export function smokeIsOn(env: NodeJS.ProcessEnv): boolean {
   return file !== undefined && file.trim() !== '';
 }
 
+/** The folder of the smoke file, when smoke mode is on: where the window saves the one file the page downloads (`guardDownloads` of window.ts, in its folder place). */
+export function smokeFolder(env: NodeJS.ProcessEnv): string | undefined {
+  const file = env[SMOKE_VARIABLE];
+  return file !== undefined && smokeIsOn(env) ? path.dirname(file) : undefined;
+}
+
 /** The file's format number: the script refuses a file it does not know. */
 export const SMOKE_FORMAT = 1;
+
+/** How long the app's page is given to open the Settings page when the smoke asks for it. */
+export const SETTINGS_PAGE_WAIT_MS = 15_000;
+
+/** How long the Settings page is given to show each step of the save (its button, its window with the choice, its Save button), counted inside the page. */
+export const SETTINGS_STEP_WAIT_MS = 20_000;
+
+/** How long the window is given to finish the download after the page pressed Save. */
+export const SETTINGS_DOWNLOAD_WAIT_MS = 15_000;
 
 /** How long the header probes may take before they are reported as not finished. */
 export const PROBE_LIMIT_MS = 15_000;
@@ -176,6 +193,11 @@ export interface SmokeReport {
    * did not make, no event is a click the page never took), `popupErrors` (the menus the shell could not make, with the error Electron gave), and `under` (what the page said was at the point just before each click, or why it said nothing).
    */
   contextMenu?: { at: [number, number]; popups: string[][]; clicks: number[]; menuMs: number[]; raisedBy?: number; events: number[]; popupErrors: string[]; under: Array<MenuFacts | { error: string }> };
+  /**
+   * The settings file the Settings page saved through the window, as the desktop shell's download handling wrote it into the folder of this file: its name and its size in bytes (never what it holds),
+   * or why none was saved. It is what shows on every platform build that the window can save a file.
+   */
+  savedSettingsFile?: { name: string; bytes: number } | { error: string };
   /** The links the shell would have opened in the system's browser (the smoke opens none). */
   openedExternal: string[];
   /** How often a second launch reached this instance. */
@@ -194,9 +216,18 @@ export interface MenuFacts {
   selection: number;
 }
 
+/** A download of the window, as the smoke watches it. */
+export interface SmokeDownload {
+  getFilename: () => string;
+  getReceivedBytes: () => number;
+  once(event: 'done', listener: (event: unknown, state: string) => void): unknown;
+}
+
 /** The window's `webContents` as the smoke uses it. */
 export interface SmokeContents {
   getURL: () => string;
+  /** The window's session: the smoke only listens for the downloads the window makes. */
+  session: { on(event: 'will-download', listener: (event: unknown, item: SmokeDownload) => void): unknown };
   executeJavaScript: (code: string, userGesture?: boolean) => Promise<unknown>;
   isDevToolsOpened: () => boolean;
   sendInputEvent: (event: { type: 'keyDown' | 'keyUp'; keyCode: string; modifiers?: Array<'control' | 'shift'> } | { type: 'mouseDown' | 'mouseUp'; button: 'right'; x: number; y: number; clickCount: number }) => void;
@@ -428,6 +459,40 @@ export const STATE_SCRIPT = String.raw`(async () => {
 export const STATE_WAIT_MS = 60_000;
 const STATE_POLL_MS = 500;
 
+/** Opens the Settings page, inside the app's own origin. */
+export const OPEN_SETTINGS_SCRIPT = "location.assign('/settings')";
+
+/**
+ * What a person does to save a settings file without keys, done from inside the Settings page: wait for the button "Save to a file…" (switched on), click it, choose "Without
+ * passwords and keys", press Save. One function expression that takes how long to wait for each step and answers `{ clicked: true }` or `{ error }` that says which step was not there.
+ */
+export const SAVE_SETTINGS_FUNCTION = `async (waitMs) => {
+  const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+  const found = async (look) => {
+    const end = Date.now() + waitMs;
+    let element = look();
+    while (!element && Date.now() < end) {
+      await sleep(50);
+      element = look();
+    }
+    return element;
+  };
+  const named = (selector, text) => () => Array.from(document.querySelectorAll(selector)).find((element) => element.textContent.trim() === text && !element.disabled);
+  const open = await found(named('button', 'Save to a file…'));
+  if (!open) return { error: 'the button "Save to a file…" did not show, or stayed switched off' };
+  open.click();
+  const choice = await found(named('dialog[open] label', 'Without passwords and keys'));
+  if (!choice) return { error: 'the window did not offer "Without passwords and keys"' };
+  choice.click();
+  const save = await found(named('dialog[open] button[type="submit"]', 'Save'));
+  if (!save) return { error: 'the window had no Save button' };
+  save.click();
+  return { clicked: true };
+}`;
+
+/** The save, as one expression for `executeJavaScript` (run as if the person had just clicked). */
+export const SAVE_SETTINGS_SCRIPT = `(${SAVE_SETTINGS_FUNCTION})(${SETTINGS_STEP_WAIT_MS})`;
+
 /** What the shell's own pages are asked: whether the bridge is there, and what they show. */
 export const SHELL_PAGE_SCRIPT = "({ bridge: typeof window.aimDesktop, shown: document.body ? document.body.innerText.slice(0, 600) : '' })";
 
@@ -619,8 +684,39 @@ export function startSmoke(deps: SmokeDeps): Smoke | undefined {
     report.inputs = await sendKeys(contents);
     // The right-click comes after the keys, so what the keys did is not mixed with a menu's.
     report.contextMenu = await rightClick(contents);
+    // The Settings page saves a file through the window last: it leaves the page the other checks looked at.
+    report.savedSettingsFile = await saveSettingsFile(contents);
     report.stage = 'checked';
     flush();
+  }
+
+  /** What the window's downloads ended as, in order: a name and a size, or why one did not complete. */
+  const downloaded: Array<{ name: string; bytes: number } | { error: string }> = [];
+
+  /** Waits until `done()` or `ms` have passed on the clock the smoke has; true when `done()` was. */
+  async function waitUntil(done: () => boolean, ms: number): Promise<boolean> {
+    const end = deps.now().getTime() + ms;
+    while (!done() && deps.now().getTime() < end) await deps.sleep(NAV_POLL_MS); // NOSONAR S9382: a poll
+    return done();
+  }
+
+  /**
+   * Opens the Settings page and saves a settings file without keys through it, as the person would, then waits for the window's download to end. The shell saves it into the folder of
+   * this smoke file with no dialog (`smokeFolder`), so the answer is its name and its size, or the step that failed. Never throws: the other checks of the run stand without it.
+   */
+  async function saveSettingsFile(contents: SmokeContents): Promise<NonNullable<SmokeReport['savedSettingsFile']>> {
+    try {
+      const before = downloaded.length;
+      await contents.executeJavaScript(OPEN_SETTINGS_SCRIPT);
+      const opened = await waitUntil(() => new URL(contents.getURL()).pathname === '/settings', SETTINGS_PAGE_WAIT_MS);
+      if (!opened) return { error: `the Settings page did not open within ${SETTINGS_PAGE_WAIT_MS / 1000} s` };
+      const pressed = (await contents.executeJavaScript(SAVE_SETTINGS_SCRIPT, true)) as { clicked?: boolean; error?: string };
+      if (pressed.clicked !== true) return { error: pressed.error ?? 'the page did not press Save' };
+      const ended = await waitUntil(() => downloaded.length > before, SETTINGS_DOWNLOAD_WAIT_MS);
+      return ended ? (downloaded[before] as NonNullable<SmokeReport['savedSettingsFile']>) : { error: `no download finished within ${SETTINGS_DOWNLOAD_WAIT_MS / 1000} s` };
+    } catch (error) {
+      return { error: messageOf(error) };
+    }
   }
 
   /** Every event with which the window was told of a navigation, from the first: the shell's own loads must fire none. */
@@ -731,6 +827,13 @@ export function startSmoke(deps: SmokeDeps): Smoke | undefined {
       }
       contents.on('did-start-loading', () => {
         loadStarts += 1;
+      });
+      // Only watched (the window's own handler decides where the file goes): what a download ended as is the record of the save.
+      contents.session.on('will-download', (_event, item) => {
+        const name = item.getFilename();
+        item.once('done', (_done, state) => {
+          downloaded.push(state === 'completed' ? { name, bytes: item.getReceivedBytes() } : { error: `the download ended as ${state}` });
+        });
       });
       // Only counted (the window's own handler makes the menu): how often the window heard a right-click is part of the right-click's record.
       contents.on('context-menu', () => {

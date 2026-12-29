@@ -75,6 +75,7 @@ function goodReport() {
     probes: rightProbes(),
     menuIsNull: true,
     windowTitle: 'Dashboard · AIM',
+    savedSettingsFile: { name: 'aim-settings-2026-12-29.json', bytes: 812 },
     inputs: { delivered: ['f5', 'ctrl+r', 'ctrl+shift+i'], devToolsOpened: false, loadsBefore: 2, loadsAfter: 2, loadStartsBefore: 1, loadStartsAfter: 1 },
     contextMenu: { at: [470, 470], popups: [['Back', 'Forward', 'Reload']], clicks: [0], menuMs: [40], under: [MENU_UNDER], events: [], popupErrors: [], raisedBy: 1 },
     navigation: {
@@ -350,6 +351,12 @@ describe('reportProblems', () => {
     ['openOnCard not left as it was', (r) => { r.page.settingsPush.restored = false; }, /openOnCard after the probe: expected as it was before, observed not restored/],
     ['a key the page may not change that was accepted', (r) => { r.page.settingsRefused = 'accepted'; }, /setSettings with a key the page may not change .*: expected a refusal that says "AIM refused this call", observed accepted/],
 
+    ['no settings file saved from the window', (r) => { delete r.savedSettingsFile; }, /the settings file was not saved from the window: expected a name and a size, observed no record/],
+    ['a settings file that could not be saved', (r) => { r.savedSettingsFile = { error: 'the Settings page did not open within 15 s' }; }, /the settings file was not saved from the window: the Settings page did not open within 15 s/],
+    ['a settings file of no bytes', (r) => { r.savedSettingsFile.bytes = 0; }, /the settings file saved from the window: expected more than 0 bytes, observed 0/],
+    ['a settings file with no size', (r) => { delete r.savedSettingsFile.bytes; }, /the settings file saved from the window: expected more than 0 bytes, observed undefined/],
+    ['a settings file under another name', (r) => { r.savedSettingsFile.name = 'download.json'; }, /the settings file saved from the window: expected a name of the form aim-settings-<date>\.json, observed "download\.json"/],
+    ['a settings file with a path in its name', (r) => { r.savedSettingsFile.name = '../aim-settings-2026-12-29.json'; }, /expected a name of the form aim-settings-<date>\.json, observed "\.\.\/aim-settings-2026-12-29\.json"/],
     ['no probes', (r) => { delete r.probes; }, /the header probes: expected a result, observed none/],
     ['a header that reached the other server', (r) => { r.probes.hits.push({ server: 'echo', path: '/echo', kind: 'image', header: true, host: '127.0.0.1:2' }); }, /the header rule: the header reached the other server \(after a redirect, or by its port\): image 127\.0\.0\.1:2/],
     ['a probe that sent no redirect request', (r) => { r.probes.hits = r.probes.hits.filter((h) => h.path !== '/redirect'); }, /the header rule: the probe origin never saw the fetch request that is redirected to another server/],

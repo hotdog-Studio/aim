@@ -1,8 +1,9 @@
 import net from 'node:net';
+import path from 'node:path';
 import { runInNewContext } from 'node:vm';
 import { describe, expect, it, vi } from 'vitest';
-import { KEY_LISTENER, MAX_FOREIGN, MAX_HITS, MENU_ATTEMPTS, PAGE_EVENTS_MAX, MENU_POINT, MENU_PROBE_SCRIPT, MENU_PROBE_WAIT_MS, MENU_WAIT_MS, NAV_ACTIONS, NAV_SETTLE_MS, PAGE_SCRIPT, PROBE_KINDS, STATE_SCRIPT, STATE_WAIT_MS, SHELL_PAGE_SCRIPT, PROBE_LIMIT_MS, SETTINGS_PUSH_PROBE, SMOKE_FORMAT, SMOKE_VARIABLE, atomicWrite, chooseOpener, pathFacts, probeProblems, smokeIsOn, writeSmokeLine, runHeaderProbes, startSmoke } from './smoke.ts';
-import type { AppFacts, MenuFacts, NavigationEventName, PageFacts, ProbeFacts, ProbeHit, ProbeWindow, ProcessFact, SmokeContents, SmokeDeps, SmokeReport } from './smoke.ts';
+import { KEY_LISTENER, MAX_FOREIGN, MAX_HITS, MENU_ATTEMPTS, PAGE_EVENTS_MAX, MENU_POINT, MENU_PROBE_SCRIPT, MENU_PROBE_WAIT_MS, MENU_WAIT_MS, NAV_ACTIONS, NAV_SETTLE_MS, OPEN_SETTINGS_SCRIPT, PAGE_SCRIPT, SAVE_SETTINGS_FUNCTION, SAVE_SETTINGS_SCRIPT, SETTINGS_DOWNLOAD_WAIT_MS, SETTINGS_PAGE_WAIT_MS, PROBE_KINDS, STATE_SCRIPT, STATE_WAIT_MS, SHELL_PAGE_SCRIPT, PROBE_LIMIT_MS, SETTINGS_PUSH_PROBE, SMOKE_FORMAT, SMOKE_VARIABLE, atomicWrite, chooseOpener, pathFacts, smokeFolder, probeProblems, smokeIsOn, writeSmokeLine, runHeaderProbes, startSmoke } from './smoke.ts';
+import type { AppFacts, MenuFacts, NavigationEventName, PageFacts, ProbeFacts, ProbeHit, ProbeWindow, ProcessFact, SmokeContents, SmokeDeps, SmokeDownload, SmokeReport } from './smoke.ts';
 import { launchWaitLine } from './relaunch.ts';
 import { renameRetry } from './rename-retry.ts';
 import { SECRET_HEADER } from './window.ts';
@@ -47,7 +48,7 @@ const PAGE: PageFacts = {
 };
 
 /** The window's contents: it answers what the smoke asks of the page, and `load(url)` plays a finished load. */
-function fakeContents(answers: { states?: unknown[]; page?: unknown; bridge?: unknown; fails?: boolean; replaceOnShellScript?: string; reloadsOnKeys?: boolean; wipesKeys?: boolean; devTools?: boolean; onRightClick?: () => void; menuProbe?: unknown; hangOn?: string[]; onScript?: (code: string, emit: (event: NavigationEventName, address: string) => void) => void } = {}) {
+function fakeContents(answers: { states?: unknown[]; page?: unknown; bridge?: unknown; fails?: boolean; replaceOnShellScript?: string; reloadsOnKeys?: boolean; wipesKeys?: boolean; devTools?: boolean; onRightClick?: () => void; menuProbe?: unknown; hangOn?: string[]; settingsPage?: 'opens' | 'never'; saveAnswer?: unknown; download?: { name?: string; bytes?: number; state?: string } | 'none'; onScript?: (code: string, emit: (event: NavigationEventName, address: string) => void) => void } = {}) {
   const listeners = new Map<string, Array<(...args: unknown[]) => void>>();
   let url = STARTING;
   const asked: string[] = [];
@@ -55,6 +56,22 @@ function fakeContents(answers: { states?: unknown[]; page?: unknown; bridge?: un
   const sent: Array<{ type: string; keyCode: string; modifiers?: string[] }> = [];
   const mouse: Array<{ type: string; button: string; x: number; y: number; clickCount: number }> = [];
   const keyNames: Record<string, string> = { F5: 'f5', R: 'ctrl+r', I: 'ctrl+shift+i' };
+  /** The gesture each question was asked with, by its code. */
+  const gestures = new Map<string, boolean | undefined>();
+  let willDownload: ((event: unknown, item: SmokeDownload) => void) | undefined;
+  /** A download of the page starts and ends as `how` says (a file of 812 bytes that completes, by default). */
+  const downloads = (how: { name?: string; bytes?: number; state?: string } = {}): void => {
+    let finished: ((event: unknown, state: string) => void) | undefined;
+    const item: SmokeDownload = {
+      getFilename: () => how.name ?? 'aim-settings-2026-12-29.json',
+      getReceivedBytes: () => how.bytes ?? 812,
+      once: (_event, listener) => {
+        finished = listener;
+      },
+    };
+    willDownload?.({}, item);
+    finished?.({}, how.state ?? 'completed');
+  };
   const emit = (event: NavigationEventName, address: string): void => {
     for (const handler of listeners.get(event) ?? []) handler({ url: address });
   };
@@ -62,6 +79,15 @@ function fakeContents(answers: { states?: unknown[]; page?: unknown; bridge?: un
     url = next;
     for (const handler of listeners.get('did-finish-load') ?? []) handler({ url: next });
     await flush();
+  };
+  /** What the page does when the smoke asks it to open the Settings page and to save a file through it. */
+  const settingsStep = (code: string): unknown => {
+    if (code === OPEN_SETTINGS_SCRIPT) {
+      if (answers.settingsPage !== 'never') url = `${APP_URL}settings`;
+      return undefined;
+    }
+    if (answers.download !== 'none') downloads(answers.download);
+    return answers.saveAnswer ?? { clicked: true };
   };
   const contents = {
     getURL: () => url,
@@ -78,10 +104,17 @@ function fakeContents(answers: { states?: unknown[]; page?: unknown; bridge?: un
         for (const handler of listeners.get('did-start-loading') ?? []) handler({ url });
       }
     },
-    executeJavaScript: (code: string) => {
+    session: {
+      on: (_event: string, listener: (event: unknown, item: SmokeDownload) => void) => {
+        willDownload = listener;
+      },
+    },
+    executeJavaScript: (code: string, gesture?: boolean) => {
       asked.push(code);
+      gestures.set(code, gesture);
       if (answers.fails === true) return Promise.reject(new Error('the page is gone'));
       answers.onScript?.(code, emit);
+      if (code === OPEN_SETTINGS_SCRIPT || code === SAVE_SETTINGS_SCRIPT) return Promise.resolve(settingsStep(code));
       if (code === SHELL_PAGE_SCRIPT && answers.replaceOnShellScript !== undefined) url = answers.replaceOnShellScript;
       if (code === 'window.__aimSmokeKeys' && answers.wipesKeys === true) return Promise.resolve(undefined);
       if (code === 'window.__aimSmokeKeys') return Promise.resolve(sent.filter((e) => e.type === 'keyDown').map((e) => keyNames[e.keyCode]));
@@ -109,7 +142,7 @@ function fakeContents(answers: { states?: unknown[]; page?: unknown; bridge?: un
   const hearsContextMenu = (): void => {
     for (const handler of listeners.get('context-menu') ?? []) handler({ url: '' });
   };
-  return { contents, asked, emit, sent, mouse, load, startsNavigation, failsLoad, losesRenderer, hearsContextMenu, listenersOf: (event: string) => listeners.get(event) ?? [] };
+  return { contents, asked, gestures, downloads, emit, sent, mouse, load, startsNavigation, failsLoad, losesRenderer, hearsContextMenu, listenersOf: (event: string) => listeners.get(event) ?? [] };
 }
 
 /** `vi.waitFor` with a bound that a loaded machine does not reach: its default of one second is the first thing to give. */
@@ -272,7 +305,7 @@ describe('what the shell records', () => {
     expect(report.probes?.finished).toBe(true);
     expect(report.probes?.steps.at(-1)).toBe('the servers are closed');
     expect(report.probes?.hits.map((hit) => `${hit.server} ${hit.path}`)).toEqual(['origin /page']);
-    expect(page.asked).toEqual([PAGE_SCRIPT, ...NAV_ACTIONS.map((a) => a.code), KEY_LISTENER, 'window.__aimSmokeKeys', MENU_PROBE_SCRIPT, MENU_PROBE_SCRIPT]);
+    expect(page.asked).toEqual([PAGE_SCRIPT, ...NAV_ACTIONS.map((a) => a.code), KEY_LISTENER, 'window.__aimSmokeKeys', MENU_PROBE_SCRIPT, MENU_PROBE_SCRIPT, OPEN_SETTINGS_SCRIPT, SAVE_SETTINGS_SCRIPT]);
   });
 
   describe('a worker that answers later than the web', () => {
@@ -420,7 +453,7 @@ describe('what the shell records', () => {
     expect(h.last().openedExternal).toHaveLength(3);
     expect(page.asked.slice(1, 1 + NAV_ACTIONS.length)).toEqual(NAV_ACTIONS.map((a) => a.code));
     // The keys come AFTER the attempts: a key the page was sent could give it a user activation for the attempts that follow.
-    expect(page.asked.slice(1 + NAV_ACTIONS.length)).toEqual([KEY_LISTENER, 'window.__aimSmokeKeys', MENU_PROBE_SCRIPT, MENU_PROBE_SCRIPT]);
+    expect(page.asked.slice(1 + NAV_ACTIONS.length)).toEqual([KEY_LISTENER, 'window.__aimSmokeKeys', MENU_PROBE_SCRIPT, MENU_PROBE_SCRIPT, OPEN_SETTINGS_SCRIPT, SAVE_SETTINGS_SCRIPT]);
   });
 
   it('an attempt that opens nothing is waited for to the bound, and no longer; one that opens a link at once is not waited for', async () => {
@@ -469,7 +502,7 @@ describe('what the shell records', () => {
     await page.load(`${APP_URL}jobs`);
     await page.load('http://localhost:8123/');
     await page.load('https://example.com/');
-    expect(page.asked).toEqual([PAGE_SCRIPT, ...NAV_ACTIONS.map((a) => a.code), KEY_LISTENER, 'window.__aimSmokeKeys', MENU_PROBE_SCRIPT, MENU_PROBE_SCRIPT]);
+    expect(page.asked).toEqual([PAGE_SCRIPT, ...NAV_ACTIONS.map((a) => a.code), KEY_LISTENER, 'window.__aimSmokeKeys', MENU_PROBE_SCRIPT, MENU_PROBE_SCRIPT, OPEN_SETTINGS_SCRIPT, SAVE_SETTINGS_SCRIPT]);
     expect(h.last().loads).toEqual([APP_URL, `${APP_URL}jobs`, 'http://localhost:8123/', 'https://example.com/']);
   });
 
@@ -494,6 +527,127 @@ describe('what the shell records', () => {
     const text = h.written.at(-1)?.text ?? '';
     expect(text).not.toContain('cd'.repeat(32));
     expect(text).not.toContain('hunter2');
+  });
+});
+
+describe('the settings file saved from the window (the desktop shell has to be able to write it)', () => {
+  const checked = async (answers: Parameters<typeof fakeContents>[0] = {}) => {
+    const h = harness();
+    const smoke = startSmoke(h.deps);
+    const page = fakeContents(answers);
+    smoke?.watch(page.contents, WINDOW);
+    await page.load(APP_URL);
+    await eventually(() => expect(h.last().stage).toBe('checked'));
+    return { h, page, report: h.last() };
+  };
+
+  it('opens the Settings page, saves a file without keys through it as the person would, and records its name and size', async () => {
+    const { page, report } = await checked();
+    expect(report.savedSettingsFile).toEqual({ name: 'aim-settings-2026-12-29.json', bytes: 812 });
+    expect(page.asked.slice(-2)).toEqual([OPEN_SETTINGS_SCRIPT, SAVE_SETTINGS_SCRIPT]);
+    expect(page.gestures.get(SAVE_SETTINGS_SCRIPT)).toBe(true);
+    expect(report.errors).toEqual([]);
+  });
+
+  it('records the name and the size only: nothing of what the file holds', async () => {
+    const { h } = await checked({ download: { name: 'aim-settings-2026-12-29.json', bytes: 4096 } });
+    expect(Object.keys(h.last().savedSettingsFile ?? {}).sort()).toEqual(['bytes', 'name']);
+  });
+
+  it.each(['cancelled', 'interrupted'])('records a download that ended as %s as an error, not as a file', async (state) => {
+    const { report } = await checked({ download: { state } });
+    expect(report.savedSettingsFile).toEqual({ error: `the download ended as ${state}` });
+  });
+
+  it('records that no download finished when the page started none, after the wait and no longer', async () => {
+    const { report } = await checked({ download: 'none' });
+    expect(report.savedSettingsFile).toEqual({ error: `no download finished within ${SETTINGS_DOWNLOAD_WAIT_MS / 1000} s` });
+  });
+
+  it('records that the Settings page did not open, and does not ask the page to save', async () => {
+    const { page, report } = await checked({ settingsPage: 'never' });
+    expect(report.savedSettingsFile).toEqual({ error: `the Settings page did not open within ${SETTINGS_PAGE_WAIT_MS / 1000} s` });
+    expect(page.asked).not.toContain(SAVE_SETTINGS_SCRIPT);
+  });
+
+  it('records what the page says when a step of the window was not there, and waits for no download', async () => {
+    const { report } = await checked({ saveAnswer: { error: 'the window had no Save button' }, download: 'none' });
+    expect(report.savedSettingsFile).toEqual({ error: 'the window had no Save button' });
+  });
+
+  it('records a question the page could not answer, and still reaches the stage', async () => {
+    const { report } = await checked({
+      onScript: (code) => {
+        if (code === SAVE_SETTINGS_SCRIPT) throw new Error('the page is gone');
+      },
+    });
+    expect(report.savedSettingsFile).toEqual({ error: 'the page is gone' });
+    expect(report.stage).toBe('checked');
+  });
+
+  describe('the page script', () => {
+    type Result = { clicked?: true; error?: string };
+    /** The Settings page as the script reads it: the button, and after it is clicked the window with its two choices. */
+    function fakeSettingsPage(options: { buttonOff?: boolean; noChoice?: boolean; noSave?: boolean } = {}) {
+      const events: string[] = [];
+      let dialog = false;
+      const make = (text: string, disabled = false, onClick = () => undefined) => ({
+        textContent: `\n  ${text} `,
+        disabled,
+        click: () => {
+          events.push(`click ${text}`);
+          onClick();
+        },
+      });
+      const open = make('Save to a file…', options.buttonOff === true, () => {
+        dialog = true;
+      });
+      const document = {
+        querySelectorAll: (selector: string) => {
+          if (selector === 'button') return [make('Load from a file…'), open];
+          if (!dialog) return [];
+          if (selector === 'dialog[open] label') return options.noChoice === true ? [] : [make('With passwords and keys, locked with a password'), make('Without passwords and keys')];
+          if (selector === 'dialog[open] button[type="submit"]') return options.noSave === true ? [] : [make('Save')];
+          return [];
+        },
+      };
+      return { document, events };
+    }
+    const run = (page: ReturnType<typeof fakeSettingsPage>): Promise<Result> => (runInNewContext(`(${SAVE_SETTINGS_FUNCTION})`, { document: page.document, setTimeout, Date }) as (wait: number) => Promise<Result>)(200);
+
+    it('clicks "Save to a file…", chooses "Without passwords and keys", and presses Save, in that order', async () => {
+      const page = fakeSettingsPage();
+      await expect(run(page)).resolves.toEqual({ clicked: true });
+      expect(page.events).toEqual(['click Save to a file…', 'click Without passwords and keys', 'click Save']);
+    });
+
+    it('says which step was not there, and goes no further', async () => {
+      const off = fakeSettingsPage({ buttonOff: true });
+      await expect(run(off)).resolves.toEqual({ error: 'the button "Save to a file…" did not show, or stayed switched off' });
+      expect(off.events).toEqual([]);
+      const noChoice = fakeSettingsPage({ noChoice: true });
+      await expect(run(noChoice)).resolves.toEqual({ error: 'the window did not offer "Without passwords and keys"' });
+      expect(noChoice.events).toEqual(['click Save to a file…']);
+      const noSave = fakeSettingsPage({ noSave: true });
+      await expect(run(noSave)).resolves.toEqual({ error: 'the window had no Save button' });
+    });
+
+    it('is called with its wait and asked for as one expression', () => {
+      expect(SAVE_SETTINGS_SCRIPT).toContain(SAVE_SETTINGS_FUNCTION);
+      expect(OPEN_SETTINGS_SCRIPT).toBe("location.assign('/settings')");
+    });
+  });
+});
+
+describe('smokeFolder (where the smoke run saves what the page downloads)', () => {
+  const file = path.join(path.sep, 'smoke', 'José Müller', 'smoke.json');
+
+  it('is the folder of the smoke file', () => {
+    expect(smokeFolder({ [SMOKE_VARIABLE]: file })).toBe(path.dirname(file));
+  });
+
+  it.each([undefined, '', '   '])('is nothing when smoke mode is off (%j)', (value) => {
+    expect(smokeFolder({ [SMOKE_VARIABLE]: value })).toBeUndefined();
   });
 });
 

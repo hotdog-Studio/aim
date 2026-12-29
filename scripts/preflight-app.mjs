@@ -1226,6 +1226,7 @@ export async function runApp(deps) {
     const unsigned = await reading("the shell's file (the first start)", 'GET /api/state without the header', run, () => d.anonymousState(run));
     demand('a request without the header or a cookie', unsigned === 401 ? [] : [`GET /api/state: expected 401 (the web answers "signed in" only to the window's header), observed ${unsigned}`]);
     d.log(`preflight:app: ${settingsPushLine(report.page.settingsPush)}`);
+    d.log(`preflight:app: the settings file saved from the window: ${report.savedSettingsFile.name}, ${report.savedSettingsFile.bytes} bytes, with no dialog`);
     d.log(`preflight:app: the shell's file: the window loaded ${report.page.url} signed in; the bridge has ${report.page.bridge.keys.length} members; ${report.page.tools.filter((t) => t.found).length} tools found inside the app's tools folder; every folder of Electron's inside the throw-away profile; the header rule holds${workerLateNote(report.page)}`);
     const app = await requireProcesses(run, proc, 'the app\'s processes');
     extracted.before = await os.afterFirstStart({ d, run, proc, report, app, mode, demand, check });

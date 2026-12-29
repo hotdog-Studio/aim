@@ -6,6 +6,7 @@ destination has, so a card plugged in again copies nothing twice and a destinati
 a watched drop folder and from a browser upload, and run transforms on the way (thumbnails, metadata sidecars, HDR and panoramas through Hugin, DNG
 through dnglab). Its web UI shows each import live, keeps a catalogue of past imports and holds the settings. A bell in the top bar counts what needs a
 look, and a Notifications page keeps a history of finished imports, problems and system errors, with or without a push notifier.
+A set-up (the settings and what is set on each card) can be saved to a file and loaded on another AIM, with or without its passwords and keys: [Copying a set-up to another AIM](docs/operations.md#copying-a-set-up-to-another-aim).
 
 ## Platforms
 

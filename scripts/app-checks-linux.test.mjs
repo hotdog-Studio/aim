@@ -57,6 +57,7 @@ function goodReport() {
     },
     menuIsNull: true,
     windowTitle: 'Dashboard · AIM',
+    savedSettingsFile: { name: 'aim-settings-2026-12-29.json', bytes: 812 },
     inputs: { delivered: ['f5', 'ctrl+r', 'ctrl+shift+i'], devToolsOpened: false, loadsBefore: 2, loadsAfter: 2, loadStartsBefore: 1, loadStartsAfter: 1 },
     errors: [],
   };

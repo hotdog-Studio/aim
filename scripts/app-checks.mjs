@@ -152,6 +152,23 @@ function toolsReportProblems(page, ex) {
   return toolProblems(page?.tools, ex);
 }
 
+/** The name of a settings file the Settings page saves (`aim-settings-<date>.json`), whole: a name with a path in it is no such name. */
+const SETTINGS_FILE_NAME = /^aim-settings-\d{4}-\d{2}-\d{2}\.json$/;
+
+/**
+ * The problems of the settings file the page saved through the window (apps/desktop/src/smoke.ts `savedSettingsFile`): the window's download handling wrote a file of the right name with
+ * something in it, with no dialog, into the smoke's own folder. A file that was not saved is said with the step the shell gave.
+ */
+export function savedFileProblems(saved) {
+  const notSaved = 'the settings file was not saved from the window';
+  if (saved === undefined || saved === null) return [`${notSaved}: expected a name and a size, observed no record`];
+  if (typeof saved.error === 'string') return [`${notSaved}: ${saved.error}`];
+  const problems = [];
+  need(problems, typeof saved.name === 'string' && SETTINGS_FILE_NAME.test(saved.name), 'the settings file saved from the window', 'a name of the form aim-settings-<date>.json', json(saved.name));
+  need(problems, typeof saved.bytes === 'number' && saved.bytes > 0, 'the settings file saved from the window', 'more than 0 bytes', saved.bytes);
+  return problems;
+}
+
 /**
  * The problems of the shell's file, or of its first part: `ex` is `{ version, appDir, root, origin, toolsDir }`. `root` is the run's throw-away profile (the folder
  * LOCALAPPDATA, APPDATA, TEMP and USERPROFILE were pointed into): every folder the shell reports for its own data must lie inside it, which is what makes the redirection certain.
@@ -162,7 +179,7 @@ export function reportProblems(report, ex) {
   const problems = [];
   need(problems, report.errors.length === 0, 'the checks the shell made of itself', 'no error', json(report.errors));
   need(problems, report.stage === 'checked', 'the shell\'s stage', 'checked', report.stage);
-  problems.push(...appProblems(report.app, ex), ...loadProblems(report, ex), ...pageProblems(report.page, ex, platformOf(ex)), ...toolsReportProblems(report.page, ex), ...windowReadProblems(report));
+  problems.push(...appProblems(report.app, ex), ...loadProblems(report, ex), ...pageProblems(report.page, ex, platformOf(ex)), ...toolsReportProblems(report.page, ex), ...windowReadProblems(report), ...savedFileProblems(report.savedSettingsFile));
   const tabs = (report.processes ?? []).filter((p) => p.type === 'Tab');
   // Electron's `sandboxed` metric exists on Windows and macOS only: on Linux the renderers' sandbox is proved from outside, by `sandboxProblems`.
   if (ex.platform === 'linux') need(problems, tabs.length > 0, 'the renderer process', 'one listed by the app', 'none');

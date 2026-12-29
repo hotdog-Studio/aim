@@ -1,3 +1,4 @@
+import path from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
 import { CHANNELS, INFO_ARGUMENT, SETTINGS_CHANGED, STOPPING_CHANNELS, STOPPING_VIEW, UPDATE_CHANGED, parseInfo } from './bridge.ts';
 import type { AimDesktopInfo } from './bridge.ts';
@@ -16,8 +17,8 @@ import { MENU_BACK, MENU_COPY, MENU_COPY_LINK, MENU_FORWARD, MENU_OPEN_IN_BROWSE
 import { NO_OTHER_DEVICES } from './network.ts';
 import { NO_STOPPING_CALLS } from './stopping-ipc.ts';
 import type { OtherDevicesAccess } from './network.ts';
-import { ALLOWED_PERMISSIONS, CLEARED_STORAGES, EXTERNAL_OPEN_LIMIT, EXTERNAL_OPEN_WINDOW_MS, SECRET_HEADER, attachSecret, createDistrust, createShellWindow, declineClientCertificate, guardNavigation, pageUrl, refusePermissions, refuseAfterDistrust, windowOptions } from './window.ts';
-import type { ContentsLike, NavigationDetails, SessionLike, WindowLike } from './window.ts';
+import { ALLOWED_PERMISSIONS, CLEARED_STORAGES, EXTERNAL_OPEN_LIMIT, EXTERNAL_OPEN_WINDOW_MS, SECRET_HEADER, attachSecret, createDistrust, createShellWindow, declineClientCertificate, guardDownloads, guardNavigation, pageUrl, refusePermissions, refuseAfterDistrust, windowOptions } from './window.ts';
+import type { ContentsLike, DownloadItemLike, DownloadPlace, NavigationDetails, SessionLike, WindowLike } from './window.ts';
 
 const ORIGIN = 'http://127.0.0.1:8000';
 const SECRET = 'ab'.repeat(32);
@@ -45,6 +46,7 @@ function fakeSession() {
   let permissionRequest: Parameters<SessionLike['setPermissionRequestHandler']>[0] | undefined;
   let permissionCheck: Parameters<SessionLike['setPermissionCheckHandler']>[0] | undefined;
   let device: Parameters<SessionLike['setDevicePermissionHandler']>[0] | undefined;
+  let willDownload: ((event: unknown, item: DownloadItemLike) => void) | undefined;
   const cleared: string[] = [];
   const codeCacheOptions: unknown[] = [];
   let clearFails: string | undefined;
@@ -73,6 +75,9 @@ function fakeSession() {
     setPermissionRequestHandler: (handler) => (permissionRequest = handler),
     setPermissionCheckHandler: (handler) => (permissionCheck = handler),
     setDevicePermissionHandler: (handler) => (device = handler),
+    on: (_event, listener) => {
+      willDownload = listener;
+    },
   };
   /** Follows `urls` as a chain of redirects (each answers 302 to the next), the first with `headers`. */
   const follow = (urls: string[], options: { headers?: Headers; resourceType?: string; status?: number } = {}): Followed => {
@@ -119,6 +124,20 @@ function fakeSession() {
     },
     check: (permission: string) => permissionCheck?.({}, permission),
     device: () => device?.(),
+    registeredDownload: () => willDownload !== undefined,
+    /** A download of `url` named `filename` starts: what the shell did with it, as the calls it made on the item. */
+    download: (url: string, filename = 'aim-settings-2026-12-29.json'): string[] => {
+      const calls: string[] = [];
+      const item: DownloadItemLike = {
+        getURL: () => url,
+        getFilename: () => filename,
+        setSavePath: (to) => calls.push(`savePath ${to}`),
+        setSaveDialogOptions: (options) => calls.push(`dialog ${JSON.stringify(options)}`),
+        cancel: () => calls.push('cancel'),
+      };
+      willDownload?.({}, item);
+      return calls;
+    },
   };
 }
 
@@ -229,6 +248,66 @@ describe('attachSecret (the header on every request to the window\'s own origin,
     attachSecret(fake.session, 'http://127.0.0.1:8002', SECRET);
     expect(fake.send('http://127.0.0.1:8002/')[SECRET_HEADER]).toBe(SECRET);
     expect(fake.send(`${ORIGIN}/`)[SECRET_HEADER]).toBeUndefined();
+  });
+});
+
+describe('guardDownloads (a download from the app\'s own address is saved where the person chooses, any other is refused)', () => {
+  const FOLDER = path.join(path.sep, 'people', 'Downloads');
+  const dialog: DownloadPlace = { kind: 'dialog', folder: FOLDER };
+  const guarded = (place: DownloadPlace = dialog, trust?: Parameters<typeof guardDownloads>[3]) => {
+    const fake = fakeSession();
+    guardDownloads(fake.session, ORIGIN, place, trust);
+    return fake;
+  };
+
+  it('listens for the session\'s will-download', () => {
+    expect(guarded().registeredDownload()).toBe(true);
+  });
+
+  it('opens the system\'s Save dialog on the file\'s own name in the Downloads folder for a download from the app\'s own address', () => {
+    const calls = guarded().download(`${ORIGIN}/api/export.json`, 'aim-settings-2026-12-29.json');
+    expect(calls).toEqual([`dialog ${JSON.stringify({ defaultPath: path.join(FOLDER, 'aim-settings-2026-12-29.json') })}`]);
+  });
+
+  it('does the same for a blob: address made by the app\'s own page (what the Settings page\'s link makes)', () => {
+    const calls = guarded().download(`blob:${ORIGIN}/0b6c1f1e-3a52-4c0e-9d1c-5a2f4a7d9a10`);
+    expect(calls).toEqual([`dialog ${JSON.stringify({ defaultPath: path.join(FOLDER, 'aim-settings-2026-12-29.json') })}`]);
+  });
+
+  it.each([
+    ['another site', 'https://example.com/aim-settings.json'],
+    ['another port on this machine', 'http://127.0.0.1:8001/aim-settings.json'],
+    ['the name localhost', 'http://localhost:8000/aim-settings.json'],
+    ['a blob: address of another site', 'blob:https://example.com/0b6c1f1e'],
+    ['a blob: address with no origin', 'blob:null/0b6c1f1e'],
+    ['a data: address', 'data:application/json;base64,e30='],
+    ['a file: address', 'file:///C:/Users/x/secret.json'],
+    ['an address that is not one', 'not a url'],
+  ])('cancels a download from %s, and opens no dialog and saves nothing', (_name, url) => {
+    expect(guarded().download(url)).toEqual(['cancel']);
+  });
+
+  it('cancels every download once the web is no longer trusted, even from the app\'s own address', () => {
+    const trust = createDistrust();
+    const fake = guarded(dialog, trust);
+    expect(fake.download(`${ORIGIN}/a.json`)).toHaveLength(1);
+    trust.distrust();
+    expect(fake.download(`${ORIGIN}/a.json`)).toEqual(['cancel']);
+  });
+
+  it('saves into the folder it is given with no dialog when the place is a folder (the app smoke test)', () => {
+    const work = path.join(path.sep, 'work', 'smoke');
+    expect(guarded({ kind: 'folder', folder: work }).download(`blob:${ORIGIN}/x`)).toEqual([`savePath ${path.join(work, 'aim-settings-2026-12-29.json')}`]);
+  });
+
+  it.each([
+    ['a name that climbs out of the folder', '..\\..\\evil.json', 'evil.json'],
+    ['a name with a path in it', '/etc/cron.d/evil', 'evil'],
+    ['a name that is a dot', '..', 'download'],
+    ['an empty name', '', 'download'],
+  ])('keeps %s inside the folder it is given', (_name, filename, saved) => {
+    const work = path.join(path.sep, 'work', 'smoke');
+    expect(guarded({ kind: 'folder', folder: work }).download(`${ORIGIN}/x`, filename)).toEqual([`savePath ${path.join(work, saved)}`]);
   });
 });
 
@@ -599,6 +678,7 @@ function shellWindow(handlers: Partial<WindowHandlers> = {}, now?: () => number)
     dialog: { showOpenDialog },
     questionDialog: { showMessageBox },
     platform: 'win32',
+    downloads: { kind: 'dialog', folder: path.join(path.sep, 'people', 'Downloads') },
     handlers: full,
   });
   return { ...fake, shell, registered, openExternal, showOpenDialog, showMessageBox, popped, poppedWith, clipboard };
@@ -865,6 +945,16 @@ describe('createShellWindow', () => {
     expect(w.session.request('media')).toBe(false);
     expect([...w.registered.keys()].sort()).toEqual([...Object.values(CHANNELS), ...Object.values(STOPPING_CHANNELS)].sort());
     expect(w.session.registeredBeforeRequest()).toBe(true);
+  });
+
+  it('guards the downloads of the window once it is secured: the app\'s own address gets the Save dialog, another address is cancelled, and none before', () => {
+    const w = shellWindow();
+    expect(w.session.registeredDownload()).toBe(false);
+    w.shell.secure(ORIGIN, SECRET);
+    expect(w.session.download(`blob:${ORIGIN}/x`)).toEqual([`dialog ${JSON.stringify({ defaultPath: path.join(path.sep, 'people', 'Downloads', 'aim-settings-2026-12-29.json') })}`]);
+    expect(w.session.download('https://example.com/x.json')).toEqual(['cancel']);
+    w.shell.distrust();
+    expect(w.session.download(`${ORIGIN}/x.json`)).toEqual(['cancel']);
   });
 
   it('hands the four calls that tell the shell what is going on to the handlers: the shell\'s own, only for the window\'s own page', async () => {

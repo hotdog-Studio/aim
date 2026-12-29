@@ -54,6 +54,8 @@ export interface SessionLike {
   setPermissionRequestHandler: (handler: (contents: unknown, permission: string, callback: (granted: boolean) => void) => void) => void;
   setPermissionCheckHandler: (handler: (contents: unknown, permission: string) => boolean) => void;
   setDevicePermissionHandler: (handler: () => boolean) => void;
+  /** A download is about to start (`guardDownloads`). */
+  on(event: 'will-download', listener: (event: unknown, item: DownloadItemLike) => void): unknown;
 }
 
 /** The Location of a response, whatever the case of the header's name. */
@@ -216,6 +218,48 @@ export function guardNavigation(contents: ContentsLike, origin: string, openExte
   });
 }
 
+/** The part of Electron's `DownloadItem` the guard uses. */
+export interface DownloadItemLike {
+  /** The address the file comes from: the page's own `blob:` address for a file the page made, or the address of a route. */
+  getURL: () => string;
+  /** The name the file is offered under (from the link's `download` attribute or the response). */
+  getFilename: () => string;
+  /** Saves to this path with no dialog. */
+  setSavePath: (path: string) => void;
+  /** Makes Electron show the system's Save dialog with these options. */
+  setSaveDialogOptions: (options: { defaultPath: string }) => void;
+  cancel: () => void;
+}
+
+/**
+ * Where a download goes: the system's Save dialog, starting in `folder` (the person's Downloads), or straight into `folder` with no dialog (the app smoke test, which has
+ * nobody to answer a dialog and a folder of its own).
+ */
+export type DownloadPlace = { kind: 'dialog'; folder: string } | { kind: 'folder'; folder: string };
+
+/** The last part of a file name the page offered, so a name with a path in it cannot reach outside the folder; a name with nothing left is `download`. */
+function savedName(offered: string): string {
+  const last = offered.split(/[\\/]/).at(-1)?.trim() ?? '';
+  return last === '' || last === '.' || last === '..' ? 'download' : last;
+}
+
+/**
+ * The downloads of the window. With no handler Electron saves every download, from any address, into the Downloads folder without asking. A download from the app's own address
+ * (a route of it, or a `blob:` address its page made, which `new URL` gives the origin of the page) is saved as `place` says, under the file's own name; one from anywhere else is
+ * cancelled, as a navigation there is, and so is every download once `trust` is thrown.
+ */
+export function guardDownloads(session: Pick<SessionLike, 'on'>, origin: string, place: DownloadPlace, trust?: Pick<Distrust, 'distrusted'>): void {
+  session.on('will-download', (_event, item) => {
+    if (trust?.distrusted() === true || originOf(item.getURL()) !== origin) {
+      item.cancel();
+      return;
+    }
+    const file = path.join(place.folder, savedName(item.getFilename()));
+    if (place.kind === 'folder') item.setSavePath(file);
+    else item.setSaveDialogOptions({ defaultPath: file });
+  });
+}
+
 /** The window's session: `persist:` keeps the page's own storage (its theme, its upload identity) between runs. */
 export const SESSION_PARTITION = 'persist:aim';
 
@@ -360,6 +404,8 @@ export interface ShellWindowDeps {
   questionDialog: QuestionDialog;
   /** The system the shell runs on: a starting folder for a dialog is a path of it (`pickers.ts`). */
   platform: DesktopPlatform;
+  /** Where a download from the app's own address goes (`guardDownloads`). */
+  downloads: DownloadPlace;
   /** Where the real error of a failed settings call or dialog goes (the main process's log); the page is told a fixed sentence. */
   log?: (error: unknown) => void;
   handlers: WindowHandlers;
@@ -459,6 +505,7 @@ export function createShellWindow(deps: ShellWindowDeps): ShellWindow {
       refuseAfterDistrust(session, origin, trust);
       refusePermissions(session);
       guardNavigation(win.webContents, origin, deps.openExternal, deps.now, open);
+      guardDownloads(session, origin, deps.downloads, trust);
       const rule = { origin, isOwnContents, distrusted: trust.distrusted };
       registerHandlers(
         deps.ipc,

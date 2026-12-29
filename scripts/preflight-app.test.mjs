@@ -264,6 +264,7 @@ function shellFile(run, over = {}) {
     },
     menuIsNull: true,
     windowTitle: 'AIM',
+    savedSettingsFile: { name: 'aim-settings-2026-12-29.json', bytes: 812 },
     inputs: { delivered: ['f5', 'ctrl+r', 'ctrl+shift+i'], devToolsOpened: false, loadsBefore: 2, loadsAfter: 2, loadStartsBefore: 1, loadStartsAfter: 1 },
     contextMenu: { at: [470, 470], popups: [['Back', 'Forward', 'Reload']], clicks: [0], menuMs: [40], under: [{ element: { tag: 'DIV', id: 'root', className: 'page', editable: false, link: false }, viewport: [1280, 721], visibility: 'visible', focused: true, ready: 'complete', selection: 0 }], events: [], popupErrors: [], raisedBy: 1 },
     navigation: {

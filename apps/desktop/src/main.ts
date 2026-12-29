@@ -40,7 +40,7 @@ import { renameRetry } from './rename-retry.ts';
 import { SHELL_LOG_NAME, createShellLog, nodeShellLogIo } from './shell-log.ts';
 import { newSecret } from './secret.ts';
 import { effectiveConfigDir, overrideProblem, serverNodePath, startServer, withoutBadOverrides } from './server.ts';
-import { atomicWrite, chooseOpener, pathFacts, startSmoke, writeSmokeLine } from './smoke.ts';
+import { atomicWrite, chooseOpener, pathFacts, smokeFolder, startSmoke, writeSmokeLine } from './smoke.ts';
 import type { AppFacts } from './smoke.ts';
 import { DEFAULT_SETTINGS, readSettings, writeSettings } from './settings.ts';
 import type { DesktopSettings } from './settings.ts';
@@ -53,6 +53,7 @@ import type { UpdaterLike } from './updates.ts';
 import { nodeInstallFiles } from './update-install.ts';
 import { makeUpdater, wireUpdates } from './update-wiring.ts';
 import { createShellWindow, declineClientCertificate, windowOptions } from './window.ts';
+import type { DownloadPlace } from './window.ts';
 
 // The app smoke's recorder (smoke.ts): `undefined` unless AIM_DESKTOP_SMOKE names a file, and then the shell only observes and writes that file.
 const smoke = startSmoke({
@@ -86,6 +87,12 @@ function smokeAppFacts(): AppFacts {
     // A folder the system cannot name is told as such: the report never fails a launch that the plan let go on.
     paths: pathFacts(['userData', 'sessionData', 'logs', 'crashDumps', 'appData', 'temp', 'home', 'pictures'], (name) => app.getPath(name as Parameters<typeof app.getPath>[0])),
   };
+}
+
+/** Where a download from the app's own address is saved: the Save dialog in the person's Downloads folder, or in smoke mode the smoke file's folder (nobody is there to answer a dialog). */
+function downloadPlace(): DownloadPlace {
+  const folder = smokeFolder(process.env);
+  return folder === undefined ? { kind: 'dialog', folder: app.getPath('downloads') } : { kind: 'folder', folder };
 }
 
 /**
@@ -354,6 +361,8 @@ function startShell(plan: Extract<BootPlan, { ok: true }>, parts: StartParts): v
         // The question Quit asks while an import runs, on the same window.
         questionDialog: { showMessageBox: (options) => dialog.showMessageBox(win, options) },
         platform: plan.platform,
+        // A file the page saves (the settings file) goes where the person chooses, in the system's Save dialog, starting in Downloads; in smoke mode, into the smoke file's folder with no dialog.
+        downloads: downloadPlace(),
         log: (error) => {
           console.error('aim: a settings or dialog call failed:', error);
           shellLog.failure('aim: a settings or dialog call failed', error);

@@ -128,6 +128,30 @@ curl -sS -b jar.txt "$BASE/api/settings" | jq '.settings + {revision: .revision}
   (`Proxy is on but needs ffmpeg and ffprobe, which are not installed.`); the save has still happened.
 - 503 means the worker was down before the write and nothing was saved.
 
+### Copying a set-up with a settings file
+
+Three calls save the settings and each card's own settings to a file, read such a file into a list of what would come in, and bring in the items you pick. [Copying a set-up to another AIM](operations.md#copying-a-set-up-to-another-aim) says what the file holds and what the list's marks mean. All three need a session and the CSRF header, and the read and the apply take a body of up to 8 MiB.
+
+- `POST /api/settings/file` with `{ "secrets": false }` or `{ "secrets": true, "password": "<8 or more characters>" }` answers `{ name, file, left_out }`: the file as an object (save it as `name`, `aim-settings-<date>.json`), and the names of the instances left out of a file without keys because this AIM cannot describe their type. Nothing is written on the server.
+- `POST /api/settings/file/read` with `{ file, password? }` answers the list: `{ head, revision, items, general, cards, errors }`. Each item has a `key` (`<list>:<id>`), a `mark` (`new`, `replaces`, `same`, `not_on_system` or `cannot_come_in`), `notes`, its `values` without secrets, `tickable` and `ticked`, and for a new item from a file without keys a `keys` box for each left-out secret that is one text value (`required` where the type cannot be saved without it). `revision` is the stored settings revision the list was built on. `errors` holds what the checks found on no item; the apply refuses while it is not empty. Nothing is written. A locked file with no password is 400 `{ "error": "password" }`; a wrong password or a damaged file is 400 `{ "error": "locked", "message" }`; a file that is not a settings file, or was made by a newer AIM, is 400 `{ "error": "file", "message" }`.
+- `POST /api/settings/file/apply` with `{ file, password?, revision, ticked: { items, general, cards }, keys }` answers `{ ok, revision, reloaded, came_in, switched_off, left_out, cards }` (and a `message` when the cards were not written). `ticked.items` are item keys, `ticked.cards` are card ids, `keys` is `{ "<item key>": { "<field path>": "<typed key>" } }`.
+
+The order of a load, and what each step answers:
+
+1. Read: `POST /api/settings/file/read` with the file (and the password for a locked one).
+2. Choose from the list what to bring in. Items with `tickable: false` cannot come in.
+3. Apply with the `revision` the list carries. The server holds nothing between the two calls, so the file is sent again, and a locked file is unlocked again.
+4. A `revision` other than the stored one is 409 `{ "error": "stale", "list" }` with a new list, and nothing is saved.
+5. The whole of what is ticked is checked first, the document by the import service's validation and the cards by its trial: a refusal is 400 `{ "error": "validation", "items", "cards", "errors" }` with each error on its item, and nothing is saved.
+6. The document is written (one compare-and-swap on the revision, then the import service reloads it), and then the cards in one call that is all or nothing. A load that ticks nothing for the document writes none, and answers the stored `revision` with `reloaded: true`.
+7. An import service that is down before the document is written is 503 and nothing is saved. One lost after it is 200 with `cards.written: false` and a `message`: the settings came in and the cards did not, and loading the same file again is harmless.
+
+```sh
+curl -sS -b jar.txt -H "X-AIM-CSRF: $CSRF" -H 'Content-Type: application/json' -X POST -d '{"secrets":false}' "$BASE/api/settings/file" | jq .file > set-up.json
+jq -n --slurpfile file set-up.json '{file: $file[0]}' |
+  curl -sS -b jar.txt -H "X-AIM-CSRF: $CSRF" -H 'Content-Type: application/json' -X POST -d @- "$BASE/api/settings/file/read" | jq '.items[] | {key, mark}'
+```
+
 ### Importing from a browser by hand: the upload calls
 
 `POST /api/uploads/check` takes a manifest (the card's id and name, and each picked file's number, relative
