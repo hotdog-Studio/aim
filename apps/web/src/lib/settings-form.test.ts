@@ -12,7 +12,6 @@ import {
   generalFormOf,
   generalFrom,
   inPipelineOrder,
-  instanceId,
   issuesOf,
   mergedGroup,
   moved,
@@ -153,11 +152,6 @@ describe('pipeline order', () => {
 });
 
 describe('new instances', () => {
-  it('names an instance after its type with six random hex digits', () => {
-    expect(instanceId('immich', () => new Uint8Array([0, 0xab, 0x0f]))).toBe('immich-00ab0f');
-    expect(instanceId('folder')).toMatch(/^folder-[0-9a-f]{6}$/);
-  });
-
   it('adds an exporter, a transform and a notifier with their defaults, last in order', () => {
     const list = [exporter('a', 0), exporter('b', 4)];
     expect(newExporter(immich, list)).toEqual({

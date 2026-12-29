@@ -10,6 +10,7 @@ import {
   OLD_DEFAULT_EXTENSIONS,
   TransformInstanceSchema,
   defaultSettings,
+  instanceId,
   missingDefaultExtensions,
   normaliseSettings,
   parseEnvBool,
@@ -525,5 +526,12 @@ describe('defaults per platform', () => {
     expect(parseSettings({ version: 1 }).sources.map((s) => s.type)).toEqual(['block', 'ptp']);
     expect(normaliseSettings({ version: 1 }).settings.sources.map((s) => s.type)).toEqual(['block', 'ptp']);
     expect(parseSettings({ version: 1 }).general.unmount_when_done).toBe(true);
+  });
+});
+
+describe('instanceId', () => {
+  it('names an instance after its type with six random hex digits', () => {
+    expect(instanceId('immich', () => new Uint8Array([0, 0xab, 0x0f]))).toBe('immich-00ab0f');
+    expect(instanceId('folder')).toMatch(/^folder-[0-9a-f]{6}$/);
   });
 });

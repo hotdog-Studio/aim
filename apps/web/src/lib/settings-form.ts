@@ -10,6 +10,7 @@ import type {
   SourceInstance,
   TransformInstance,
 } from '@aim/core/settings';
+import { instanceId } from '@aim/core/settings';
 import type { FieldError } from '@aim/core/util';
 import { claimed, numberFromText, schemaClaims } from './schema-form.ts';
 import type { Claim } from './schema-form.ts';
@@ -117,14 +118,6 @@ export function removedAt<T extends { order: number }>(list: T[], index: number)
 /** Which instance stands at which index of each list: it changes on a move, an add or a remove, not on an edit. */
 export function structureOf(lists: Readonly<Record<string, ReadonlyArray<{ id: string }>>>): string {
   return JSON.stringify(Object.entries(lists).map(([list, items]) => [list, items.map((i) => i.id)]));
-}
-
-const randomBytes = (): Uint8Array => crypto.getRandomValues(new Uint8Array(3));
-
-/** A new instance id: the type, a dash and six random hex digits (`immich-3fa2c1`). */
-export function instanceId(typeId: string, random: () => Uint8Array = randomBytes): string {
-  const hex = [...random()].map((b) => b.toString(16).padStart(2, '0')).join('');
-  return `${typeId}-${hex}`;
 }
 
 const nextOrder = (list: ReadonlyArray<{ order: number }>): number =>

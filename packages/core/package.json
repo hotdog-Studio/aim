@@ -11,6 +11,7 @@
     "./plugins": "./src/plugins.ts",
     "./events": "./src/events.ts",
     "./settings": "./src/settings.ts",
+    "./settings-file": "./src/settings-file.ts",
     "./secrets": "./src/secrets.ts",
     "./rules": "./src/rules.ts",
     "./notifications": "./src/notifications.ts",

@@ -172,6 +172,14 @@ export function defaultSettings(): AppSettings {
   return AppSettingsSchema.parse({});
 }
 
+const randomBytes = (): Uint8Array => crypto.getRandomValues(new Uint8Array(3));
+
+/** A new instance id: the type, a dash and six random hex digits (`immich-3fa2c1`). */
+export function instanceId(typeId: string, random: () => Uint8Array = randomBytes): string {
+  const hex = [...random()].map((b) => b.toString(16).padStart(2, '0')).join('');
+  return `${typeId}-${hex}`;
+}
+
 const GENERAL_KEYS = new Set(Object.keys(GeneralSettingsSchema.shape));
 const INSTANCE_LISTS: ReadonlySet<string> = new Set<InstanceListName>(['exporters', 'transforms', 'notifiers', 'sources']);
 const MAX_REPAIR_ROUNDS = 10;

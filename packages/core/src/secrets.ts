@@ -2,7 +2,8 @@ import { isRecord } from './util.ts';
 
 export const MASK_PREFIX = '••••';
 
-type JsonSchema = Record<string, unknown>;
+/** A `z.toJSONSchema` document, as the secret walkers and the settings file's marks take it. */
+export type JsonSchema = Record<string, unknown>;
 type Config = Record<string, unknown>;
 
 /**
