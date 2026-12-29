@@ -771,10 +771,10 @@ describe('runImport through the worker', { timeout: 20_000 }, () => {
     expect(await tree(path.join(worker.configDir, 'nas-noexif'))).toEqual(['Unsorted/DSC00001.JPG']);
   });
 
-  it('hands imported files to afterExport and notifies once the row is final, never for a cancel', async () => {
+  it('hands the dated files to makeThumbs and notifies once the row is final, never for a cancel', async () => {
     await configure(worker, [folder('nas', path.join(worker.configDir, 'nas-hooks'))]);
     const events: NotifyEvent[] = [];
-    const after: Array<[number, string[]]> = [];
+    const made: Array<[number, string[]]> = [];
     const deps: ImportDeps = {
       db: worker.db,
       bus: worker.bus,
@@ -784,8 +784,9 @@ describe('runImport through the worker', { timeout: 20_000 }, () => {
       queue: worker.queue,
       configDir: worker.configDir,
       tz: 'UTC',
-      afterExport: async (jobId, files) => {
-        after.push([jobId, files.map((f) => path.posix.basename(f.relpath))]);
+      makeThumbs: async (jobId, files) => {
+        made.push([jobId, files.map((f) => path.posix.basename(f.relpath))]);
+        return { made: 0, had: 0, checksums: new Map() };
       },
       notify: (ev) => events.push(ev),
     };
@@ -800,7 +801,7 @@ describe('runImport through the worker', { timeout: 20_000 }, () => {
 
     const first = await run(deps);
     expect(first.status).toBe('success');
-    expect(after).toEqual([[first.id, BASIC_MEDIA]]);
+    expect(made).toEqual([[first.id, BASIC_MEDIA]]);
     expect(events).toHaveLength(1);
     expect(events[0]).toMatchObject({
       name: 'job.finished',
@@ -814,14 +815,14 @@ describe('runImport through the worker', { timeout: 20_000 }, () => {
     await configure(worker, [folder('nas', path.join(worker.configDir, 'nas-hooks-again'))]);
     const second = await run({
       ...deps,
-      afterExport: () => Promise.reject(new Error('thumbs down')),
+      makeThumbs: () => Promise.reject(new Error('thumbs down')),
       notify: () => {
         throw new Error('notifier down');
       },
     });
     expect(second.status).toBe('success');
     expect(logOf(worker, second.id)).toEqual(
-      expect.arrayContaining(['warn: After-export step failed: thumbs down', 'warn: Notification failed: notifier down']),
+      expect.arrayContaining(['warn: Thumbnails failed: thumbs down', 'warn: Notification failed: notifier down']),
     );
 
     // A job the user cancelled is neither finished nor a problem: nothing is sent.
@@ -834,13 +835,13 @@ describe('runImport through the worker', { timeout: 20_000 }, () => {
   });
 
   /**
-   * Imports the `late` card (two JPEGs) with `afterExport`, under `token`, into a fresh `root`
+   * Imports the `late` card (two JPEGs) with `makeThumbs`, under `token`, into a fresh `root`
    * through an exporter of `type`, so both files are copied again rather than found there.
    */
   async function runLate(
     root: string,
     token: CancelToken,
-    afterExport: NonNullable<ImportDeps['afterExport']>,
+    makeThumbs: NonNullable<ImportDeps['makeThumbs']>,
     type = 'folder',
   ): Promise<{ id: number; status: string; events: NotifyEvent[] }> {
     forget(worker, 'fake-late');
@@ -855,7 +856,7 @@ describe('runImport through the worker', { timeout: 20_000 }, () => {
       queue: worker.queue,
       configDir: worker.configDir,
       tz: 'UTC',
-      afterExport,
+      makeThumbs,
       notify: (ev) => events.push(ev),
     };
     const { id } = worker.db
@@ -867,30 +868,32 @@ describe('runImport through the worker', { timeout: 20_000 }, () => {
     return { id, status, events };
   }
 
-  it('a cancel or a pulled card while afterExport runs stops it and leaves the outcome to the files', async () => {
-    for (const reason of ['Device removed', USER_CANCEL]) {
+  it('a cancel or a pulled card while makeThumbs runs stops it and ends the job as that cancel, with nothing copied', async () => {
+    const cases = [
+      { reason: USER_CANCEL, status: 'cancelled' },
+      { reason: 'Device removed', status: 'failed' },
+    ];
+    for (const { reason, status } of cases) {
       const token = new CancelToken();
-      // Recorded, not asserted, in the hook: the importer logs a throwing hook and goes on.
+      // Recorded, not asserted, in the step: the importer logs a throwing step and goes on.
       const aborted: boolean[] = [];
-      const job = await runLate(`nas-late-${reason}`, token, async (_jobId, _files, signal) => {
-        aborted.push(signal.aborted);
+      const job = await runLate(`nas-late-${reason}`, token, async (_jobId, _files, opts) => {
+        aborted.push(opts.signal.aborted);
         token.cancel(reason);
-        aborted.push(signal.aborted);
+        aborted.push(opts.signal.aborted);
+        return { made: 0, had: 0, checksums: new Map() };
       });
 
       expect(aborted).toEqual([false, true]);
-      expect(job.status).toBe('success');
-      expect(worker.db.select().from(jobs).where(eq(jobs.id, job.id)).get()).toMatchObject({
-        status: 'success',
-        message: null,
-        files_done: 2,
-      });
-      expect(Object.values(statusOf(worker, job.id))).toEqual(['imported', 'imported']);
-      expect(job.events.map((e) => e.name)).toEqual(['job.finished']);
+      expect(job.status).toBe(status);
+      expect(Object.values(statusOf(worker, job.id))).toEqual(['cancelled', 'cancelled']);
+      expect(existsSync(path.join(worker.configDir, `nas-late-${reason}`))).toBe(false);
+      // A cancel is no `job.finished`; a pulled card is a problem.
+      expect(job.events.map((e) => e.name)).toEqual(reason === USER_CANCEL ? [] : ['job.problem']);
     }
   });
 
-  it('a job cancelled or failed by a pulled card before it finishes skips the after-export step', async () => {
+  it('a job cancelled or failed by a pulled card after its first file landed has made its thumbnails before that file was copied', async () => {
     let afterFirstResult: (() => void) | undefined;
     worker.plugins.register(
       tapped('tap-late', async () => {
@@ -907,12 +910,13 @@ describe('runImport through the worker', { timeout: 20_000 }, () => {
       const calls: number[] = [];
       const job = await runLate(`nas-late-cut-${reason}`, token, async (jobId) => {
         calls.push(jobId);
+        return { made: 0, had: 0, checksums: new Map() };
       }, 'tap-late');
 
       expect(job.status).toBe(status);
-      // The first file landed before the cancel, yet it gets no after-export step.
+      // The first file landed before the cancel, the second never started; the step had run once, before either.
       expect(Object.values(statusOf(worker, job.id)).sort((a, b) => a.localeCompare(b))).toEqual(['cancelled', 'imported']);
-      expect(calls).toEqual([]);
+      expect(calls).toEqual([job.id]);
     }
   });
 

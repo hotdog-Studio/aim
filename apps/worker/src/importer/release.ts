@@ -10,7 +10,7 @@ function isUnder(root: string, file: string): boolean {
 
 /** What the job's own reads of a file, beyond the exporters', add up to: see `readsCard`. */
 export interface ReleaseReads {
-  /** The finish phase will read the originals again: the checksums for the dedupe index (always) and the thumbnails (an `afterExport` step). */
+  /** The finish phase will read the originals again, for the checksums of the dedupe index. */
   readonly finishReads: boolean;
 }
 
@@ -23,8 +23,9 @@ const NO_FINISH_READ: ReadonlySet<string> = new Set(['failed', 'cancelled']);
  *   original a transform replaced, which no exporter reads);
  * - a later instance reads the clip's sidecars beside its source, where the clip was read from before an exporter moved `path` (the
  *   `sourcePath`), until every instance has settled the row;
- * - the finish phase reads the original (`p.media`) for the checksum a later import compares and for the thumbnail, for a
- *   file that landed, was found there, or may still end so.
+ * - the finish phase reads the original (`p.media`) for the checksum a later import compares, for a file that landed, was found
+ *   there, or may still end so.
+ * The thumbnails are made before anything is copied, so they are no read of the card at this point.
  * A file the job never dated, and a support file's finish reads, count for none.
  */
 export function readsCard(p: PendingFile, root: string, { finishReads }: ReleaseReads): boolean {
@@ -48,7 +49,7 @@ export function releaseCard(st: JobState, card: MountedCard, finished = false): 
   if (released.has(st)) return true;
   const { root } = card.session;
   if (root === undefined) return false;
-  // The checksum reads of `recordChecksums` run whether or not an `afterExport` step is set, so the finish reads always count.
+  // The checksum reads of `recordChecksums` always run, so the finish reads always count.
   const reads: ReleaseReads = { finishReads: true };
   if (!finished && st.pending.some((p) => readsCard(p, root, reads))) return false;
   st.deps.devices.cardReleased(st.job.volumeId, st.job.id);

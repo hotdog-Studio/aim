@@ -627,6 +627,7 @@ paths:
       operationId: clearThumbnails
       tags: [Jobs]
       summary: Delete every thumbnail
+      description: Empties the store of thumbnails kept by content, with the older per-job ones, and marks every file as having none. Thumbnails are made again for the files of the next job.
       security: [{session: [], csrf: []}]
       responses:
         '204': {description: The thumbnails were removed.}
@@ -1394,6 +1395,7 @@ components:
         - receiving
         - downloading
         - reading_dates
+        - making_thumbnails
         - transforming
         - copying
         - uploading
@@ -1496,6 +1498,13 @@ components:
           properties:
             reason: {type: string, enum: [browser]}
             gives_up_at: {type: string, format: date-time}
+        thumbs:
+          type: object
+          description: Set while the job makes its thumbnails.
+          required: [done, total]
+          properties:
+            done: {type: integer}
+            total: {type: integer}
     HealthView:
       type: object
       required: [worker_version, schema, immich, roots, notifiers, settings_repairs, tools, tools_checked]
@@ -1722,7 +1731,7 @@ components:
         mtime: {type: [integer, 'null'], description: Epoch milliseconds.}
         taken_at: {type: [string, 'null'], description: The EXIF capture wall clock, with no zone.}
         camera: {type: [string, 'null']}
-        thumb: {type: [integer, 'null'], description: 1 when a thumbnail exists.}
+        thumb: {type: [integer, 'null'], description: '0 when the file has no thumbnail, else the side in pixels of the one filed in the store by its checksum (64 to 512), or 1 for a per-job file an earlier version made.'}
         checksum: {type: [string, 'null'], description: XXH128 as 32 lower-case hex.}
         status: {oneOf: [{$ref: '#/components/schemas/FileStatus'}, {type: 'null'}]}
         reason: {oneOf: [{$ref: '#/components/schemas/FileReason'}, {type: 'null'}]}

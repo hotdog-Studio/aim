@@ -4,6 +4,7 @@ import { exportResults, jobFiles, jobs, volumes } from '@aim/core/db';
 import type { Db } from '@aim/core/db';
 import type { JobStatus } from '@aim/core/events';
 import { wallClockFromEpoch, wallClockToIso } from '@aim/core/layout';
+import { extOf } from '@aim/core/media';
 import { formatBytes } from '@aim/core/notifications';
 import type { Materialized, MediaFile, SourceFile, SourceSession } from '@aim/core/plugins';
 import { parseRules, resolveSettings, snapshotSettings } from '@aim/core/rules';
@@ -706,6 +707,47 @@ async function datesPhase(st: JobState, card: MountedCard): Promise<void> {
 }
 
 /**
+ * A thumbnail for every file whose date was read, made before anything is copied: a job that fails, is cancelled or skips its files
+ * still leaves them. Over the photos and clips only (audio has none, a support file is no photo) that no earlier step settled. Each file
+ * is read in full for its checksum, unless it carries one, and a file whose content already has a thumbnail of the card's size is not
+ * rendered again. The checksums the step read go on the files that carry none, so the duplicate check, the destinations that compare, the
+ * dedupe index and the finish read nothing again; one a file carries (a retry's, an upload's) is never replaced. A step that fails is a
+ * warn line and the job goes on without thumbnails.
+ */
+async function thumbnailsPhase(st: JobState, card: MountedCard): Promise<void> {
+  const { makeThumbs } = st.deps;
+  const { thumbnails, thumb_size: size } = card.resolved.general;
+  if (makeThumbs === undefined || !thumbnails) return;
+  const files = st.pending.filter(
+    (p): p is PendingFile & { media: MediaFile } => p.media !== undefined && p.final === undefined && !isSupport(p) && p.media.kind !== 'audio',
+  );
+  if (files.length === 0) return;
+  setPhase(st, 'making_thumbnails');
+  st.progress.thumbnails(0, files.length);
+  const given = files.map((p) => ({
+    rowid: p.rowId,
+    relpath: p.scanned.relpath,
+    path: p.media.path,
+    kind: p.media.kind,
+    ext: extOf(p.scanned.relpath),
+    ...(p.media.checksum === undefined ? {} : { checksum: p.media.checksum }),
+  }));
+  try {
+    const { checksums } = await makeThumbs(st.job.id, given, {
+      size,
+      signal: st.token.signal,
+      onDone: (done) => st.progress.thumbnails(done, files.length),
+    });
+    for (const p of files) {
+      const sum = checksums.get(p.rowId);
+      if (sum !== undefined) p.media.checksum ??= sum;
+    }
+  } catch (e) {
+    if (!st.token.cancelled) st.log('warn', `Thumbnails failed: ${messageOf(e)}`);
+  }
+}
+
+/**
  * The group members a merge replaced (`keep_original` off) are settled before the export: `skipped` / `merged`, their row
  * naming the merged file, which sits on the group's first file's row. They are exported nowhere, so no instance owes them a result.
  */
@@ -798,6 +840,7 @@ const PHASES: ReadonlyArray<(st: JobState, card: MountedCard) => Promise<void>> 
   scanPhase,
   downloadPhase,
   datesPhase,
+  thumbnailsPhase,
   duplicatesPhase,
   transformPhase,
   exportPhase,
@@ -841,7 +884,7 @@ export function newJobState(deps: ImportDeps, job: QueuedJob, token: CancelToken
 }
 
 /**
- * Runs one job end to end: mount, scan (inventory), download, dates, transforms, every exporter
+ * Runs one job end to end: mount, scan (inventory), download, dates, thumbnails, transforms, every exporter
  * instance, then finish (statuses, dedupe index, counters, notification). A retry
  * (`job.retryOf`) takes the original job's retryable files instead of a scan, each to the
  * instances that failed it.

@@ -19,6 +19,7 @@ import type { CancelToken, JobQueue, QueuedJob } from '../jobs.ts';
 import type { PluginRegistry } from '../plugins/registry.ts';
 import type { ScannedFile } from '../scan.ts';
 import type { SettingsStore } from '../settings-store.ts';
+import type { ThumbFile, ThumbsResult } from '../thumbs.ts';
 import type { JobProgress } from './progress.ts';
 
 export interface ImportDeps {
@@ -39,11 +40,12 @@ export interface ImportDeps {
   appVersion?: string;
   now?: () => Date;
   /**
-   * Thumbnails: the imported and partial files, after the exporters ran. `signal` is
-   * the job's cancel: the step stops on it, and a cancel during the step leaves the job's outcome
-   * as its files determined.
+   * Thumbnails: one for every file the job read the date of, made right after the dates and before anything is copied. `size` is
+   * the card's `thumb_size`, `signal` the job's cancel (the step stops starting files on it) and `onDone` hears how many files are
+   * done. Resolves with the checksum of every file it read in full, which the job then uses for the duplicate check, the
+   * destinations that compare and the dedupe index. A step that fails is a warn line and the job goes on. Unset: no thumbnails.
    */
-  afterExport?: (jobId: number, files: MediaFile[], signal: AbortSignal) => Promise<void>;
+  makeThumbs?: (jobId: number, files: ThumbFile[], opts: { size: number; signal: AbortSignal; onDone: (done: number) => void }) => Promise<ThumbsResult>;
   notify?: (ev: NotifyEvent) => void;
   /** Bytes free where the work dir is, checked before a download. Default: the filesystem's (`statfs`). */
   freeBytes?: (dir: string) => Promise<number>;

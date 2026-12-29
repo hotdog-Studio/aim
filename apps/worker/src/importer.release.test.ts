@@ -19,13 +19,16 @@ import type { FolderConfigSchema } from './exporters/folder.ts';
 
 /**
  * When the importer tells the device manager a card is released: only once the job reads nothing more from it, the finish
- * phase's checksum and thumbnail reads included, a file's sidecars read from the card by a later instance included, and a
+ * phase's checksum reads included, a file's sidecars read from the card by a later instance included, and a
  * drop folder like any card (its After import step runs after the job and a missing folder only leaves its files).
  */
 
 const DCIM = 'DCIM/100MSDCF';
 /** One body per card: the same bytes from the same body would be a duplicate of the card before. */
 const bodyOf = (serial: string) => ({ 'XMP-aux:SerialNumber': serial, Make: 'SONY', Model: 'ILCE-9M3' });
+
+/** Called as the remote exporter starts on its files. */
+let atExport: (() => void) | undefined;
 
 /** A non-local exporter, as Immich and rclone are: it reads each file from where it is and keeps no copy. */
 const remote: ExporterType<z.ZodObject<Record<string, never>>> = {
@@ -36,6 +39,7 @@ const remote: ExporterType<z.ZodObject<Record<string, never>>> = {
   create: () => ({
     validate: async () => [],
     export: async function* (files: MediaFile[]) {
+      atExport?.();
       for (const file of files) yield { file, status: 'done' as const, location: `remote://${file.relpath}`, verified: true };
     },
   }),
@@ -109,33 +113,45 @@ describe('a card read by the job', () => {
     await worker?.stop();
   });
 
-  it('is released after the finish phase has read it for checksums and thumbnails when only a non-local exporter used it', async () => {
+  /** The thumbnails in the store, by their path below `thumbs/by-checksum`. */
+  const stored = (): string[] => {
+    const store = path.join(worker.configDir, 'thumbs', 'by-checksum');
+    return existsSync(store) ? readdirSync(store, { recursive: true, withFileTypes: true }).filter((e) => e.isFile()).map((e) => e.name) : [];
+  };
+
+  it('has made the thumbnails before the first exporter runs, and is released at the end of the finish phase when only a non-local exporter used it', async () => {
     configure([{ id: 'far', type: 'remote', name: 'Far', order: 0, enabled: true, config: {} }]);
     const release = worker.devices.cardReleased.bind(worker.devices);
     const seen: Array<{ phase: string | null | undefined; checksums: number; thumbs: number }> = [];
     const spy = vi.spyOn(worker.devices, 'cardReleased').mockImplementation((volumeId, jobId) => {
       const rows = worker.db.select().from(jobFiles).where(eq(jobFiles.job_id, jobId)).all();
-      const thumbs = path.join(worker.configDir, 'thumbs', String(jobId));
       seen.push({
         phase: worker.db.select({ phase: jobs.phase }).from(jobs).where(eq(jobs.id, jobId)).get()?.phase,
         checksums: rows.filter((r) => r.checksum !== null).length,
-        thumbs: existsSync(thumbs) ? readdirSync(thumbs).length : 0,
+        thumbs: rows.filter((r) => (r.thumb ?? 0) > 0).length,
       });
       release(volumeId, jobId);
     });
+    const storedAtExport: string[][] = [];
+    atExport = () => storedAtExport.push(stored());
     let job: JobRow;
     try {
       job = await importCard('fake-remote');
     } finally {
       spy.mockRestore();
+      atExport = undefined;
     }
 
     expect(job).toMatchObject({ status: 'success', files_done: 2 });
-    // Once, at the end of the finish phase: both files had their checksum read and their thumbnail made from the card.
+    // Both thumbnails were in the store when the exporter began.
+    const sums = worker.db.select().from(jobFiles).where(eq(jobFiles.job_id, job.id)).all().map((r) => `${r.checksum}.webp`);
+    expect(storedAtExport).toHaveLength(1);
+    expect(storedAtExport[0]).toEqual(expect.arrayContaining(sums));
+    // Once, at the end of the finish phase: both rows hold their checksum and their thumbnail.
     expect(seen).toEqual([{ phase: 'finishing', checksums: 2, thumbs: 2 }]);
   }, 20_000);
 
-  it('is not released before the checksums are read even with no after-export step set', async () => {
+  it('is not released before the checksums are read even with no thumbnails step set', async () => {
     configure([{ id: 'far', type: 'remote', name: 'Far', order: 0, enabled: true, config: {} }]);
     const deps: ImportDeps = {
       db: worker.db,

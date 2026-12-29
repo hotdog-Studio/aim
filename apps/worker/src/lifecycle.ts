@@ -178,8 +178,9 @@ export const TEMP_ALIAS_STALE_MS = 60 * 60 * 1000;
 
 /**
  * Start-up recovery for the `%`-free alias folders of `exiftool-fmt.ts` (`.aim-tags-*`, `.aim-out-*`). Those made in a job's work dir
- * go with `cleanWorkDirs`; the preview extraction of the thumbnailer makes its own beside the thumb (`<configDir>/thumbs/<job>/`), and
- * the fallback is the temp dir, so a killed worker's leftovers are removed from the thumbs dir, its job folders and the temp dir. Only
+ * go with `cleanWorkDirs`; the preview extraction of the thumbnailer makes its own beside the render (`<configDir>/thumbs/tmp/`, which a
+ * start empties on its own), and the fallback is the temp dir, so a killed worker's leftovers are removed from the thumbs dir, its
+ * folders (the job folders of earlier versions) and the temp dir. Only
  * this worker writes under its config dir; the temp dir is shared, so there only those older than `TEMP_ALIAS_STALE_MS` go.
  * Returns how many were removed; a folder that cannot be listed or removed is skipped.
  */

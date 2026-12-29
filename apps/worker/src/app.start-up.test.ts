@@ -7,11 +7,13 @@ import { settings } from '@aim/core/db';
 import type { Db } from '@aim/core/db';
 import { afterEach, describe, expect, it } from 'vitest';
 import { jobLog, jobs, migrateDb, notificationLog, notifications, openDb, volumes } from '@aim/core/db';
+import { thumbStorePath } from '@aim/core/media';
 import { startWorker } from '../test/harness.ts';
 import type { TestWorker } from '../test/harness.ts';
 import { createWorker } from './app.ts';
 import { partPathFor } from './hash.ts';
 import { hasDirtyShutdown, markDirtyShutdown } from './lifecycle.ts';
+import { thumbTempDir } from './thumbs.ts';
 import { isWorkDirCaseInsensitive } from './transforms/paths.ts';
 
 /**
@@ -75,6 +77,23 @@ describe('start-up recovery of the work dir', () => {
     });
     expect(stale.some((folder) => existsSync(folder))).toBe(false);
     expect(lines.some((line) => line.includes('stale exiftool alias folders removed'))).toBe(true);
+  }, 20_000);
+
+  it('removes a render a killed worker left in thumbs/tmp and keeps the thumbnails in the store', async () => {
+    let left = '';
+    let kept = '';
+    worker = await startWorker({
+      prepare: async (fakeDir) => {
+        const configDir = path.dirname(fakeDir);
+        left = path.join(thumbTempDir(configDir), `${'ab'.repeat(16)}-4242-1.webp`);
+        kept = thumbStorePath(configDir, 160, 'cd'.repeat(16));
+        await mkdir(path.dirname(left), { recursive: true });
+        await mkdir(path.dirname(kept), { recursive: true });
+        await writeFile(left, 'half');
+        await writeFile(kept, 'webp');
+      },
+    });
+    expect([existsSync(left), existsSync(kept)]).toEqual([false, true]);
   }, 20_000);
 
   it('probes the work dir for case sensitivity once and tells the work-path builder', async () => {

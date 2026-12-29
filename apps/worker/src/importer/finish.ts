@@ -4,7 +4,6 @@ import { exportResults, importedFiles, jobFiles, jobs } from '@aim/core/db';
 import type { JobFileRow } from '@aim/core/db';
 import type { JobStatus } from '@aim/core/events';
 import type { NotifyEventName } from '@aim/core/notifications';
-import type { MediaFile } from '@aim/core/plugins';
 import { counterColumns, countsFromRows, fileStatusFrom, finalStatus } from '../counters.ts';
 import type { Counts } from '../counters.ts';
 import { messageOf } from '../errors.ts';
@@ -13,7 +12,7 @@ import { cancelOutcome } from '../jobs.ts';
 import { sidecarCounter } from './export.ts';
 import { findingsOf, findsNothing, removeJob } from './empty.ts';
 import { releaseCard } from './release.ts';
-import { countedFiles, indexImported, instanceIdsFor, isSupport, notifyJob, recordInstanceHas, resultsOwed, setPhase, settleFile, updateJob } from './state.ts';
+import { indexImported, instanceIdsFor, isSupport, notifyJob, recordInstanceHas, resultsOwed, setPhase, settleFile, updateJob } from './state.ts';
 import type { JobState, PendingFile } from './state.ts';
 
 interface Outcome {
@@ -78,22 +77,6 @@ async function recordChecksums(st: JobState): Promise<void> {
   await Promise.all(files.map((p) => limit(() => recordChecksum(st, p))));
 }
 
-async function runAfterExport(st: JobState): Promise<void> {
-  const { afterExport } = st.deps;
-  // A job that ends cancelled (a user cancel, a pulled card, a shutdown) skips the step.
-  if (afterExport === undefined || st.token.cancelled) return;
-  // A support file has no thumbnail and no place in the catalogue.
-  const files = countedFiles(st.pending)
-    .filter((p) => p.final === 'imported' || p.final === 'partial')
-    .flatMap((p): MediaFile[] => (p.media === undefined ? [] : [p.media]));
-  if (files.length === 0) return;
-  try {
-    await afterExport(st.job.id, files, st.token.signal);
-  } catch (e) {
-    st.log('warn', `After-export step failed: ${messageOf(e)}`);
-  }
-}
-
 const plural = (n: number, one: string, many: string): string => `${n} ${n === 1 ? one : many}`;
 
 /**
@@ -108,7 +91,7 @@ function endedWholeUnderStop(st: JobState, counts: Counts): boolean {
 }
 
 /** The one line of the job's log for a job that ended that way: what the stop still left out. */
-const STOP_LEFT_OUT_LINE = 'The stop came while the last files landed, and every file is imported; the stop left out the second read for the checksum a later import compares by, and the thumbnails';
+const STOP_LEFT_OUT_LINE = 'The stop came while the last files landed, and every file is imported; the stop left out the second read for the checksum a later import compares by';
 
 /**
  * A user cancel ends `cancelled`; any other cancel reason fails the job with that reason, except an orderly stop that found
@@ -241,7 +224,7 @@ function leavesNoJob(st: JobState, rows: readonly JobFileRow[]): boolean {
 
 /**
  * Settles every file and derives the counters from the rows. A check that finds nothing (`leavesNoJob`) ends there: its job is removed and the
- * caller learns of it from `job.removed`. Any other job gets its outcome, runs the after-export step (thumbnails), then writes the terminal
+ * caller learns of it from `job.removed`. Any other job gets its outcome, then writes the terminal
  * row and notifies (a success that imported a file sends `job.finished`, a failed or partial one `job.problem`). The work dir is removed by the caller.
  * A job whose row has already ended (a forced shutdown failed it while this run went on)
  * keeps that end: its files settle and its counters follow them, nothing else is written or sent.
@@ -256,12 +239,9 @@ export async function finishPhase(st: JobState): Promise<JobStatus> {
   const whole = endedWholeUnderStop(st, counts);
   const outcome = outcomeOf(st, counts, whole);
   if (whole) st.log('info', STOP_LEFT_OUT_LINE);
-  // Every file has settled, so the outcome is fixed before the after-export step; a cancel
-  // or a pulled card while it runs stops it and leaves the job as its files determined.
-  await runAfterExport(st);
-  // The finish phase's reads (checksums, thumbnails) are over: only now may a pull of the card stop mattering to the job.
+  // The finish phase's reads (the checksums) are over: only now may a pull of the card stop mattering to the job.
   if (st.card !== undefined) releaseCard(st, st.card, true);
-  // The shutdown may have failed the job while the step ran; this read and the write below
+  // The shutdown may have failed the job while the checksums were read; this read and the write below
   // run with no await between them.
   const endedMeanwhile = storedEnd(st);
   if (endedMeanwhile !== undefined) return keepEnd(st, endedMeanwhile);

@@ -108,7 +108,7 @@ delete something ask first, inline, on the same line.
 - **Log out everywhere** (`Log out on every device, this one too?`) deletes every session of the account, this browser's
   included, and goes to the login page. Open event streams end with their sessions (see
   [Login and sessions](#login-and-sessions)).
-- **Clear thumbnails** deletes every stored thumbnail; past jobs show none afterwards (see [Thumbnails](#thumbnails)).
+- **Clear thumbnails** deletes every stored thumbnail (the store kept by content included); past jobs show none afterwards (see [Thumbnails](#thumbnails)).
 - Every signed-in page ends with a muted `v<version>` line (`v1.17.3`), the build that is running, for a bug report. A
   build made without a version (a local `corepack pnpm dev`) shows nothing. `GET /api/health` answers the same `version`.
 
@@ -950,17 +950,41 @@ Writing drop-in exporters, transforms, notifiers and sources, and how AIM runs t
 ## Thumbnails
 
 - `general.thumbnails` (default on) and `general.thumb_size` (64 to 512 pixels, default 160) are
-  read when each job makes its thumbnails.
-- Thumbnails are WebP files under `/config/thumbs/<job id>/`. They are made after the export, for
-  each file that was imported fully or partly, from the folder exporter's copy when there is one.
-- A job that ends cancelled makes no thumbnails. That includes a cancel, a pulled card and a
-  shutdown. A card pulled after the job stopped reading it does not end the job (see
-  [Mounting](#mounting)); a thumbnail that had to come from the card is then a warning.
+  read for each job as the card's rules resolve them, so a card rule that changes them is followed.
+- Thumbnails are made right after the dates are read and before anything is copied, for every file
+  whose date was read: the new files, the ones found already at a destination and the ones skipped as
+  duplicates, from the file where the job reads it (on the card, or in the work folder for a camera or
+  an upload). Audio and support files get none. While they are made the job's phase is
+  `making_thumbnails` and its card's live line reads `making_thumbnails · 12/284 thumbnails`, with no
+  rate.
+- Each file is read in full once for its checksum (XXH128) at that point, unless it carries one
+  already (an upload's manifest, a Retry's). The job then uses that checksum for the rest of its
+  work: the duplicate check, the destinations that compare and the dedupe index read nothing again,
+  and neither does the finish. A card file is therefore read twice before it lands, once for the
+  checksum and once for the copy. A Folder destination whose verify is `stream` or `reread` compares
+  each copy with that checksum, so a file that changed between the two reads fails as
+  `checksum mismatch` (after one more try, which the log notes as
+  `Checksum mismatch copying … (attempt 1 of 2)`).
+- A thumbnail is kept by its content: one WebP for each checksum and size, shared by every job, at
+  `/config/thumbs/by-checksum/<size>/<first two characters of the checksum>/<checksum>.webp`. A file
+  whose content already has a thumbnail of the size (the same photo on another card, an earlier job)
+  is not rendered again, but its row is flagged the same: `job_files.thumb` holds the size (0 for
+  none) and `checksum` the checksum. A file shown with no thumbnail of its own shows the one of a file
+  with the same content, when there is one. Thumbnails an earlier version made per job, under
+  `/config/thumbs/<job id>/`, still show.
+- A render waits in `/config/thumbs/tmp` and is moved into the store once it is whole, so the web
+  never serves half a file; a start removes what a killed worker left there.
+- A job that fails, is cancelled or has its card pulled after this step keeps its thumbnails and the
+  flags on its rows. A cancel (or a pulled card) while they are made stops the step and the job
+  ends as that cancel: the thumbnails made stay.
 - A file without a thumbnail gets one warning in the job log, `No thumbnail for <relpath>: <reason>`.
-  Reasons include `no embedded preview`, `cannot decode the embedded preview: …`, `ffmpeg not found`
-  and ffmpeg's own error.
-- The job log ends the step with `Made N of M thumbnails`. If the card is pulled while a job's thumbnails are being made, the log
-  gets one line, "Thumbnails stopped: the card was removed (N of M made)", and no further thumbnail is tried.
+  Reasons include `no embedded preview`, `cannot decode the embedded preview: …`, `ffmpeg not found`,
+  ffmpeg's own error, and the read error when the file could not be read for its checksum. A step
+  that fails as a whole is one line, `Thumbnails failed: <message>`, and the job goes on.
+- The job log ends the step with `Made N of M thumbnails`, and `; K already had one` after it when
+  K of the files already had a thumbnail of this size. If the card is pulled while a job's thumbnails are being made, the log
+  gets one line, "Thumbnails stopped: the card was removed (N of M made)", and no further thumbnail is tried. A cancel gives
+  `Thumbnails stopped by the cancel: N of M made`.
 - The job page's thumbnail strip shows the first 60 tiles and loads the rest as you scroll to its end (see
   [Jobs and retries](#jobs-and-retries)).
 - Audio has no thumbnail, and that is not an error: audio files are left out of the step, with no warning
@@ -977,8 +1001,9 @@ Writing drop-in exporters, transforms, notifiers and sources, and how AIM runs t
   ([below](#heic-and-heif-to-jpeg)) converts the photo itself on import; thumbnails still come from
   the original file.
 - A video thumbnail is one frame at 1 second, made by `ffmpeg`, which the image includes.
-- "Clear thumbnails" in Settings, under "Account and storage", deletes every thumbnail. Jobs that
-  already ran get no new ones.
+- "Clear thumbnails" in Settings, under "Account and storage", deletes every thumbnail: the store,
+  the temporary folder and the per-job folders of earlier versions. Jobs that already ran get no new
+  ones; the next job makes them again for its own files.
 
 ## Settings, jobs and retries
 
@@ -1209,7 +1234,7 @@ id), a `rules` tag when the card has [rules](#a-cards-rules), what it is, its si
 - A cancelled job keeps what it completed. Every file that finished before the cancel stays at its destinations and is recorded as
   imported, so the next insert does not copy it again. A file in the middle of a copy is dropped (a Folder copy is a hidden `.part`
   file, removed), and the files not reached are `cancelled` and recorded nowhere: the next insert, or Import ▾, copies them. The job
-  ends `cancelled`, offers no Retry for them, makes no thumbnails and writes no ASC MHL generation, and sends no notification.
+  ends `cancelled`, offers no Retry for them, keeps the thumbnails it had made before the cancel, writes no ASC MHL generation, and sends no notification.
 - Cancel on an upload discards what had arrived; see [Browser uploads](#browser-uploads).
 
 ### A check that finds nothing
@@ -1237,7 +1262,7 @@ A job that is kept and imported no file (a card whose files no destination takes
 - A job's results show a location of the form `<scheme>://…` whole, never as a derived file's
   variant.
 - The job page's thumbnail strip is described under [The Jobs page and a job's page](#the-jobs-page-and-a-jobs-page). A running job's strip updates when the page
-  refreshes at the job's end.
+  refreshes at the job's end (the thumbnails are made before the copy, so a refresh during it already shows them).
 - Retry needs the card plugged in (`Card not connected`), and is refused for an ignored card
   (`Card is ignored`). Its webhook, script and manifest instances report the destinations the earlier jobs landed, each once.
 - Files that ended `partial`, or `failed` without a card read error, can be retried, and so can the cancelled files of a
@@ -1398,7 +1423,7 @@ Since `1.19.25`. An orderly stop is the desktop app's **Quit AIM**, `docker stop
   - **A job whose files all landed ends as its files say**, `success` or `partial` (a `success` sends `job.finished`, a `partial` sends `job.problem`, as for any job), when all of this holds: the stop was an orderly one (no Quit now, no person's cancel, no pulled card), the scan had finished, every destination ran for every file (the stop left none out), no destination's end-of-job step was left out (the Folder destination has such a step only when ASC MHL is on, writing its ASC MHL file; the media server destination always has one, its rescan), no file ended cancelled, and at least one file was imported. A job where such a step was skipped ends `failed (interrupted)` although every file landed. A card whose last file landed under the stop is therefore done, not failed.
   - **Every other job the stop touches ends `failed` with the message `interrupted`**, as before: one stopped while it was still scanning, reading dates or copying files that had not landed, or one with a destination that did not run.
   - **The after-import step never runs for a job that ended under a stop.** A drop folder's files are not moved or deleted and no state is stored for the folder, so the next start's job takes them again (files already imported are skipped by the dedupe index).
-  - **What the stop leaves out of a job that ended whole is not made up later:** the second read for the checksum a later import compares by (it is taken only for a file of a known camera body that no destination hashed, which in practice is an rclone copy), and the thumbnails. The job page shows the tile without a thumbnail, and Retry only re-runs failed files. The file stays in the dedupe index by name, size and time, so the next import of the card does not take it again; it could be taken a second time only if the card's clock or zone later moves its time. The job's log says that the stop left them out.
+  - **What the stop leaves out of a job that ended whole is not made up later:** the second read for the checksum a later import compares by (it is taken only for a file of a known camera body that no destination hashed and that the job did not read in full before the copy: with thumbnails on, which read every file then, that is a file whose read failed; with them off, an rclone copy). Retry only re-runs failed files. The file stays in the dedupe index by name, size and time, so the next import of the card does not take it again; it could be taken a second time only if the card's clock or zone later moves its time. The job's log says that the stop left it out.
   - **`unmount_when_done` and the "safe to remove" notice still run for such a successful job**, during the stop: the card really is finished with.
   Then notifications get up to 5 seconds, the database closes and the worker exits 0. A stop that waited for its file and found nothing left to fail writes no `.dirty-shutdown` mark and leaves nothing to sweep.
 - **What finishes its file, and what ends at once.** Each destination does what suits its unit of work:
@@ -1630,8 +1655,8 @@ An unhandled promise rejection or an uncaught exception in the worker is treated
   (`general.poll_interval_s`, 3 seconds by default); until then a job in its transform phase keeps working on the missing folder, so its
   log can show `Transform … failed for …` warnings before the job fails. Nothing that had already landed is lost. The job stops
   reading a card once no file it has left reads it: every file it still exports comes from a copy an earlier exporter made, no
-  later instance still reads a sidecar beside the original, and the finish phase (the checksums a later import compares against,
-  and the thumbnails) has read the files it needs; a camera once its downloads end. A pull after that lets the job finish as
+  later instance still reads a sidecar beside the original, and the finish phase (the checksums a later import compares against)
+  has read the files it needs; a camera once its downloads end. A pull after that lets the job finish as
   usual. If the drop folder is gone when the After import step runs, the step takes nothing: the files stay, the job log says so
   with one line, and the job is not failed.
 - Once a card's unmount starts, AIM reads nothing more from it. The card shows "Safe to remove" only

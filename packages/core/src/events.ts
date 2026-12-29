@@ -5,7 +5,7 @@ import type { SourceCapabilities } from './plugins.ts';
 export const JOB_STATUSES = ['queued', 'running', 'success', 'partial', 'failed', 'cancelled'] as const;
 export type JobStatus = (typeof JOB_STATUSES)[number];
 /** In the order the importer runs them; an upload's `receiving` takes the place of a camera's `downloading`. */
-export const JOB_PHASES = ['mounting', 'scanning', 'receiving', 'downloading', 'reading_dates', 'transforming', 'copying', 'uploading', 'finishing'] as const;
+export const JOB_PHASES = ['mounting', 'scanning', 'receiving', 'downloading', 'reading_dates', 'making_thumbnails', 'transforming', 'copying', 'uploading', 'finishing'] as const;
 export type JobPhase = (typeof JOB_PHASES)[number];
 export const FILE_STATUSES = ['pending', 'imported', 'partial', 'failed', 'skipped', 'ignored', 'cancelled'] as const;
 export type FileStatus = (typeof FILE_STATUSES)[number];
@@ -32,8 +32,11 @@ export type DeviceState = 'detected' | 'not_camera' | 'ignored' | 'waiting' | 'i
  */
 export interface DeviceView { id: string; state: DeviceState; message?: string; warning?: string; sourceKind: string; sourceName: string; capabilities: SourceCapabilities; label?: string; nickname?: string; vendor?: string; model?: string; size?: number; fstype?: string; newFiles?: number; hasRules: boolean; jobId?: number; busy?: boolean; ejects?: boolean }
 export interface ExporterProgress { id: string; name: string; status: 'pending' | 'running' | 'done' | 'failed' | 'skipped'; files_done: number; files_total: number; bytes_done: number }
-/** `waiting`: set while a receiving upload has had no chunk for 60 s: the row shows "Waiting for the browser" and when the job gives up (ISO). */
-export interface JobView { id: number; volume_id: string; status: JobStatus; phase: JobPhase; files_done: number; files_total: number; bytes_done: number; bytes_total: number; rate_bps: number; eta_s: number | null; current_file?: string; exporters: ExporterProgress[]; waiting?: { reason: 'browser'; gives_up_at: string } }
+/**
+ * `waiting`: set while a receiving upload has had no chunk for 60 s: the row shows "Waiting for the browser" and when the job gives up (ISO).
+ * `thumbs`: set while the job makes its thumbnails: how many files are done of how many.
+ */
+export interface JobView { id: number; volume_id: string; status: JobStatus; phase: JobPhase; files_done: number; files_total: number; bytes_done: number; bytes_total: number; rate_bps: number; eta_s: number | null; current_file?: string; exporters: ExporterProgress[]; waiting?: { reason: 'browser'; gives_up_at: string }; thumbs?: { done: number; total: number } }
 /**
  * One external tool in the health report. `found` is true only for a tool AIM can start; a `.cmd` or `.bat` shim is found on disk but
  * not runnable, so it has its `path`, `found: false` and `problem: 'cmd-shim'`. `neededBy`: each feature that needs the tool, and

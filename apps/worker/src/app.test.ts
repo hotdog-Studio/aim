@@ -8,25 +8,18 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   EXPECTED_SCHEMA_VERSION,
   coreMigrationsFolder,
-  jobFiles,
-  jobLog,
-  jobs,
   migrateDb,
   openDb,
   schemaVersion,
   notifications as notificationsTable,
   settings as settingsTable,
-  volumes,
 } from '@aim/core/db';
 import type { Db } from '@aim/core/db';
-import type { MediaFile } from '@aim/core/plugins';
 import { TINY_JPEG } from '../../../test/helpers/media.ts';
-import { createWorker, migrationsBeside, programFilesGone, thumbnailStep } from './app.ts';
+import { createWorker, migrationsBeside, programFilesGone } from './app.ts';
 import { AlreadyRunning, LOCK_FILE } from './config-dir.ts';
 import type { WorkerOptions } from './app.ts';
-import { Bus } from './bus.ts';
 import type { SharedRcd, SharedRcdOptions } from './rclone/shared.ts';
-import { SettingsStore } from './settings-store.ts';
 import { setRunner } from './sys.ts';
 import { spawnHelper } from './win-helper.ts';
 import { declared } from '../test/helpers/entries.ts';
@@ -335,30 +328,6 @@ describe('createWorker drop-in node_modules', () => {
     const link = path.join(configDir, 'plugins', 'node_modules');
     expect((await lstat(link)).isSymbolicLink()).toBe(true);
     expect(await realpath(link)).toBe(await realpath(WORKER_MODULES));
-  });
-});
-
-describe('thumbnailStep', () => {
-  it('hands the job’s cancel signal to the thumbnails: once it aborts, none starts', async () => {
-    const db = openDb(':memory:');
-    migrateDb(db);
-    db.insert(volumes).values({ id: 'v1' }).run();
-    const jobId = db.insert(jobs).values({ volume_id: 'v1', status: 'running' }).returning({ id: jobs.id }).get().id;
-    const relpath = 'DCIM/100MSDCF/DSC00001.JPG';
-    const rowid = db.insert(jobFiles).values({ job_id: jobId, relpath, status: 'imported' }).returning({ id: jobFiles.id }).get().id;
-    const src = path.join(configDir, 'DSC00001.JPG');
-    await writeFile(src, TINY_JPEG);
-    const file: MediaFile = { path: src, relpath, size: TINY_JPEG.length, mtime: 0, kind: 'photo', fileRowId: rowid };
-    // Thumbnails are on by default.
-    const step = thumbnailStep(db, new Bus(), new SettingsStore(db, {}, { log: () => {} }), configDir);
-    const thumbOf = () => db.select({ thumb: jobFiles.thumb }).from(jobFiles).where(eq(jobFiles.id, rowid)).get()?.thumb;
-
-    await step(jobId, [file], AbortSignal.abort('Cancelled'));
-    expect(thumbOf()).toBe(0);
-    expect(db.select({ line: jobLog.line }).from(jobLog).all()).toEqual([{ line: 'Thumbnails stopped by the cancel: 0 of 1 made' }]);
-
-    await step(jobId, [file], new AbortController().signal);
-    expect(thumbOf()).toBe(1);
   });
 });
 

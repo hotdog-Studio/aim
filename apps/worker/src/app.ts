@@ -1,4 +1,5 @@
 import { existsSync } from 'node:fs';
+import { rm } from 'node:fs/promises';
 import type { AddressInfo } from 'node:net';
 import { hostname } from 'node:os';
 import path from 'node:path';
@@ -6,7 +7,6 @@ import { eq } from 'drizzle-orm';
 import { jobs, migrateDb, openDb, schemaVersion } from '@aim/core/db';
 import type { Db } from '@aim/core/db';
 import type { JobStatus, StateSnapshot } from '@aim/core/events';
-import { extOf } from '@aim/core/media';
 import { IGNORED_PUBLIC_URL_WARNING, parsePublicUrl, publicBase } from '@aim/core/notifications';
 import { isDesktop } from '@aim/core/platform';
 import type { Platform } from '@aim/core/platform';
@@ -73,7 +73,7 @@ import { wpdTypeFor } from './sources/wpd.ts';
 import { run, setKillNote } from './sys.ts';
 import type { ToolFetch, ToolLookup } from './tool-needs.ts';
 import { resolveTool } from './tools.ts';
-import { thumbsForJob } from './thumbs.ts';
+import { thumbTempDir, thumbsForJob } from './thumbs.ts';
 import { ensureWorkerToken } from './token.ts';
 import { UploadRegistry } from './uploads/registry.ts';
 import { appDirOf, helperPathOf, startDeviceHelper, startOwnHelper } from './win-helper.ts';
@@ -202,30 +202,6 @@ async function reportToDevice(db: Db, devices: DeviceManager, job: QueuedJob, st
   await devices.jobFinished(job.volumeId, status, messageOfFinished(db, job), { retryOf: job.retryOf, removed: job.removed, stopped: job.stopped });
 }
 
-/**
- * The importer's after-export step: a thumbnail per landed file (from its local copy when a
- * folder exporter made one), when `general.thumbnails` is on. Settings are read per job.
- */
-export function thumbnailStep(
-  db: Db,
-  bus: Bus,
-  settings: SettingsStore,
-  configDir: string,
-): NonNullable<ImportDeps['afterExport']> {
-  return async (jobId, files, signal) => {
-    const { thumbnails, thumb_size: size } = settings.get().general;
-    if (!thumbnails) return;
-    const thumbFiles = files.map((f) => ({
-      rowid: f.fileRowId,
-      relpath: f.relpath,
-      path: f.path,
-      kind: f.kind,
-      ext: extOf(f.relpath),
-    }));
-    await thumbsForJob({ db, configDir, size, bus, signal }, jobId, thumbFiles);
-  };
-}
-
 /** Auto-import never starts while no exporter is enabled. */
 function isPaused(s: AppSettings): boolean {
   return !s.exporters.some((e) => e.enabled);
@@ -314,6 +290,8 @@ async function recover(
     }
   }
   await cleanWorkDirs(configDir);
+  // A render a killed worker left half-moved: the store holds none of it, so it is of no use to anyone.
+  await rm(thumbTempDir(configDir), { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
   await detectWorkDirCase(configDir, log);
   const aliases = await sweepAliasFolders(configDir, log);
   if (aliases > 0) log(`${aliases} stale exiftool alias folders removed`);
@@ -659,7 +637,8 @@ export async function createWorker(opts: WorkerOptions): Promise<WorkerHandle> {
       tz: env.TZ,
       host: hostname(),
       appVersion: version,
-      afterExport: thumbnailStep(db, bus, settings, opts.configDir),
+      makeThumbs: (jobId, files, thumbs) =>
+        thumbsForJob({ db, bus, configDir: opts.configDir, size: thumbs.size, signal: thumbs.signal, onDone: thumbs.onDone }, jobId, files),
       notify: (ev) => notify.dispatch(ev),
       log,
     };

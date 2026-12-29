@@ -13,8 +13,8 @@ import {
 } from './events.ts';
 
 describe('JOB_PHASES', () => {
-  it('lists the phases in the order the importer runs them, an upload receiving right after scanning', () => {
-    expect(JOB_PHASES).toEqual(['mounting', 'scanning', 'receiving', 'downloading', 'reading_dates', 'transforming', 'copying', 'uploading', 'finishing']);
+  it('lists the phases in the order the importer runs them, an upload receiving right after scanning and the thumbnails right after the dates', () => {
+    expect(JOB_PHASES).toEqual(['mounting', 'scanning', 'receiving', 'downloading', 'reading_dates', 'making_thumbnails', 'transforming', 'copying', 'uploading', 'finishing']);
   });
 });
 

@@ -310,11 +310,11 @@ const camera = t.Model;
 
 **6. Thumbnails (low-res)**
 
-- After the exporters finish, the worker makes a 160 px WebP (quality about 60, roughly 3–6 KB) for each imported or partial file. It runs as a low-priority step with a concurrency of 2, so it never slows the import itself. Skipped files reuse the thumbnail from the job that imported them.
+- Right after the dates are read and before anything is copied, the worker makes a 160 px WebP (quality about 60, roughly 3–6 KB) for every file whose date was read: new, found at a destination or skipped as a duplicate. It runs as its own step (the phase `making_thumbnails`) with a concurrency of 2. Each file is read in full once for its XXH128, unless it carries one, and that checksum is the job's from then on (the duplicate check, the destinations that compare, the dedupe index). A file whose content already has a thumbnail of the size is not made again. A job that fails or is cancelled afterwards keeps its thumbnails.
 - Photos and RAW files: extract the camera's embedded preview with exiftool (`-PreviewImage`, falling back to `-ThumbnailImage`), so no RAW decoding is needed, then resize with `sharp`. HEIC and PNG files go straight through `sharp`.
 - Video: grab one frame at 1 s with `ffmpeg`, which is included in the image for this. If it fails, the UI shows a plain "video" tile.
 - Audio has no thumbnail: the step skips it without a warning and leaves it out of the count ("Made N of M"); the UI shows a plain "audio" tile.
-- Stored at `/config/thumbs/<job_id>/<file_rowid>.webp` and flagged on `job_files.thumb`. 10,000 files is roughly 50 MB.
+- Stored by content at `/config/thumbs/by-checksum/<size>/<first two characters of the checksum>/<checksum>.webp` (renders wait in `/config/thumbs/tmp`), one file per content and size, shared by every job, and flagged on `job_files.thumb` (the size; 0 for none) with the file's `checksum`. 10,000 files is roughly 50 MB.
 - The web app serves them from `GET /api/thumbs/{file_rowid}` with `Cache-Control: immutable` (session required).
 - Settings: `thumbnails` (on by default) and `thumb_size` (default 160). A "Clear thumbnails" button sits under Account and storage.
 
@@ -779,7 +779,7 @@ CREATE TABLE job_files (
   job_id INTEGER REFERENCES jobs(id),
   relpath TEXT, size INTEGER, mtime INTEGER,
   taken_at TEXT, camera TEXT,
-  thumb INTEGER DEFAULT 0,       -- 1 when /config/thumbs/<job>/<rowid>.webp exists
+  thumb INTEGER DEFAULT 0,       -- the size of its thumbnail in the store (64-512), 1 for an older per-job file, 0 for none
   checksum TEXT,                 -- xxh128 of source, if verified
   status TEXT,                   -- imported | partial | failed | skipped | ignored | cancelled
   reason TEXT,                   -- already_imported | at_destination | duplicate | file_type | sidecar | support | hidden | read_error | not_received | not_taken

@@ -78,7 +78,7 @@ The wiring order is the way to read it:
 | Notifiers | `notifiers/*` | A queue with retries that delivers events to ntfy, Gotify, Apprise or a webhook, and keeps every event in the `notifications` table for the web app |
 | Bus and API | `bus.ts`, `api.ts`, `commands.ts` | An in-process event bus, and the Fastify API with a bearer-token check on every request |
 | Health | `health.ts` | Every minute: Immich reachable, folder roots mounted and with free space; also the daily job-log prune |
-| Thumbnails | `thumbs.ts`, `previews.ts` | 160 px WebP thumbnails, made after the files are exported |
+| Thumbnails | `thumbs.ts`, `previews.ts` | 160 px WebP thumbnails, made right after the dates are read and filed by the file's checksum |
 | System commands | `sys.ts` | The only way to run a program: `execFile` with an argument array, a time-out and tree-killing (`endTree`) |
 | Tools | `tools.ts`, `tool-needs.ts` | The one resolver that finds each outside program (the tools folder, then what ships with AIM, then `PATH`) and refuses `.cmd` shims; the table of which feature needs which tool, behind the health report; since `1.19.18` it also reads the installer's record of the tools left out at install ([A tool left out at install](#a-tool-left-out-at-install)) |
 | Config folder | `config-dir.ts` | Makes the config folder private on Windows and holds `aim.lock`, so one AIM runs per folder |
@@ -548,11 +548,12 @@ flowchart TD
   mount["mounting<br/>open the card, read the card's rules,<br/>pick the exporter instances"] --> scan
   scan["scanning<br/>list files, classify each:<br/>pending, skipped, ignored, failed;<br/>write the inventory (job_files)"] --> download
   download["receiving / downloading<br/>make each file readable on disk<br/>(PTP and uploads: into the work folder)"] --> dates
-  dates["reading_dates<br/>exiftool: capture date, camera, body"] --> dup
+  dates["reading_dates<br/>exiftool: capture date, camera, body"] --> thumbs
+  thumbs["making_thumbnails<br/>a thumbnail for each dated file, filed by its checksum;<br/>the checksum read here is the job's from then on"] --> dup
   dup["duplicates (no phase of its own)<br/>skip a file whose content equals one already<br/>imported from the same camera body"] --> transform
   transform["transforming<br/>transform instances make derived files;<br/>groups merge (timelapse, HDR, panorama)"] --> export
   export["copying / uploading<br/>each exporter instance in turn,<br/>a result per file"] --> finish
-  finish["finishing<br/>settle statuses, update the dedupe index,<br/>checksums, thumbnails,<br/>the job row and the notification"]
+  finish["finishing<br/>settle statuses, update the dedupe index,<br/>checksums,<br/>the job row and the notification"]
 ```
 
 1. **Mounting.** The job loads the card's row and merges its rules over the settings (`resolveSettings`). It keeps a masked snapshot of the result in the job
@@ -565,16 +566,20 @@ flowchart TD
    `<config>/work/<job id>` first; the folder is checked for room, and when the transforms will not fit they are skipped with one warning.
 4. **Reading dates.** exiftool (four processes) gives each file its capture date, camera and body serial. A date that is missing or implausible
    falls back to the file's time and is counted as suspicious.
-5. **Duplicates** (a step with no phase of its own). A dual-slot camera may write each shot to both cards. A file whose xxh128 equals one already imported from the same body is skipped as
+5. **Thumbnails** (`making_thumbnails`, `thumbnailsPhase` in `importer.ts`; `thumbs.ts`). Each file whose date was read, but audio and support files, is read in full for its XXH128 unless it
+   carries one, and the file's thumbnail is filed in `<config>/thumbs/by-checksum/<size>/<first two>/<checksum>.webp`, rendered into `thumbs/tmp` first and moved into place. A file whose content already
+   has a thumbnail of the size is not rendered again. The row gets `thumb = <size>` and the `checksum`, and the checksums the step read are put on the files that carried none, so the duplicate check,
+   the destinations that compare, the dedupe index and the finish read nothing again. The thumbnails of a job that then fails or is cancelled stay.
+6. **Duplicates** (a step with no phase of its own). A dual-slot camera may write each shot to both cards. A file whose xxh128 equals one already imported from the same body is skipped as
    `duplicate`, before any transform or exporter.
-6. **Transforming.** Each enabled transform instance turns a file (or a group of files) into derived files, which carry a `variant` name and ride on the original's row. A
+7. **Transforming.** Each enabled transform instance turns a file (or a group of files) into derived files, which carry a `variant` name and ride on the original's row. A
    transform that fails leaves the file to go on as it was.
-7. **Exporting.** The exporter instances run one after another in the order of the list. Each gets the files it takes (by media kind) and yields a result per file:
+8. **Exporting.** The exporter instances run one after another in the order of the list. Each gets the files it takes (by media kind) and yields a result per file:
    `done`, `skipped` or `failed`, with a location. Later instances can see the earlier ones' results (the manifest and webhook use this). A folder-like instance is
    shown as `copying`, a network one as `uploading`.
-8. **Finishing.** Remaining files are settled as cancelled or failed. A job whose last files all landed under an orderly stop ends as its files say (`endedWholeUnderStop` in `finish.ts`: an orderly stop, never Quit now, a person's cancel or a pulled card; the scan finished; no destination left out; no destination's end-of-job step left out (`stopSkipped`: the Folder's ASC MHL file when that is on, a media server's rescan); no file cancelled; at least one file imported; `success` sends `job.finished`, `partial` sends `job.problem`); every other job a stop touches ends `failed` `interrupted`. The after-import step never runs for a job that ended under a stop (`CancelToken.orderlyStop` is read by the queue before `onFinished`), and the checksum read and the thumbnails, which the stop's cancel skips, are not made up later. A job that found nothing (nothing to take, no problem, nothing hanging on it) is removed here with its rows in one transaction, and sends no `job.finished` (`apps/worker/src/importer/empty.ts`; the rules are in [operations.md](operations.md#a-check-that-finds-nothing)); `jobs.id` is AUTOINCREMENT since migration 0017 (schema 18) so the number is not reused. A file enters the dedupe index (`imported_files`) once every instance that ran for it returned
+9. **Finishing.** Remaining files are settled as cancelled or failed. A job whose last files all landed under an orderly stop ends as its files say (`endedWholeUnderStop` in `finish.ts`: an orderly stop, never Quit now, a person's cancel or a pulled card; the scan finished; no destination left out; no destination's end-of-job step left out (`stopSkipped`: the Folder's ASC MHL file when that is on, a media server's rescan); no file cancelled; at least one file imported; `success` sends `job.finished`, `partial` sends `job.problem`); every other job a stop touches ends `failed` `interrupted`. The after-import step never runs for a job that ended under a stop (`CancelToken.orderlyStop` is read by the queue before `onFinished`), and the checksum read, which the stop's cancel skips, is not made up later. A job that found nothing (nothing to take, no problem, nothing hanging on it) is removed here with its rows in one transaction, and sends no `job.finished` (`apps/worker/src/importer/empty.ts`; the rules are in [operations.md](operations.md#a-check-that-finds-nothing)); `jobs.id` is AUTOINCREMENT since migration 0017 (schema 18) so the number is not reused. A file enters the dedupe index (`imported_files`) once every instance that ran for it returned
    `done` or `skipped` (see invariant 2 for which instances those are); each instance's own record goes to `imported_file_exporters`, which is how an exporter added later still receives earlier files. The
-   counters and the job status (`success`, `partial`, `failed`, `cancelled`) are derived from the rows. Thumbnails are made, the card is released, the terminal row is written,
+   counters and the job status (`success`, `partial`, `failed`, `cancelled`) are derived from the rows. The card is released, the terminal row is written,
    and `job.finished` (only for a success that imported something) or `job.problem` is sent.
 
 ### Plugins in the pipeline

@@ -53,6 +53,8 @@ export class JobProgress {
   private downloadedBytes = 0;
   private transformedBytes = 0;
   private totalBeforeTransforms = 0;
+  /** The thumbnails phase is counting: the next phase's patch takes `thumbs` away from the view. */
+  private thumbsShown = false;
 
   /**
    * The files an exporter is sending and the bytes moved of each (`filesInFlight`), by the name its progress reports them with: it may send several at once, and each
@@ -117,7 +119,16 @@ export class JobProgress {
   phase(phase: JobPhase): void {
     this.fileEnded();
     this.phaseStartedAt = this.clock();
-    this.push({ phase });
+    if (this.thumbsShown) {
+      this.thumbsShown = false;
+      this.push({ phase, thumbs: undefined });
+    } else this.push({ phase });
+  }
+
+  /** The `making_thumbnails` phase has `done` of `total` files finished. */
+  thumbnails(done: number, total: number): void {
+    this.thumbsShown = true;
+    this.push({ thumbs: { done, total } });
   }
 
   /**

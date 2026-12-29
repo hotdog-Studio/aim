@@ -1,4 +1,4 @@
-import { mkdir, open, readFile, rm, stat } from 'node:fs/promises';
+import { access, mkdir, open, readFile, rm, stat } from 'node:fs/promises';
 import path from 'node:path';
 import { eq } from 'drizzle-orm';
 import pLimit from 'p-limit';
@@ -6,11 +6,13 @@ import sharp from 'sharp';
 import { jobFiles } from '@aim/core/db';
 import type { Db } from '@aim/core/db';
 import { RAW_EXTENSIONS } from '@aim/core/layout';
-import { thumbPath } from '@aim/core/media';
+import { thumbStorePath } from '@aim/core/media';
 import type { MediaKind } from '@aim/core/media';
 import type { Bus } from './bus.ts';
 import { jobLogger } from './context.ts';
 import { messageOf } from './errors.ts';
+import { renameRetry } from './fsutil.ts';
+import { hashFile } from './hash.ts';
 import { extractPreview, orientationOf, UPRIGHT } from './previews.ts';
 import { commandExists, run } from './sys.ts';
 import { leftOutMessage, leftOutWords, sayOnce } from './tools.ts';
@@ -27,6 +29,8 @@ export interface ThumbFile extends ThumbInput {
   rowid: number;
   /** Names the file in the job log. */
   relpath: string;
+  /** The file's XXH128 when it already carries one: it is not read in full again for its thumbnail's key. */
+  checksum?: string;
 }
 
 export interface ThumbsDeps {
@@ -38,6 +42,10 @@ export interface ThumbsDeps {
   concurrency?: number;
   /** Once aborted (a cancel, a pulled card) no further thumbnail starts. */
   signal?: AbortSignal;
+  /** The file's XXH128, read in full; default `hashFile`'s. Called with `signal`. */
+  hash?: (path: string, signal?: AbortSignal) => Promise<string>;
+  /** Called after each file with how many are done, whether it got a thumbnail or not. */
+  onDone?: (done: number) => void;
   /** Test seam. */
   makeThumb?: typeof makeThumb;
   /** Where the one line a worker run says about video thumbnails skipped because ffmpeg was left out at install goes. Default `console.warn`. */
@@ -216,26 +224,51 @@ async function folderGone(file: string): Promise<boolean> {
   }
 }
 
+/** What a `thumbsForJob` run made and found, and the checksums it read for it. */
+export interface ThumbsResult {
+  /** Thumbnails rendered and filed in the store. */
+  made: number;
+  /** Files whose content already had a thumbnail of this size in the store, so none was rendered. */
+  had: number;
+  /** The row of each file whose checksum the run carried or read in full, to that checksum; a file whose read failed is not in it. */
+  checksums: Map<number, string>;
+}
+
 /** What one `thumbsForJob` run knows while its files are made, one at a time per slot. */
 interface ThumbRun {
   deps: ThumbsDeps;
-  jobId: number;
   make: typeof makeThumb;
+  hash: NonNullable<ThumbsDeps['hash']>;
   log: ReturnType<typeof jobLogger>;
   made: number;
+  had: number;
+  /** Files ended so far, a thumbnail or not. */
+  done: number;
+  checksums: Map<number, string>;
   /** A cancel (or a pulled card with its job) aborted the signal: no further file was started. */
   stopped: boolean;
   /** The card was pulled under the thumbnails: one line says so, and no further file is tried. */
   vanished: boolean;
 }
 
+/** Where the renders wait until each is moved into the store: a half-made file never sits where the web looks. */
+export const thumbTempDir = (configDir: string): string => path.join(configDir, 'thumbs', 'tmp');
+
+/** Tells the temp files of one process apart. */
+let tempCount = 0;
+
 /**
  * Says why a file has no thumbnail. A file whose folder is gone is not told per file: the card (or a share) went, so the run is marked
  * `vanished` and ends with one line, and no further file is tried. The wording says "card" because that is what goes in practice; a
- * destination share that drops reads the same, as nothing more can be read from it either.
+ * destination share that drops reads the same, as nothing more can be read from it either. After a cancel a failed read or render is
+ * the cancel's doing: the run is marked `stopped` and the file says nothing.
  */
 async function explainMissing(run: ThumbRun, file: ThumbFile, reason: string | undefined): Promise<void> {
   if (reason === undefined) return;
+  if (run.deps.signal?.aborted) {
+    run.stopped = true;
+    return;
+  }
   // ffmpeg was left out at install: every video would say the same, so the job log says nothing per file and the worker says it once.
   if (reason === leftOutMessage('ffmpeg')) {
     sayOnce('thumbs:ffmpeg-left-out', `Video thumbnails are skipped: ${reason}`, run.deps.say);
@@ -245,61 +278,134 @@ async function explainMissing(run: ThumbRun, file: ThumbFile, reason: string | u
   else run.log('warn', `No thumbnail for ${file.relpath}: ${reason}`);
 }
 
-/** One file's thumbnail: made and flagged on its row, or skipped (a cancel, a vanished card) or explained. */
-async function thumbOne(run: ThumbRun, file: ThumbFile): Promise<void> {
-  const { deps } = run;
-  if (deps.signal?.aborted) {
-    run.stopped = true;
-    return;
+/** The checksum the file's thumbnail is kept under: the one it carries, else its content read in full. Undefined (and explained) when the read fails. */
+async function keyOf(run: ThumbRun, file: ThumbFile): Promise<string | undefined> {
+  if (file.checksum !== undefined) return file.checksum;
+  try {
+    return await run.hash(file.path, run.deps.signal);
+  } catch (e) {
+    await explainMissing(run, file, reasonOf(e));
+    return undefined;
   }
-  if (run.vanished) return;
+}
+
+/** Whether the store holds the file at `at`. */
+const exists = (at: string): Promise<boolean> =>
+  access(at).then(
+    () => true,
+    () => false,
+  );
+
+/** How a file's thumbnail came to be in the store: this run rendered it ('made'), or the store already had one of the content ('had'). */
+type Filed = 'made' | 'had';
+
+/**
+ * Moves the render at `temp` to `store`, replacing a file that is there (two jobs made the same thumbnail). A refused move that finds
+ * the store's file there counts as a thumbnail the store has (a reader may hold it open); one that does not gives its reason. The temp
+ * file is gone either way.
+ */
+async function place(temp: string, store: string): Promise<Filed | { reason: string }> {
+  try {
+    await mkdir(path.dirname(store), { recursive: true });
+    await renameRetry(temp, store);
+    return 'made';
+  } catch (e) {
+    return (await exists(store)) ? 'had' : { reason: reasonOf(e) };
+  } finally {
+    await rm(temp, { force: true }).catch(() => undefined);
+  }
+}
+
+/** Renders the file to a temp file and files it in the store; undefined (and explained) when there is no thumbnail. */
+async function renderInto(run: ThumbRun, file: ThumbFile, store: string, key: string): Promise<Filed | undefined> {
+  const { deps } = run;
+  tempCount += 1;
+  const temp = path.join(thumbTempDir(deps.configDir), `${key}-${process.pid}-${tempCount}.webp`);
   let reason: string | undefined;
   const warn = (r: string): void => {
     reason = r;
   };
-  if (!(await run.make(file, thumbPath(deps.configDir, run.jobId, file.rowid), deps.size, warn))) {
+  if (!(await run.make(file, temp, deps.size, warn))) {
+    await rm(temp, { force: true }).catch(() => undefined);
     await explainMissing(run, file, reason);
+    return undefined;
+  }
+  const placed = await place(temp, store);
+  if (typeof placed === 'string') return placed;
+  await explainMissing(run, file, placed.reason);
+  return undefined;
+}
+
+/** One file's thumbnail: filed by its content and flagged on its row, or found there already, or skipped (a cancel, a vanished card) or explained. */
+async function thumbFile(run: ThumbRun, file: ThumbFile): Promise<void> {
+  const { deps } = run;
+  const key = await keyOf(run, file);
+  if (key === undefined) return;
+  run.checksums.set(file.rowid, key);
+  const store = thumbStorePath(deps.configDir, deps.size, key);
+  const filed = (await exists(store)) ? 'had' : await renderInto(run, file, store, key);
+  if (filed === undefined) return;
+  deps.db.update(jobFiles).set({ thumb: deps.size, checksum: key }).where(eq(jobFiles.id, file.rowid)).run();
+  if (filed === 'made') run.made++;
+  else run.had++;
+}
+
+/** One file, counted done once it ends: skipped (a cancel, a vanished card) before it starts, it is not. */
+async function thumbOne(run: ThumbRun, file: ThumbFile): Promise<void> {
+  if (run.deps.signal?.aborted) {
+    run.stopped = true;
     return;
   }
-  deps.db.update(jobFiles).set({ thumb: 1 }).where(eq(jobFiles.id, file.rowid)).run();
-  run.made++;
+  if (run.vanished) return;
+  try {
+    await thumbFile(run, file);
+  } finally {
+    run.done += 1;
+    run.deps.onDone?.(run.done);
+  }
 }
 
 /** The run's last line: the card removed, the cancel, or the plain count. */
 function closingLine(run: ThumbRun, total: number): [level: 'info' | 'warn', line: string] {
   if (run.vanished) return ['warn', `Thumbnails stopped: the card was removed (${run.made} of ${total} made)`];
   if (run.stopped) return ['info', `Thumbnails stopped by the cancel: ${run.made} of ${total} made`];
-  return ['info', `Made ${run.made} of ${total} thumbnails`];
+  const had = run.had > 0 ? `; ${run.had} already had one` : '';
+  return ['info', `Made ${run.made} of ${total} thumbnails${had}`];
 }
 
+const hashOf = (file: string, signal?: AbortSignal): Promise<string> => hashFile(file, { signal }).then((h) => h.xxh128);
+
 /**
- * Thumbnails for a job's landed files, `concurrency` at a time; each one made sets its row's
- * `job_files.thumb`, and each one that could not be made or flagged is a warn line. Stops
- * starting new ones once `signal` aborts, or once a file's folder is gone (one line then).
- * Resolves with how many were made once every one started has ended, so none still reads a file
- * its job has moved on from.
+ * A thumbnail for each file of a job, `concurrency` at a time, filed in the store by the file's checksum and the size: the checksum
+ * it carries, else its content read in full. A file whose content already has a thumbnail of this size is not rendered again. Each
+ * file that has one (made or found) sets its row's `job_files.thumb` to the size and `checksum` to its key; each that could not be
+ * read, rendered or flagged is a warn line. Stops starting new ones once `signal` aborts, or once a file's folder is gone (one line
+ * then). Resolves once every one started has ended, so none still reads a file its job has moved on from.
  */
-export async function thumbsForJob(deps: ThumbsDeps, jobId: number, allFiles: ThumbFile[]): Promise<number> {
+export async function thumbsForJob(deps: ThumbsDeps, jobId: number, allFiles: ThumbFile[]): Promise<ThumbsResult> {
   // Audio files are skipped without a word and out of the count: they never have a thumbnail.
   const files = allFiles.filter((f) => f.kind !== 'audio');
-  if (files.length === 0) return 0;
-  const limit = pLimit(deps.concurrency ?? DEFAULT_CONCURRENCY);
   const run: ThumbRun = {
     deps,
-    jobId,
     make: deps.makeThumb ?? makeThumb,
+    hash: deps.hash ?? hashOf,
     log: jobLogger(deps.db, deps.bus, jobId),
     made: 0,
+    had: 0,
+    done: 0,
+    checksums: new Map(),
     stopped: false,
     vanished: false,
   };
+  if (files.length === 0) return { made: 0, had: 0, checksums: run.checksums };
+  const limit = pLimit(deps.concurrency ?? DEFAULT_CONCURRENCY);
   const ended = await Promise.allSettled(files.map((file) => limit(() => thumbOne(run, file))));
   ended.forEach((result, i) => {
     if (result.status === 'rejected') run.log('warn', `Thumbnail of ${files[i]!.relpath} failed: ${reasonOf(result.reason)}`);
   });
   const [level, line] = closingLine(run, files.length);
   run.log(level, line);
-  return run.made;
+  return { made: run.made, had: run.had, checksums: run.checksums };
 }
 
 /** Removes every thumbnail and marks every file as having none. */

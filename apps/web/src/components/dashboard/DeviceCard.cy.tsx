@@ -237,6 +237,23 @@ describe('<DeviceCard> importing', () => {
   });
 });
 
+describe('<DeviceCard> making thumbnails', () => {
+  const thumbnailing: JobView = { ...importing, phase: 'making_thumbnails', files_done: 0, rate_bps: 0, eta_s: null, thumbs: { done: 12, total: 284 } };
+
+  it('counts the thumbnails done of the total in place of the files, rate and ETA, while thumbs is set', () => {
+    mountCard({ device: device({ state: 'importing', jobId: 12, newFiles: 340 }), job: thumbnailing });
+    cy.contains('making_thumbnails · 12/284 thumbnails').should('be.visible');
+    cy.contains('MB/s').should('not.exist');
+    cy.contains('ETA').should('not.exist');
+  });
+
+  it('is the files, rate and ETA again once thumbs is gone', () => {
+    mountCard({ device: device({ state: 'importing', jobId: 12, newFiles: 340 }), job: importing });
+    cy.contains('copying · 118/340 · 84 MB/s · ETA 51 s').should('be.visible');
+    cy.contains('thumbnails').should('not.exist');
+  });
+});
+
 describe('<DeviceCard> cancel prompt', () => {
   const done = (): Promise<void> => Promise.resolve();
   const row = (d: DeviceView, job?: JobView): ReactElement => (

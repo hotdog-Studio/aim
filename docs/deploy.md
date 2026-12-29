@@ -26,7 +26,7 @@ uncomment `AIM_PASSWORD` (8 characters or more): that user is created or reset o
 
 | Host | Container | What |
 | --- | --- | --- |
-| `./config` | `/config` | database, settings, worker token, `plugins/`, `scripts/` (the hooks the [Script exporter](operations.md#webhook-and-script) may run) |
+| `./config` | `/config` | database, settings, worker token, thumbnails (`thumbs/by-checksum`, and `thumbs/tmp` while they are made), `plugins/`, `scripts/` (the hooks the [Script exporter](operations.md#webhook-and-script) may run) |
 | `~/.config/rclone` | `/config/rclone` | your `rclone.conf` |
 | `/srv/photos/inbox` | `/import` | the folder exporter's default destination |
 | `/dev` | `/dev` | cards and cameras appear as they are plugged in |
@@ -414,7 +414,7 @@ The Windows desktop app (Windows 10 or 11, x64) is AIM with a window. A per-user
 | --- | --- |
 | The app | `%LOCALAPPDATA%\Programs\AIM` (installer), or the folder the zip was unzipped to. Never written at run time. |
 | The app's data | `%LOCALAPPDATA%\AIM` (local, not roaming: a database must not follow a roaming profile) |
-| AIM's config folder: the database, the settings, the worker token, the lock, thumbnails, work files, `plugins\`, `scripts\`, `tools\` | `%LOCALAPPDATA%\AIM\config` |
+| AIM's config folder: the database, the settings, the worker token, the lock, thumbnails (`thumbs\by-checksum`, and `thumbs\tmp` while they are made), work files, `plugins\`, `scripts\`, `tools\` | `%LOCALAPPDATA%\AIM\config` |
 | The app's own settings | `%LOCALAPPDATA%\AIM\desktop.json` (`webPort` and `workerPort`, and the switches `startAtSignIn` (off), `showWindowAtSignIn` (off), `openOnCard` (on), `keepAwake` (on: [Keep the computer awake during imports](#keep-the-computer-awake-during-imports)), `otherDevices` (off), `trayHintShown` (off) and `autoUpdate` (on: [Updates of the desktop apps](#updates-of-the-desktop-apps)); the file is made the first time there is something to remember, and when it is absent the pair is 8000 and 8001 and the switches are as in brackets) |
 | The log | `%LOCALAPPDATA%\AIM\logs\aim.log` (rotated at the start of AIM over 5 MiB; `aim.log.1` to `aim.log.3` are the old ones) |
 | The app's own log | `%LOCALAPPDATA%\AIM\logs\shell.log` (what the shell did and why, one line each with a timestamp: a leftover AIM it ended, a tray that could not be made, a settings write that failed, a start entry the system refused; at 256 KiB it becomes `shell.log.old`, one generation; an installed Windows program writes its standard error nowhere, so these lines have no other place). The tray's **Open the log folder** opens the folder that holds both |
@@ -630,7 +630,7 @@ chmod +x AIM-<version>-linux-x86_64.AppImage
 | --- | --- |
 | The app | the AppImage file, wherever you keep it. It is never written to except by an update. |
 | The app's data | `$XDG_DATA_HOME/AIM` when that variable is an absolute path, else `~/.local/share/AIM` |
-| AIM's config folder: the database, the settings, the worker token, the lock, thumbnails, work files, `plugins/`, `scripts/`, `tools/` | `<data>/config`, made private (mode 0700) |
+| AIM's config folder: the database, the settings, the worker token, the lock, thumbnails (`thumbs/by-checksum`, and `thumbs/tmp` while they are made), work files, `plugins/`, `scripts/`, `tools/` | `<data>/config`, made private (mode 0700) |
 | The app's own settings | `<data>/desktop.json` (the same keys as on Windows, [The folders](#the-folders), and `menuEntry` (on) and `menuEntryWritten` (off: AIM sets it once it has written the menu entry, and an entry that was written and is gone is not made again); `autoUpdate` is a key on both systems); a file that cannot be used is moved to `desktop.json.bad`, and one that cannot be read stops the start |
 | The log | `$XDG_STATE_HOME/AIM/logs/aim.log` when that variable is an absolute path, else `~/.local/state/AIM/logs/aim.log` (over 5 MiB it is rotated at the start of AIM: `aim.log.1` to `aim.log.3` are the old ones) |
 | The app's own log | `<state>/AIM/logs/shell.log` (what the shell did and why, one line each; at 256 KiB it becomes `shell.log.old`). The tray's and Settings' **Open the log folder** opens the folder that holds both |
@@ -851,7 +851,7 @@ With no variables set, AIM uses machine-wide folders (with `AIM_DESKTOP=1` it us
 
 | What | Default | Override |
 | --- | --- | --- |
-| Config folder: the database, the settings, the worker token, thumbnails, work files, `plugins\`, `scripts\`, `tools\` | `%ProgramData%\AIM` (`C:\ProgramData\AIM` when `ProgramData` is missing) | `AIM_CONFIG_DIR` |
+| Config folder: the database, the settings, the worker token, thumbnails (`thumbs\by-checksum`, and `thumbs\tmp` while they are made), work files, `plugins\`, `scripts\`, `tools\` | `%ProgramData%\AIM` (`C:\ProgramData\AIM` when `ProgramData` is missing) | `AIM_CONFIG_DIR` |
 | Import root: the folder a new Folder or Manifest destination starts with, and the only root the folder picker offers | `%SystemDrive%\AIM\import` (`C:\AIM\import` when `SystemDrive` is missing) | `AIM_ALLOWED_ROOTS`, separated by `;` (a drive letter holds a colon) |
 
 Both are created at the first start when they are missing; the import folder only while `AIM_ALLOWED_ROOTS` is not set. A Folder
@@ -1369,6 +1369,8 @@ on many iPhone photos, the thumbnail is a plain tile. The import is unaffected, 
 JPEG transform, once you add an instance under Settings > Transforms, converts the photo itself
 with a decoder built into AIM, on every system (see [operations.md](operations.md#heic-and-heif-to-jpeg)); the thumbnailer does
 not use it yet. Videos are thumbnailed with `ffmpeg`, which the image includes.
+
+The thumbnails are kept in the config folder, `thumbs/by-checksum/<size>/<first two characters of the checksum>/<checksum>.webp`, one for each content and size, shared by every job; the renders wait in `thumbs/tmp` until they are whole and a start empties it. They are made right after a job reads its files' dates, before anything is copied, so a job reads each card file once more for the checksum that names its thumbnail ([operations.md](operations.md#thumbnails)).
 
 ## What is in the image
 

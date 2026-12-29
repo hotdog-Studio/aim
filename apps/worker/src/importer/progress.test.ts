@@ -38,6 +38,25 @@ describe('JobProgress', () => {
     expect(view).toMatchObject({ phase: 'scanning', files_total: 5, bytes_total: 1000 });
   });
 
+  it('pushes the thumbnails counted so far, and the next phase clears them; a phase that never had them pushes only its name', () => {
+    const patches: Array<Partial<JobView>> = [];
+    const progress = new JobProgress((patch) => patches.push(patch), () => 0);
+    progress.phase('reading_dates');
+    progress.phase('making_thumbnails');
+    progress.thumbnails(0, 284);
+    progress.thumbnails(12, 284);
+    progress.phase('transforming');
+    progress.phase('copying');
+    expect(patches).toEqual([
+      { phase: 'reading_dates' },
+      { phase: 'making_thumbnails' },
+      { thumbs: { done: 0, total: 284 } },
+      { thumbs: { done: 12, total: 284 } },
+      { phase: 'transforming', thumbs: undefined },
+      { phase: 'copying' },
+    ]);
+  });
+
   it('shows an instance with nothing to export as skipped with no files, others unchanged', () => {
     const { progress, view } = setup();
     progress.instances([{ id: 'nas', name: 'NAS' }, { id: 'cloud', name: 'Cloud' }], 4);

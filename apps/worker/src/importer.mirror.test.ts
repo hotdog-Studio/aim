@@ -272,8 +272,7 @@ describe('the card-mirror layout through the worker', { timeout: 20_000 }, () =>
       worker.db.delete(importedFileExporters).where(eq(importedFileExporters.volume_id, 'fake-sony-xavc')).run();
       const job = await importCard(worker, 'fake-sony-xavc');
       const support = filesOf(worker, job.id).find((f) => f.relpath === 'PRIVATE/M4ROOT/MEDIAPRO.XML')!;
-      const thumbs = await readdir(path.join(worker.configDir, 'thumbs', String(job.id))).catch(() => [] as string[]);
-      expect([support.status, support.reason, thumbs.includes(`${support.id}.webp`)]).toEqual(['ignored', 'support', false]);
+      expect([support.status, support.reason, support.thumb]).toEqual(['ignored', 'support', 0]);
     });
   });
 

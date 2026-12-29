@@ -108,6 +108,31 @@ function PausedLine({ job, givesUpAt }: Readonly<{ job: JobView; givesUpAt: stri
 }
 
 /**
+ * `copying · 118/340 · 84 MB/s · ETA 51 s`; while the job makes its thumbnails it counts those instead, with no rate: `making_thumbnails · 12/284 thumbnails`.
+ */
+function StatusLine({ job }: Readonly<{ job: JobView }>): ReactElement {
+  if (job.thumbs !== undefined) {
+    return (
+      <p className="font-mono">
+        {`${job.phase} · `}
+        <span data-volatile>{job.thumbs.done}</span>
+        {`/${job.thumbs.total} thumbnails`}
+      </p>
+    );
+  }
+  return (
+    <p className="font-mono">
+      {`${job.phase} · `}
+      <span data-volatile>{job.files_done}</span>
+      {`/${job.files_total} · `}
+      <span data-volatile>{formatRate(job.rate_bps)}</span>
+      {' · ETA '}
+      <span data-volatile>{formatEta(job.eta_s)}</span>
+    </p>
+  );
+}
+
+/**
  * The thin bar (named after the card), `copying · 118/340 · 84 MB/s · ETA 51 s` (or a quiet
  * upload's paused line), the current file and one line per exporter.
  */
@@ -117,18 +142,7 @@ function Progress({ job, name, quiet }: Readonly<{ job: JobView; name: string; q
   return (
     <div className="mt-1 space-y-0.5">
       <ProgressBar value={value} max={max} label={`Import of ${name}`} />
-      {quiet ? (
-        <PausedLine job={job} givesUpAt={quiet.gives_up_at} />
-      ) : (
-        <p className="font-mono">
-          {`${job.phase} · `}
-          <span data-volatile>{job.files_done}</span>
-          {`/${job.files_total} · `}
-          <span data-volatile>{formatRate(job.rate_bps)}</span>
-          {' · ETA '}
-          <span data-volatile>{formatEta(job.eta_s)}</span>
-        </p>
-      )}
+      {quiet ? <PausedLine job={job} givesUpAt={quiet.gives_up_at} /> : <StatusLine job={job} />}
       {job.current_file && (
         <p className="truncate font-mono text-zinc-600 dark:text-zinc-400" data-volatile>
           {job.current_file}

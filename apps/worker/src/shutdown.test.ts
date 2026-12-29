@@ -285,7 +285,7 @@ describe('stop() with a job that outlives the grace', () => {
     expect(fileStatuses(configDir, jobId)).toEqual(['imported']);
   }, 60_000);
 
-  it('keeps the end failRunning wrote while the after-export step ran', async () => {
+  it('keeps the end failRunning wrote while the thumbnails were made', async () => {
     const configDir = await tempDir();
     const fakeDir = path.join(configDir, 'fake');
     await mkdir(path.join(fakeDir, 'card', DCIM), { recursive: true });
@@ -319,10 +319,10 @@ describe('stop() with a job that outlives the grace', () => {
       configDir,
       tz: 'UTC',
       // The step outlives the grace: the shutdown cancels the job, then failRunning ends its row.
-      afterExport: (jobId) => {
+      makeThumbs: (jobId) => {
         token.cancel(INTERRUPTED);
         failUnfinished(worker.db, INTERRUPTED, failedAt, [jobId]);
-        return Promise.resolve();
+        return Promise.resolve({ made: 0, had: 0, checksums: new Map() });
       },
       notify: (ev) => events.push(ev),
     };
@@ -334,7 +334,7 @@ describe('stop() with a job that outlives the grace', () => {
       status: 'failed',
       message: 'interrupted',
       finished_at: failedAt.toISOString(),
-      files_done: 2,
+      files_done: 0,
     });
     expect(events).toEqual([]);
   }, 60_000);

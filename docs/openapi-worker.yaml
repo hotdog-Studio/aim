@@ -441,6 +441,7 @@ paths:
       operationId: clearThumbnails
       tags: [Commands]
       summary: Delete every thumbnail
+      description: Removes the store of thumbnails kept by content, the temporary folder their renders wait in and the older per-job thumbnails, and marks every file as having none.
       responses:
         '204': { description: Cleared. }
         '401': { $ref: '#/components/responses/Unauthorized' }

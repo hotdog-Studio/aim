@@ -1,4 +1,4 @@
-import { existsSync } from 'node:fs';
+import fs, { existsSync } from 'node:fs';
 import { mkdir, mkdtemp, readFile, readdir, rename, rm, stat, truncate, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
@@ -8,17 +8,18 @@ import sharp from 'sharp';
 import type { Metadata } from 'sharp';
 import { jobFiles, jobLog, jobs, migrateDb, openDb, settings, volumes } from '@aim/core/db';
 import type { Db, JobRow } from '@aim/core/db';
-import { thumbPath } from '@aim/core/media';
+import { thumbPath, thumbStorePath } from '@aim/core/media';
 import { TINY_CLIP, TINY_JPEG, writeTinyJpeg, writeTinyMp4 } from '../../../test/helpers/media.ts';
 import { startWorker } from '../test/harness.ts';
 import type { TestWorker } from '../test/harness.ts';
 import { Bus } from './bus.ts';
 import { endExiftool, getExiftool } from './dates.ts';
+import { hashFile } from './hash.ts';
 import { SysError, commandExists, run, setRunner } from './sys.ts';
 import type { RunOptions } from './sys.ts';
-import { clearThumbs, makeThumb, thumbsForJob } from './thumbs.ts';
+import { clearThumbs, makeThumb, thumbTempDir, thumbsForJob } from './thumbs.ts';
 import { setSaidLines, setToolResolver } from './tools.ts';
-import type { ThumbInput } from './thumbs.ts';
+import type { ThumbFile, ThumbInput } from './thumbs.ts';
 
 // A pass-through spy, so a test can tell whether a file was read whole.
 vi.mock('node:fs/promises', async (importOriginal) => {
@@ -602,8 +603,47 @@ const flagsOf = (db: Db, jobId: number) =>
 const linesOf = (db: Db, jobId: number) =>
   db.select().from(jobLog).where(eq(jobLog.job_id, jobId)).all().map((r) => `${r.level}: ${r.line}`);
 
+const marksOf = (db: Db, jobId: number) =>
+  db.select({ id: jobFiles.id, thumb: jobFiles.thumb, checksum: jobFiles.checksum }).from(jobFiles).where(eq(jobFiles.job_id, jobId)).all();
+
+/** A checksum in the shape the store keeps (32 lower-case hex characters), different for each `n`. */
+const sumOf = (n: number): string => `ab${n.toString(16).padStart(30, '0')}`;
+
+/** A photo row of the job, with the checksum it carries when `sum` is given. */
+function photoOf(db: Db, jobId: number, name: string, sum?: string): ThumbFile {
+  return {
+    rowid: addRow(db, jobId, name),
+    relpath: name,
+    path: path.join(dir, name),
+    kind: 'photo',
+    ext: 'jpg',
+    ...(sum === undefined ? {} : { checksum: sum }),
+  };
+}
+
+/** A maker that writes a file at `out` and says it made it, noting which input it was asked for. */
+function writing(asked: string[] = []): typeof makeThumb {
+  return async (input, out) => {
+    asked.push(input.path);
+    await mkdir(path.dirname(out), { recursive: true });
+    await writeFile(out, 'webp');
+    return true;
+  };
+}
+
+const storeFile = (size: number, sum: string): string => thumbStorePath(dir, size, sum);
+
+/** Every file under `folder`, as POSIX paths relative to it; none when the folder is not there. */
+async function filesUnder(folder: string): Promise<string[]> {
+  const entries = await readdir(folder, { recursive: true, withFileTypes: true }).catch(() => []);
+  return entries
+    .filter((e) => e.isFile())
+    .map((e) => path.relative(folder, path.join(e.parentPath, e.name)).split(path.sep).join('/'))
+    .sort((a, b) => a.localeCompare(b));
+}
+
 describe('thumbsForJob', () => {
-  it('flags only the rows whose thumbnail was made and returns how many, with a warn line for each one it could not make', async () => {
+  it('files each thumbnail by its content, flags only the rows whose thumbnail was made, and says how many with a warn line for each it could not make', async () => {
     const { db, jobId } = memoryDb();
     const good = path.join(dir, 'A.JPG');
     const empty = path.join(dir, 'B.JPG');
@@ -611,46 +651,290 @@ describe('thumbsForJob', () => {
     await writeFile(good, TINY_JPEG);
     await writeFile(empty, '');
     await solidImage(png, 64, 48, 'png');
-    const files = [
-      { rowid: addRow(db, jobId, 'DCIM/A.JPG'), relpath: 'DCIM/A.JPG', path: good, kind: 'photo' as const, ext: 'jpg' },
-      { rowid: addRow(db, jobId, 'DCIM/B.JPG'), relpath: 'DCIM/B.JPG', path: empty, kind: 'photo' as const, ext: 'jpg' },
-      { rowid: addRow(db, jobId, 'DCIM/C.PNG'), relpath: 'DCIM/C.PNG', path: png, kind: 'photo' as const, ext: 'png' },
+    const files: ThumbFile[] = [
+      { rowid: addRow(db, jobId, 'DCIM/A.JPG'), relpath: 'DCIM/A.JPG', path: good, kind: 'photo', ext: 'jpg' },
+      { rowid: addRow(db, jobId, 'DCIM/B.JPG'), relpath: 'DCIM/B.JPG', path: empty, kind: 'photo', ext: 'jpg' },
+      { rowid: addRow(db, jobId, 'DCIM/C.PNG'), relpath: 'DCIM/C.PNG', path: png, kind: 'photo', ext: 'png' },
     ];
+    const sums = await Promise.all([good, empty, png].map(async (file) => (await hashFile(file)).xxh128));
 
-    const made = await thumbsForJob({ db, configDir: dir, size: 160, bus: new Bus() }, jobId, files);
+    const result = await thumbsForJob({ db, configDir: dir, size: 160, bus: new Bus() }, jobId, files);
 
-    expect(made).toBe(2);
-    expect(flagsOf(db, jobId)).toEqual(files.map((f, i) => ({ id: f.rowid, thumb: i === 1 ? 0 : 1 })));
-    expect(files.map((f) => existsSync(thumbPath(dir, jobId, f.rowid)))).toEqual([true, false, true]);
+    expect([result.made, result.had]).toEqual([2, 0]);
+    expect(marksOf(db, jobId)).toEqual(files.map((f, i) => ({ id: f.rowid, thumb: i === 1 ? 0 : 160, checksum: i === 1 ? null : sums[i] })));
+    expect(files.map((f, i) => existsSync(storeFile(160, sums[i]!)))).toEqual([true, false, true]);
     expect(linesOf(db, jobId)).toEqual([
       'warn: No thumbnail for DCIM/B.JPG: not a still image; no embedded preview',
       'info: Made 2 of 3 thumbnails',
     ]);
   });
 
+  it('hashes a file without a checksum once and files its thumbnail under by-checksum/<size>/<first two>/<sum>.webp, the row holding the size and the sum', async () => {
+    const { db, jobId } = memoryDb();
+    const file = photoOf(db, jobId, 'A.JPG');
+    const hash = vi.fn<(path: string, signal?: AbortSignal) => Promise<string>>(() => Promise.resolve(sumOf(1)));
+    const controller = new AbortController();
+    const asked: string[] = [];
+
+    const result = await thumbsForJob({ db, configDir: dir, size: 160, bus: new Bus(), signal: controller.signal, hash, makeThumb: writing(asked) }, jobId, [file]);
+
+    expect(hash).toHaveBeenCalledTimes(1);
+    expect(hash).toHaveBeenCalledWith(file.path, controller.signal);
+    expect(asked).toEqual([file.path]);
+    expect(storeFile(160, sumOf(1))).toBe(path.join(dir, 'thumbs', 'by-checksum', '160', 'ab', `${sumOf(1)}.webp`));
+    expect(await readFile(storeFile(160, sumOf(1)), 'utf8')).toBe('webp');
+    expect(marksOf(db, jobId)).toEqual([{ id: file.rowid, thumb: 160, checksum: sumOf(1) }]);
+    expect([result.made, result.had]).toEqual([1, 0]);
+    expect(linesOf(db, jobId)).toEqual(['info: Made 1 of 1 thumbnails']);
+  });
+
+  it('gives a second job the same file by content without rendering it again, and says one already had a thumbnail', async () => {
+    const first = memoryDb();
+    const second = memoryDb();
+    const one = photoOf(first.db, first.jobId, 'DCIM/A.JPG', sumOf(7));
+    const same = photoOf(second.db, second.jobId, 'OTHER/B.JPG', sumOf(7));
+    const asked: string[] = [];
+    const deps = { configDir: dir, size: 160, bus: new Bus(), makeThumb: writing(asked) };
+
+    await thumbsForJob({ ...deps, db: first.db }, first.jobId, [one]);
+    const result = await thumbsForJob({ ...deps, db: second.db }, second.jobId, [same]);
+
+    expect(asked).toEqual([one.path]);
+    expect([result.made, result.had]).toEqual([0, 1]);
+    expect(marksOf(second.db, second.jobId)).toEqual([{ id: same.rowid, thumb: 160, checksum: sumOf(7) }]);
+    expect(linesOf(second.db, second.jobId)).toEqual(['info: Made 0 of 1 thumbnails; 1 already had one']);
+  });
+
+  it('keeps a thumbnail per size: the same content at another size is rendered', async () => {
+    const { db, jobId } = memoryDb();
+    const file = photoOf(db, jobId, 'A.JPG', sumOf(3));
+    const asked: string[] = [];
+    const deps = { db, configDir: dir, bus: new Bus(), makeThumb: writing(asked) };
+
+    await thumbsForJob({ ...deps, size: 160 }, jobId, [file]);
+    const result = await thumbsForJob({ ...deps, size: 96 }, jobId, [file]);
+
+    expect(asked).toEqual([file.path, file.path]);
+    expect(result.made).toBe(1);
+    expect([existsSync(storeFile(160, sumOf(3))), existsSync(storeFile(96, sumOf(3)))]).toEqual([true, true]);
+    expect(marksOf(db, jobId)).toEqual([{ id: file.rowid, thumb: 96, checksum: sumOf(3) }]);
+  });
+
+  it('does not hash a file that carries its checksum', async () => {
+    const { db, jobId } = memoryDb();
+    const file = photoOf(db, jobId, 'A.JPG', sumOf(2));
+    const hash = vi.fn<(path: string) => Promise<string>>(() => Promise.resolve(sumOf(9)));
+
+    await thumbsForJob({ db, configDir: dir, size: 160, bus: new Bus(), hash, makeThumb: writing() }, jobId, [file]);
+
+    expect(hash).not.toHaveBeenCalled();
+    expect(marksOf(db, jobId)).toEqual([{ id: file.rowid, thumb: 160, checksum: sumOf(2) }]);
+  });
+
+  it('logs the warn line and leaves the row alone when the file cannot be read for its checksum, and leaves it out of the checksums', async () => {
+    const { db, jobId } = memoryDb();
+    const unreadable = photoOf(db, jobId, 'DCIM/A.JPG');
+    const readable = photoOf(db, jobId, 'DCIM/B.JPG');
+    await mkdir(path.dirname(unreadable.path), { recursive: true });
+    const asked: string[] = [];
+    const hash = (file: string): Promise<string> =>
+      file === unreadable.path ? Promise.reject(new Error('EIO: i/o error, read')) : Promise.resolve(sumOf(4));
+
+    const result = await thumbsForJob({ db, configDir: dir, size: 160, bus: new Bus(), hash, makeThumb: writing(asked) }, jobId, [unreadable, readable]);
+
+    expect(asked).toEqual([readable.path]);
+    expect(marksOf(db, jobId)).toEqual([
+      { id: unreadable.rowid, thumb: 0, checksum: null },
+      { id: readable.rowid, thumb: 160, checksum: sumOf(4) },
+    ]);
+    expect([...result.checksums]).toEqual([[readable.rowid, sumOf(4)]]);
+    expect(linesOf(db, jobId)).toEqual(['warn: No thumbnail for DCIM/A.JPG: EIO: i/o error, read', 'info: Made 1 of 2 thumbnails']);
+  });
+
+  it('holds the checksum of every file it read in full or was given, whether or not the thumbnail was made', async () => {
+    const { db, jobId } = memoryDb();
+    const carried = photoOf(db, jobId, 'A.JPG', sumOf(1));
+    const read = photoOf(db, jobId, 'B.JPG');
+    const undecodable = photoOf(db, jobId, 'C.JPG');
+    const audio: ThumbFile = { rowid: addRow(db, jobId, 'D.WAV'), relpath: 'D.WAV', path: path.join(dir, 'D.WAV'), kind: 'audio', ext: 'wav' };
+    const hash = (file: string): Promise<string> => Promise.resolve(file === read.path ? sumOf(2) : sumOf(3));
+    const refusing: typeof makeThumb = async (input, out, size, warn) => {
+      if (input.path !== undecodable.path) return writing()(input, out, size, warn);
+      warn?.('not a still image');
+      return false;
+    };
+
+    const result = await thumbsForJob({ db, configDir: dir, size: 160, bus: new Bus(), hash, makeThumb: refusing }, jobId, [carried, read, undecodable, audio]);
+
+    expect(result.checksums).toEqual(new Map([[carried.rowid, sumOf(1)], [read.rowid, sumOf(2)], [undecodable.rowid, sumOf(3)]]));
+  });
+
+  it('hears each file done, whether it got a thumbnail or not', async () => {
+    const { db, jobId } = memoryDb();
+    const files = [photoOf(db, jobId, 'A.JPG', sumOf(1)), photoOf(db, jobId, 'B.JPG', sumOf(2)), photoOf(db, jobId, 'C.JPG', sumOf(3))];
+    const refusing: typeof makeThumb = async (input, out, size, warn) => {
+      if (input.path !== files[1]!.path) return writing()(input, out, size, warn);
+      warn?.('no decoder');
+      return false;
+    };
+    const done: number[] = [];
+
+    await thumbsForJob({ db, configDir: dir, size: 160, bus: new Bus(), concurrency: 1, makeThumb: refusing, onDone: (n) => done.push(n) }, jobId, files);
+
+    expect(done).toEqual([1, 2, 3]);
+  });
+
+  describe('a render that does not come out', () => {
+    it('leaves no file in the store and none in tmp when the maker removes what it wrote', async () => {
+      const { db, jobId } = memoryDb();
+      const empty = path.join(dir, 'B.JPG');
+      await writeFile(empty, '');
+      const file: ThumbFile = { rowid: addRow(db, jobId, 'B.JPG'), relpath: 'B.JPG', path: empty, kind: 'photo', ext: 'jpg' };
+
+      const result = await thumbsForJob({ db, configDir: dir, size: 160, bus: new Bus() }, jobId, [file]);
+
+      expect(await filesUnder(path.join(dir, 'thumbs'))).toEqual([]);
+      expect(marksOf(db, jobId)).toEqual([{ id: file.rowid, thumb: 0, checksum: null }]);
+      // The file was still read in full: its checksum is the job's to use, a thumbnail or not.
+      expect(result.checksums.get(file.rowid)).toBe((await hashFile(empty)).xxh128);
+    });
+
+    it('leaves no file in tmp either when a maker fails after it wrote one', async () => {
+      const { db, jobId } = memoryDb();
+      const file = photoOf(db, jobId, 'A.JPG', sumOf(5));
+      const halfway: typeof makeThumb = async (_input, out, _size, warn) => {
+        await mkdir(path.dirname(out), { recursive: true });
+        await writeFile(out, 'half');
+        warn?.('disk full');
+        return false;
+      };
+
+      await thumbsForJob({ db, configDir: dir, size: 160, bus: new Bus(), makeThumb: halfway }, jobId, [file]);
+
+      expect(await filesUnder(path.join(dir, 'thumbs'))).toEqual([]);
+      expect(linesOf(db, jobId)).toEqual(['warn: No thumbnail for A.JPG: disk full', 'info: Made 0 of 1 thumbnails']);
+    });
+
+    it('is not a file the next job takes for a thumbnail: the same content is rendered again', async () => {
+      const { db, jobId } = memoryDb();
+      const file = photoOf(db, jobId, 'A.JPG', sumOf(5));
+      const failing: typeof makeThumb = (_input, _out, _size, warn) => {
+        warn?.('no decoder');
+        return Promise.resolve(false);
+      };
+      const asked: string[] = [];
+
+      await thumbsForJob({ db, configDir: dir, size: 160, bus: new Bus(), makeThumb: failing }, jobId, [file]);
+      const result = await thumbsForJob({ db, configDir: dir, size: 160, bus: new Bus(), makeThumb: writing(asked) }, jobId, [file]);
+
+      expect([asked, result.made, result.had]).toEqual([[file.path], 1, 0]);
+    });
+  });
+
+  describe('placing the thumbnail in the store', () => {
+    const refusedRename = (): NodeJS.ErrnoException => Object.assign(new Error('EXDEV: cross-device link not permitted, rename'), { code: 'EXDEV' });
+
+    it('names each render in tmp by its checksum, the process and a number of its own, and moves it to the store', async () => {
+      const { db, jobId } = memoryDb();
+      const files = [photoOf(db, jobId, 'A.JPG', sumOf(1)), photoOf(db, jobId, 'B.JPG', sumOf(2))];
+      const outs: string[] = [];
+      const recording: typeof makeThumb = async (input, out, size, warn) => {
+        outs.push(out);
+        return writing()(input, out, size, warn);
+      };
+
+      await thumbsForJob({ db, configDir: dir, size: 160, bus: new Bus(), makeThumb: recording }, jobId, files);
+
+      expect(thumbTempDir(dir)).toBe(path.join(dir, 'thumbs', 'tmp'));
+      expect(outs.map((out) => path.dirname(out))).toEqual([thumbTempDir(dir), thumbTempDir(dir)]);
+      expect(outs.map((out) => path.basename(out).replace(/-\d+\.webp$/, ''))).toEqual([`${sumOf(1)}-${process.pid}`, `${sumOf(2)}-${process.pid}`]);
+      expect(new Set(outs).size).toBe(2);
+      expect(await filesUnder(path.join(dir, 'thumbs'))).toEqual([`by-checksum/160/ab/${sumOf(1)}.webp`, `by-checksum/160/ab/${sumOf(2)}.webp`]);
+    });
+
+    it('replaces a file that is already in the store when two jobs made the same thumbnail', async () => {
+      const { db, jobId } = memoryDb();
+      const file = photoOf(db, jobId, 'A.JPG', sumOf(6));
+      const racing: typeof makeThumb = async (input, out, size, warn) => {
+        // Another job's worker files the same content while this one renders.
+        await mkdir(path.dirname(storeFile(160, sumOf(6))), { recursive: true });
+        await writeFile(storeFile(160, sumOf(6)), 'theirs');
+        return writing()(input, out, size, warn);
+      };
+
+      const result = await thumbsForJob({ db, configDir: dir, size: 160, bus: new Bus(), makeThumb: racing }, jobId, [file]);
+
+      expect(result.made).toBe(1);
+      expect(await readFile(storeFile(160, sumOf(6)), 'utf8')).toBe('webp');
+      expect(await filesUnder(thumbTempDir(dir))).toEqual([]);
+    });
+
+    it('counts the file as one that had a thumbnail when the move is refused but the store has it, and removes its temp file', async () => {
+      const { db, jobId } = memoryDb();
+      const file = photoOf(db, jobId, 'A.JPG', sumOf(8));
+      // A reader holds the file in the store open, as Windows will not let a rename replace.
+      const spy = vi.spyOn(fs.promises, 'rename').mockImplementation(async () => {
+        await mkdir(path.dirname(storeFile(160, sumOf(8))), { recursive: true });
+        await writeFile(storeFile(160, sumOf(8)), 'theirs');
+        throw refusedRename();
+      });
+      let result: Awaited<ReturnType<typeof thumbsForJob>>;
+      try {
+        result = await thumbsForJob({ db, configDir: dir, size: 160, bus: new Bus(), makeThumb: writing() }, jobId, [file]);
+      } finally {
+        spy.mockRestore();
+      }
+
+      expect([result.made, result.had]).toEqual([0, 1]);
+      expect(marksOf(db, jobId)).toEqual([{ id: file.rowid, thumb: 160, checksum: sumOf(8) }]);
+      expect(await filesUnder(thumbTempDir(dir))).toEqual([]);
+      expect(linesOf(db, jobId)).toEqual(['info: Made 0 of 1 thumbnails; 1 already had one']);
+    });
+
+    it('logs why and leaves the row alone when the move is refused and the store has none, and removes its temp file', async () => {
+      const { db, jobId } = memoryDb();
+      const file = photoOf(db, jobId, 'A.JPG', sumOf(8));
+      const spy = vi.spyOn(fs.promises, 'rename').mockRejectedValue(refusedRename());
+      let result: Awaited<ReturnType<typeof thumbsForJob>>;
+      try {
+        result = await thumbsForJob({ db, configDir: dir, size: 160, bus: new Bus(), makeThumb: writing() }, jobId, [file]);
+      } finally {
+        spy.mockRestore();
+      }
+
+      expect([result.made, result.had]).toEqual([0, 0]);
+      expect(marksOf(db, jobId)).toEqual([{ id: file.rowid, thumb: 0, checksum: null }]);
+      expect(await filesUnder(thumbTempDir(dir))).toEqual([]);
+      expect(linesOf(db, jobId)).toEqual([
+        'warn: No thumbnail for A.JPG: EXDEV: cross-device link not permitted, rename',
+        'info: Made 0 of 1 thumbnails',
+      ]);
+    });
+  });
+
   describe('with audio among the files', () => {
     const setup = () => {
       const { db, jobId } = memoryDb();
       const asked: string[] = [];
-      const making = (input: { path: string }): Promise<boolean> => {
-        asked.push(input.path);
-        return Promise.resolve(true);
-      };
-      const photo = { rowid: addRow(db, jobId, 'DCIM/A.JPG'), relpath: 'DCIM/A.JPG', path: 'a.jpg', kind: 'photo' as const, ext: 'jpg' };
-      const audio = { rowid: addRow(db, jobId, 'FOLDER01/ZOOM0001.WAV'), relpath: 'FOLDER01/ZOOM0001.WAV', path: 'z.wav', kind: 'audio' as const, ext: 'wav' };
-      return { db, jobId, asked, making, photo, audio };
+      const photo = photoOf(db, jobId, 'DCIM/A.JPG', sumOf(1));
+      const audio: ThumbFile = { rowid: addRow(db, jobId, 'FOLDER01/ZOOM0001.WAV'), relpath: 'FOLDER01/ZOOM0001.WAV', path: 'z.wav', kind: 'audio', ext: 'wav', checksum: sumOf(2) };
+      return { db, jobId, asked, making: writing(asked), photo, audio };
     };
 
     it('never asks for an audio thumbnail', async () => {
       const { db, jobId, asked, making, photo, audio } = setup();
       await thumbsForJob({ db, configDir: dir, size: 160, bus: new Bus(), makeThumb: making }, jobId, [photo, audio]);
-      expect(asked).toEqual(['a.jpg']);
+      expect(asked).toEqual([photo.path]);
     });
 
     it('leaves the audio row unflagged and counts only the files that can have one', async () => {
       const { db, jobId, making, photo, audio } = setup();
-      const made = await thumbsForJob({ db, configDir: dir, size: 160, bus: new Bus(), makeThumb: making }, jobId, [photo, audio]);
-      expect([made, flagsOf(db, jobId)]).toEqual([1, [{ id: photo.rowid, thumb: 1 }, { id: audio.rowid, thumb: 0 }]]);
+      const result = await thumbsForJob({ db, configDir: dir, size: 160, bus: new Bus(), makeThumb: making }, jobId, [photo, audio]);
+      expect([result.made, marksOf(db, jobId)]).toEqual([
+        1,
+        [{ id: photo.rowid, thumb: 160, checksum: sumOf(1) }, { id: audio.rowid, thumb: 0, checksum: null }],
+      ]);
+      expect([...result.checksums.keys()]).toEqual([photo.rowid]);
     });
 
     it('logs no warning for it and counts it out of "Made N of M"', async () => {
@@ -661,8 +945,9 @@ describe('thumbsForJob', () => {
 
     it('logs nothing at all when every file is audio', async () => {
       const { db, jobId, making, audio } = setup();
-      await thumbsForJob({ db, configDir: dir, size: 160, bus: new Bus(), makeThumb: making }, jobId, [audio]);
+      const result = await thumbsForJob({ db, configDir: dir, size: 160, bus: new Bus(), makeThumb: making }, jobId, [audio]);
       expect(linesOf(db, jobId)).toEqual([]);
+      expect([result.made, result.had, result.checksums.size]).toEqual([0, 0, 0]);
     });
   });
 
@@ -678,24 +963,20 @@ describe('thumbsForJob', () => {
     const { db, jobId } = memoryDb();
     let active = 0;
     let peak = 0;
-    const counting = async (): Promise<boolean> => {
+    const counting: typeof makeThumb = async (_input, out) => {
       active++;
       peak = Math.max(peak, active);
       await delay(10);
+      await mkdir(path.dirname(out), { recursive: true });
+      await writeFile(out, 'webp');
       active--;
       return true;
     };
-    const files = Array.from({ length: 6 }, (_, i) => ({
-      rowid: addRow(db, jobId, `${i}.JPG`),
-      relpath: `${i}.JPG`,
-      path: path.join(dir, `${i}.JPG`),
-      kind: 'photo' as const,
-      ext: 'jpg',
-    }));
+    const files = Array.from({ length: 6 }, (_, i) => photoOf(db, jobId, `${i}.JPG`, sumOf(i)));
 
-    const made = await thumbsForJob({ db, configDir: dir, size: 160, bus: new Bus(), makeThumb: counting }, jobId, files);
+    const result = await thumbsForJob({ db, configDir: dir, size: 160, bus: new Bus(), makeThumb: counting }, jobId, files);
 
-    expect(made).toBe(6);
+    expect(result.made).toBe(6);
     expect(peak).toBe(2);
   });
 
@@ -707,47 +988,41 @@ describe('thumbsForJob', () => {
       warn?.('ffmpeg was left out when AIM was installed');
       return false;
     };
-    const clips = ['A.MP4', 'B.MP4', 'C.MP4'].map((name) => ({ rowid: addRow(db, jobId, name), relpath: name, path: path.join(dir, name), kind: 'video' as const, ext: 'mp4' }));
+    const clips = ['A.MP4', 'B.MP4', 'C.MP4'].map((name, i) => ({ rowid: addRow(db, jobId, name), relpath: name, path: path.join(dir, name), kind: 'video' as const, ext: 'mp4', checksum: sumOf(i) }));
     const deps = { db, configDir: dir, size: 160, bus: new Bus(), makeThumb: leftOut, say: (line: string) => said.push(line) };
 
-    expect(await thumbsForJob(deps, jobId, clips)).toBe(0);
+    expect((await thumbsForJob(deps, jobId, clips)).made).toBe(0);
     expect(linesOf(db, jobId)).toEqual(['info: Made 0 of 3 thumbnails']);
     expect(said).toEqual(['Video thumbnails are skipped: ffmpeg was left out when AIM was installed']);
 
     // A second job of the same worker run says nothing more.
     const second = memoryDb();
-    const again = [{ rowid: addRow(second.db, second.jobId, 'D.MP4'), relpath: 'D.MP4', path: path.join(dir, 'D.MP4'), kind: 'video' as const, ext: 'mp4' }];
+    const again = [{ rowid: addRow(second.db, second.jobId, 'D.MP4'), relpath: 'D.MP4', path: path.join(dir, 'D.MP4'), kind: 'video' as const, ext: 'mp4', checksum: sumOf(9) }];
     await thumbsForJob({ ...deps, db: second.db }, second.jobId, again);
     expect(said).toHaveLength(1);
     setSaidLines(null);
   });
 
-  it('hands makeThumb each file, its thumb path and the size, and logs the reason it gives', async () => {
+  it('hands makeThumb each file, a temp path in tmp and the size, and logs the reason it gives', async () => {
     const { db, jobId } = memoryDb();
     const calls: unknown[] = [];
     const recording = async (input: unknown, out: string, size?: number, warn?: (reason: string) => void): Promise<boolean> => {
-      calls.push([input, out, size]);
+      calls.push([input, path.dirname(out), size]);
       warn?.('no decoder');
       return false;
     };
-    const file = { rowid: addRow(db, jobId, 'A.MP4'), relpath: 'A.MP4', path: path.join(dir, 'A.MP4'), kind: 'video' as const, ext: 'mp4' };
+    const file = { rowid: addRow(db, jobId, 'A.MP4'), relpath: 'A.MP4', path: path.join(dir, 'A.MP4'), kind: 'video' as const, ext: 'mp4', checksum: sumOf(1) };
 
-    expect(await thumbsForJob({ db, configDir: dir, size: 96, bus: new Bus(), makeThumb: recording }, jobId, [file])).toBe(0);
+    expect((await thumbsForJob({ db, configDir: dir, size: 96, bus: new Bus(), makeThumb: recording }, jobId, [file])).made).toBe(0);
 
-    expect(calls).toEqual([[file, thumbPath(dir, jobId, file.rowid), 96]]);
+    expect(calls).toEqual([[file, thumbTempDir(dir), 96]]);
     expect(flagsOf(db, jobId)).toEqual([{ id: file.rowid, thumb: 0 }]);
     expect(linesOf(db, jobId)).toEqual(['warn: No thumbnail for A.MP4: no decoder', 'info: Made 0 of 1 thumbnails']);
   });
 
   it('waits for every thumbnail when one row cannot be flagged, and logs that row', async () => {
     const { db, jobId } = memoryDb();
-    const files = ['A.JPG', 'B.JPG'].map((name) => ({
-      rowid: addRow(db, jobId, name),
-      relpath: name,
-      path: path.join(dir, name),
-      kind: 'photo' as const,
-      ext: 'jpg',
-    }));
+    const files = ['A.JPG', 'B.JPG'].map((name, i) => photoOf(db, jobId, name, sumOf(i)));
     const [refused, slow] = files;
     // Real SQLite refusing the flag of the first row, as a full disk would.
     db.sqlite.exec(
@@ -755,19 +1030,19 @@ describe('thumbsForJob', () => {
        BEGIN SELECT RAISE(ABORT, 'database or disk is full'); END`,
     );
     let slowDone = false;
-    const making = async (input: ThumbInput): Promise<boolean> => {
+    const making: typeof makeThumb = async (input, out, size, warn) => {
       if (input.path === slow!.path) {
         await delay(50);
         slowDone = true;
       }
-      return true;
+      return writing()(input, out, size, warn);
     };
 
-    const made = await thumbsForJob({ db, configDir: dir, size: 160, bus: new Bus(), makeThumb: making }, jobId, files);
+    const result = await thumbsForJob({ db, configDir: dir, size: 160, bus: new Bus(), makeThumb: making }, jobId, files);
 
     expect(slowDone).toBe(true);
-    expect(made).toBe(1);
-    expect(flagsOf(db, jobId).map((r) => r.thumb)).toEqual([0, 1]);
+    expect(result.made).toBe(1);
+    expect(flagsOf(db, jobId).map((r) => r.thumb)).toEqual([0, 160]);
     expect(linesOf(db, jobId)).toEqual([
       'warn: Thumbnail of A.JPG failed: database or disk is full',
       'info: Made 1 of 2 thumbnails',
@@ -775,13 +1050,14 @@ describe('thumbsForJob', () => {
   });
 
   describe('when the card is pulled meanwhile', () => {
-    const cardFiles = (db: ReturnType<typeof memoryDb>['db'], jobId: number, n: number) =>
+    const cardFiles = (db: ReturnType<typeof memoryDb>['db'], jobId: number, n: number): ThumbFile[] =>
       Array.from({ length: n }, (_, i) => ({
         rowid: addRow(db, jobId, `${i}.JPG`),
         relpath: `DCIM/100X/${i}.JPG`,
         path: path.join(dir, 'card', 'DCIM', '100X', `${i}.JPG`),
         kind: 'photo' as const,
         ext: 'jpg',
+        checksum: sumOf(i),
       }));
     /** A makeThumb that fails as a read of a vanished card does, once its reason is asked for. */
     const unreadable = (): typeof makeThumb => async (_input, _out, _size, warn) => {
@@ -799,10 +1075,24 @@ describe('thumbsForJob', () => {
         return make(...args);
       };
       // The card's folders are not there: it was pulled.
-      const made = await thumbsForJob({ db, configDir: dir, size: 160, bus: new Bus(), concurrency: 1, makeThumb: counting }, jobId, files);
-      expect(made).toBe(0);
+      const result = await thumbsForJob({ db, configDir: dir, size: 160, bus: new Bus(), concurrency: 1, makeThumb: counting }, jobId, files);
+      expect(result.made).toBe(0);
       expect(calls).toBe(1);
       expect(linesOf(db, jobId)).toEqual(['warn: Thumbnails stopped: the card was removed (0 of 6 made)']);
+    });
+
+    it('takes a card pulled under the checksum read the same way: one line, and no file after it is read', async () => {
+      const { db, jobId } = memoryDb();
+      const files = cardFiles(db, jobId, 4).map(({ rowid, relpath, path: file, kind, ext }): ThumbFile => ({ rowid, relpath, path: file, kind, ext }));
+      const read: string[] = [];
+      const hash = (file: string): Promise<string> => {
+        read.push(file);
+        return Promise.reject(new Error("ENOENT: no such file or directory, open '/card'"));
+      };
+      const result = await thumbsForJob({ db, configDir: dir, size: 160, bus: new Bus(), concurrency: 1, hash, makeThumb: writing() }, jobId, files);
+      expect(result.made).toBe(0);
+      expect(read).toEqual([files[0]!.path]);
+      expect(linesOf(db, jobId)).toEqual(['warn: Thumbnails stopped: the card was removed (0 of 4 made)']);
     });
 
     /** `unreadable`, counting its calls. */
@@ -820,8 +1110,8 @@ describe('thumbsForJob', () => {
       const { db, jobId } = memoryDb();
       const files = cardFiles(db, jobId, 5);
       const { counter, counting } = counted();
-      const made = await thumbsForJob({ db, configDir: dir, size: 160, bus: new Bus(), concurrency: 2, makeThumb: counting }, jobId, files);
-      expect(made).toBe(0);
+      const result = await thumbsForJob({ db, configDir: dir, size: 160, bus: new Bus(), concurrency: 2, makeThumb: counting }, jobId, files);
+      expect(result.made).toBe(0);
       expect(counter.calls).toBe(2);
       expect(linesOf(db, jobId)).toEqual(['warn: Thumbnails stopped: the card was removed (0 of 5 made)']);
     });
@@ -835,8 +1125,8 @@ describe('thumbsForJob', () => {
       files[1] = { ...files[1]!, path: path.join(there, '1.JPG') };
       files[2] = { ...files[2]!, path: path.join(there, '2.JPG') };
       const { counter, counting } = counted();
-      const made = await thumbsForJob({ db, configDir: dir, size: 160, bus: new Bus(), concurrency: 1, makeThumb: counting }, jobId, files);
-      expect(made).toBe(0);
+      const result = await thumbsForJob({ db, configDir: dir, size: 160, bus: new Bus(), concurrency: 1, makeThumb: counting }, jobId, files);
+      expect(result.made).toBe(0);
       expect(counter.calls).toBe(1);
       expect(linesOf(db, jobId)).toEqual(['warn: Thumbnails stopped: the card was removed (0 of 3 made)']);
     });
@@ -845,8 +1135,8 @@ describe('thumbsForJob', () => {
       const { db, jobId } = memoryDb();
       const files = cardFiles(db, jobId, 2);
       await mkdir(path.join(dir, 'card', 'DCIM', '100X'), { recursive: true });
-      const made = await thumbsForJob({ db, configDir: dir, size: 160, bus: new Bus(), concurrency: 1, makeThumb: unreadable() }, jobId, files);
-      expect(made).toBe(0);
+      const result = await thumbsForJob({ db, configDir: dir, size: 160, bus: new Bus(), concurrency: 1, makeThumb: unreadable() }, jobId, files);
+      expect(result.made).toBe(0);
       expect(linesOf(db, jobId)).toEqual([
         "warn: No thumbnail for DCIM/100X/0.JPG: ENOENT: no such file or directory, open '/card'",
         "warn: No thumbnail for DCIM/100X/1.JPG: ENOENT: no such file or directory, open '/card'",
@@ -855,43 +1145,77 @@ describe('thumbsForJob', () => {
     });
   });
 
-  it('starts no thumbnail once the signal aborts; the one under way still lands', async () => {
-    const { db, jobId } = memoryDb();
-    const controller = new AbortController();
-    let calls = 0;
-    const abortingFirst = async (): Promise<boolean> => {
-      calls++;
-      controller.abort('Device removed');
-      return true;
-    };
-    const files = Array.from({ length: 4 }, (_, i) => ({
-      rowid: addRow(db, jobId, `${i}.JPG`),
-      relpath: `${i}.JPG`,
-      path: path.join(dir, `${i}.JPG`),
-      kind: 'photo' as const,
-      ext: 'jpg',
-    }));
+  describe('a cancel meanwhile', () => {
+    it('starts no thumbnail once the signal aborts; the one under way still lands', async () => {
+      const { db, jobId } = memoryDb();
+      const controller = new AbortController();
+      let calls = 0;
+      const abortingFirst: typeof makeThumb = (input, out, size, warn) => {
+        calls++;
+        controller.abort('Device removed');
+        return writing()(input, out, size, warn);
+      };
+      const files = Array.from({ length: 4 }, (_, i) => photoOf(db, jobId, `${i}.JPG`, sumOf(i)));
 
-    const made = await thumbsForJob(
-      { db, configDir: dir, size: 160, bus: new Bus(), concurrency: 1, signal: controller.signal, makeThumb: abortingFirst },
-      jobId,
-      files,
-    );
+      const result = await thumbsForJob(
+        { db, configDir: dir, size: 160, bus: new Bus(), concurrency: 1, signal: controller.signal, makeThumb: abortingFirst },
+        jobId,
+        files,
+      );
 
-    expect(made).toBe(1);
-    expect(calls).toBe(1);
-    expect(flagsOf(db, jobId).map((r) => r.thumb)).toEqual([1, 0, 0, 0]);
-    expect(linesOf(db, jobId)).toEqual(['info: Thumbnails stopped by the cancel: 1 of 4 made']);
+      expect(result.made).toBe(1);
+      expect(calls).toBe(1);
+      expect(flagsOf(db, jobId).map((r) => r.thumb)).toEqual([160, 0, 0, 0]);
+      expect(linesOf(db, jobId)).toEqual(['info: Thumbnails stopped by the cancel: 1 of 4 made']);
+    });
+
+    it('says nothing for a file whose read the cancel ended', async () => {
+      const { db, jobId } = memoryDb();
+      const controller = new AbortController();
+      const files = [photoOf(db, jobId, 'A.JPG'), photoOf(db, jobId, 'B.JPG')];
+      const hash = (_file: string, signal?: AbortSignal): Promise<string> => {
+        controller.abort('Cancelled');
+        return Promise.reject(signal?.reason ?? new Error('aborted'));
+      };
+
+      const result = await thumbsForJob(
+        { db, configDir: dir, size: 160, bus: new Bus(), concurrency: 1, signal: controller.signal, hash, makeThumb: writing() },
+        jobId,
+        files,
+      );
+
+      expect([result.made, result.checksums.size]).toEqual([0, 0]);
+      expect(linesOf(db, jobId)).toEqual(['info: Thumbnails stopped by the cancel: 0 of 2 made']);
+    });
+
+    it('says nothing for a render the cancel ended', async () => {
+      const { db, jobId } = memoryDb();
+      const controller = new AbortController();
+      const file = photoOf(db, jobId, 'A.JPG', sumOf(1));
+      const aborted: typeof makeThumb = (_input, _out, _size, warn) => {
+        controller.abort('Cancelled');
+        warn?.('The operation was aborted');
+        return Promise.resolve(false);
+      };
+
+      await thumbsForJob({ db, configDir: dir, size: 160, bus: new Bus(), signal: controller.signal, makeThumb: aborted }, jobId, [file]);
+
+      expect(linesOf(db, jobId)).toEqual(['info: Thumbnails stopped by the cancel: 0 of 1 made']);
+    });
   });
 });
 
 describe('clearThumbs', () => {
-  it('removes the thumbs directory and resets every flag', async () => {
+  it('removes the thumbs directory, the store and the temp folder with it, and resets every flag', async () => {
     const { db, jobId } = memoryDb();
     const rowid = addRow(db, jobId, 'A.JPG');
-    db.update(jobFiles).set({ thumb: 1 }).run();
+    db.update(jobFiles).set({ thumb: 160 }).run();
     await mkdir(path.join(dir, 'thumbs', String(jobId)), { recursive: true });
     await writeFile(thumbPath(dir, jobId, rowid), 'webp');
+    await mkdir(path.dirname(storeFile(160, sumOf(1))), { recursive: true });
+    await writeFile(storeFile(160, sumOf(1)), 'webp');
+    await mkdir(thumbTempDir(dir), { recursive: true });
+    await writeFile(path.join(thumbTempDir(dir), 'left.webp'), 'webp');
 
     await clearThumbs(db, dir);
 
@@ -962,7 +1286,7 @@ describe('thumbnails after an import, through the worker', () => {
     expect(rowsOf(job.id).map((r) => r.thumb)).toEqual([0, 0, 0, 0]);
   }, 15_000); // a whole import under the lane's load (0.6 s measured)
 
-  it('makes a thumb_size WebP for each imported photo it can read and flags its row', async () => {
+  it('files a thumb_size WebP by content for each photo it can read and flags its row with the size', async () => {
     configure(path.join(worker.configDir, 'nas-on'), { thumbnails: true, thumb_size: 64 });
     const job = await importCard('fake-on');
 
@@ -970,12 +1294,12 @@ describe('thumbnails after an import, through the worker', () => {
     const rows = rowsOf(job.id);
     const thumbs = Object.fromEntries(rows.map((r) => [path.posix.basename(r.relpath!), r.thumb]));
     // The 0-byte JPEG cannot be decoded and the clip is not playable (or there is no ffmpeg).
-    expect(thumbs).toEqual({ 'A.JPG': 1, 'B.PNG': 1, 'C.JPG': 0, 'D.MP4': 0 });
-    for (const row of rows.filter((r) => r.thumb === 1)) {
-      const meta = await metaOf(thumbPath(worker.configDir, job.id, row.id));
+    expect(thumbs).toEqual({ 'A.JPG': 64, 'B.PNG': 64, 'C.JPG': 0, 'D.MP4': 0 });
+    for (const row of rows.filter((r) => r.thumb === 64)) {
+      const meta = await metaOf(thumbStorePath(worker.configDir, 64, row.checksum!));
       expect(meta.format).toBe('webp');
       expect(Math.max(meta.width ?? 0, meta.height ?? 0)).toBe(64);
     }
-    expect(await readdir(path.join(worker.configDir, 'thumbs', String(job.id)))).toHaveLength(2);
+    expect(await filesUnder(path.join(worker.configDir, 'thumbs'))).toHaveLength(2);
   }, 15_000); // a whole import with real libvips under the lane's load (0.6 s measured)
 });
