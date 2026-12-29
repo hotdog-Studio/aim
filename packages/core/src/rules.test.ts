@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { z } from 'zod';
-import { CardRulesSchema, OVERRIDE_KEYS, VolumePatchSchema, parseClockOffset, parseRules, resolveSettings, snapshotSettings, validateRules } from './rules.ts';
+import { CardRulesSchema, OVERRIDE_KEYS, VolumePatchSchema, parseClockOffset, parseRules, resolveSettings, snapshotSettings, trimRules, validateRules } from './rules.ts';
 import { DEFAULT_EXTENSIONS, defaultSettings } from './settings.ts';
 import type { AppSettings } from './settings.ts';
 
@@ -265,5 +265,60 @@ describe('schemas', () => {
     expect(VolumePatchSchema.parse({ nickname: 'Drone' }).nickname).toBe('Drone');
     expect(VolumePatchSchema.parse({}).nickname).toBeUndefined();
     expect(VolumePatchSchema.safeParse({ nickname: 'x'.repeat(81) }).success).toBe(false);
+  });
+});
+
+describe('trimRules', () => {
+  const present = { exporters: new Set(['nas', 'cloud']), transforms: new Set(['jpg']) };
+
+  it('takes out a missing exporter, a missing transform and the override of a missing exporter, and names each once', () => {
+    const rules = {
+      exporters: ['nas', 'gone-a', 'cloud'],
+      transforms: ['jpg', 'gone-t'],
+      exporter_overrides: { nas: { folder_template: '{YYYY}' }, 'gone-a': { folder_template: '{MM}' }, 'gone-o': { path: 'x' } },
+      auto_import: true,
+      clock_offset: '+1h',
+    };
+    const out = trimRules(rules, present);
+    expect(out.rules).toEqual({
+      exporters: ['nas', 'cloud'],
+      transforms: ['jpg'],
+      exporter_overrides: { nas: { folder_template: '{YYYY}' } },
+      auto_import: true,
+      clock_offset: '+1h',
+    });
+    expect(out.taken).toEqual(['gone-a', 'gone-t', 'gone-o']);
+  });
+
+  it('keeps a list that is left with no name as an empty list, not as no list', () => {
+    const out = trimRules({ exporters: ['gone-a'], transforms: ['gone-t'] }, present);
+    expect(out.rules).toEqual({ exporters: [], transforms: [] });
+    expect(out.rules.exporters).toEqual([]);
+    expect(out.taken).toEqual(['gone-a', 'gone-t']);
+  });
+
+  it('leaves a list that the rules do not have as it is', () => {
+    const out = trimRules({ auto_import: false }, present);
+    expect(out).toEqual({ rules: { auto_import: false }, taken: [] });
+    expect('exporters' in out.rules).toBe(false);
+  });
+
+  it('keeps a destination that comes in switched off: it counts as present', () => {
+    const app = makeApp();
+    const here = { exporters: new Set(app.exporters.map((e) => e.id)), transforms: new Set(app.transforms.map((t) => t.id)) };
+    const out = trimRules({ exporters: ['off'], exporter_overrides: { off: { folder_template: '{MM}' } } }, here);
+    expect(out).toEqual({ rules: { exporters: ['off'], exporter_overrides: { off: { folder_template: '{MM}' } } }, taken: [] });
+  });
+
+  it('names an id once when it is in the list and in the overrides', () => {
+    const out = trimRules({ exporters: ['gone-a'], exporter_overrides: { 'gone-a': { path: 'x' } } }, present);
+    expect(out.taken).toEqual(['gone-a']);
+    expect(out.rules).toEqual({ exporters: [] });
+  });
+
+  it('does not change the rules it is given', () => {
+    const rules = { exporters: ['gone-a'], exporter_overrides: { 'gone-a': { path: 'x' } } };
+    trimRules(rules, present);
+    expect(rules).toEqual({ exporters: ['gone-a'], exporter_overrides: { 'gone-a': { path: 'x' } } });
   });
 });

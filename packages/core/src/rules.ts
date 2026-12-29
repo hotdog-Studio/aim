@@ -143,6 +143,35 @@ export function snapshotSettings(resolved: ResolvedSettings, schemaFor: PluginSc
   };
 }
 
+/** The ids of the destinations and transforms that will be there; a switched-off one counts. */
+export interface PresentInstances {
+  exporters: ReadonlySet<string>;
+  transforms: ReadonlySet<string>;
+}
+
+/**
+ * `rules` without the names of destinations and transforms that are not in `present` (in the two lists and as the keys of the overrides),
+ * and each name taken, once, in the order exporters, transforms, overrides. A list left with no name stays an empty list, never a missing
+ * one: an absent list means every instance, an empty one means none. Overrides left with no key are dropped, as the rules form does.
+ */
+export function trimRules(rules: CardRules, present: PresentInstances): { rules: CardRules; taken: string[] } {
+  const taken: string[] = [];
+  const isHere = (id: string, here: ReadonlySet<string>): boolean => {
+    if (!here.has(id) && !taken.includes(id)) taken.push(id);
+    return here.has(id);
+  };
+  const out: CardRules = { ...rules };
+  if (rules.exporters !== undefined) out.exporters = rules.exporters.filter((id) => isHere(id, present.exporters));
+  if (rules.transforms !== undefined) out.transforms = rules.transforms.filter((id) => isHere(id, present.transforms));
+  if (rules.exporter_overrides !== undefined) {
+    const kept = Object.entries(rules.exporter_overrides).filter(([id]) => isHere(id, present.exporters));
+    const cut = kept.length < Object.keys(rules.exporter_overrides).length;
+    if (kept.length === 0 && cut) delete out.exporter_overrides;
+    else out.exporter_overrides = Object.fromEntries(kept);
+  }
+  return { rules: out, taken };
+}
+
 /**
  * What is wrong with a card's rules under `app`: instances they name that no longer exist, and
  * override keys the instance's exporter type does not offer (`OVERRIDE_KEYS`). A disabled

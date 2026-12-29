@@ -1,7 +1,7 @@
 import { z } from 'zod';
-import { CardRulesSchema } from './rules.ts';
-import type { CardRules } from './rules.ts';
-import { stripSecrets } from './secrets.ts';
+import { CardRulesSchema, trimRules } from './rules.ts';
+import type { CardRules, PresentInstances } from './rules.ts';
+import { copySecrets, secretPaths, stripSecrets } from './secrets.ts';
 import type { JsonSchema } from './secrets.ts';
 import { AppSettingsSchema, GeneralSettingsSchema } from './settings.ts';
 import type { AppSettings, ExporterInstance, GeneralSettings, NotifierInstance, SourceInstance, TransformInstance } from './settings.ts';
@@ -222,4 +222,190 @@ export function markCards(file: readonly SettingsFileCard[], here: readonly Here
     const same = card.nickname === mine.nickname && card.ignored === mine.ignored && deepEqual(card.rules ?? {}, mine.rules ?? {});
     return { id: card.id, mark: same ? 'same' : 'replaces' };
   });
+}
+
+// ── Applying the ticked items ────────────────────────────────────────────────
+
+/** What the owner ticked: item keys (`itemKey(list, id)` of the file's id) and whether the general settings come in too. */
+export interface MergeChoice {
+  items: string[];
+  general: boolean;
+}
+
+export interface MergeOptions {
+  /** As `markItems` takes it. An item whose type it does not describe never comes in. */
+  schemaOf: (list: ItemList, type: string) => JsonSchema | undefined;
+  /** Keys of new items that come in switched off (their folder is not on this machine). */
+  switchOff: ReadonlySet<string>;
+  /** Item key → dotted secret path → the value typed for it, for a new item from a file without secrets. */
+  keys: Record<string, Record<string, string>>;
+  /** A new id for an item of this type; asked again when the id it gives is used. */
+  newId: (type: string) => string;
+}
+
+/** How many ids `newId` is asked for before one that is unused is given up on. */
+const ID_TRIES = 100;
+
+interface MergeContext {
+  file: SettingsFileBody & { secrets: boolean };
+  ticked: ReadonlySet<string>;
+  opts: MergeOptions;
+  /** The ids of every list here before the merge: a new item with one of these comes in under a new id. */
+  hereIds: ReadonlySet<string>;
+  /** Every id here, in the file or made so far: a new id may not be one of them. */
+  used: Set<string>;
+  ids: Record<string, string>;
+}
+
+const sameItem = (a: Item, b: Item): boolean => a.id === b.id && a.type === b.type;
+
+/** A new id from `newId` that nothing here, in the file or made before uses. */
+function freshId(type: string, ctx: MergeContext): string {
+  for (let tries = 0; tries < ID_TRIES; tries += 1) {
+    const id = ctx.opts.newId(type);
+    if (!ctx.used.has(id)) {
+      ctx.used.add(id);
+      return id;
+    }
+  }
+  throw new Error(`No unused id was found for an item of type "${type}"`);
+}
+
+/** `value` set at `path` in `config`, making the records on the way where there are none. */
+function setAt(config: Record<string, unknown>, path: readonly string[], value: string): void {
+  let node = config;
+  for (const seg of path.slice(0, -1)) {
+    const next = node[seg];
+    if (isRecord(next)) {
+      node = next;
+    } else {
+      node[seg] = {};
+      node = node[seg] as Record<string, unknown>;
+    }
+  }
+  const last = path.at(-1);
+  if (last !== undefined) node[last] = value;
+}
+
+/** `config` with each typed key set at its path, for the paths that are single secret fields of the type's schema (no list or record). */
+function withTypedKeys(config: Record<string, unknown>, typed: Record<string, string> | undefined, schema: JsonSchema): Record<string, unknown> {
+  const copy = structuredClone(config);
+  if (typed === undefined) return copy;
+  for (const path of secretPaths(schema)) {
+    const dotted = path.join('.');
+    const value = Object.hasOwn(typed, dotted) ? typed[dotted] : undefined;
+    if (value !== undefined && value !== '' && path.length > 0 && !path.includes('*')) setAt(copy, path, value);
+  }
+  return copy;
+}
+
+const isRanked = (list: ItemList): boolean => list === 'exporters' || list === 'transforms';
+
+/** A file item that is ticked and whose type this system describes, with that schema. */
+interface Picked<T> {
+  item: T;
+  schema: JsonSchema;
+}
+
+function replacing<T extends Item>(here: T, picked: Picked<T>, ctx: MergeContext): T {
+  const { item, schema } = picked;
+  const config = ctx.file.secrets ? structuredClone(item.config) : copySecrets(here.config, item.config, schema);
+  const place = 'order' in here ? { order: here.order } : {};
+  return { ...structuredClone(item), ...place, config };
+}
+
+function adding<T extends Item>(list: ItemList, picked: Picked<T>, order: number, ctx: MergeContext): T {
+  const { item, schema } = picked;
+  const key = itemKey(list, item.id);
+  const id = ctx.hereIds.has(item.id) ? freshId(item.type, ctx) : item.id;
+  if (id !== item.id) ctx.ids[item.id] = id;
+  const config = ctx.file.secrets ? structuredClone(item.config) : withTypedKeys(item.config, ctx.opts.keys[key], schema);
+  const place = isRanked(list) ? { order } : {};
+  return { ...structuredClone(item), id, enabled: ctx.opts.switchOff.has(key) ? false : item.enabled, ...place, config };
+}
+
+function mergeList<T extends Item>(list: ItemList, here: readonly T[], file: readonly T[], ctx: MergeContext): T[] {
+  const picked = file.flatMap((item): Array<Picked<T>> => {
+    const schema = ctx.opts.schemaOf(list, item.type);
+    return ctx.ticked.has(itemKey(list, item.id)) && schema !== undefined ? [{ item, schema }] : [];
+  });
+  const kept = here.map((item) => {
+    const match = picked.find((other) => sameItem(other.item, item));
+    return match === undefined ? item : replacing(item, match, ctx);
+  });
+  const nextOrder = here.reduce((max, item) => ('order' in item ? Math.max(max, item.order + 1) : max), 0);
+  const added = picked.filter(({ item }) => !here.some((other) => sameItem(other, item))).map((one, i) => adding(list, one, nextOrder + i, ctx));
+  return [...kept, ...added];
+}
+
+const everyId = (settings: AppSettings): string[] => LISTS.flatMap((list) => settings[list].map((item) => item.id));
+
+/**
+ * The settings as they will be after a load: `here` with the ticked items of `file` merged in, and the ids that changed (file id → new
+ * id). A replacing item (same list, id and type) keeps its place here and takes the rest from the file; from a file without secrets it
+ * keeps this machine's secret fields. A new item goes after its list's own, in the file's order, switched off when `switchOff` holds its key; one
+ * whose id is used here by another item gets `newId(type)`. Typed keys go on new items from a file without secrets only. Everything not ticked is
+ * left as it is. The result is parsed, so a duplicate id throws an `Error` whose message is the first issue's path and message.
+ */
+export function mergeSettings(
+  here: AppSettings,
+  file: SettingsFileBody & { secrets: boolean },
+  choice: MergeChoice,
+  opts: MergeOptions,
+): { settings: AppSettings; ids: Record<string, string> } {
+  const ids: Record<string, string> = {};
+  const ctx: MergeContext = {
+    file,
+    ticked: new Set(choice.items),
+    opts,
+    hereIds: new Set(everyId(here)),
+    used: new Set([...everyId(here), ...everyId(file.settings)]),
+    ids,
+  };
+  const merged = {
+    ...here,
+    general: choice.general ? structuredClone(file.settings.general) : here.general,
+    exporters: mergeList('exporters', here.exporters, file.settings.exporters, ctx),
+    transforms: mergeList('transforms', here.transforms, file.settings.transforms, ctx),
+    notifiers: mergeList('notifiers', here.notifiers, file.settings.notifiers, ctx),
+    sources: mergeList('sources', here.sources, file.settings.sources, ctx),
+  };
+  const parsed = AppSettingsSchema.safeParse(merged);
+  if (!parsed.success) {
+    const issue = parsed.error.issues[0];
+    throw new Error(issue === undefined ? 'The settings do not read' : `${issue.path.join('.')}: ${issue.message}`);
+  }
+  return { settings: parsed.data, ids };
+}
+
+/** `rules` with each name in its lists and each key of its overrides replaced by its entry in `ids`, where it has one. */
+function renamed(rules: CardRules, ids: Record<string, string>): CardRules {
+  const rename = (name: string): string => (Object.hasOwn(ids, name) ? (ids[name] ?? name) : name);
+  const out: CardRules = { ...rules };
+  if (rules.exporters !== undefined) out.exporters = rules.exporters.map((name) => rename(name));
+  if (rules.transforms !== undefined) out.transforms = rules.transforms.map((name) => rename(name));
+  if (rules.exporter_overrides !== undefined) {
+    out.exporter_overrides = Object.fromEntries(Object.entries(rules.exporter_overrides).map(([name, override]) => [rename(name), override]));
+  }
+  return out;
+}
+
+/**
+ * The ticked cards (by id), in the file's order, each with its rules following the ids that changed and then trimmed to `present`, the
+ * instances of the document after the merge. `taken` names what the trimming took out. The card's own fields stay as the file has them.
+ */
+export function cardsToWrite(
+  cards: readonly SettingsFileCard[],
+  ticked: readonly string[],
+  present: PresentInstances,
+  ids: Record<string, string>,
+): Array<{ card: SettingsFileCard; taken: string[] }> {
+  const wanted = new Set(ticked);
+  return cards
+    .filter((card) => wanted.has(card.id))
+    .map((card) => {
+      if (card.rules === null) return { card, taken: [] };
+      const { rules, taken } = trimRules(renamed(card.rules, ids), present);
+      return { card: { ...card, rules }, taken };
+    });
 }

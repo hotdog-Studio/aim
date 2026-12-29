@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { UNKNOWN_CONFIG_SCHEMA, isMasked, maskConfig, maskSecret, mergeMaskedConfig, secretPaths, stripSecrets } from './secrets.ts';
+import { UNKNOWN_CONFIG_SCHEMA, copySecrets, isMasked, maskConfig, maskSecret, mergeMaskedConfig, secretPaths, stripSecrets } from './secrets.ts';
 
 const schema = z.toJSONSchema(z.object({ url: z.string(), api_key: z.string().meta({ secret: true }) }));
 
@@ -141,5 +141,57 @@ describe('stripSecrets: a config without its secret fields', () => {
 
   it('keeps nothing when no schema says what is secret: the whole config is', () => {
     expect(stripSecrets({ path: '/a' }, UNKNOWN_CONFIG_SCHEMA)).toEqual({});
+  });
+});
+
+describe('copySecrets: the secret fields of one config set in another', () => {
+  const schema = z.toJSONSchema(
+    z.object({
+      path: z.string(),
+      token: z.string().meta({ secret: true }),
+      nested: z.object({ level: z.number(), password: z.string().meta({ secret: true }) }),
+      peers: z.array(z.object({ name: z.string(), key: z.string().meta({ secret: true }) })),
+    }),
+    { io: 'input' },
+  ) as Record<string, unknown>;
+
+  it('copies a secret at any depth to the same path and keeps the rest of the target', () => {
+    const from = { path: '/here', token: 't', nested: { level: 1, password: 'p' }, peers: [{ name: 'a', key: 'k1' }, { name: 'b', key: 'k2' }] };
+    const to = { path: '/file', nested: { level: 2 }, peers: [{ name: 'a' }, { name: 'b' }] };
+    expect(copySecrets(from, to, schema)).toEqual({
+      path: '/file',
+      token: 't',
+      nested: { level: 2, password: 'p' },
+      peers: [{ name: 'a', key: 'k1' }, { name: 'b', key: 'k2' }],
+    });
+  });
+
+  it('never copies a field that is not secret', () => {
+    expect(copySecrets({ path: '/here', extra: 1 }, { path: '/file' }, schema)).toEqual({ path: '/file' });
+  });
+
+  it('changes neither config it is given', () => {
+    const from = { token: 't', nested: { password: 'p' } };
+    const to = { nested: { level: 2 } };
+    copySecrets(from, to, schema);
+    expect(from).toEqual({ token: 't', nested: { password: 'p' } });
+    expect(to).toEqual({ nested: { level: 2 } });
+  });
+
+  it('keeps what the target has where the source has no value', () => {
+    expect(copySecrets({ path: '/here' }, { path: '/file', token: 'own', nested: { level: 2, password: 'own-p' } }, schema)).toEqual({
+      path: '/file',
+      token: 'own',
+      nested: { level: 2, password: 'own-p' },
+    });
+  });
+
+  it('does not make a branch for a secret that is not there to set into', () => {
+    expect(copySecrets({ nested: { password: 'p' } }, { path: '/file' }, schema)).toEqual({ path: '/file' });
+  });
+
+  it('copies every string of a type nobody describes', () => {
+    const from = { url: 'u', auth: { token: 'tok' }, headers: ['h1', 'h2'] };
+    expect(copySecrets(from, {}, UNKNOWN_CONFIG_SCHEMA)).toEqual(from);
   });
 });

@@ -2,13 +2,15 @@ import { AppSettingsSchema, GeneralSettingsSchema } from './settings.ts';
 import type { AppSettings, ExporterInstance, GeneralSettings, NotifierInstance, SourceInstance, TransformInstance } from './settings.ts';
 import {
   SETTINGS_FILE_FORMAT,
+  cardsToWrite,
   itemKey,
   markCards,
   markGeneral,
   markItems,
+  mergeSettings,
   readSettingsFile,
 } from './settings-file.ts';
-import type { ItemList, SettingsFile, SettingsFileCard, SettingsFileHead } from './settings-file.ts';
+import type { ItemList, MergeOptions, SettingsFile, SettingsFileCard, SettingsFileHead } from './settings-file.ts';
 
 const NOT_A_FILE = 'This is not an AIM settings file';
 const TOO_NEW = 'This file was made by a newer AIM; update this one first';
@@ -391,11 +393,229 @@ describe('markCards', () => {
   });
 
   it('ignores the label, the vendor and the other facts of a card', () => {
-    const file = [card('card-diff', { nickname: 'Old', label: 'EOS', vendor: 'Canon', model: 'R5', fstype: 'exfat', size: 1024 })];
+    const file = [card('card-diff', { nickname: 'Old', label: 'EOS', vendor: 'Canon', model: 'Alpha', fstype: 'exfat', size: 1024 })];
     expect(markCards(file, here)).toEqual([{ id: 'card-diff', mark: 'same' }]);
   });
 
   it('reads no rules and empty rules as the same', () => {
     expect(markCards([card('card-diff', { nickname: 'Old', rules: {} })], here)).toEqual([{ id: 'card-diff', mark: 'same' }]);
+  });
+});
+
+describe('mergeSettings', () => {
+  const schemaOf = knowing('immich', 'folder', 'heic', 'ntfy', 'volumes');
+  const options = (over: Partial<MergeOptions> = {}): MergeOptions => ({
+    schemaOf,
+    switchOff: new Set(),
+    keys: {},
+    newId: (type) => `${type}-new1`,
+    ...over,
+  });
+  const merge = (here: AppSettings, file: AppSettings, items: string[], over: Partial<MergeOptions> = {}, secrets = false, general = false) =>
+    mergeSettings(here, { settings: file, left_out: {}, cards: [], secrets }, { items, general }, options(over));
+
+  it('keeps a replacing item at its place and takes everything else from the file, with this machine\'s secret when the file has none', () => {
+    const here = settings({
+      exporters: [
+        exporter('immich-a', 'immich', { name: 'Old', order: 5, config: { url: 'http://old', api_key: 'secret-here' } }),
+        exporter('folder-b', 'folder', { order: 6 }),
+      ],
+    });
+    const file = settings({ exporters: [exporter('immich-a', 'immich', { name: 'New', order: 9, enabled: false, config: { url: 'http://new' } })] });
+    const out = merge(here, file, ['exporters:immich-a']);
+    expect(out.settings.exporters.map((e) => e.id)).toEqual(['immich-a', 'folder-b']);
+    expect(out.settings.exporters[0]).toEqual({
+      id: 'immich-a',
+      type: 'immich',
+      name: 'New',
+      enabled: false,
+      order: 5,
+      config: { url: 'http://new', api_key: 'secret-here' },
+    });
+    expect(out.ids).toEqual({});
+  });
+
+  it('takes the whole config of a replacing item from a file that holds secrets', () => {
+    const here = settings({ exporters: [exporter('immich-a', 'immich', { config: { url: 'http://old', api_key: 'secret-here' } })] });
+    const file = settings({ exporters: [exporter('immich-a', 'immich', { config: { url: 'http://new', api_key: 'file-key' } })] });
+    const out = merge(here, file, ['exporters:immich-a'], { keys: { 'exporters:immich-a': { api_key: 'typed' } } }, true);
+    expect(out.settings.exporters[0]?.config).toEqual({ url: 'http://new', api_key: 'file-key' });
+  });
+
+  it('does not use a typed key for a replacing item', () => {
+    const here = settings({ exporters: [exporter('immich-a', 'immich', { config: { url: 'http://old' } })] });
+    const file = settings({ exporters: [exporter('immich-a', 'immich', { config: { url: 'http://new' } })] });
+    const out = merge(here, file, ['exporters:immich-a'], { keys: { 'exporters:immich-a': { api_key: 'typed' } } });
+    expect(out.settings.exporters[0]?.config).toEqual({ url: 'http://new' });
+  });
+
+  it('puts a new item after the list\'s own items, in the file\'s order, and an exporter one order above the highest here', () => {
+    const here = settings({ exporters: [exporter('folder-a', 'folder', { order: 0 }), exporter('folder-b', 'folder', { order: 3 })], sources: [source('volumes', 'volumes')] });
+    const file = settings({
+      exporters: [exporter('folder-c', 'folder', { order: 0 }), exporter('folder-d', 'folder', { order: 0 })],
+      sources: [source('volumes-2', 'volumes')],
+    });
+    const out = merge(here, file, ['exporters:folder-d', 'exporters:folder-c', 'sources:volumes-2']);
+    expect(out.settings.exporters.map((e) => [e.id, e.order])).toEqual([['folder-a', 0], ['folder-b', 3], ['folder-c', 4], ['folder-d', 5]]);
+    expect(out.settings.sources.map((s) => s.id)).toEqual(['volumes', 'volumes-2']);
+  });
+
+  it('orders a new transform after the others too', () => {
+    const here = settings({ transforms: [transform('heic-a', 'heic', { order: 2 })] });
+    const file = settings({ transforms: [transform('heic-b', 'heic', { order: 0 })] });
+    expect(merge(here, file, ['transforms:heic-b']).settings.transforms.map((t) => [t.id, t.order])).toEqual([['heic-a', 2], ['heic-b', 3]]);
+  });
+
+  it('brings a new item in as the file has it, switched on or off', () => {
+    const file = settings({ notifiers: [notifier('ntfy-a', 'ntfy'), notifier('ntfy-b', 'ntfy', { enabled: false })] });
+    const out = merge(settings(), file, ['notifiers:ntfy-a', 'notifiers:ntfy-b']);
+    expect(out.settings.notifiers.map((n) => [n.id, n.enabled])).toEqual([['ntfy-a', true], ['ntfy-b', false]]);
+  });
+
+  it('brings an enabled new item in switched off when its key is in switchOff', () => {
+    const file = settings({ exporters: [exporter('folder-a', 'folder'), exporter('folder-b', 'folder')] });
+    const out = merge(settings(), file, ['exporters:folder-a', 'exporters:folder-b'], { switchOff: new Set(['exporters:folder-a']) });
+    expect(out.settings.exporters.map((e) => [e.id, e.enabled])).toEqual([['folder-a', false], ['folder-b', true]]);
+  });
+
+  it('gives a new item whose id is used here a new id, and says which', () => {
+    const here = settings({ notifiers: [notifier('shared-1', 'ntfy')] });
+    const file = settings({ exporters: [exporter('shared-1', 'folder', { name: 'Photos' })] });
+    const out = merge(here, file, ['exporters:shared-1'], { switchOff: new Set(['exporters:shared-1']) });
+    expect(out.ids).toEqual({ 'shared-1': 'folder-new1' });
+    expect(out.settings.exporters.map((e) => [e.id, e.name, e.enabled])).toEqual([['folder-new1', 'Photos', false]]);
+    expect(out.settings.notifiers.map((n) => n.id)).toEqual(['shared-1']);
+  });
+
+  it('gives a new item of another type under the same id a new id too', () => {
+    const here = settings({ exporters: [exporter('thing', 'immich')] });
+    const file = settings({ exporters: [exporter('thing', 'folder')] });
+    const out = merge(here, file, ['exporters:thing']);
+    expect(out.settings.exporters.map((e) => [e.id, e.type])).toEqual([['thing', 'immich'], ['folder-new1', 'folder']]);
+  });
+
+  it('asks for another id when the one made is used here or in the file or was made before', () => {
+    const here = settings({ notifiers: [notifier('shared-1', 'ntfy'), notifier('shared-2', 'ntfy')], sources: [source('folder-a', 'volumes')] });
+    const file = settings({ exporters: [exporter('shared-1', 'folder'), exporter('shared-2', 'folder'), exporter('folder-b', 'folder')] });
+    const made = ['folder-a', 'folder-b', 'folder-c', 'folder-c', 'folder-d'];
+    const out = merge(here, file, ['exporters:shared-1', 'exporters:shared-2', 'exporters:folder-b'], { newId: () => made.shift() ?? 'none' });
+    expect(out.ids).toEqual({ 'shared-1': 'folder-c', 'shared-2': 'folder-d' });
+    expect(out.settings.exporters.map((e) => e.id)).toEqual(['folder-c', 'folder-d', 'folder-b']);
+  });
+
+  it('gives up after a hundred ids that are all used', () => {
+    const here = settings({ notifiers: [notifier('shared-1', 'ntfy')] });
+    const file = settings({ exporters: [exporter('shared-1', 'folder')] });
+    let asked = 0;
+    const newId = () => {
+      asked += 1;
+      return 'shared-1';
+    };
+    expect(() => merge(here, file, ['exporters:shared-1'], { newId })).toThrow(Error);
+    expect(asked).toBe(100);
+  });
+
+  it('sets a typed key at its path on a new item from a file without secrets', () => {
+    const file = settings({ exporters: [exporter('immich-a', 'immich', { config: { url: 'http://new' } })] });
+    const out = merge(settings(), file, ['exporters:immich-a'], { keys: { 'exporters:immich-a': { api_key: 'typed' } } });
+    expect(out.settings.exporters[0]?.config).toEqual({ url: 'http://new', api_key: 'typed' });
+  });
+
+  it('ignores a typed key that is not a secret path of the type, an empty one and one for a file that holds secrets', () => {
+    const file = settings({ exporters: [exporter('immich-a', 'immich', { config: { url: 'http://new' } })] });
+    const typed = { 'exporters:immich-a': { url: 'http://other', 'nested.token': 'x', api_key: '' } };
+    expect(merge(settings(), file, ['exporters:immich-a'], { keys: typed }).settings.exporters[0]?.config).toEqual({ url: 'http://new' });
+    const withSecrets = settings({ exporters: [exporter('immich-a', 'immich', { config: { url: 'http://new', api_key: 'in-file' } })] });
+    const out = merge(settings(), withSecrets, ['exporters:immich-a'], { keys: { 'exporters:immich-a': { api_key: 'typed' } } }, true);
+    expect(out.settings.exporters[0]?.config).toEqual({ url: 'http://new', api_key: 'in-file' });
+  });
+
+  it('keeps a typed key under the file\'s key when the item gets a new id', () => {
+    const here = settings({ notifiers: [notifier('immich-a', 'ntfy')] });
+    const file = settings({ exporters: [exporter('immich-a', 'immich', { config: { url: 'u' } })] });
+    const out = merge(here, file, ['exporters:immich-a'], { keys: { 'exporters:immich-a': { api_key: 'typed' } } });
+    expect(out.settings.exporters[0]).toMatchObject({ id: 'immich-new1', config: { url: 'u', api_key: 'typed' } });
+  });
+
+  it('leaves an item that is not ticked, and an item the file does not hold, as they are byte for byte', () => {
+    const here = settings({
+      exporters: [exporter('folder-a', 'folder', { config: { root: '/a' } }), exporter('folder-z', 'folder', { order: 4 })],
+      notifiers: [notifier('ntfy-a', 'ntfy')],
+      sources: [source('volumes', 'volumes', { config: { root: '/v' } })],
+    });
+    const file = settings({
+      exporters: [exporter('folder-a', 'folder', { name: 'Changed', config: { root: '/changed' } }), exporter('folder-n', 'folder')],
+      notifiers: [notifier('ntfy-a', 'ntfy', { name: 'Changed' })],
+      sources: [source('volumes', 'volumes', { name: 'Changed' })],
+    });
+    const out = merge(here, file, ['exporters:folder-n']);
+    expect(JSON.stringify(out.settings.exporters.slice(0, 2))).toBe(JSON.stringify(here.exporters));
+    expect(JSON.stringify(out.settings.notifiers)).toBe(JSON.stringify(here.notifiers));
+    expect(JSON.stringify(out.settings.sources)).toBe(JSON.stringify(here.sources));
+    expect(JSON.stringify(out.settings.general)).toBe(JSON.stringify(here.general));
+    expect(out.settings.exporters.map((e) => e.id)).toEqual(['folder-a', 'folder-z', 'folder-n']);
+  });
+
+  it('never brings in an item whose type this system cannot describe', () => {
+    const file = settings({ exporters: [exporter('mystery-a', 'mystery'), exporter('folder-a', 'folder')] });
+    const out = merge(settings(), file, ['exporters:mystery-a', 'exporters:folder-a']);
+    expect(out.settings.exporters.map((e) => e.id)).toEqual(['folder-a']);
+  });
+
+  it('does not change what it is given', () => {
+    const here = settings({ exporters: [exporter('immich-a', 'immich', { config: { url: 'old', api_key: 'k' } })] });
+    const file = settings({ exporters: [exporter('immich-a', 'immich', { config: { url: 'new' } }), exporter('folder-n', 'folder')] });
+    const before = [JSON.stringify(here), JSON.stringify(file)];
+    merge(here, file, ['exporters:immich-a', 'exporters:folder-n'], {}, false, true);
+    expect([JSON.stringify(here), JSON.stringify(file)]).toEqual(before);
+  });
+
+  it('replaces the general settings whole when they are ticked, and leaves them when not', () => {
+    const fileGeneral = GeneralSettingsSchema.parse({ auto_import: false, thumb_size: 200 });
+    const here = { ...settings(), general: GeneralSettingsSchema.parse({ thumb_size: 100 }) };
+    const file = { ...settings(), general: fileGeneral };
+    expect(merge(here, file, [], {}, false, true).settings.general).toEqual(fileGeneral);
+    expect(merge(here, file, []).settings.general).toEqual(here.general);
+  });
+
+  it('throws when the result has a duplicate id, saying where', () => {
+    const file = { ...settings(), exporters: [exporter('same', 'folder')], sources: [source('same', 'volumes')] };
+    expect(() => merge(settings(), file, ['exporters:same', 'sources:same'])).toThrow('sources.0.id: Duplicate instance id "same"');
+  });
+});
+
+describe('cardsToWrite', () => {
+  const present = { exporters: new Set(['folder-a', 'folder-new1']), transforms: new Set(['heic-a']) };
+
+  it('writes the ticked cards in the file\'s order, as the file has them', () => {
+    const cards = [card('card-1', { nickname: 'One', label: 'EOS' }), card('card-2', { nickname: 'Two' }), card('card-3', { rules: { clock_offset: '+1h' } })];
+    const out = cardsToWrite(cards, ['card-3', 'card-1'], present, {});
+    expect(out).toEqual([
+      { card: cards[0], taken: [] },
+      { card: cards[2], taken: [] },
+    ]);
+  });
+
+  it('names an item that got a new id by the new id, in the lists and the overrides', () => {
+    const rules = { exporters: ['folder-a', 'shared-1'], transforms: ['heic-a'], exporter_overrides: { 'shared-1': { folder_template: '{MM}' } } };
+    const out = cardsToWrite([card('card-1', { rules })], ['card-1'], present, { 'shared-1': 'folder-new1' });
+    expect(out[0]?.card.rules).toEqual({ exporters: ['folder-a', 'folder-new1'], transforms: ['heic-a'], exporter_overrides: { 'folder-new1': { folder_template: '{MM}' } } });
+    expect(out[0]?.taken).toEqual([]);
+    expect(rules.exporters).toEqual(['folder-a', 'shared-1']);
+  });
+
+  it('takes out a destination that was not ticked and so is not here, and says so', () => {
+    const rules = { exporters: ['folder-a', 'folder-b'], transforms: ['heic-b'], exporter_overrides: { 'folder-b': { path: 'x' } } };
+    const out = cardsToWrite([card('card-1', { rules, nickname: 'Front' })], ['card-1'], present, {});
+    expect(out).toEqual([{ card: { ...card('card-1', { nickname: 'Front' }), rules: { exporters: ['folder-a'], transforms: [] } }, taken: ['folder-b', 'heic-b'] }]);
+  });
+
+  it('keeps a card with no rules without rules', () => {
+    expect(cardsToWrite([card('card-1')], ['card-1'], present, {})).toEqual([{ card: card('card-1'), taken: [] }]);
+  });
+
+  it('does not rename a name that is a property of every object', () => {
+    const rules = { exporters: ['constructor'] };
+    expect(cardsToWrite([card('card-1', { rules })], ['card-1'], present, {})[0]?.taken).toEqual(['constructor']);
   });
 });

@@ -136,6 +136,38 @@ export function stripSecrets(config: Config, jsonSchema: JsonSchema): Config {
   return (copy === DROP ? {} : copy) as Config;
 }
 
+/**
+ * `value` with the leaf at `path` taken from `from`, pairing the two by position as `applyAt` does. Where `from` has no value the target
+ * keeps its own; a branch the target lacks is not made, as a secret with no parent to sit in has no meaning.
+ */
+function copyAt(from: unknown, value: unknown, path: readonly string[]): unknown {
+  if (path.length === 0) return from === undefined ? value : structuredClone(from);
+  const [seg, ...rest] = path as [string, ...string[]];
+  if (seg === ANY && Array.isArray(value)) {
+    const fromList: unknown[] = Array.isArray(from) ? from : [];
+    return value.map((v, i) => copyAt(fromList[i], v, rest));
+  }
+  if (!isRecord(value)) return value;
+  const keys = seg === ANY ? Object.keys(value) : [seg];
+  const out: Record<string, unknown> = { ...value };
+  for (const key of keys) {
+    const next = copyAt(own(from, key), own(value, key), rest);
+    if (next !== undefined) out[key] = next;
+  }
+  return out;
+}
+
+/**
+ * `to` with every secret field (by `jsonSchema`) that `from` has set at the same path, as a copy of `to`. A secret `from` has no value for
+ * leaves `to` as it is, and a field that is not secret is never copied. For a type nobody describes pass `UNKNOWN_CONFIG_SCHEMA`: the whole
+ * config is secret, so all of `from` comes across. This is what keeps a machine's keys for an item that a file without secrets replaces.
+ */
+export function copySecrets(from: Config, to: Config, jsonSchema: JsonSchema): Config {
+  let copy: unknown = structuredClone(to);
+  for (const path of secretPaths(jsonSchema)) copy = copyAt(from, copy, path);
+  return copy as Config;
+}
+
 export function mergeMaskedConfig(incoming: Config, existing: Config | undefined, jsonSchema: JsonSchema): Config {
   let copy: unknown = structuredClone(incoming);
   for (const path of secretPaths(jsonSchema)) copy = applyAt(copy, existing, path, restoreDeep);
