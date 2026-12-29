@@ -22,7 +22,7 @@ const documentOf = (roots: Record<string, string>) =>
   AppSettingsSchema.parse({ exporters: Object.entries(roots).map(([id, root]) => ({ id, type: 'place', name: id, config: { root } })) });
 
 /** A stat whose answer is chosen per path; a path not named never settles. Records what it was asked. */
-function fakeStat(answers: Record<string, 'there' | 'ENOENT' | 'EACCES'>) {
+function fakeStat(answers: Record<string, 'there' | 'ENOENT' | 'EACCES' | 'ENAMETOOLONG' | 'EINVAL'>) {
   const asked: string[] = [];
   const stat = (file: string): Promise<unknown> => {
     asked.push(file);
@@ -75,5 +75,37 @@ describe('missingPaths', () => {
     const { stat } = fakeStat({ '/denied': 'EACCES' });
     const { timer } = handTimer();
     expect(await missingPaths(documentOf({ a: '/denied' }), registry, {}, { stat, timer })).toEqual([]);
+  });
+
+  it('counts a name that cannot exist here, too long or not a name, as missing', async () => {
+    const { stat } = fakeStat({ '/too-long': 'ENAMETOOLONG', '/not-a-name': 'EINVAL' });
+    const { timer } = handTimer();
+    const missing = await missingPaths(documentOf({ a: '/too-long', b: '/not-a-name' }), registry, {}, { stat, timer });
+    expect(missing.map((m) => m.id)).toEqual(['a', 'b']);
+  });
+
+  it('finds a marked field inside a list of objects and one that is nullable, and reports each by its dotted field', async () => {
+    const nested: ExporterType = {
+      pluginKind: 'exporter',
+      typeId: 'nested',
+      displayName: 'Nested',
+      config: z.object({
+        outputs: z.array(z.object({ dir: z.string().meta({ widget: 'dir' }) })),
+        key_file: z.string().meta({ widget: 'file' }).nullable().optional(),
+      }),
+      create: () => ({ validate: async () => [], export: async function* () {} }),
+    };
+    const nestedRegistry = new PluginRegistry();
+    nestedRegistry.register(nested);
+    const app = AppSettingsSchema.parse({
+      exporters: [{ id: 'n', type: 'nested', name: 'n', config: { outputs: [{ dir: '/gone-1' }, { dir: '/there' }, { dir: '/gone-2' }], key_file: '/gone-key' } }],
+    });
+    const { stat } = fakeStat({ '/gone-1': 'ENOENT', '/there': 'there', '/gone-2': 'ENOENT', '/gone-key': 'ENOENT' });
+    const { timer } = handTimer();
+    expect(await missingPaths(app, nestedRegistry, {}, { stat, timer })).toEqual([
+      { list: 'exporters', id: 'n', field: 'outputs.0.dir', path: '/gone-1' },
+      { list: 'exporters', id: 'n', field: 'outputs.2.dir', path: '/gone-2' },
+      { list: 'exporters', id: 'n', field: 'key_file', path: '/gone-key' },
+    ]);
   });
 });

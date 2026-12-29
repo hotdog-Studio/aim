@@ -492,6 +492,20 @@ describe('worker commands', { timeout: 20_000 }, () => {
       expect(volumeOf(worker, 'imp-known-row')?.nickname).toBe('Before');
     });
 
+    it('writes no card at all when a write fails midway: the second card\'s insert throws and the first is rolled back', async () => {
+      worker.db.sqlite.exec("CREATE TRIGGER fail_second BEFORE INSERT ON volumes WHEN NEW.id = 'imp-boom' BEGIN SELECT RAISE(ABORT, 'disk full'); END");
+      try {
+        worker.db.insert(volumes).values({ id: 'imp-known-mid', nickname: 'Before' }).run();
+        const res = await worker.post('/volumes/import', { cards: [fileCard('imp-first'), fileCard('imp-known-mid', { nickname: 'Changed' }), fileCard('imp-boom')], settings: {}, trial: false });
+        expect(res.status).toBe(500);
+        expect(volumeOf(worker, 'imp-first')).toBeUndefined();
+        expect(volumeOf(worker, 'imp-boom')).toBeUndefined();
+        expect(volumeOf(worker, 'imp-known-mid')?.nickname).toBe('Before');
+      } finally {
+        worker.db.sqlite.exec('DROP TRIGGER fail_second');
+      }
+    });
+
     it("checks an exporter override with the type's own config schema, on the document sent", async () => {
       const doc = { exporters: [folderAt('extra', path.join(scratch, 'extra'))] };
       const answer = await importCards([fileCard('imp-override', { rules: { exporter_overrides: { extra: { folder_template: '{YYYY}/{nope}' } } } })], doc);

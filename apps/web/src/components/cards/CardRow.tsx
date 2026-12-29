@@ -55,7 +55,8 @@ export interface CardRowProps {
 /**
  * One bordered block per card ever seen. Line one: the name with its inline edit, label,
  * vendor and model, size, id, the rules tags and the Ignored toggle; line two: last seen (in
- * `tz`, or "Not seen on this machine yet" for a card never plugged in here), imports and files. Under them the history and the rules form, and Forget history and
+ * `tz`, or "Not seen on this machine yet" for a card never plugged in here), imports and
+ * files. Under them the history and the rules form, and Forget history and
  * Delete card. A deleted card's row is replaced by one "Card deleted" line; its `<li>` stays until the next load.
  * The row keeps the card in its own state and takes each PATCH's answer, so no reload is needed.
  * Its controls' names end with the card's for screen readers (OfCard), as every row has the same.

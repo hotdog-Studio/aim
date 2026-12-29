@@ -699,3 +699,10 @@ describe('video transformer: the config checks', () => {
     expect(args[args.indexOf('-vf') + 1]).toMatch(/^lut3d=file=.+,scale=/);
   });
 });
+
+describe('the docs of a switched-off video transform', () => {
+  it('say that its LUT file may be missing when it is saved and is checked when it is switched on', async () => {
+    const docs = (await readFile(new URL('../../../../docs/operations.md', import.meta.url), 'utf8')).replaceAll(/\s+/g, ' ');
+    expect(docs).toContain('A switched-off transform is saved even when its LUT file is missing (the name and place are still checked); the check for the file runs when it is switched on.');
+  });
+});

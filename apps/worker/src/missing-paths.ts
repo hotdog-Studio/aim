@@ -64,13 +64,18 @@ export interface PathProbe {
   timer?: StatTimer;
 }
 
-/** `stat`, except that only "no such entry" is a refusal: a folder AIM may not look into, or any other error, is not known to be missing. */
+/** The errors that say there is nothing at the path: no such entry, a part that is not a folder, and a name that cannot exist here (too long, or not a name). */
+const NOT_THERE = new Set(['ENOENT', 'ENOTDIR', 'ENAMETOOLONG', 'EINVAL']);
+
+/**
+ * `ask`, except that only the errors of `NOT_THERE` are a refusal. Any other error, a permission refusal among them, is not known to be a
+ * missing path (AIM may simply not be let look), so it counts as there.
+ */
 async function statUnlessMissing(file: string, ask: (file: string) => Promise<unknown>): Promise<unknown> {
   try {
     return await ask(file);
   } catch (e) {
-    const code = (e as NodeJS.ErrnoException).code;
-    if (code === 'ENOENT' || code === 'ENOTDIR') throw e;
+    if (NOT_THERE.has((e as NodeJS.ErrnoException).code ?? '')) throw e;
     return undefined;
   }
 }
@@ -80,7 +85,7 @@ async function statUnlessMissing(file: string, ask: (file: string) => Promise<un
  * stat for a minute or more) is not known to be there, so it counts as missing, and the item comes in switched off.
  */
 async function exists(file: string, probe: PathProbe | undefined): Promise<boolean> {
-  const ask = probe?.stat ?? ((f: string) => stat(f));
+  const ask = probe?.stat ?? stat;
   const outcome = await boundedStat(file, (f) => statUnlessMissing(f, ask), ROOT_STAT_TIMEOUT_MS, probe?.timer);
   return outcome.kind === 'answered';
 }

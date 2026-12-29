@@ -1,3 +1,4 @@
+import { readFile } from 'node:fs/promises';
 import { eq } from 'drizzle-orm';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { migrateDb, openDb, volumes } from '@aim/core/db';
@@ -42,5 +43,13 @@ describe('writeVolume', () => {
     expect(isNew).toBe(false);
     expect(row).toMatchObject({ nickname: 'From file', label: 'SONY', vendor: 'Sony', first_seen: FIRST, last_seen: FIRST });
     expect(writeVolume(db, info, LATER).row).toMatchObject({ first_seen: FIRST, last_seen: LATER });
+  });
+});
+
+describe('the docs of a card that came from a settings file', () => {
+  it('say that the Cards page reads "Not seen on this machine yet" and that the first plug-in sets the first-seen time', async () => {
+    const docs = (await readFile(new URL('../../../docs/operations.md', import.meta.url), 'utf8')).replaceAll(/\s+/g, ' ');
+    expect(docs).toContain('reads "Not seen on this machine yet" where the last-seen time goes');
+    expect(docs).toContain('At its first plug-in its first-seen time is set, and it counts as a known card: "Ask on new card" does not hold it.');
   });
 });

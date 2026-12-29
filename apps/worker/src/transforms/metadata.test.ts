@@ -1033,3 +1033,10 @@ describe('validate and create', () => {
     expect(() => metadataTransformer.create('x', MetadataConfigSchema.parse({ gpx_dir: outside }))).toThrow('gpx_dir: Must be under AIM_ALLOWED_ROOTS');
   });
 });
+
+describe('the docs of a switched-off stamp', () => {
+  it('say that its GPX folder may be missing when it is saved and is checked when it is switched on', async () => {
+    const docs = (await readFile(new URL('../../../../docs/operations.md', import.meta.url), 'utf8')).replaceAll(/\s+/g, ' ');
+    expect(docs).toContain('A switched-off stamp is saved even when its folder is missing; the check runs when it is switched on.');
+  });
+});

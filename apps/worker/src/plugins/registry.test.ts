@@ -1,3 +1,4 @@
+import { readFile } from 'node:fs/promises';
 import { z } from 'zod';
 import { describe, expect, it, vi } from 'vitest';
 import type { NotifyEvent } from '@aim/core/notifications';
@@ -481,5 +482,23 @@ describe('builtinRegistry', () => {
     expect(properties.root).toMatchObject({ type: 'string', default: defaultImportRoot(process.env), widget: 'dir' });
     expect(properties.videos_root).toMatchObject({ type: 'string', widget: 'dir' });
     expect(reg.errors).toEqual([]);
+  });
+});
+
+describe('the docs of the save-time check\'s context', () => {
+  const PLUGINS = fileURLToPath(new URL('../../../../docs/plugins.md', import.meta.url));
+  const flat = async (): Promise<string> => (await readFile(PLUGINS, 'utf8')).replaceAll(/\s+/g, ' ');
+
+  it('shows context?: { enabled: boolean } in the validate signature of an exporter, a transformer and a source type', async () => {
+    const docs = await flat();
+    const signature = 'validate?(config: z.infer<C>, settings: AppSettings, context?: { enabled: boolean }): Problems | Promise<Problems>;';
+    expect(docs.split(signature)).toHaveLength(4);
+  });
+
+  it('says in the prose of each kind that the third argument is { enabled: boolean }', async () => {
+    const docs = await flat();
+    expect(docs).toContain('The hook\'s third argument, `context`, says whether the instance is switched on (`{ enabled: boolean }`)');
+    expect(docs).toContain('a third argument `{ enabled: boolean }` says whether the instance is switched on');
+    expect(docs).toContain('`context` is `{ enabled: boolean }`, whether the instance is switched on');
   });
 });
