@@ -128,7 +128,7 @@ describe('settings', () => {
     cy.get('@hook').find('output').as('result').find('[data-tone="fail"]').should('have.text', 'failed');
     cy.get('@result').invoke('text').should('equal', 'failedfetch failed');
     // The test runs on the config as the form holds it, saved or not.
-    cy.get('@hook').contains('label', /^Url/).find('input').clear().type(ANSWERING_URL);
+    cy.get('@hook').contains('label', /^URL/).find('input').clear().type(ANSWERING_URL);
     cy.get('@hook').contains('button', 'Send test').click();
     cy.get('@hook').find('output [data-tone="ok"]').should('have.text', 'ok');
 

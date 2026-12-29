@@ -31,6 +31,12 @@ describe('the fields a settings file saved without passwords and keys leaves out
     expect(maskConfig({ topic: 'my-topic' }, schemaOf(NtfyConfigSchema))).toEqual({ topic: 'my-topic' });
   });
 
+  it('read URL in the key box and on the Settings page, for the exporter and the notifier alike', () => {
+    const titleOf = (config: z.ZodType, field: string): unknown => ((schemaOf(config)['properties'] as Record<string, { title?: string }>)[field] ?? {}).title;
+    expect(titleOf(WebhookExporterConfig, 'url')).toBe('URL');
+    expect(titleOf(WebhookNotifierConfig, 'url')).toBe('URL');
+  });
+
   it('still parse a config as they did', () => {
     expect(WebhookExporterConfig.safeParse({ url: 'https://hook.lan/h/TOKEN' }).success).toBe(true);
     expect(NtfyConfigSchema.safeParse({ topic: 'my-topic' }).success).toBe(true);

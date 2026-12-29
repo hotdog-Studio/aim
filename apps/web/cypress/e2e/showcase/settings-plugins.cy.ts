@@ -79,7 +79,7 @@ describe('showcase: settings notifiers', () => {
     cy.get('li[aria-label="hook"]').as('hook').contains('button', 'Send test').click();
     cy.get('@hook').find('output [data-tone="fail"]').should('have.text', 'failed');
     shoot('settings-plugins/notifier-test-failed');
-    cy.get('@hook').contains('label', /^Url/).find('input').clear().type('http://demo-services:8092/notify');
+    cy.get('@hook').contains('label', /^URL/).find('input').clear().type('http://demo-services:8092/notify');
     cy.get('@hook').contains('button', 'Send test').click();
     cy.get('@hook').find('output [data-tone="ok"]').should('have.text', 'ok');
     shoot('settings-plugins/notifier-test-ok');
