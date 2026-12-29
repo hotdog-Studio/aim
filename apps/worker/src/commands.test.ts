@@ -1931,8 +1931,8 @@ describe('POST /settings/missing-paths', { timeout: 20_000 }, () => {
     await rm(scratch, { recursive: true, force: true });
   });
 
-  const missingIn = async (doc: Record<string, unknown>): Promise<Missing> => {
-    const res = await worker.post('/settings/missing-paths', { settings: { version: 1, ...doc } });
+  const missingIn = async (doc: Record<string, unknown>, only?: Array<{ list: string; id: string }>): Promise<Missing> => {
+    const res = await worker.post('/settings/missing-paths', { settings: { version: 1, ...doc }, ...(only === undefined ? {} : { only }) });
     expect(res.status, await res.clone().text()).toBe(200);
     return ((await res.json()) as { missing: Missing }).missing;
   };
@@ -1998,6 +1998,28 @@ describe('POST /settings/missing-paths', { timeout: 20_000 }, () => {
       { list: 'transforms', id: 'video', field: 'lut', path: lut },
       { list: 'sources', id: 'watch', field: 'dir', path: drop },
     ]);
+  });
+
+  it('never looks up or reports a network folder, and looks at the items it is told of and no others', async () => {
+    const gone = path.join(scratch, 'only-gone');
+    const other = path.join(scratch, 'other-gone');
+    const exporters = [
+      instance('share', 'folder', { root: '\\\\nas.invalid\\photos' }),
+      instance('slashes', 'folder', { root: '//nas.invalid/photos' }),
+      instance('wanted', 'folder', { root: gone }),
+      instance('mine', 'folder', { root: other }),
+    ];
+    expect(await missingIn({ exporters })).toEqual([
+      { list: 'exporters', id: 'wanted', field: 'root', path: gone },
+      { list: 'exporters', id: 'mine', field: 'root', path: other },
+    ]);
+    expect(await missingIn({ exporters }, [{ list: 'exporters', id: 'share' }, { list: 'exporters', id: 'wanted' }])).toEqual([{ list: 'exporters', id: 'wanted', field: 'root', path: gone }]);
+    expect(await missingIn({ exporters }, [])).toEqual([]);
+  });
+
+  it('answers 400 for an `only` that is not a list of list and id', async () => {
+    const res = await worker.post('/settings/missing-paths', { settings: { version: 1 }, only: [{ list: 'cards', id: 'x' }] });
+    expect(res.status).toBe(400);
   });
 
   it('reports a switched-off instance too, and passes over an instance of a type nobody provides', async () => {

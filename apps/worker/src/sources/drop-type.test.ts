@@ -165,6 +165,20 @@ describe('the drop folder source type: after import', () => {
     expect(asked).toEqual([dir, dir]);
   });
 
+  it('makes no write test for a drop folder that is switched off, whatever its folder: a settings file brings one in switched off with a network folder, which is never touched', async () => {
+    const type = dropType();
+    writable = { ok: false, reason: 'EACCES' };
+    for (const folder of [dir, '\\\\nas.invalid\\drop', '//nas.invalid/drop']) {
+      for (const after_import of ['move', 'delete']) {
+        expect(await type.validate?.(type.config.parse({ dir: folder, after_import }), ctx, { enabled: false })).toEqual([]);
+      }
+    }
+    expect(asked).toEqual([]);
+    // Switched on, the same folder is tested.
+    expect(await type.validate?.(type.config.parse({ dir, after_import: 'move' }), ctx, { enabled: true })).toEqual([expect.objectContaining({ path: 'after_import' })]);
+    expect(asked).toEqual([dir]);
+  });
+
   it('makes no write test where the save already says no: a folder inside an exporter root, or one that is not absolute', async () => {
     const type = dropType();
     const inside = { exporters: [{ id: 'f1', type: 'folder', name: 'Library', enabled: true, order: 0, config: { root: dir } }] } as never;

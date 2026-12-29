@@ -5,7 +5,7 @@ import { HeaderValueSchema, httpNotifier, joinUrl, sendRequest } from './http.ts
 
 export const NtfyConfigSchema = z.object({
   server: httpUrl().default('https://ntfy.sh'),
-  topic: z.string().min(1),
+  topic: z.string().min(1).meta({ omit_from_file: true }),
   token: HeaderValueSchema.optional().meta({ secret: true }),
 });
 export type NtfyConfig = z.infer<typeof NtfyConfigSchema>;

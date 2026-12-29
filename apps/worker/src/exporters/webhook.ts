@@ -14,7 +14,7 @@ const TEST_TIMEOUT_CAP_S = 25;
 
 export const WebhookConfigSchema = z.object({
   url: httpUrl('Leave the user name and password out of the address; use the bearer token')
-    .meta({ title: 'URL', description: 'Where the job manifest is posted, http or https' }),
+    .meta({ title: 'URL', description: 'Where the job manifest is posted, http or https', omit_from_file: true }),
   token: HeaderValueSchema.optional().meta({ secret: true, title: 'Bearer token', description: 'Sent as Authorization: Bearer <token> when set' }),
   secret: z
     .string()

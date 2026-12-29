@@ -20,7 +20,7 @@ import type { CardRules, VolumePatch } from '@aim/core/rules';
 import { AppSettingsSchema } from '@aim/core/settings';
 import type { AppSettings } from '@aim/core/settings';
 import { SettingsFileCardSchema } from '@aim/core/settings-file';
-import type { SettingsFileCard } from '@aim/core/settings-file';
+import type { ItemList, SettingsFileCard } from '@aim/core/settings-file';
 import { UploadManifestSchema, uploadVolumeId } from '@aim/core/upload';
 import type { UploadCheck, UploadManifest, UploadOffsets } from '@aim/core/upload';
 import type { Bus } from './bus.ts';
@@ -82,9 +82,10 @@ export interface WorkerCommands {
   importCards(input: ImportCardsInput): Promise<ImportCardsAnswer>;
   /**
    * The folder and file fields of the document (by the marks in each type's schema, and the script exporter's `script`) whose local path is not
-   * on this machine. A remote value (`s3:`, `https://…`) is never reported. A body that does not parse is a ZodError (400).
+   * on this machine. A remote value (`s3:`, `https://…`) and a network folder (`\\\\server\\share`, `//server/share`) are never looked up or reported. With
+   * `only` just those items are looked at, never the others. A body that does not parse is a ZodError (400).
    */
-  missingPaths(settings: AppSettings): Promise<MissingPath[]>;
+  missingPaths(settings: AppSettings, only?: ReadonlyArray<{ list: ItemList; id: string }>): Promise<MissingPath[]>;
   /**
    * Forgets the card's dedupe index, and a drop folder's stored fingerprint, so its next job
    * imports it in full; ConflictError while a job for it is queued or running.
@@ -509,7 +510,7 @@ export function makeCommands(deps: CommandDeps): WorkerCommands {
       return { written: true, cards: answered };
     },
 
-    missingPaths: (given) => missingPaths(AppSettingsSchema.parse(given), deps.plugins, deps.env),
+    missingPaths: (given, only) => missingPaths(AppSettingsSchema.parse(given), deps.plugins, deps.env, undefined, only === undefined ? undefined : new Set(only.map((one) => `${one.list}:${one.id}`))),
 
     forgetHistory: (id) =>
       afterTick(() => {

@@ -86,7 +86,10 @@ const JobParamsSchema = z.object({ id: wholeNumber('Job id') });
 const UploadParamsSchema = z.object({ job: wholeNumber('Job id') });
 const ChunkParamsSchema = UploadParamsSchema.extend({ n: wholeNumber('File number') });
 const DirsQuerySchema = z.object({ path: z.string().optional() });
-const MissingPathsBodySchema = z.object({ settings: AppSettingsSchema });
+const MissingPathsBodySchema = z.object({
+  settings: AppSettingsSchema,
+  only: z.array(z.object({ list: z.enum(['exporters', 'transforms', 'notifiers', 'sources']), id: z.string() })).optional(),
+});
 /** The most a settings file's cards or document may weigh in a request: above Fastify's 1 MiB default, as a document with many cards or instances is. */
 const SETTINGS_FILE_BODY_BYTES = 8 * 1024 * 1024;
 /** The body `POST /shutdown` may carry: `{ "now": true }` is Quit now. No body is the orderly stop. */
@@ -221,9 +224,10 @@ function commandRoutes(app: FastifyInstance, commands: WorkerCommands): void {
   // Only a POST: `PATCH` and `DELETE /volumes/:id` take a card's id, and a card is never called `import` by a request for it.
   app.post<{ Body: ImportCardsInput }>('/volumes/import', { bodyLimit: SETTINGS_FILE_BODY_BYTES }, (request) => commands.importCards(request.body));
 
-  app.post('/settings/missing-paths', { bodyLimit: SETTINGS_FILE_BODY_BYTES }, async (request) => ({
-    missing: await commands.missingPaths(MissingPathsBodySchema.parse(request.body ?? {}).settings),
-  }));
+  app.post('/settings/missing-paths', { bodyLimit: SETTINGS_FILE_BODY_BYTES }, async (request) => {
+    const { settings, only } = MissingPathsBodySchema.parse(request.body ?? {});
+    return { missing: await commands.missingPaths(settings, only) };
+  });
 
   app.delete<{ Params: IdParams }>('/volumes/:id/history', (request) =>
     commands.forgetHistory(request.params.id),

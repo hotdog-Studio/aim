@@ -4,7 +4,7 @@ import { httpUrl } from '../http-url.ts';
 import { HeaderRecordSchema, httpNotifier, sendJson } from './http.ts';
 
 export const WebhookConfigSchema = z.object({
-  url: httpUrl(),
+  url: httpUrl().meta({ omit_from_file: true }),
   method: z.enum(['POST', 'PUT']).default('POST'),
   headers: HeaderRecordSchema.default({}).meta({ secret: true }),
   raw_json: z.boolean().default(false),

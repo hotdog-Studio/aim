@@ -108,4 +108,69 @@ describe('missingPaths', () => {
       { list: 'exporters', id: 'n', field: 'key_file', path: '/gone-key' },
     ]);
   });
+
+  it('never asks about a network folder, whatever the platform: its stat is not called', async () => {
+    const { stat, asked } = fakeStat({ '/there': 'there', '\\\\?\\C:\\photos': 'ENOENT' });
+    const { timer } = handTimer();
+    const doc = documentOf({
+      a: '\\\\nas\\photos',
+      b: '//nas/share',
+      c: '\\\\?\\UNC\\nas\\photos',
+      d: '\\\\.\\UNC\\nas\\photos',
+      e: '  \\\\nas\\padded  ',
+      f: '/there',
+      g: '\\\\?\\C:\\photos',
+    });
+    const missing = await missingPaths(doc, registry, {}, { stat, timer });
+    // Only the local ones were asked; a drive path in the long form is one of them. The network ones are not reported either: nothing was learnt about them.
+    expect(asked).toEqual(['/there', '\\\\?\\C:\\photos']);
+    expect(missing.map((one) => one.id)).toEqual(['g']);
+  });
+
+  it('looks only at the items it is told of, and at none of the others', async () => {
+    const { stat, asked } = fakeStat({ '/a': 'ENOENT', '/b': 'ENOENT', '/c': 'there' });
+    const { timer } = handTimer();
+    const doc = documentOf({ a: '/a', b: '/b', c: '/c' });
+    const missing = await missingPaths(doc, registry, {}, { stat, timer }, new Set(['exporters:a', 'exporters:c']));
+    expect(asked).toEqual(['/a', '/c']);
+    expect(missing.map((one) => one.id)).toEqual(['a']);
+    expect(await missingPaths(doc, registry, {}, { stat, timer }, new Set())).toEqual([]);
+  });
+
+  it('looks at each distinct path once, and reports every item that names it', async () => {
+    const { stat, asked } = fakeStat({ '/shared': 'ENOENT', '/other': 'there' });
+    const { timer } = handTimer();
+    const missing = await missingPaths(documentOf({ a: '/shared', b: '/shared', c: '/other', d: ' /shared ' }), registry, {}, { stat, timer });
+    expect(asked).toEqual(['/shared', '/other']);
+    expect(missing.map((one) => one.id)).toEqual(['a', 'b', 'd']);
+  });
+
+  it('starts no second stat of a path whose first is still open, and counts that path as missing', async () => {
+    const { stat, asked } = fakeStat({ '/free': 'there' });
+    const { timer, fire } = handTimer();
+    const open = new Set<string>();
+    const first = missingPaths(documentOf({ a: '/hangs' }), registry, {}, { stat, timer, open });
+    await Promise.resolve();
+    fire[0]!();
+    expect((await first).map((one) => one.id)).toEqual(['a']);
+    expect(asked).toEqual(['/hangs']);
+    // The stat of the first call never settled: the second call's path is missing at once, with no stat and no bound of its own.
+    const again = await missingPaths(documentOf({ b: '/hangs', c: '/free' }), registry, {}, { stat, timer, open });
+    expect(asked).toEqual(['/hangs', '/free']);
+    expect(again.map((one) => one.id)).toEqual(['b']);
+  });
+
+  it('forgets a path once its stat has settled, so the next call asks again', async () => {
+    const asked: string[] = [];
+    const stat = (file: string): Promise<unknown> => {
+      asked.push(file);
+      return Promise.resolve({});
+    };
+    const { timer } = handTimer();
+    const open = new Set<string>();
+    expect(await missingPaths(documentOf({ a: '/there' }), registry, {}, { stat, timer, open })).toEqual([]);
+    expect(await missingPaths(documentOf({ a: '/there' }), registry, {}, { stat, timer, open })).toEqual([]);
+    expect(asked).toEqual(['/there', '/there']);
+    expect(open.size).toBe(0);
+  });
 });

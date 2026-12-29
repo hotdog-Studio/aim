@@ -160,11 +160,12 @@ const dropType = (ctx: BuiltinSourceContext): SourceType<typeof DropConfigSchema
   displayName: 'Drop folder',
   config: DropConfigSchema,
   capabilities: DROP_CAPABILITIES,
-  validate: async (config, settings) => {
+  validate: async (config, settings, context) => {
     const problems = dropRootProblems(settings, config.dir).map((problem) => ({ path: 'dir', message: dropRootMessage(problem, config.dir) }));
     // A folder that cannot be written to cannot be moved from or deleted in: refused where it is saved, not at the first job's end. A source that only reads is never tested.
-    // Nor is a folder the save already refuses (a probe file would be made in the library), or one that is not absolute (it would be made in the worker's own folder).
-    if (config.after_import !== 'keep' && problems.length === 0 && path.isAbsolute(config.dir)) {
+    // Nor is a folder the save already refuses (a probe file would be made in the library), or one that is not absolute (it would be made in the worker's own folder),
+    // or a source that is switched off: a settings file brings one in so, with a folder that may be another machine's share, and the test runs when it is switched on.
+    if (config.after_import !== 'keep' && problems.length === 0 && path.isAbsolute(config.dir) && context?.enabled !== false) {
       const check = await (ctx.drop?.canWrite ?? canWrite)(config.dir);
       if (!check.ok) problems.push({ path: 'after_import', message: cannotWriteText(config.dir, check.reason) });
     }
