@@ -10,7 +10,7 @@ import type { ItemList, SettingsFile, SettingsFileCard, SettingsFileHead } from 
 import { isRecord } from '@aim/core/util';
 import { PasswordSchema } from './auth.ts';
 import { readStoredSettingsRow } from './queries.ts';
-import { LISTS, schemaFinder } from './settings-file-plan.ts';
+import { LISTS, mapLists, schemaFinder } from './settings-file-plan.ts';
 import type { Config, Instance, PluginsReply } from './settings-file-plan.ts';
 import { declaredOnly } from './settings.ts';
 import { lockBody } from './settings-lock.ts';
@@ -88,14 +88,7 @@ function withoutSecrets(settings: AppSettings, plugins: readonly PluginDescripti
       if (paths.length > 0) leftOut[item.id] = paths.map((path) => path.join('.'));
       return [{ ...item, config: stripSecrets(declared, schema) }];
     });
-  const stripped: AppSettings = {
-    ...settings,
-    exporters: strip('exporters', settings.exporters),
-    transforms: strip('transforms', settings.transforms),
-    notifiers: strip('notifiers', settings.notifiers),
-    sources: strip('sources', settings.sources),
-  };
-  return { settings: stripped, leftOut, omitted };
+  return { settings: mapLists(settings, strip), leftOut, omitted };
 }
 
 interface VolumeRow {

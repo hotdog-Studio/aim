@@ -235,7 +235,7 @@ export interface MergeChoice {
 export interface MergeOptions {
   /** As `markItems` takes it. An item whose type it does not describe never comes in. */
   schemaOf: (list: ItemList, type: string) => JsonSchema | undefined;
-  /** Keys of new items that come in switched off (their folder is not on this machine). */
+  /** Keys of ticked items, new or replacing, that come in switched off (their folder is not on this machine). */
   switchOff: ReadonlySet<string>;
   /** Item key → dotted secret path → the value typed for it, for a new item from a file without secrets. */
   keys: Record<string, Record<string, string>>;
@@ -307,11 +307,12 @@ interface Picked<T> {
   schema: JsonSchema;
 }
 
-function replacing<T extends Item>(here: T, picked: Picked<T>, ctx: MergeContext): T {
+function replacing<T extends Item>(list: ItemList, here: T, picked: Picked<T>, ctx: MergeContext): T {
   const { item, schema } = picked;
   const config = ctx.file.secrets ? structuredClone(item.config) : copySecrets(here.config, item.config, schema);
   const place = 'order' in here ? { order: here.order } : {};
-  return { ...structuredClone(item), ...place, config };
+  const enabled = ctx.opts.switchOff.has(itemKey(list, item.id)) ? false : item.enabled;
+  return { ...structuredClone(item), ...place, enabled, config };
 }
 
 function adding<T extends Item>(list: ItemList, picked: Picked<T>, order: number, ctx: MergeContext): T {
@@ -331,7 +332,7 @@ function mergeList<T extends Item>(list: ItemList, here: readonly T[], file: rea
   });
   const kept = here.map((item) => {
     const match = picked.find((other) => sameItem(other.item, item));
-    return match === undefined ? item : replacing(item, match, ctx);
+    return match === undefined ? item : replacing(list, item, match, ctx);
   });
   const nextOrder = here.reduce((max, item) => ('order' in item ? Math.max(max, item.order + 1) : max), 0);
   const added = picked.filter(({ item }) => !here.some((other) => sameItem(other, item))).map((one, i) => adding(list, one, nextOrder + i, ctx));
@@ -343,8 +344,8 @@ const everyId = (settings: AppSettings): string[] => LISTS.flatMap((list) => set
 /**
  * The settings as they will be after a load: `here` with the ticked items of `file` merged in, and the ids that changed (file id → new
  * id). A replacing item (same list, id and type) keeps its place here and takes the rest from the file; from a file without secrets it
- * keeps this machine's secret fields. A new item goes after its list's own, in the file's order, switched off when `switchOff` holds its key; one
- * whose id is used here by another item gets `newId(type)`. Typed keys go on new items from a file without secrets only. Everything not ticked is
+ * keeps this machine's secret fields. A ticked item, new or replacing, comes in switched off when `switchOff` holds its key. A new item goes after its
+ * list's own, in the file's order; one whose id is used here by another item gets `newId(type)`. Typed keys go on new items from a file without secrets only. Everything not ticked is
  * left as it is. The result is parsed, so a duplicate id throws an `Error` whose message is the first issue's path and message.
  */
 export function mergeSettings(

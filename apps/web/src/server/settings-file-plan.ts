@@ -33,6 +33,17 @@ export const NEED_KIND: Readonly<Partial<Record<ItemList, 'exporter' | 'transfor
 
 export const instancesOf = (settings: AppSettings, list: ItemList): readonly Instance[] => settings[list];
 
+/** `settings` with each of its four lists replaced by what `change` makes of it. */
+export function mapLists(settings: AppSettings, change: <T extends Instance>(list: ItemList, items: readonly T[]) => T[]): AppSettings {
+  return {
+    ...settings,
+    exporters: change('exporters', settings.exporters),
+    transforms: change('transforms', settings.transforms),
+    notifiers: change('notifiers', settings.notifiers),
+    sources: change('sources', settings.sources),
+  };
+}
+
 export const comes = (mark: ItemMark['mark']): boolean => mark === 'new' || mark === 'replaces';
 
 export const schemaFinder =
@@ -192,7 +203,7 @@ function mergeOrRefuse(ctx: Context, choice: MergeChoice, options: MergeOptions)
 
 /**
  * The document with the ticked items merged in. The worker says which folders and files of the merged document are not on this machine
- * (one call); each ticked item that has one comes in switched off, a replacing item too (`mergeSettings` does it for a new one).
+ * (one call); each ticked item that has one comes in switched off (`mergeSettings` does it, new or replacing).
  */
 export async function planMerge(ctx: Context, choice: MergeChoice, keys: Typed): Promise<Plan> {
   const file = ctx.opened.body.settings;
@@ -210,12 +221,6 @@ export async function planMerge(ctx: Context, choice: MergeChoice, keys: Typed):
     if (key !== undefined) off.set(key, [...(off.get(key) ?? []), one.path]);
   }
   const merged = mergeOrRefuse(ctx, choice, options(new Set(off.keys())));
-  for (const list of LISTS) {
-    for (const item of merged.settings[list]) {
-      const key = fileKeyOf(file, ticked, merged.ids, list, item.id);
-      if (key !== undefined && off.has(key)) item.enabled = false;
-    }
-  }
   return { settings: merged.settings, ids: merged.ids, off };
 }
 

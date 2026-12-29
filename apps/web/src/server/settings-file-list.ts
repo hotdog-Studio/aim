@@ -9,7 +9,7 @@ import { cardsToWrite, markCards, markGeneral } from '@aim/core/settings-file';
 import type { CardMark, ItemMark, MergeChoice, SettingsFileHead } from '@aim/core/settings-file';
 import { needsNotes } from '../lib/tools.ts';
 import { settingsHealth } from './dashboard.ts';
-import { MergeRefusedError, NEED_KIND, blame, comes, instancesOf, keysOf, loadContext, marksOf, openFile, planMerge, presentOf, trialCards, trimNotes, unboxedNote } from './settings-file-plan.ts';
+import { MergeRefusedError, mapLists, NEED_KIND, blame, comes, instancesOf, keysOf, loadContext, marksOf, openFile, planMerge, presentOf, trialCards, trimNotes, unboxedNote } from './settings-file-plan.ts';
 import type { CardToWrite, Config, Context, ImportAnswer, Instance, KeyBox, Plan, Typed } from './settings-file-plan.ts';
 import { volumeCards } from './settings-file.ts';
 import type { SettingsFileReadBodySchema } from './settings-file.ts';
@@ -105,13 +105,7 @@ function itemView(ctx: Context, state: ItemState, plan: Plan, tools: readonly To
 
 /** The settings with the file's items that cannot come in (by their merged ids) taken out: what a card's rules are checked against. */
 function withoutItems(settings: AppSettings, gone: ReadonlySet<string>): AppSettings {
-  return {
-    ...settings,
-    exporters: settings.exporters.filter((item) => !gone.has(item.id)),
-    transforms: settings.transforms.filter((item) => !gone.has(item.id)),
-    notifiers: settings.notifiers.filter((item) => !gone.has(item.id)),
-    sources: settings.sources.filter((item) => !gone.has(item.id)),
-  };
+  return mapLists(settings, (_list, items) => items.filter((item) => !gone.has(item.id)));
 }
 
 function cardViews(ctx: Context, marks: readonly CardMark[], written: readonly CardToWrite[], trial: ImportAnswer['cards']): CardView[] {

@@ -478,6 +478,13 @@ describe('mergeSettings', () => {
     expect(out.settings.exporters.map((e) => [e.id, e.enabled])).toEqual([['folder-a', false], ['folder-b', true]]);
   });
 
+  it('brings a replacing item in switched off too when its key is in switchOff, and keeps one that is not in it as the file has it', () => {
+    const here = settings({ exporters: [exporter('folder-a', 'folder', { order: 2 }), exporter('folder-b', 'folder', { order: 3 })] });
+    const file = settings({ exporters: [exporter('folder-a', 'folder', { name: 'Moved' }), exporter('folder-b', 'folder', { name: 'Moved too' })] });
+    const out = merge(here, file, ['exporters:folder-a', 'exporters:folder-b'], { switchOff: new Set(['exporters:folder-a']) });
+    expect(out.settings.exporters.map((e) => [e.id, e.name, e.enabled, e.order])).toEqual([['folder-a', 'Moved', false, 2], ['folder-b', 'Moved too', true, 3]]);
+  });
+
   it('gives a new item whose id is used here a new id, and says which', () => {
     const here = settings({ notifiers: [notifier('shared-1', 'ntfy')] });
     const file = settings({ exporters: [exporter('shared-1', 'folder', { name: 'Photos' })] });
