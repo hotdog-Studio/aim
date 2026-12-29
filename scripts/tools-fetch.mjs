@@ -745,7 +745,7 @@ async function stateOfPip(folder, name, tool, platform, requirementsText) {
   return missing.length === 0 ? { state: 'in-place' } : { state: 'different', why: `lacks ${missing.join(', ')}` };
 }
 
-/** What the folder that is already there is, by the kind of tool: `{ state: 'in-place' }` or `{ state: 'different', why }`. */
+/** What the folder that is already there is, by the kind of tool: `{ state: 'in-place' }`, `{ state: 'texts', texts, why }` (the program is in place and only downloaded licence texts are missing; `texts` are those entries) or `{ state: 'different', why }`. A pip environment's launchers folder is `in-place` or `different`. */
 function folderState({ name, tool, platform, root }, folder) {
   if (tool.kind !== 'pip-venv') return stateOfFolder(folder, name, tool, platform);
   return stateOfPip(folder, name, tool, platform, readFileSync(path.join(root, tool.requirements), 'utf8'));
@@ -936,7 +936,7 @@ function chooseTools(options, deps, key) {
   return { all, names };
 }
 
-/** A tool's folder as the last pass needs to see it: `{ state: 'in-place' | 'different' | 'absent', why?, marker? }`. */
+/** A tool's folder as the last pass needs to see it: `{ state: 'in-place' | 'texts' | 'different' | 'absent', texts?, why?, marker? }` (`texts`: only downloaded licence texts are missing, `texts` names them; the last pass counts it as in place). */
 async function viewOf(ctx, name) {
   const folder = path.join(ctx.platformDir, name);
   if (!existsSync(folder)) return { state: 'absent' };
