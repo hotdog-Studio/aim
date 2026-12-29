@@ -14,13 +14,19 @@ import type { TestWorker } from '../test/harness.ts';
 import { createWorker } from './app.ts';
 import { partPathFor } from './hash.ts';
 import { hasDirtyShutdown, markDirtyShutdown } from './lifecycle.ts';
-import { thumbTempDir } from './thumbs.ts';
+import { moveOldThumbs, thumbTempDir } from './thumbs.ts';
 import { isWorkDirCaseInsensitive } from './transforms/paths.ts';
 
 /**
  * What the worker's start-up recovery does about the work dir, through a real worker: it must sweep the exiftool alias folders a killed
  * worker left behind and probe once whether the work dir ignores case. A start-up that stopped calling either fails here.
  */
+
+// The real functions, wrapped so a test can read what the worker handed `moveOldThumbs`.
+vi.mock('./thumbs.ts', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('./thumbs.ts')>();
+  return { ...actual, moveOldThumbs: vi.fn(actual.moveOldThumbs) };
+});
 
 let worker: TestWorker | undefined;
 
@@ -124,6 +130,20 @@ describe('start-up recovery of the work dir', () => {
     expect(existsSync(thumbStorePath(worker.configDir, 160, 'ab'.repeat(16)))).toBe(true);
     expect(existsSync(old)).toBe(false);
     expect(worker.db.select({ thumb: jobFiles.thumb }).from(jobFiles).where(eq(jobFiles.id, rowid)).get()).toEqual({ thumb: 160 });
+  }, 20_000);
+
+  it('hands the move of the old thumbnails a signal that the worker\'s stop fires', async () => {
+    vi.mocked(moveOldThumbs).mockClear();
+    const w = await startWorker();
+    worker = w;
+    const signal = vi.mocked(moveOldThumbs).mock.calls[0]?.[4];
+    expect(signal).toBeInstanceOf(AbortSignal);
+    expect(signal?.aborted).toBe(false);
+
+    await w.stop();
+    worker = undefined;
+
+    expect(signal?.aborted).toBe(true);
   }, 20_000);
 
   it('probes the work dir for case sensitivity once and tells the work-path builder', async () => {
