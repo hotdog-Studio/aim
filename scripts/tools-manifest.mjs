@@ -110,6 +110,10 @@ export function safeRelative(p) {
 /** Whether `hostname` is `suffix` or a subdomain of it. */
 export const hostMatches = (hostname, suffix) => hostname === suffix || hostname.endsWith(`.${suffix}`);
 
+/**
+ * Whether `value` is an https URL with no credentials, on `allowedHosts` when that is a list. An `allowedHosts` that is no list is not used:
+ * `manifestProblems` gives its own sentence for it.
+ */
 function urlProblems(label, value, allowedHosts) {
   let url;
   try {
@@ -119,7 +123,7 @@ function urlProblems(label, value, allowedHosts) {
   }
   if (url.protocol !== 'https:') return [`${label}: ${value} is not https`];
   if (url.username !== '' || url.password !== '') return [`${label}: ${value} carries credentials`];
-  if (allowedHosts !== undefined && !allowedHosts.some((suffix) => hostMatches(url.hostname, suffix))) {
+  if (Array.isArray(allowedHosts) && !allowedHosts.some((suffix) => hostMatches(url.hostname, suffix))) {
     return [`${label}: host ${url.hostname} is not on the allow-list (${allowedHosts.join(', ')})`];
   }
   return [];
@@ -164,12 +168,12 @@ function filesProblems(label, tool) {
   return problems;
 }
 
-/** A bz2 entry is one compressed file: `output` is the name the program lands under, and it must be one of the entry's programs. */
+/** A bz2 entry is one compressed file: `output` is the name the program lands under, and it must be one of the entry's programs (a `provides` that is no list has its own sentence). */
 function bz2Problems(label, tool) {
   const problems = [];
   if (typeof tool.file === 'string' && !tool.file.endsWith('.bz2')) problems.push(`${label}.file ${tool.file} ends in .bz2 (bzip2 names the unpacked file by it)`);
   if (!safeRelative(tool.output)) problems.push(`${label}.output ${JSON.stringify(tool.output)} is not a safe relative path`);
-  else if (!(tool.provides ?? []).includes(tool.output)) problems.push(`${label}: output ${tool.output} is not among what it provides`);
+  else if (Array.isArray(tool.provides) && !tool.provides.includes(tool.output)) problems.push(`${label}: output ${tool.output} is not among what it provides`);
   return problems;
 }
 
@@ -330,10 +334,11 @@ export function archiveIdentity(tool) {
 /** Where the programs of a tool are looked for under its folder: the folder itself, `bin`, and a set's PATH entries (Debian's `usr/bin`). */
 export const programPlaces = (tool) => ['.', 'bin', ...(tool.run?.path ?? [])];
 
-/** `alsoChecks`: programs the command verifies after an unpack although the gate has no probe for them (nona, which hugin_executor starts). */
+/** `alsoChecks`: programs the command verifies after an unpack although the gate has no probe for them (nona, which hugin_executor starts). A `provides` that is no list has its own sentence. */
 function alsoChecksProblems(label, tool) {
   if (!Array.isArray(tool.alsoChecks) || !tool.alsoChecks.every((p) => PROGRAM.test(p))) return [`${label}.alsoChecks is a list of program names`];
-  const repeated = tool.alsoChecks.filter((p) => (tool.provides ?? []).includes(p));
+  const provided = Array.isArray(tool.provides) ? tool.provides : [];
+  const repeated = tool.alsoChecks.filter((p) => provided.includes(p));
   return repeated.length === 0 ? [] : [`${label}.alsoChecks repeats ${repeated.join(', ')} from provides`];
 }
 
@@ -394,6 +399,7 @@ function borrowProblems(label, runtime, tools) {
   const at = `${label}.runtime.fromTool`;
   if (lender === undefined || !Object.hasOwn(tools, runtime.fromTool)) return [`${at} ${JSON.stringify(runtime.fromTool)} is no tool of ${label.split('/')[0]}`];
   if (label.endsWith(`/${runtime.fromTool}`)) return [`${at} is another tool, not ${runtime.fromTool} itself`];
+  if (!isObject(lender)) return [`${at} names ${runtime.fromTool}, which is not an object`];
   if (!isObject(lender.runtime)) return [`${at} ${JSON.stringify(runtime.fromTool)} carries no runtime of its own`];
   if (lender.runtime.fromTool !== undefined) return [`${at} ${JSON.stringify(runtime.fromTool)} borrows itself: a chain`];
   if (lender.kind !== 'msi-admin' || !Array.isArray(lender.runtime.files)) return [`${at} ${JSON.stringify(runtime.fromTool)} carries no runtime of its own (its installer form lists the files)`];
@@ -588,7 +594,7 @@ function nodeProblems(key, node, manifest) {
   problems.push(...nodeRefusals(label, node));
   if (Array.isArray(node.files)) {
     for (const wanted of [nodeProgramOf(key), 'LICENSE']) {
-      if (!node.files.some((file) => file.to === wanted)) problems.push(`${label}.files keeps no ${wanted} (the program and Node's licence travel together)`);
+      if (!node.files.some((file) => isObject(file) && file.to === wanted)) problems.push(`${label}.files keeps no ${wanted} (the program and Node's licence travel together)`);
     }
   }
   return problems;

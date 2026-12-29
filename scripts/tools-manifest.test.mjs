@@ -894,3 +894,132 @@ describe('a platform, its tools and a tool that are not objects give sentences a
     assert.deepEqual(problemsAfter((m) => (m.platforms = {})), []);
   });
 });
+
+/** The bad values the walk puts at each place of the manifest, each with the way a failure names it. */
+const BAD_VALUES = [
+  ['null', null],
+  ['5', 5],
+  ['"x"', 'x'],
+  ['["x"]', ['x']],
+  ['{}', {}],
+];
+
+/**
+ * What breaks the check's contract on `m`: a phrase when `manifestProblems` throws or gives anything but a list of strings, undefined when it keeps it.
+ * @returns {string | undefined}
+ */
+function contractBreak(m) {
+  try {
+    const result = manifestProblems(m);
+    return Array.isArray(result) && result.every((problem) => typeof problem === 'string') ? undefined : `gave ${JSON.stringify(result)}, not a list of sentences`;
+  } catch (error) {
+    return `threw ${error.name}: ${error.message}`;
+  }
+}
+
+/** The name of the place `key` of `holder`, the holder being at `at`: `platforms.linux-x64.tools.hugin.parts[1]`. */
+function placeName(holder, key, at) {
+  if (Array.isArray(holder)) return `${at}[${key}]`;
+  return at === '' ? key : `${at}.${key}`;
+}
+
+/**
+ * Puts each bad value at each place of `m` in turn (every field of every object and every entry of every list), checks the contract each time and puts
+ * the value back. A place inside one platform is checked on the top-level fields and that platform alone: `manifestProblems` checks each platform by
+ * itself, from its own entry and the top-level fields, and the other platforms are unchanged (this keeps the walk to about a second).
+ * @returns {{ places: number, failures: string[] }} how many places were tried, and one line per break: the place, the value and what happened
+ */
+function walkWithBadValues(m) {
+  const failures = [];
+  let places = 0;
+  const visit = (holder, at, checked) => {
+    for (const key of Object.keys(holder)) {
+      const place = placeName(holder, key, at);
+      const value = holder[key];
+      places += 1;
+      for (const [shown, bad] of BAD_VALUES) {
+        holder[key] = bad;
+        const broken = contractBreak(checked);
+        if (broken !== undefined) failures.push(`${place} = ${shown} ${broken}`);
+      }
+      holder[key] = value;
+      if (value === null || typeof value !== 'object') continue;
+      visit(value, place, at === 'platforms' ? { ...m, platforms: { [key]: value } } : checked);
+    }
+  };
+  visit(m, '', m);
+  return { places, failures };
+}
+
+describe('the check gives sentences and never throws, whatever one value of the manifest is', () => {
+  const outcome = (change) => {
+    const m = win();
+    change(m);
+    try {
+      return manifestProblems(m);
+    } catch (error) {
+      return `threw ${error.name}: ${error.message}`;
+    }
+  };
+
+  /** The values that are no object, each with the way a failure names it. */
+  const NO_OBJECTS = [...BAD_VALUES.filter(([shown]) => shown !== '{}'), ['true', true]];
+
+  it('a tool another tool borrows its runtime from, when it is not an object: the borrower says so', () => {
+    assert.equal(manifest.platforms['win32-x64'].tools.dnglab.runtime.fromTool, 'hugin');
+    for (const [shown, bad] of NO_OBJECTS) {
+      const after = outcome((m) => {
+        m.platforms['win32-x64'].tools.hugin = bad;
+      });
+      assert.deepEqual(after, ['win32-x64/dnglab.runtime.fromTool names hugin, which is not an object', 'win32-x64.tools.hugin is not an object'], shown);
+    }
+  });
+
+  it("an entry of Node's files that is not an object", () => {
+    for (const [shown, bad] of NO_OBJECTS) {
+      const windows = outcome((m) => {
+        m.platforms['win32-x64'].node.files[0] = bad;
+      });
+      assert.deepEqual(windows, ['win32-x64/node.files[0] is not an object (a files entry has from or find, and to)', "win32-x64/node.files keeps no node.exe (the program and Node's licence travel together)"], shown);
+      const linux = outcome((m) => {
+        m.platforms['linux-x64'].node.files[1] = bad;
+      });
+      assert.deepEqual(linux, ['linux-x64/node.files[1] is not an object (a files entry has from, and to)', "linux-x64/node.files keeps no LICENSE (the program and Node's licence travel together)"], shown);
+    }
+  });
+
+  it('an allowedHosts that is not a list gives its one sentence and no other', () => {
+    for (const [shown, bad] of [['null', null], ['5', 5], ['"github.com"', 'github.com'], ['{}', {}], ['true', true]]) {
+      const after = outcome((m) => {
+        m.allowedHosts = bad;
+      });
+      assert.deepEqual(after, ['allowedHosts is a non-empty list of host names (no scheme, no path)'], shown);
+    }
+  });
+
+  it('a provides that is not a list gives its sentence, on a tool with alsoChecks and on the bz2 tool', () => {
+    for (const [shown, bad] of [['5', 5], ['{}', {}], ['true', true], ['null', null], ['"restic"', 'restic']]) {
+      const hugin = outcome((m) => {
+        m.platforms['win32-x64'].tools.hugin.provides = bad;
+      });
+      assert.deepEqual(hugin, ['win32-x64/hugin.provides is a non-empty list of program names'], shown);
+      const restic = outcome((m) => {
+        m.platforms['linux-x64'].tools.restic.provides = bad;
+      });
+      assert.deepEqual(restic, ['linux-x64/restic.provides is a non-empty list of program names'], shown);
+    }
+  });
+
+  it('walks the manifest, putting each bad value at each place in turn: every time the result is a list of sentences', () => {
+    // Each set keeps its first two parts (base-files with its keep, and one other): its long list repeats one shape, and every call reads all of it.
+    const m = win();
+    for (const platform of Object.values(m.platforms)) {
+      for (const tool of Object.values(platform.tools)) if (tool.kind === 'deb-set') tool.parts = tool.parts.slice(0, 2);
+    }
+    assert.deepEqual(manifestProblems(m), [], 'the shortened sets are still sound');
+    const { places, failures } = walkWithBadValues(m);
+    assert.deepEqual(failures, []);
+    assert.ok(places > 500, `${places} places walked`);
+    assert.deepEqual(manifestProblems(m), [], 'every value was put back');
+  });
+});
