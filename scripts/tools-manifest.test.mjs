@@ -766,6 +766,19 @@ describe('the licence text of every shipped program (licenceFiles)', () => {
       assert.match(after('linux-arm64', (_, m) => (nodeOf(m, 'linux-arm64').licenceFiles = [{ kept: 'LICENSE' }])), /linux-arm64\/node\.licenceFiles is refused/);
     });
 
+    it('a download or a kept path named like the marker at the top of the tool folder, in any letter case; the same name in a subfolder is allowed', () => {
+      const MARKER_SENTENCE = (field) => new RegExp(`${field} names the marker \\(\\.aim-tool\\.json\\), which the fetch writes last to say the tool is complete: give the text another name`);
+      for (const name of [MARKER, '.AIM-TOOL.JSON', '.Aim-Tool.Json']) {
+        assert.match(text((e) => (e.to = name)), MARKER_SENTENCE('win32-x64/rclone\\.licenceFiles\\[0\\]\\.to'), name);
+        assert.match(after('win32-x64', (tools) => (tools.hugin.licenceFiles = [{ kept: name }])), MARKER_SENTENCE('win32-x64/hugin\\.licenceFiles\\[0\\]\\.kept'), name);
+        assert.match(after('win32-x64', (tools) => (tools.restic.licenceFiles = [{ kept: name }])), MARKER_SENTENCE('win32-x64/restic\\.licenceFiles\\[0\\]\\.kept'), name);
+      }
+      for (const name of [`share/${MARKER}`, `doc/${MARKER.toUpperCase()}`, `${MARKER}.txt`, `x${MARKER}`]) {
+        assert.equal(text((e) => (e.to = name)), '', name);
+        assert.equal(after('win32-x64', (tools) => (tools.hugin.licenceFiles = [{ kept: name }])), '', name);
+      }
+    });
+
     it('a text with the same URL in two tools is no problem: each tool says its own', () => {
       assert.equal(after('win32-x64', (tools) => (tools.restic.licenceFiles = [{ ...TEXTS.rclone, to: 'LICENSE' }])), '');
     });

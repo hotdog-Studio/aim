@@ -414,6 +414,11 @@ function runtimeProblems(label, entry, tools = {}) {
 
 /** The folder of the common licence texts (`/usr/share/common-licenses`) that the copyright files of Debian and Ubuntu packages point to, which `base-files` carries. */
 const COMMON_LICENCES = 'usr/share/common-licenses';
+/** The sentence for a licence text that would take the marker's name (the fetch writes the marker last, in the tool folder's top, to say the tool is complete). */
+const markerNamed = (where) => `${where} names the marker (${MARKER}), which the fetch writes last to say the tool is complete: give the text another name`;
+/** Whether `p` is the marker's name at the top of the tool folder, in any letter case (on NTFS `.AIM-TOOL.JSON` is the same file). */
+const isMarkerName = (p) => p.toLowerCase() === MARKER;
+
 /** The five fields of a licence entry that the fetch downloads (a kept one has `kept` alone). */
 const LICENCE_FIELDS = new Set(['url', 'sha256', 'size', 'to', 'readOn']);
 
@@ -426,6 +431,7 @@ function licenceSizeProblems(at, size) {
 /** Where a downloaded text lands: a safe relative path that no kept file, no unpacked program and no other entry of the list takes. `taken` holds the paths the earlier entries took. */
 function licenceToProblems(at, to, tool, taken) {
   if (!safeRelative(to)) return [`${at}.to ${JSON.stringify(to)} is not a safe relative path`];
+  if (isMarkerName(to)) return [markerNamed(`${at}.to`)];
   const keptFiles = Array.isArray(tool.files) ? tool.files.map((file) => file.to) : [];
   let problem;
   if (keptFiles.includes(to)) problem = `${at}.to ${JSON.stringify(to)} is the path of a file the tool keeps (files[].to)`;
@@ -449,6 +455,7 @@ function licenceDownloadProblems(at, entry, tool, manifest, taken) {
 function licenceKeptProblems(at, kept, tool, taken) {
   const named = `${at}.kept ${JSON.stringify(kept)}`;
   if (!safeRelative(kept)) return [`${named} is not a safe relative path`];
+  if (isMarkerName(kept)) return [markerNamed(`${at}.kept`)];
   if (taken.has(kept)) return [`${named} is named twice`];
   taken.add(kept);
   if (tool.kind === 'bz2') return [`${named}: a bz2 tool unpacks one program and keeps no other file`];
