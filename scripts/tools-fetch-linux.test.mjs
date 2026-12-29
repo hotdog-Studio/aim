@@ -50,14 +50,18 @@ const FFMPEG = fakeTar({ 'ff/bin/ffmpeg': { data: 'FFMPEG', mode: 0o755 }, 'ff/b
 const RCLONE = makeZip([{ name: 'rclone-1/rclone', data: 'RCLONE', unixMode: 0o100755 }, { name: 'rclone-1/README.txt', data: 'readme' }]);
 const RESTIC = fakeBz2('RESTIC');
 const DNGLAB = fakeDeb({ 'usr/bin/dnglab': { data: 'DNGLAB', mode: 0o755 }, 'usr/share/doc/dnglab/copyright': 'c' });
+/** The package every set takes the common licence texts from: only its `usr/share/common-licenses` (and its copyright file) stays, the rest of it is left out. */
+const BASE_FILES = fakeDeb({ 'usr/share/common-licenses/GPL-3': 'THE GPL-3', 'usr/share/common-licenses/Apache-2.0': 'THE APACHE-2.0', 'etc/issue': 'Ubuntu', 'etc/os-release': 'NAME=Ubuntu', 'usr/share/base-files/motd': 'motd', 'usr/share/doc/base-files/copyright': 'BASE COPYRIGHT' });
 const PART_BYTES = {
-  'hugin-tools': fakeDeb({ 'usr/bin/pto_gen': { data: 'PTO', mode: 0o755 }, 'usr/bin/nona': { data: 'NONA', mode: 0o755 }, 'usr/bin/pto_var': { data: 'VAR', mode: 0o755 }, 'usr/lib/x86_64-linux-gnu/libhugin.so.1': 'LIBHUGIN', 'usr/share/doc/hugin-tools/copyright': 'COPY', 'usr/share/man/man1/pto_gen.1.gz': 'MAN' }),
+  'hugin-tools': fakeDeb({ 'usr/bin/pto_gen': { data: 'PTO', mode: 0o755 }, 'usr/bin/nona': { data: 'NONA', mode: 0o755 }, 'usr/bin/pto_var': { data: 'VAR', mode: 0o755 }, 'usr/lib/x86_64-linux-gnu/libhugin.so.1': 'LIBHUGIN', 'usr/share/doc/hugin-tools/copyright': 'COPY\nOn Debian systems the full text is in /usr/share/common-licenses/GPL-3.\n', 'usr/share/man/man1/pto_gen.1.gz': 'MAN' }),
   libaec0: fakeDeb({ 'usr/lib/x86_64-linux-gnu/libaec.so.0': 'LIBAEC', 'usr/share/doc/libaec0/copyright': 'COPY2' }),
   libgomp1: fakeDeb({ 'usr/lib/x86_64-linux-gnu/libgomp.so.1': 'LIBGOMP' }),
+  'base-files': BASE_FILES,
 };
 
-/** A licence text the stand-in bz2 tool would download (its fetch is not exercised here). */
-const STAND_IN_TEXT = { url: 'https://example.org/LICENSE', sha256: 'a'.repeat(64), size: 100, to: 'LICENSE', readOn: '2026-12-29' };
+/** The licence text of the bz2 tool, which it downloads (from the `--from` folder here, as `restic-LICENSE`). */
+const RESTIC_TEXT = Buffer.from('RESTIC LICENCE\n');
+const STAND_IN_TEXT = { url: 'https://example.org/restic-LICENSE', sha256: sha(RESTIC_TEXT), size: RESTIC_TEXT.length, to: 'LICENSE', readOn: '2026-12-29' };
 
 /** The Debian part of a made-up set. */
 const partOf = (name, bytes) => ({
@@ -71,7 +75,7 @@ const partOf = (name, bytes) => ({
 
 /** The files the manifest names, written to the `--from` folder. */
 function writeDownloads(extra = {}) {
-  const files = { 'node-v1-linux-x64.tar.gz': NODE, 'ffmpeg-1.tar.xz': FFMPEG, 'rclone-1.zip': RCLONE, 'restic_1_linux_amd64.bz2': RESTIC, 'dnglab_1_amd64.deb': DNGLAB, ...extra };
+  const files = { 'node-v1-linux-x64.tar.gz': NODE, 'ffmpeg-1.tar.xz': FFMPEG, 'rclone-1.zip': RCLONE, 'restic_1_linux_amd64.bz2': RESTIC, 'dnglab_1_amd64.deb': DNGLAB, 'restic-LICENSE': RESTIC_TEXT, ...extra };
   for (const [name, bytes] of Object.entries(PART_BYTES)) files[`${name}_1.0-1_amd64.deb`] = bytes;
   for (const [name, bytes] of Object.entries(files)) writeFileSync(path.join(from, name), bytes);
 }
@@ -79,7 +83,7 @@ function writeDownloads(extra = {}) {
 /** A linux-x64 manifest of one tool of each kind, over the fixtures. */
 function manifestFor({ hugin = {} } = {}) {
   const archive = (kind, file, bytes, fields) => own(fields.provides, { kind, url: `https://example.org/${file}`, file, sha256: sha(bytes), size: bytes.length, ...fields.rest });
-  const parts = Object.entries(PART_BYTES).map(([name, bytes]) => (name === 'hugin-tools' ? { ...partOf(name, bytes), keep: ['usr/share/common-licenses'] } : partOf(name, bytes)));
+  const parts = Object.entries(PART_BYTES).map(([name, bytes]) => (name === 'base-files' ? { ...partOf(name, bytes), keep: ['usr/share/common-licenses'] } : partOf(name, bytes)));
   return {
     schema: 1,
     allowedHosts: ['example.org', 'nodejs.org', 'snapshot.debian.org'],
@@ -142,7 +146,7 @@ describe('tools:fetch for a Linux key, from a folder of downloads, with no netwo
     assert.equal(readFileSync(path.join(platformDir(), 'node', 'bin', 'node'), 'utf8'), 'NODE');
     assert.deepEqual(folderNames(path.join(platformDir(), 'node')), ['.aim-tool.json', 'LICENSE', 'bin', 'bin/node']);
     assert.deepEqual(folderNames(path.join(platformDir(), 'ffmpeg')), ['.aim-tool.json', 'bin', 'bin/ffmpeg', 'bin/ffprobe']);
-    assert.deepEqual(folderNames(path.join(platformDir(), 'restic')), ['.aim-tool.json', 'restic']);
+    assert.deepEqual(folderNames(path.join(platformDir(), 'restic')), ['.aim-tool.json', 'LICENSE', 'restic']);
     assert.deepEqual(folderNames(path.join(platformDir(), 'dnglab')), ['.aim-tool.json', 'dnglab']);
     assert.equal(readFileSync(path.join(platformDir(), 'rclone', 'rclone'), 'utf8'), 'RCLONE');
     assert.equal(existsSync(path.join(platformDir(), 'hugin', 'usr', 'bin', 'pto_gen')), true, 'Debian\'s layout is kept');
@@ -156,7 +160,8 @@ describe('tools:fetch for a Linux key, from a folder of downloads, with no netwo
     const manifest = manifestFor();
     await fetchTools(options(), depsFor(manifest).deps);
     const ffmpeg = marker('ffmpeg');
-    assert.deepEqual(Object.keys(ffmpeg), ['schema', 'tool', 'version', 'kind', 'sha256', 'sourceUrl', 'archiveBytes', 'fetchedAt', 'files']);
+    assert.deepEqual(Object.keys(ffmpeg), ['schema', 'tool', 'version', 'kind', 'sha256', 'sourceUrl', 'archiveBytes', 'fetchedAt', 'files', 'licenceFiles']);
+    assert.deepEqual(ffmpeg.licenceFiles, [{ path: 'bin/ffmpeg', sha256: sha('FFMPEG') }]);
     assert.equal(ffmpeg.sha256, sha(FFMPEG));
     assert.deepEqual(ffmpeg.files.map((f) => f.to), ['bin/ffmpeg', 'bin/ffprobe']);
     const hugin = marker('hugin');
@@ -165,7 +170,7 @@ describe('tools:fetch for a Linux key, from a folder of downloads, with no netwo
     assert.equal(hugin.sha256, archiveIdentity(manifest.platforms['linux-x64'].tools.hugin), 'the identity is a hash over the sorted part hashes');
     assert.equal(hugin.sourceUrl, undefined, 'a set has no URL of its own');
     assert.deepEqual(hugin.run, { libraryPath: ['usr/lib/x86_64-linux-gnu', 'lib/x86_64-linux-gnu', 'usr/lib/hugin'], path: ['usr/bin'] });
-    assert.deepEqual(hugin.parts.map((p) => [p.name, p.copyright]), [['hugin-tools', true], ['libaec0', true], ['libgomp1', false]], 'a package with no copyright file of its own is said so');
+    assert.deepEqual(hugin.parts.map((p) => [p.name, p.copyright]), [['hugin-tools', true], ['libaec0', true], ['libgomp1', false], ['base-files', true]], 'a package with no copyright file of its own is said so');
     assert.deepEqual(hugin.parts.map((p) => p.sha256), manifest.platforms['linux-x64'].tools.hugin.parts.map((p) => p.sha256));
     assert.equal(hugin.archiveBytes, Object.values(PART_BYTES).reduce((sum, bytes) => sum + bytes.length, 0));
     assert.equal(hugin.files[0].to, '.');
@@ -258,7 +263,7 @@ describe('tools:fetch for a Linux key, from a folder of downloads, with no netwo
   it('keeps every file of --from and removes none after a set is merged', async () => {
     writeDownloads();
     await fetchTools(options({ only: ['hugin'] }), depsFor(manifestFor()).deps);
-    assert.deepEqual(readdirSync(from).filter((n) => n.endsWith('.deb')).length, 4);
+    assert.deepEqual(readdirSync(from).filter((n) => n.endsWith('.deb')).length, 5);
   });
 
   it('fails the program that is not there, with the package to install, before anything is downloaded or created', async () => {
@@ -327,11 +332,11 @@ describe('tools:fetch for a Linux key, from a folder of downloads, with no netwo
     deps.sleep = (ms) => Promise.resolve(slept.push(ms));
     const done = await fetchTools({ ...options({ only: ['hugin'] }), from: undefined }, deps);
     assert.equal(done.exitCode, 0, JSON.stringify(done.results));
-    assert.deepEqual(seen, [parts[0].url, parts[1].url, parts[2].url, parts[2].url, parts[2].url], 'parts 1 and 2 once each, part 3 three times');
+    assert.deepEqual(seen, [parts[0].url, parts[1].url, parts[2].url, parts[2].url, parts[2].url, parts[3].url], 'parts 1 and 2 once each, part 3 three times, then part 4');
     assert.deepEqual(slept, [5000, 20_000]);
     assert.equal(progress.filter((l) => /libgomp1_1\.0-1_amd64\.deb: attempt \d of 3 failed \(read ECONNRESET\)/.test(l)).length, 2);
-    assert.equal(unpack.calls.length, 3, 'each package was unpacked once');
-    assert.equal(marker('hugin').parts.length, 3);
+    assert.equal(unpack.calls.length, 4, 'each package was unpacked once');
+    assert.equal(marker('hugin').parts.length, 4);
     assert.equal(existsSync(path.join(platformDir(), 'hugin', 'usr', 'lib', 'x86_64-linux-gnu', 'libaec.so.0')), true, 'a package merged before the failures is in the folder');
   });
 
@@ -481,7 +486,7 @@ describe('tools:fetch for a Linux key, from a folder of downloads, with no netwo
     assert.match(text, /ffmpeg 1\.0: .* the system's tar and xz/);
     assert.match(text, /restic 1\.0: .* the system's bzip2/);
     assert.match(text, /dnglab 1\.0: .* the system's dpkg-deb -x, the named members only/);
-    assert.match(text, /hugin 1\.0: 3 Debian packages from snapshot\.debian\.org \(.* MB, the system's dpkg-deb -x on each package, merged into one folder, set identity SHA-256 [0-9a-f]{12}\.\.\.\)/);
+    assert.match(text, /hugin 1\.0: 4 Debian packages from snapshot\.debian\.org \(.* MB, the system's dpkg-deb -x on each package, merged into one folder, set identity SHA-256 [0-9a-f]{12}\.\.\.\)/);
     assert.match(text, /total download: up to /);
     assert.equal(existsSync(platformDir()), false);
   });
@@ -507,5 +512,112 @@ describe('tools:fetch for a Linux key, from a folder of downloads, with no netwo
     });
     await fetchTools(options({ only: ['restic'] }), depsFor(manifestFor(), { unpack }).deps);
     assert.deepEqual(seen, [true]);
+  });
+});
+
+describe('the licence texts of a Linux tool and of a set', () => {
+  /** The manifest with the copyright file of `hugin-tools` replaced by `text`, and the file of the part written to the `--from` folder. */
+  function withCopyright(text) {
+    const manifest = manifestFor();
+    const bytes = fakeDeb({ 'usr/bin/pto_gen': { data: 'PTO', mode: 0o755 }, 'usr/bin/nona': { data: 'NONA', mode: 0o755 }, 'usr/bin/pto_var': { data: 'VAR', mode: 0o755 }, 'usr/share/doc/hugin-tools/copyright': text });
+    manifest.platforms['linux-x64'].tools.hugin.parts[0] = partOf('hugin-tools', bytes);
+    writeDownloads();
+    writeFileSync(path.join(from, 'hugin-tools_1.0-1_amd64.deb'), bytes);
+    return manifest;
+  }
+
+  it('keeps only usr/share/common-licenses and its own copyright file of a package whose part has keep, and every file of the others', async () => {
+    writeDownloads();
+    const done = await fetchTools(options({ only: ['hugin'] }), depsFor(manifestFor()).deps);
+    assert.equal(done.exitCode, 0, JSON.stringify(done.results));
+    const hugin = path.join(platformDir(), 'hugin');
+    assert.deepEqual(folderNames(path.join(hugin, 'usr', 'share', 'common-licenses')), ['Apache-2.0', 'GPL-3']);
+    assert.equal(readFileSync(path.join(hugin, 'usr', 'share', 'common-licenses', 'GPL-3'), 'utf8'), 'THE GPL-3');
+    assert.equal(readFileSync(path.join(hugin, 'usr', 'share', 'doc', 'base-files', 'copyright'), 'utf8'), 'BASE COPYRIGHT', 'its own copyright file stays, as every package\'s does');
+    for (const gone of ['etc', 'usr/share/base-files']) assert.equal(existsSync(path.join(hugin, ...gone.split('/'))), false, `${gone} of base-files is left out`);
+    assert.equal(existsSync(path.join(hugin, 'usr', 'bin', 'pto_gen')), true, 'a package without keep keeps all it keeps today');
+    assert.equal(existsSync(path.join(hugin, 'usr', 'lib', 'x86_64-linux-gnu', 'libhugin.so.1')), true);
+    assert.equal(marker('hugin').parts.at(-1).name, 'base-files');
+  });
+
+  it('leaves only the copyright file of a part with keep when the set does not keep copyright files', async () => {
+    writeDownloads();
+    const manifest = manifestFor({ hugin: { keepCopyright: false, ships: false } });
+    const done = await fetchTools(options({ only: ['hugin'] }), depsFor(manifest).deps);
+    assert.equal(done.exitCode, 0, JSON.stringify(done.results));
+    assert.equal(existsSync(path.join(platformDir(), 'hugin', 'usr', 'share', 'doc')), false);
+    assert.equal(existsSync(path.join(platformDir(), 'hugin', 'usr', 'share', 'common-licenses', 'GPL-3')), true);
+  });
+
+  it('passes the pointer check when every text a kept copyright file names is in the set (a name that ends a sentence has its dot dropped)', async () => {
+    const manifest = withCopyright('See /usr/share/common-licenses/GPL-3. Also /usr/share/common-licenses/Apache-2.0, and "/usr/share/common-licenses/GPL-3".\n');
+    const done = await fetchTools(options({ only: ['hugin'] }), depsFor(manifest).deps);
+    assert.equal(done.exitCode, 0, JSON.stringify(done.results));
+    assert.equal(done.results[0].status, 'fetched');
+  });
+
+  it('fails the set naming the package and the text when a kept copyright file points to a text the set does not carry, and puts nothing in place', async () => {
+    const manifest = withCopyright('This package is under /usr/share/common-licenses/MPL-1.1.\n');
+    const done = await fetchTools(options({ only: ['hugin'] }), depsFor(manifest).deps);
+    assert.equal(done.exitCode, 1);
+    assert.equal(done.results[0].status, 'failed');
+    assert.match(done.results[0].message, /hugin: hugin-tools's copyright file points to \/usr\/share\/common-licenses\/MPL-1\.1, which the set does not carry$/);
+    assert.equal(existsSync(path.join(platformDir(), 'hugin')), false);
+    assert.deepEqual(readdirSync(platformDir()).filter((n) => n.startsWith('.tmp-')), []);
+  });
+
+  it('says each missing text once for each package that names it, and reads a name by its letters, digits, dot, plus and minus', async () => {
+    const manifest = withCopyright('A /usr/share/common-licenses/LGPL-2.1+ B /usr/share/common-licenses/GFDL-1.3. C /usr/share/common-licenses/LGPL-2.1+ D /usr/share/common-licenses/GPL-3');
+    const done = await fetchTools(options({ only: ['hugin'] }), depsFor(manifest).deps);
+    const lines = done.results[0].message.split('; ');
+    assert.equal(lines.length, 2, done.results[0].message);
+    assert.match(lines[0], /hugin-tools's copyright file points to \/usr\/share\/common-licenses\/LGPL-2\.1\+, which the set does not carry$/);
+    assert.match(lines[1], /hugin-tools's copyright file points to \/usr\/share\/common-licenses\/GFDL-1\.3, which the set does not carry$/);
+  });
+
+  it('does not read the copyright file of a package whose copyright file did not stay (a package with no file of its own is no pointer)', async () => {
+    const manifest = manifestFor();
+    const bytes = fakeDeb({ 'usr/lib/x86_64-linux-gnu/libgomp.so.1': 'LIBGOMP', 'usr/share/doc/libgomp1/README': 'see /usr/share/common-licenses/MPL-1.1' });
+    manifest.platforms['linux-x64'].tools.hugin.parts[2] = partOf('libgomp1', bytes);
+    writeDownloads();
+    writeFileSync(path.join(from, 'libgomp1_1.0-1_amd64.deb'), bytes);
+    const done = await fetchTools(options({ only: ['hugin'] }), depsFor(manifest).deps);
+    assert.equal(done.exitCode, 0, JSON.stringify(done.results));
+  });
+
+  it('refuses a set that is in place but whose common licence texts are gone, as a missing program is', async () => {
+    writeDownloads();
+    const manifest = manifestFor();
+    await fetchTools(options({ only: ['hugin'] }), depsFor(manifest).deps);
+    rmSync(path.join(platformDir(), 'hugin', 'usr', 'share', 'common-licenses'), { recursive: true });
+    const run = depsFor(manifest);
+    const done = await fetchTools(options({ only: ['hugin'] }), run.deps);
+    assert.equal(done.results[0].status, 'refused');
+    assert.match(done.results[0].message, /lacks its licence text usr\/share\/common-licenses although its marker says it is complete/);
+    assert.equal(run.unpack.calls.length, 0);
+  });
+
+  it('puts the text a bz2 tool downloads beside its program, and a --from file named <tool>-<file> is what it reads', async () => {
+    writeDownloads();
+    const done = await fetchTools(options({ only: ['restic'] }), depsFor(manifestFor()).deps);
+    assert.equal(done.exitCode, 0, JSON.stringify(done.results));
+    assert.deepEqual(folderNames(path.join(platformDir(), 'restic')), ['.aim-tool.json', 'LICENSE', 'restic']);
+    assert.equal(readFileSync(path.join(platformDir(), 'restic', 'LICENSE'), 'utf8'), RESTIC_TEXT.toString());
+    assert.deepEqual(marker('restic').licenceFiles, [{ path: 'LICENSE', sha256: sha(RESTIC_TEXT) }]);
+  });
+
+  it('adds the text to a restic folder fetched before it, without unpacking the program again', async () => {
+    writeDownloads();
+    const old = manifestFor();
+    delete old.platforms['linux-x64'].tools.restic.licenceFiles;
+    old.platforms['linux-x64'].tools.restic.ships = false;
+    await fetchTools(options({ only: ['restic'] }), depsFor(old).deps);
+    assert.equal(existsSync(path.join(platformDir(), 'restic', 'LICENSE')), false);
+    const run = depsFor(manifestFor());
+    const done = await fetchTools(options({ only: ['restic'] }), run.deps);
+    assert.equal(done.results[0].status, 'skipped');
+    assert.match(done.results[0].message, /already in place .*; its licence texts were added$/);
+    assert.equal(run.unpack.calls.length, 0, 'bzip2 was not run again');
+    assert.equal(readFileSync(path.join(platformDir(), 'restic', 'LICENSE'), 'utf8'), RESTIC_TEXT.toString());
   });
 });

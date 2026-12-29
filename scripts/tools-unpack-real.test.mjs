@@ -14,6 +14,7 @@ import { afterEach, beforeEach, describe, it } from 'node:test';
 import { createHash } from 'node:crypto';
 import { promisify } from 'node:util';
 import { fetchTools } from './tools-fetch.mjs';
+import { pointerProblems } from './tools-licence.mjs';
 import { MARKER } from './tools-manifest.mjs';
 import { createSetUnpacker, resolveSystemTools, SYSTEM_DIRS, unpackBz2, unpackEnv, unpackMembers } from './tools-unpack.mjs';
 
@@ -226,6 +227,30 @@ describe('a set of Debian packages, with the real dpkg-deb: the links rule', { s
     assert.equal(existsSync(path.join(stage, 'usr', 'share', 'man')), false);
     assert.equal(readFileSync(path.join(stage, 'usr', 'share', 'doc', 'libb', 'copyright'), 'utf8'), 'C2');
     assert.equal(done.kept, 9, 'the files and the links that stay: 3 and 2 links of the first package, 2 and 2 links of the second');
+  });
+
+  it('keeps of a part with keep only the files and links under its folders, and its own copyright file (a link outside them goes too, and the folders above a kept file are made)', async () => {
+    const base = makeDeb('base-files', { 'usr/share/common-licenses/GPL-3': 'THE GPL-3', 'usr/share/common-licenses/Apache-2.0': 'THE APACHE', 'etc/issue': 'Ubuntu', 'usr/share/base-files/motd': 'motd', 'usr/share/doc/base-files/copyright': 'BC' }, { 'usr/share/common-licenses/GPL': 'GPL-3', 'usr/share/base-files/to-issue': '../../../etc/issue' });
+    const areasOf = areas();
+    const keep = createSetUnpacker({ tool, ...areasOf, tools: TOOLS, run });
+    await keep.add({ ...partOf('base-files', base).part, keep: ['usr/share/common-licenses'] }, base);
+    await keep.finish();
+    assert.deepEqual(names(areasOf.stage), ['usr', 'usr/share', 'usr/share/common-licenses', 'usr/share/common-licenses/Apache-2.0', 'usr/share/common-licenses/GPL', 'usr/share/common-licenses/GPL-3', 'usr/share/doc', 'usr/share/doc/base-files', 'usr/share/doc/base-files/copyright']);
+    assert.equal(readFileSync(path.join(areasOf.stage, 'usr', 'share', 'common-licenses', 'GPL'), 'utf8'), 'THE GPL-3', 'a link between two texts of the folder stays and leads to the text');
+  });
+
+  it('checks the pointers of a kept copyright file against the real merge: a name that is a link to a text is carried, a link that leads to nothing or to a folder is not', async () => {
+    const base = makeDeb('base-files', { 'usr/share/common-licenses/GPL-3': 'THE GPL-3', 'usr/share/common-licenses/LGPL-3': 'THE LGPL', 'usr/share/doc/base-files/copyright': 'BC' }, { 'usr/share/common-licenses/GPL': 'GPL-3', 'usr/share/common-licenses/LGPL': 'LGPL-3', 'usr/share/common-licenses/NOTHING': 'not-there', 'usr/share/common-licenses/FOLDER': '.' });
+    const user = makeDeb('user', { 'usr/share/doc/user/copyright': 'See /usr/share/common-licenses/GPL, /usr/share/common-licenses/LGPL-3, /usr/share/common-licenses/NOTHING and /usr/share/common-licenses/FOLDER.' });
+    const areasOf = areas();
+    const set = createSetUnpacker({ tool, ...areasOf, tools: TOOLS, run });
+    await set.add({ ...partOf('base-files', base).part, keep: ['usr/share/common-licenses'] }, base);
+    await set.add(partOf('user', user).part, user);
+    await set.finish();
+    assert.deepEqual(await pointerProblems({ set: 'hugin', stage: areasOf.stage, packages: ['user'] }), [
+      "hugin: user's copyright file points to /usr/share/common-licenses/NOTHING, which the set does not carry",
+      "hugin: user's copyright file points to /usr/share/common-licenses/FOLDER, which the set does not carry",
+    ]);
   });
 
   it('refuses a link whose target leaves the folder: up, absolute, or through another link that goes up', async () => {

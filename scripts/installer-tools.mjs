@@ -19,6 +19,7 @@ import { createRequire } from 'node:module';
 import path from 'node:path';
 import { promisify } from 'node:util';
 import { removeWaiting } from './remove-waiting.mjs';
+import { missingTexts } from './tools-licence.mjs';
 import { MARKER, toolsOf } from './tools-manifest.mjs';
 
 const run = promisify(execFile);
@@ -91,18 +92,27 @@ export function lastFileOf(text) {
   return lastWithContent ?? last;
 }
 
+/** Stops the build, with the sentence that names the text and the folder, when the folder of tool `id` lacks a licence text its manifest entry names (a tool the manifest does not list is no tool to archive). */
+function refuseWithoutTexts({ folder, id, tool, key }) {
+  if (tool === undefined) throw new Error(`the manifest has no tool ${id} for ${key}: nothing is known of its licence text, so it is not archived`);
+  if (!existsSync(path.join(folder, MARKER))) throw new Error(`the server folder has no complete ${id} (${path.join(folder, MARKER)} is missing): the installer would carry no program for it; run corepack pnpm tools:fetch, then build again`);
+  const [first] = missingTexts(folder, tool);
+  if (first !== undefined) throw new Error(`${id}: its licence text ${first.path} is not in ${folder}; run corepack pnpm tools:fetch`);
+}
+
 /**
  * Makes one archive for each of `ids` from `<serverDir>/tools/<key>/<id>` in `outDir` (emptied first), the folder's contents with no folder name before them (the installer unpacks them into the tool's
  * folder). Returns `{ <id>: { file, last } }`: the archive's absolute path and the last file it holds (`lastFileOf`). A tool whose folder or marker is missing stops the build: the installer would
- * carry nothing for it. `archiver` is the packager's (`packagerArchiver()`), `say` gets one line for each archive.
+ * carry nothing for it. So does a tool whose folder lacks a licence text the manifest names (`tools`, the manifest's tools of `key`): a program the installer carries has its text, and no archive
+ * is made before every tool is looked at. `archiver` is the packager's (`packagerArchiver()`), `say` gets one line for each archive.
  */
-export async function makeToolArchives({ serverDir, key, ids, outDir, archiver = packagerArchiver(), say = () => undefined }) {
+export async function makeToolArchives({ serverDir, key, ids, tools, outDir, archiver = packagerArchiver(), say = () => undefined }) {
+  for (const id of ids) refuseWithoutTexts({ folder: path.join(serverDir, toolPath(key, id)), id, tool: tools?.[id], key });
   await removeWaiting(outDir);
   mkdirSync(outDir, { recursive: true });
   const made = {};
   for (const id of ids) {
     const folder = path.join(serverDir, toolPath(key, id));
-    if (!existsSync(path.join(folder, MARKER))) throw new Error(`the server folder has no complete ${id} (${path.join(folder, MARKER)} is missing): the installer would carry no program for it; run corepack pnpm tools:fetch, then build again`);
     const file = path.join(outDir, archiveNameOf(id));
     // in order: each archive is a whole 7-Zip run over a folder of up to a few hundred megabytes, and one at a time keeps the build's memory and its disk reads in check
     await archiver.archive('7z', file, folder, { ...toolArchiveOptions }); // NOSONAR S9382: in order (one 7-Zip run at a time)

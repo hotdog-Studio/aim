@@ -22,7 +22,7 @@ import { makeZip } from './test-zip.mjs';
 import { downloadFile } from './tools-download.mjs';
 import { buildingMarker, cleanLeftovers, fetchTools, findPython, main, measureTree, parseArgs, renameInto, STALE_MS, TEMP_SENTINEL, writeJson } from './tools-fetch.mjs';
 import { fakeMsiexec, fakePython } from './test-fake-tools.mjs';
-import { MARKER, readFetchState, STATE_FILE, vendorToolsDir } from './tools-manifest.mjs';
+import { LICENCE_MAX_BYTES, MARKER, readFetchState, STATE_FILE, vendorToolsDir } from './tools-manifest.mjs';
 
 const HERE = import.meta.dirname;
 const execFileAsync = promisify(execFile);
@@ -1777,5 +1777,276 @@ describe("AIM's own Node: fetched with the others, never a tool", () => {
     assert.ok(parseArgs(['--to']).error !== undefined);
     const out = execFileSync(process.execPath, [path.join(HERE, 'tools-fetch.mjs'), '--dry-run', '--for=win32-x64'], { encoding: 'utf8', timeout: 60_000 });
     assert.match(out, /node 24\.22\.3: https:\/\/nodejs\.org\/dist\/v24\.22\.3\/node-v24\.22\.3-win-x64.zip \(37\.8 MB, unzip, SHA-256 e612af99f626/);
+  });
+});
+
+// ── the licence texts ────────────────────────────────────────────────────────────────────────────────────────────────
+
+describe('the licence texts of a tool', () => {
+  const TEXT = Buffer.from('THE LICENCE TEXT\n');
+  const OTHER_TEXT = Buffer.from('THE LICENCE TEXZ\n');
+  const markerOf = (name) => JSON.parse(readFileSync(path.join(platformDir(), name, MARKER), 'utf8'));
+  /** Everything under the platform folder with its content, as a snapshot a test compares before and after. */
+  const snapshot = () => sorted(readdirSync(platformDir(), { recursive: true })).map((p) => `${p}:${statSync(path.join(platformDir(), p)).isFile() ? readFileSync(path.join(platformDir(), p), 'utf8') : 'dir'}`);
+
+  /** `manifest` with alpha naming its kept program and a text it downloads (`/alpha-LICENSE`), as one file in its folder. */
+  function withText(manifest, over = {}) {
+    manifest.platforms['win32-x64'].tools.alpha.licenceFiles = [
+      { kept: 'alpha.exe' },
+      { url: server.url('/alpha-LICENSE'), sha256: sha(TEXT), size: TEXT.length, to: 'LICENSE', readOn: '2026-12-29', ...over },
+    ];
+    served.set('/alpha-LICENSE', TEXT);
+    return manifest;
+  }
+
+  describe('a fetch', () => {
+    it('writes a text it downloads beside the program, lists it and the kept ones in the marker, and asks the downloader for it with the text\'s own cap, size and the manifest\'s hosts', async () => {
+      const asked = [];
+      const download = (options) => {
+        asked.push(options);
+        return downloadFile(options);
+      };
+      const manifest = withText(serveGood());
+      const { exitCode, lines, results } = await runFetch(manifest, { only: ['alpha'] }, { deps: { download } });
+      assert.equal(exitCode, 0, lines.join('\n'));
+      assert.deepEqual(statuses(results), { alpha: 'fetched' });
+      assert.deepEqual(server.requests, ['/alpha.zip', '/alpha-LICENSE']);
+      assert.deepEqual(readFileSync(path.join(platformDir(), 'alpha', 'LICENSE')), TEXT);
+      assert.deepEqual(markerOf('alpha').licenceFiles, [{ path: 'alpha.exe', sha256: sha('ALPHA-EXE') }, { path: 'LICENSE', sha256: sha(TEXT) }]);
+      const [, textRequest] = asked;
+      assert.equal(textRequest.url, server.url('/alpha-LICENSE'));
+      assert.equal(textRequest.maxBytes, LICENCE_MAX_BYTES);
+      assert.equal(textRequest.expectedSize, TEXT.length);
+      assert.deepEqual(textRequest.allowedHosts, manifest.allowedHosts);
+      assert.deepEqual(textRequest.redirectHosts, manifest.redirectHosts);
+      assert.deepEqual(readdirSync(platformDir()).filter((n) => n.startsWith('.tmp-')), [], 'no temporary folder is left');
+    });
+
+    it('writes a text into a folder of its own below the tool\'s folder', async () => {
+      const manifest = withText(serveGood(), { to: 'doc/licences/LICENSE-ALPHA' });
+      const done = await runFetch(manifest, { only: ['alpha'] });
+      assert.equal(done.exitCode, 0, done.lines.join('\n'));
+      assert.deepEqual(readFileSync(path.join(platformDir(), 'alpha', 'doc', 'licences', 'LICENSE-ALPHA')), TEXT);
+      assert.deepEqual(markerOf('alpha').licenceFiles.map((entry) => entry.path), ['alpha.exe', 'doc/licences/LICENSE-ALPHA']);
+    });
+
+    it('fails the tool as a program mismatch does when the text\'s hash differs, and leaves no folder, no marker and no temporary folder', async () => {
+      const manifest = withText(serveGood());
+      served.set('/alpha-LICENSE', OTHER_TEXT);
+      const { exitCode, results, lines } = await runFetch(manifest, { only: ['alpha'] });
+      assert.equal(exitCode, 1);
+      assert.deepEqual(statuses(results), { alpha: 'failed' });
+      assert.match(lines[0], /SHA-256 mismatch: the manifest says [0-9a-f]{64}, the file hashes to [0-9a-f]{64}/);
+      assert.equal(existsSync(path.join(platformDir(), 'alpha')), false);
+      assert.deepEqual(readdirSync(platformDir()).filter((n) => n.startsWith('.tmp-')), []);
+    });
+
+    it('fails the tool when the text\'s size is not the manifest\'s, and leaves no folder', async () => {
+      const wrongSize = await runFetch(withText(serveGood(), { size: TEXT.length + 1 }), { only: ['alpha'] });
+      assert.equal(wrongSize.results[0].status, 'failed');
+      assert.equal(existsSync(path.join(platformDir(), 'alpha')), false);
+    });
+
+    it('fails the tool, with the sentence, when a text its folder should keep is not in what its download holds (a missing file, a folder), and is not told as "did not unpack"', async () => {
+      for (const kept of ['doc/NOPE.txt', 'share']) {
+        const manifest = serveGood();
+        manifest.platforms['win32-x64'].tools.gamma.licenceFiles = [{ kept }];
+        const { exitCode, results, lines } = await runFetch(manifest, { only: ['gamma'] }); // NOSONAR S9382: one case after the other over the one folder
+        assert.equal(exitCode, 1, kept);
+        assert.deepEqual(statuses(results), { gamma: 'failed' }, kept);
+        assert.match(lines.find((line) => line.startsWith('failed')), new RegExp(`gamma: its licence text ${kept} is not in what its download holds`), kept);
+        assert.equal(existsSync(path.join(platformDir(), 'gamma')), false, kept);
+        assert.equal(existsSync(path.join(platformDir(), STATE_FILE)), false, 'a missing text is no "did not unpack" state');
+      }
+    });
+
+    it('reads a text from <folder>/<tool>-<file name of its path> with --from, checks it like an archive, and never deletes the user\'s file', async () => {
+      const from = path.join(root, 'downloads');
+      mkdirSync(from);
+      writeFileSync(path.join(from, 'alpha-1.0.zip'), ALPHA);
+      writeFileSync(path.join(from, 'alpha-LICENSE'), TEXT);
+      const { exitCode, lines } = await runFetch(withText(serveGood(), { to: 'doc/LICENSE' }), { from, only: ['alpha'] });
+      assert.equal(exitCode, 0, lines.join('\n'));
+      assert.deepEqual(server.requests, [], 'nothing was downloaded');
+      assert.deepEqual(readFileSync(path.join(platformDir(), 'alpha', 'doc', 'LICENSE')), TEXT);
+      assert.equal(existsSync(path.join(from, 'alpha-LICENSE')), true);
+    });
+
+    it('says which file --from lacks, and refuses a text of --from whose hash differs', async () => {
+      const from = path.join(root, 'downloads');
+      mkdirSync(from);
+      writeFileSync(path.join(from, 'alpha-1.0.zip'), ALPHA);
+      const missing = await runFetch(withText(serveGood()), { from, only: ['alpha'] });
+      assert.equal(missing.results[0].status, 'failed');
+      assert.match(missing.lines[0], /alpha-LICENSE is not in .*downloads.*comes from https:\/\/127\.0\.0\.1/);
+      writeFileSync(path.join(from, 'alpha-LICENSE'), OTHER_TEXT);
+      const wrong = await runFetch(withText(serveGood()), { from, only: ['alpha'] });
+      assert.equal(wrong.results[0].status, 'failed');
+      assert.match(wrong.lines[0], /SHA-256 mismatch.*left where it is/s);
+      assert.equal(existsSync(path.join(from, 'alpha-LICENSE')), true, 'a file given with --from is never deleted');
+      assert.equal(existsSync(path.join(platformDir(), 'alpha')), false);
+    });
+  });
+
+  describe('a folder fetched before the texts', () => {
+    /** Fetches alpha as an older run did (no text in the manifest), and returns the manifest that now names a text. */
+    async function fetchedBefore() {
+      const old = serveGood();
+      await runFetch(old, { only: ['alpha'] });
+      clock += 60_000;
+      server.requests.length = 0;
+      return withText(serveGood());
+    }
+
+    it('gets its text without the program being downloaded again, rewrites its marker with the list and keeps the rest of the marker, and prints one line for it', async () => {
+      const manifest = await fetchedBefore();
+      const before = markerOf('alpha');
+      const { exitCode, results, lines } = await runFetch(manifest, { only: ['alpha'] });
+      assert.equal(exitCode, 0, lines.join('\n'));
+      assert.deepEqual(statuses(results), { alpha: 'skipped' }, 'the summary counts it as in place');
+      assert.deepEqual(server.requests, ['/alpha-LICENSE'], 'the archive is not requested again');
+      assert.equal(lines[0], `skipped      alpha: 1.0: already in place (${path.join(platformDir(), 'alpha')}); its licence texts were added`);
+      assert.equal(toolLines(lines).length, 1);
+      assert.match(lines.at(-1), /done: 1 already in place/);
+      assert.deepEqual(readFileSync(path.join(platformDir(), 'alpha', 'LICENSE')), TEXT);
+      const after = markerOf('alpha');
+      assert.deepEqual(after.licenceFiles, [{ path: 'alpha.exe', sha256: sha('ALPHA-EXE') }, { path: 'LICENSE', sha256: sha(TEXT) }]);
+      assert.deepEqual({ ...after, licenceFiles: undefined }, { ...before, licenceFiles: undefined }, 'every other field stays as it was, fetchedAt too');
+      assert.deepEqual(readdirSync(platformDir()).filter((n) => n.startsWith('.tmp-')), []);
+    });
+
+    it('is in place on the next run: no request, no line about texts', async () => {
+      const manifest = await fetchedBefore();
+      await runFetch(manifest, { only: ['alpha'] });
+      server.requests.length = 0;
+      const again = await runFetch(manifest, { only: ['alpha'] });
+      assert.deepEqual(server.requests, []);
+      assert.equal(again.lines[0], `skipped      alpha: 1.0: already in place (${path.join(platformDir(), 'alpha')})`);
+    });
+
+    it('replaces a text that differs from the manifest\'s, and a text that is a link or a folder is not a text', async () => {
+      const manifest = await fetchedBefore();
+      await runFetch(manifest, { only: ['alpha'] });
+      const file = path.join(platformDir(), 'alpha', 'LICENSE');
+      writeFileSync(file, 'somebody edited this');
+      const fixed = await runFetch(manifest, { only: ['alpha'] });
+      assert.match(fixed.lines[0], /its licence texts were added/);
+      assert.deepEqual(readFileSync(file), TEXT);
+      rmSync(file);
+      mkdirSync(file);
+      const folder = await runFetch(manifest, { only: ['alpha'] });
+      assert.equal(folder.results[0].status, 'failed', 'a folder where the text goes is not removed');
+      assert.match(folder.lines[0], /LICENSE is a folder/);
+      assert.equal(statSync(file).isDirectory(), true);
+    });
+
+    it('fails the tool and leaves the folder exactly as it was when the text cannot be fetched or does not match', async () => {
+      const manifest = await fetchedBefore();
+      const was = snapshot();
+      served.set('/alpha-LICENSE', OTHER_TEXT);
+      const wrong = await runFetch(manifest, { only: ['alpha'] });
+      assert.equal(wrong.exitCode, 1);
+      assert.deepEqual(statuses(wrong.results), { alpha: 'failed' });
+      assert.match(wrong.lines[0], /SHA-256 mismatch/);
+      served.delete('/alpha-LICENSE');
+      const gone = await runFetch(manifest, { only: ['alpha'] });
+      assert.equal(gone.results[0].status, 'failed');
+      assert.deepEqual(snapshot(), was, 'not one byte of the folder changed');
+    });
+
+    it('is "different" when a text its own download held is gone: refused and left alone, like a missing program', async () => {
+      const manifest = serveGood();
+      manifest.platforms['win32-x64'].tools.alpha.files.push({ from: 'alpha-1.0/README.txt', to: 'README.txt' });
+      manifest.platforms['win32-x64'].tools.alpha.licenceFiles = [{ kept: 'README.txt' }];
+      assert.equal((await runFetch(manifest, { only: ['alpha'] })).exitCode, 0);
+      rmSync(path.join(platformDir(), 'alpha', 'README.txt'));
+      const was = snapshot();
+      server.requests.length = 0;
+      const { exitCode, results, lines } = await runFetch(manifest, { only: ['alpha'] });
+      assert.equal(exitCode, 1);
+      assert.deepEqual(statuses(results), { alpha: 'refused' });
+      assert.match(lines[0], /lacks its licence text README\.txt although its marker says it is complete.*left alone/);
+      assert.deepEqual(snapshot(), was);
+      assert.deepEqual(server.requests, []);
+    });
+
+    it('says in a dry run that it would add the texts, and writes nothing', async () => {
+      const manifest = await fetchedBefore();
+      const was = snapshot();
+      const { lines } = await runFetch(manifest, { only: ['alpha'], dryRun: true });
+      assert.match(lines.join('\n'), /alpha 1\.0: .*already in place: would add its licence texts/);
+      assert.deepEqual(snapshot(), was);
+      assert.deepEqual(server.requests, []);
+    });
+  });
+
+  describe('a folder that is there and different', () => {
+    /** A folder of the user's own at alpha's place, no marker, holding a file of theirs. */
+    function userFolder() {
+      mkdirSync(path.join(platformDir(), 'alpha'), { recursive: true });
+      writeFileSync(path.join(platformDir(), 'alpha', 'mine.txt'), 'my own build');
+    }
+
+    it('is left alone without --replace', async () => {
+      userFolder();
+      const { exitCode, results, lines } = await runFetch(serveGood(), { only: ['alpha'] });
+      assert.equal(exitCode, 1);
+      assert.deepEqual(statuses(results), { alpha: 'refused' });
+      assert.match(lines[0], /has no marker.*left alone \(delete that folder yourself to fetch again\)/);
+      assert.equal(readFileSync(path.join(platformDir(), 'alpha', 'mine.txt'), 'utf8'), 'my own build');
+      assert.deepEqual(server.requests, []);
+    });
+
+    it('is removed and fetched again with --replace, and the line says what was found and what was done', async () => {
+      userFolder();
+      const { exitCode, results, lines } = await runFetch(withText(serveGood()), { only: ['alpha'], replace: true });
+      assert.equal(exitCode, 0, lines.join('\n'));
+      assert.deepEqual(statuses(results), { alpha: 'fetched' });
+      assert.match(lines[0], new RegExp(`^fetched      alpha: 1\\.0: ${path.join(platformDir(), 'alpha').replaceAll('\\', '\\\\')} was there and has no marker of this command.*; it was removed and fetched again: fetched \\(`));
+      assert.equal(existsSync(path.join(platformDir(), 'alpha', 'mine.txt')), false);
+      assert.equal(readFileSync(path.join(platformDir(), 'alpha', 'alpha.exe'), 'utf8'), 'ALPHA-EXE');
+      assert.deepEqual(readFileSync(path.join(platformDir(), 'alpha', 'LICENSE')), TEXT);
+    });
+
+    it('never removes a folder that is in place, or one the manifest does not name, and removes only the folder of the tool it is fetching', async () => {
+      const manifest = serveGood();
+      await runFetch(manifest, { only: ['alpha', 'beta'] });
+      server.requests.length = 0;
+      mkdirSync(path.join(platformDir(), 'stranger'));
+      writeFileSync(path.join(platformDir(), 'stranger', 'keep.txt'), 'not a tool of the manifest');
+      rmSync(path.join(platformDir(), 'beta', 'bin', 'beta.exe'));
+      const { results, lines } = await runFetch(manifest, { only: ['alpha', 'beta'], replace: true });
+      assert.deepEqual(statuses(results), { alpha: 'skipped', beta: 'fetched' });
+      assert.match(lines.join('\n'), /beta: 1\.0: .* was there and lacks beta although its marker says it is complete; it was removed and fetched again/);
+      assert.deepEqual(server.requests, ['/beta.zip'], 'alpha, which was in place, was not fetched again');
+      assert.equal(readFileSync(path.join(platformDir(), 'stranger', 'keep.txt'), 'utf8'), 'not a tool of the manifest');
+    });
+
+    it('says the fetch that follows the removal failed, with the removal said first', async () => {
+      userFolder();
+      const manifest = withText(serveGood());
+      served.delete('/alpha.zip');
+      const { exitCode, results, lines } = await runFetch(manifest, { only: ['alpha'], replace: true });
+      assert.equal(exitCode, 1);
+      assert.deepEqual(statuses(results), { alpha: 'failed' });
+      assert.match(lines[0], /was there and has no marker.*; it was removed, and fetching it again did not work: /);
+      assert.equal(existsSync(path.join(platformDir(), 'alpha', 'mine.txt')), false);
+    });
+
+    it('says in a dry run that it would replace it (and would refuse without the flag), and writes nothing', async () => {
+      userFolder();
+      const was = snapshot();
+      const replace = await runFetch(serveGood(), { only: ['alpha'], dryRun: true, replace: true });
+      assert.match(replace.lines.join('\n'), /alpha 1\.0: .*there but has no marker of this command.*: would replace/);
+      const plain = await runFetch(serveGood(), { only: ['alpha'], dryRun: true });
+      assert.match(plain.lines.join('\n'), /there but has no marker of this command.*: would refuse/);
+      assert.deepEqual(snapshot(), was);
+    });
+
+    it('is a flag of the command line, and nothing else', () => {
+      assert.equal(parseArgs(['--replace']).options.replace, true);
+      assert.equal(parseArgs(['--replace', '--to=somewhere']).options.to, path.resolve('somewhere'));
+      assert.ok(parseArgs(['--replace=yes']).error !== undefined);
+    });
   });
 });

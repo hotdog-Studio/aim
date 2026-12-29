@@ -15,10 +15,11 @@ import {
   shippedToolIds,
   toolArchiveOptions,
 } from './installer-tools.mjs';
-import { MARKER, loadManifest, platformKey } from './tools-manifest.mjs';
+import { MARKER, licenceTextPaths, loadManifest, platformKey, toolsOf } from './tools-manifest.mjs';
 
 const KEY = platformKey('win32', 'x64');
 const manifest = loadManifest();
+const tools = toolsOf(manifest, KEY);
 
 const LISTING = [
   'Path = .aim-tool.json\nFolder = -\nAttributes = A',
@@ -35,14 +36,20 @@ afterEach(() => {
   rmSync(root, { recursive: true, force: true });
 });
 
-/** A server folder holding the given tools (each with its marker and one file). */
-function serverWith(ids, { marker = true } = {}) {
+/** A server folder holding the given tools (each with its marker, one file and, unless `texts` is false, every licence text the manifest names for it). */
+function serverWith(ids, { marker = true, texts = true } = {}) {
   const serverDir = path.join(root, 'server');
   for (const id of ids) {
     const folder = path.join(serverDir, 'tools', KEY, id);
     mkdirSync(folder, { recursive: true });
     writeFileSync(path.join(folder, `${id}.exe`), id);
     if (marker) writeFileSync(path.join(folder, MARKER), '{}');
+    if (texts) {
+      for (const text of licenceTextPaths(tools[id])) {
+        mkdirSync(path.dirname(path.join(folder, ...text.split('/'))), { recursive: true });
+        writeFileSync(path.join(folder, ...text.split('/')), `the text ${text}`);
+      }
+    }
   }
   return serverDir;
 }
@@ -138,7 +145,7 @@ describe('makeToolArchives', () => {
     const archiver = fakeArchiver();
     const outDir = path.join(root, 'out');
     const said = [];
-    const made = await makeToolArchives({ serverDir, key: KEY, ids: ['ffmpeg', 'hugin'], outDir, archiver, say: (line) => said.push(line) });
+    const made = await makeToolArchives({ serverDir, key: KEY, tools, ids: ['ffmpeg', 'hugin'], outDir, archiver, say: (line) => said.push(line) });
     assert.deepEqual(made, {
       ffmpeg: { file: path.join(outDir, 'ffmpeg.7z'), last: 'bin\\tool.exe' },
       hugin: { file: path.join(outDir, 'hugin.7z'), last: 'bin\\tool.exe' },
@@ -160,7 +167,7 @@ describe('makeToolArchives', () => {
     const outDir = path.join(root, 'out');
     mkdirSync(outDir, { recursive: true });
     writeFileSync(path.join(outDir, 'old.7z'), 'old');
-    await makeToolArchives({ serverDir, key: KEY, ids: ['ffmpeg'], outDir, archiver: fakeArchiver() });
+    await makeToolArchives({ serverDir, key: KEY, tools, ids: ['ffmpeg'], outDir, archiver: fakeArchiver() });
     assert.equal(existsSync(path.join(outDir, 'old.7z')), false);
     assert.equal(existsSync(path.join(outDir, 'ffmpeg.7z')), true);
   });
@@ -168,19 +175,53 @@ describe('makeToolArchives', () => {
   it('stops when a tool has no marker (it was not fetched whole): the installer would carry no program for it', async () => {
     const serverDir = serverWith(['ffmpeg'], { marker: false });
     const archiver = fakeArchiver();
-    await assert.rejects(makeToolArchives({ serverDir, key: KEY, ids: ['ffmpeg'], outDir: path.join(root, 'out'), archiver }), /no complete ffmpeg .*\.aim-tool\.json is missing.*tools:fetch/);
+    await assert.rejects(makeToolArchives({ serverDir, key: KEY, tools, ids: ['ffmpeg'], outDir: path.join(root, 'out'), archiver }), /no complete ffmpeg .*\.aim-tool\.json is missing.*tools:fetch/);
     assert.deepEqual(archiver.calls.archive, [], 'nothing was archived');
+  });
+
+  it('refuses a tool whose folder lacks a licence text the manifest names, with the sentence, before any archive is made', async () => {
+    const serverDir = serverWith(['ffmpeg', 'rclone', 'hugin']);
+    for (const [id, text] of [['ffmpeg', 'LICENSE.md'], ['rclone', 'COPYING'], ['hugin', 'doc/panotools/COPYING']]) {
+      const folder = path.join(serverDir, 'tools', KEY, id);
+      rmSync(path.join(folder, ...text.split('/')));
+      const archiver = fakeArchiver();
+      await assert.rejects(makeToolArchives({ serverDir, key: KEY, tools, ids: ['ffmpeg', 'rclone', 'hugin'], outDir: path.join(root, 'out'), archiver }), (error) => error.message === `${id}: its licence text ${text} is not in ${folder}; run corepack pnpm tools:fetch`, id); // NOSONAR S9382: one tool after the other over the one folder
+      assert.deepEqual(archiver.calls.archive, [], `${id}: nothing was archived`);
+      writeFileSync(path.join(folder, ...text.split('/')), 'back');
+    }
+  });
+
+  it('refuses a licence text that is a folder, not a file', async () => {
+    const serverDir = serverWith(['rclone']);
+    const folder = path.join(serverDir, 'tools', KEY, 'rclone');
+    rmSync(path.join(folder, 'COPYING'));
+    mkdirSync(path.join(folder, 'COPYING'));
+    await assert.rejects(makeToolArchives({ serverDir, key: KEY, tools, ids: ['rclone'], outDir: path.join(root, 'out'), archiver: fakeArchiver() }), /rclone: its licence text COPYING is not in .*rclone; run corepack pnpm tools:fetch/);
+  });
+
+  it('refuses every tool of the manifest that has no text in its folder, before it archives it: no tool reaches the installer without one', async () => {
+    const serverDir = serverWith(['ffmpeg', 'rclone', 'restic', 'dnglab', 'hugin'], { texts: false });
+    for (const id of ['ffmpeg', 'rclone', 'restic', 'dnglab', 'hugin']) {
+      const archiver = fakeArchiver();
+      await assert.rejects(makeToolArchives({ serverDir, key: KEY, tools, ids: [id], outDir: path.join(root, 'out'), archiver }), new RegExp(`^Error: ${id}: its licence text .* is not in `), id); // NOSONAR S9382: one tool after the other
+      assert.deepEqual(archiver.calls.archive, [], id);
+    }
+  });
+
+  it('stops for a tool the manifest does not list, as it would for a program with no text', async () => {
+    const serverDir = serverWith(['ffmpeg']);
+    await assert.rejects(makeToolArchives({ serverDir, key: KEY, tools: {}, ids: ['ffmpeg'], outDir: path.join(root, 'out'), archiver: fakeArchiver() }), /the manifest has no tool ffmpeg for win32-x64/);
   });
 
   it('stops when 7-Zip fails to make an archive, or to list it', async () => {
     const serverDir = serverWith(['ffmpeg']);
-    await assert.rejects(makeToolArchives({ serverDir, key: KEY, ids: ['ffmpeg'], outDir: path.join(root, 'out'), archiver: fakeArchiver({ failArchive: true }) }), /disk full/);
-    await assert.rejects(makeToolArchives({ serverDir, key: KEY, ids: ['ffmpeg'], outDir: path.join(root, 'out'), archiver: fakeArchiver({ failRun: true }) }), /7-Zip \(l\) failed/);
+    await assert.rejects(makeToolArchives({ serverDir, key: KEY, tools, ids: ['ffmpeg'], outDir: path.join(root, 'out'), archiver: fakeArchiver({ failArchive: true }) }), /disk full/);
+    await assert.rejects(makeToolArchives({ serverDir, key: KEY, tools, ids: ['ffmpeg'], outDir: path.join(root, 'out'), archiver: fakeArchiver({ failRun: true }) }), /7-Zip \(l\) failed/);
   });
 
   it('stops when the archive holds no file', async () => {
     const serverDir = serverWith(['ffmpeg']);
-    await assert.rejects(makeToolArchives({ serverDir, key: KEY, ids: ['ffmpeg'], outDir: path.join(root, 'out'), archiver: fakeArchiver({ listing: '' }) }), /holds no file/);
+    await assert.rejects(makeToolArchives({ serverDir, key: KEY, tools, ids: ['ffmpeg'], outDir: path.join(root, 'out'), archiver: fakeArchiver({ listing: '' }) }), /holds no file/);
   });
 });
 

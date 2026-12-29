@@ -632,7 +632,7 @@
       "file": "scripts/tools-unpack-real.test.mjs",
       "title": "a set of Debian packages, with the real dpkg-deb: the links rule",
       "group": "posix-archive-tools",
-      "cases": 9
+      "cases": 11
     },
     {
       "file": "scripts/tools-unpack-real.test.mjs",

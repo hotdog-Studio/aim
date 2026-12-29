@@ -94,12 +94,15 @@ export function buildSteps({ arch, version }) {
     { name: 'unpack the source', command: 'tar -xf -' },
     { name: 'stamp the version', command: `env VERSION=${version} node scripts/ci-desktop.mjs stamp` },
     { name: 'install the dependencies', command: 'corepack pnpm install --frozen-lockfile' },
-    { name: 'fetch the tools', command: `corepack pnpm tools:fetch --to=${toolsDir(arch)}` },
+    { name: 'fetch the tools', command: `corepack pnpm tools:fetch --replace --to=${toolsDir(arch)}` },
     { name: 'build the AppImage', command: `corepack pnpm build:desktop --target=linux --arch=${arch} --fetch` },
   ];
 }
 
-/** The folder `tools:fetch` fills and the build reads (`AIM_BUNDLED_TOOLS_DIR`): the platform's folder inside the tools volume. */
+/**
+ * The folder `tools:fetch` fills and the build reads (`AIM_BUNDLED_TOOLS_DIR`): the platform's folder inside the tools volume. The build owns that volume, so its fetch passes `--replace`: a folder an
+ * earlier build fetched that is not what the manifest says now (a set that gained a package, a program at another version) is removed and fetched again, with no step by hand.
+ */
 const toolsDir = (arch) => `${CACHE_DIRS.tools}/linux-${arch}`;
 
 /**

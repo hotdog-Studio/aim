@@ -37,6 +37,7 @@ export const TOOLS_DIR = '/opt/aim-tools';
  *   tools-download.mjs    the https downloader, the retry and the SHA-256 checks
  *   tools-unpack.mjs      the system tar, gzip, xz, bzip2 and dpkg-deb runs, and the merge of a set
  *   tools-zip.mjs         rclone's zip, unpacked in JavaScript
+ *   tools-licence.mjs     what a fetched folder holds of its licence texts, and the check of a set's pointers to the common texts
  *   tools-manifest.mjs    the manifest's reader and rules, the marker and the paths
  *   tools-set-programs.mjs  the names a set's program folders hold, and the refusal
  *   tools-run.mjs         starts the system programs with a time-out
@@ -59,6 +60,7 @@ export const FETCH_FILES = [
   'scripts/tools-borrow.mjs',
   'scripts/tools-download.mjs',
   'scripts/tools-fetch.mjs',
+  'scripts/tools-licence.mjs',
   'scripts/tools-manifest.mjs',
   'scripts/tools-run.mjs',
   'scripts/tools-runtime.mjs',

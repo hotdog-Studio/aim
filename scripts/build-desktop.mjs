@@ -39,7 +39,8 @@ import { ARCHIVES_FOLDER, makeToolArchives, restoreTools, shippedToolIds } from 
 import { modulesWord, nativeModuleProblems } from './native-modules.mjs';
 import { removeWaitingSync } from './remove-waiting.mjs';
 import { toolLinkProblem } from './tool-links.mjs';
-import { MARKER, loadManifest, platformKey } from './tools-manifest.mjs';
+import { missingTexts } from './tools-licence.mjs';
+import { MARKER, loadManifest, platformKey, toolsOf } from './tools-manifest.mjs';
 
 const ROOT = path.join(import.meta.dirname, '..');
 const APP = path.join(ROOT, 'apps', 'desktop');
@@ -261,9 +262,10 @@ const LINK_IO = { findLinks, toolLinkProblem };
  * The problems of an unpacked app, as sentences (an empty list when it is right): every file of the required list of `platform` (`win32` unless named) is a plain file; the shell's archive holds its bundles and
  * pages; the server folder's VERSION is `version`; its tools folder holds a tool, and each of `toolIds` (the optional tools, put back after the packager) holds its marker; no folder `resources/app` stands beside the archive (the packager's fuse loads only the archive); and
  * the links: a Windows app holds none (a link would not survive the installer or a zip); a Linux app holds a link only inside a tool's folder, where the rule of scripts/tool-links.mjs (relative, leading inside that folder) accepts it.
- * `io` is the seam for the links, `{ findLinks, toolLinkProblem }`: the real ones unless given.
+ * `io` is the seam for the links, `{ findLinks, toolLinkProblem }`: the real ones unless given. `tools` (a Linux build: the manifest's tools of the key) makes the check ask each tool that ships for its licence texts
+ * (`textProblems`): a build whose app lacks a program's text is not made. A Windows app is not asked: its installer's archives refuse a tool without its texts (scripts/installer-tools.mjs), and the list of required files, and the line the app smoke matches, stay as they are.
  */
-export function checkLayout(appDir, { version, arch = BUILT.arch, platform = 'win32', key = platformKey(platform, arch), toolIds = [], io = LINK_IO } = {}) {
+export function checkLayout(appDir, { version, arch = BUILT.arch, platform = 'win32', key = platformKey(platform, arch), toolIds = [], tools, io = LINK_IO } = {}) {
   if (statOf(appDir) === undefined) return [`${appDir} does not exist: the packager made no unpacked app`];
   const problems = [];
   for (const file of requiredFiles(platform, arch)) {
@@ -279,8 +281,22 @@ export function checkLayout(appDir, { version, arch = BUILT.arch, platform = 'wi
     if (statOf(path.join(appDir, 'resources', 'aim', 'tools', key, id, MARKER)) === undefined) problems.push(`resources/aim/tools/${key}/${id}/${MARKER} is missing: the tool was not put back after the packager`);
   }
   if (version !== undefined) problems.push(...versionProblems(appDir, version));
+  if (tools !== undefined) problems.push(...textProblems(appDir, key, tools));
   problems.push(...linkProblems(appDir, { platform, key, io }));
   return problems;
+}
+
+/**
+ * The problems of the licence texts of the tools an unpacked app ships: each text the manifest names for a tool that ships must be a plain file in the tool's folder (`resources/aim/tools/<key>/<tool>/...`), and a set's
+ * `usr/share/common-licenses` must be a folder holding a plain file. Each problem names the path in the app and the tool.
+ */
+function textProblems(appDir, key, tools) {
+  return Object.entries(tools).flatMap(([name, tool]) => {
+    if (tool.ships === false) return [];
+    const folder = path.join(appDir, 'resources', 'aim', 'tools', key, name);
+    const what = tool.kind === 'deb-set' ? `the common licence texts of ${name} are` : `the licence text of ${name} is`;
+    return missingTexts(folder, tool).map((gap) => `resources/aim/tools/${key}/${name}/${gap.path} ${gap.problem}: ${what} not in the app; run corepack pnpm tools:fetch, then build again`);
+  });
 }
 
 /**
@@ -580,6 +596,7 @@ async function unpackedProblems({ unpacked, version, outDir, options, root, tool
  * The five optional tools are the installer's own archives: `makeArchives({ serverDir, key, ids, outDir, say })` makes them (a full build only: a `--dir` build has no installer) and
  * answers `{ <id>: { file, last } }` for the list the installer is generated from; the packager leaves the tools out of its copy of the server folder (apps/desktop/electron-builder.config.mjs),
  * and `putToolsBack({ serverDir, unpackedDir, zipFile, key, ids })` puts them into the unpacked app and the zip (no zip with `--dir`) before the layout is checked.
+ * `manifest` (the tools manifest unless given) tells each build which tools ship for the platform and which licence text each must carry.
  */
 export async function buildDesktop({
   options,
@@ -593,12 +610,13 @@ export async function buildDesktop({
   serverDir = path.join(root, 'dist', 'desktop-aim'),
   checkDownloads = async ({ full }) => missingDownloads({ ...(await packagerCaches({ app, arch: options.arch, platform: platformOf(options.target) })), full }),
   checkInputs = () => inputProblems({ root, options }),
-  makeArchives = ({ serverDir, key, ids, outDir, say }) => makeToolArchives({ serverDir, key, ids, outDir, say }),
+  makeArchives = ({ serverDir, key, ids, tools, outDir, say }) => makeToolArchives({ serverDir, key, ids, tools, outDir, say }),
   // The installer's list of what it installs (components page): written from the manifest, the Electron pin, the server folder's ExifTool, the tools' sizes and their archives before the packager reads installer.nsh.
   makeComponents = ({ serverDir, version, archives }) => writeComponentsInclude({ serverDir, aimVersion: version, archives }),
   putToolsBack = ({ serverDir, unpackedDir, zipFile, key, ids }) => restoreTools({ serverDir, unpackedDir, zipFile, key, ids }),
   checkModules,
   checkFloor = floorProblems,
+  manifest = loadManifest(),
   log = (line) => process.stdout.write(`${line}\n`),
 } = {}) {
   const version = versionOf(root);
@@ -628,7 +646,7 @@ export async function buildDesktop({
   const key = platformKey(platform, arch);
   const missing = toolsProblems(serverDir, key, serverDir);
   if (missing.length > 0) throw new Error(`the server folder is wrong, so the packager is not run: ${missing.join('; ')}`);
-  const shared = { options, root, app, cli, outDir, serverDir, version, arch, key, names, step, log };
+  const shared = { options, root, app, cli, outDir, serverDir, version, arch, key, names, step, log, manifest };
   if (platform === 'linux') return buildLinux({ ...shared, checkFloor });
   return buildWindows({ ...shared, makeArchives, makeComponents, putToolsBack, checkModules });
 }
@@ -641,14 +659,14 @@ const downloadWords = ({ fetch }) => (fetch ? 'may download programs: --fetch' :
  * made from it (`--prepackaged`), so an app above the floor never becomes an AppImage. `--dir` stops after the checks. No tool is left out of the server folder, so nothing is put back.
  * Returns `{ version, unpacked, appImage, updateFile }` (the last two undefined with `--dir`).
  */
-async function buildLinux({ options, root, app, cli, outDir, serverDir, version, arch, names, step, log, checkFloor }) {
+async function buildLinux({ options, root, app, cli, outDir, serverDir, version, arch, key, names, step, log, checkFloor, manifest }) {
   clearOutput(outDir, root);
   const unpacked = path.join(outDir, names.unpacked);
   // The packager's configuration is a module written here, in dist/desktop-config (git-ignored, this build's own folder), not the real file: that file's default export is the Windows configuration.
   const configFile = writeLinuxConfig({ root, arch, version, serverDir, outputDir: outDir });
   await step(`electron-builder (the unpacked app; ${downloadWords(options)})`, packagerArgs({ cli, arch, platform: 'linux', configFile }), app, packagerEnv(options));
   const floor = await checkFloor(unpacked);
-  const problems = [...checkLayout(unpacked, { version, arch, platform: 'linux' }), ...floor.problems];
+  const problems = [...checkLayout(unpacked, { version, arch, platform: 'linux', tools: toolsOf(manifest, key) }), ...floor.problems];
   if (problems.length > 0) throw new Error(`the build is wrong (${problems.length} problem(s)):\n  ${problems.join('\n  ')}`);
   log(`build-desktop: the programs and libraries of the app are within the floor (${floorText()}; ${floor.elf} ELF file${floor.elf === 1 ? '' : 's'} read)`);
   log(linuxLayoutLine(arch));
@@ -664,12 +682,12 @@ async function buildLinux({ options, root, app, cli, outDir, serverDir, version,
  * The rest of a Windows build, after the server folder: the archives of the optional tools and the installer's list, the packager, the tools put back, then the layout and the native modules.
  * Returns `{ version, unpacked, installer, zip, updateFile }` (the last three undefined with `--dir`).
  */
-async function buildWindows({ options, root, app, cli, outDir, serverDir, version, arch, key, names, step, log, makeArchives, makeComponents, putToolsBack, checkModules }) {
-  const toolIds = shippedToolIds(loadManifest(), key);
+async function buildWindows({ options, root, app, cli, outDir, serverDir, version, arch, key, names, step, log, manifest, makeArchives, makeComponents, putToolsBack, checkModules }) {
+  const toolIds = shippedToolIds(manifest, key);
   if (!options.dirOnly) {
     // One archive for each optional tool, which the installer unpacks when its box is ticked; the packager's copy of the server folder has none of them.
     log(`build-desktop: the archives of the optional tools -> ${path.join(root, 'dist', ARCHIVES_FOLDER)}`);
-    const archives = await makeArchives({ serverDir, key, ids: toolIds, outDir: path.join(root, 'dist', ARCHIVES_FOLDER), say: log });
+    const archives = await makeArchives({ serverDir, key, ids: toolIds, tools: toolsOf(manifest, key), outDir: path.join(root, 'dist', ARCHIVES_FOLDER), say: log });
     log('build-desktop: the list of what the installer installs -> apps/desktop/build/installer-components.nsh');
     await makeComponents({ serverDir, version, archives });
   }

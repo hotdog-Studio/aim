@@ -10,7 +10,14 @@
 //   corepack pnpm tools:fetch --from=<folder>         use archives already downloaded to <folder> (same hash check; for a machine behind a proxy)
 //   corepack pnpm tools:fetch --to=<folder>           put the platform's tools in <folder> (what AIM_BUNDLED_TOOLS_DIR names: the `win32-x64` folder) instead of vendor/tools/<platform>-<arch>
 //   corepack pnpm tools:fetch --dry-run               say what it would fetch, from where and how large; touch nothing
+//   corepack pnpm tools:fetch --replace               a folder that is there and different (another version, a part that changed, a program gone) is removed and fetched again, not left alone: only a build that owns its folder passes it
 //   corepack pnpm tools:fetch --python=<python.exe>   the Python for ascmhl, when PATH has none
+//
+// Every program carries its licence text. After a tool's program is in place and before its marker, each text the manifest names (`licenceFiles`) is fetched with the program's own checks (the same host
+// lists and tries, a cap of a licence text, the size and SHA-256 of the manifest) into the tool's folder, or, when the tool's own download holds it, found there; the marker lists them. A set of Debian
+// packages carries the common texts its packages' copyright files point to (the part with `keep`), and fails when a copyright file points to one the set does not carry. A folder fetched before the
+// texts, whose program is in place, gets only its texts, through a temporary folder (the program is not downloaded again), and its marker is rewritten with the list; a text its own download held that is gone
+// makes the folder "different", as a missing program does.
 //
 // Node is fetched by this command too, with the same checks, into `<platform folder>/node/` (a program, the licence, the marker). It is
 // NOT a tool: the manifest keeps it beside `tools`, the worker's resolver and the tools report never learn of it, and `build:app --with-node` is what copies it
@@ -18,7 +25,7 @@
 //
 // Where: `vendor/tools/<platform>-<arch>/<tool>/...` in the checkout (git ignores it; apps/worker/src/tools.ts reads it as the bundled place and
 // scripts/build-app.mjs copies it into a build folder). What it will not do: edit PATH or the registry itself, ask for administrator rights, start a
-// program it downloaded, overwrite or delete a tool that is already there, follow a redirect to http, trust a file before its SHA-256 matched, or
+// program it downloaded, overwrite or delete a tool that is already there (but for `--replace`, which removes a different folder of a tool of the manifest and nothing else), follow a redirect to http, trust a file before its SHA-256 matched, or
 // unpack bytes other than the ones it hashed (the archive is read once, into memory, and checked and unpacked from that buffer).
 //
 // Two programs it starts that are not under its control, said plainly: the system's Python runs pip for ascmhl (`--require-hashes
@@ -38,7 +45,7 @@
 // drives it against stand-in archives served from 127.0.0.1 and a fake msiexec and pip. `main` wires the real ones.
 import { createHash, randomBytes } from 'node:crypto';
 import console from 'node:console';
-import { accessSync, constants, existsSync, readFileSync, statSync } from 'node:fs';
+import { accessSync, constants, existsSync, lstatSync, readFileSync, statSync } from 'node:fs';
 import { chmod, copyFile, lstat, mkdir, readdir, readFile, rename, rm, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import process from 'node:process';
@@ -46,10 +53,11 @@ import { setTimeout as sleepMs } from 'node:timers/promises';
 import { pathToFileURL, URL } from 'node:url';
 import { programNeeds, programsOf, toolNeeds, toolNeedsMessage } from './pe-needs.mjs';
 import { downloadFile, downloadWithRetry, hashFile, loadVerified } from './tools-download.mjs';
-import { archiveIdentity, loadManifest, manifestProblems, MARKER, NODE_NAME, nodeOf, platformKey, programPlaces, readFetchState, STATE_FILE, stateOf, toolsOf, vendorToolsDir } from './tools-manifest.mjs';
+import { archiveIdentity, LICENCE_MAX_BYTES, loadManifest, manifestProblems, MARKER, NODE_NAME, nodeOf, platformKey, programPlaces, readFetchState, STATE_FILE, stateOf, toolsOf, vendorToolsDir } from './tools-manifest.mjs';
 import { createdAt, readWindows } from './test-processes.mjs';
 import { endProcessTree, runInstaller, runProgram, systemDirectory } from './tools-run.mjs';
 import { borrowedNames, borrowPass, comesLaterLine } from './tools-borrow.mjs';
+import { downloadedTexts, keptTexts, licenceGap, licenceRecords, pointerProblems } from './tools-licence.mjs';
 import { keepRuntime, runtimeGap } from './tools-runtime.mjs';
 import { printable } from './printable.mjs';
 import { programNamesIn, programNamesLine, setProgramNames, setProgramProblems } from './tools-set-programs.mjs';
@@ -117,6 +125,11 @@ export function unrunnablePrograms(dir, provides, platform, places = ['.', 'bin'
  */
 export async function renameInto(from, to, sleep = sleepMs, renameFn = rename) {
   if (existsSync(to)) throw new Error(`${to} appeared while the tool was being fetched: it is left alone and nothing was put in its place`);
+  return await renameRetrying(from, to, sleep, renameFn);
+}
+
+/** `renameInto` without the refusal of an existing `to`: a file moved over the one it replaces (a marker rewritten), with the same retries for a busy file. */
+async function renameRetrying(from, to, sleep, renameFn) {
   for (let attempt = 1; ; attempt += 1) {
     try {
       return await renameFn(from, to); // NOSONAR S9382: the retry is sequential on purpose
@@ -191,7 +204,7 @@ function identityGap(marker, name, tool) {
   return `holds ${marker.tool ?? '?'} ${marker.version ?? '?'} (${String(marker.sha256 ?? '').slice(0, 12)}...), not ${wanted}`;
 }
 
-/** What a folder that is already there is: `in-place` (the marker names this tool's version and identity, and every program is there), or `different`. */
+/** What a folder that is already there is: `in-place` (the marker names this tool's version and identity, every program is there and so is every licence text), `texts` (only downloaded texts are missing) or `different`. */
 async function stateOfFolder(folder, name, tool, platform) {
   const marker = await readMarker(folder);
   const different = identityGap(marker, name, tool);
@@ -202,7 +215,19 @@ async function stateOfFolder(folder, name, tool, platform) {
   if (unrunnable.length > 0) return { state: 'different', why: `has ${unrunnable.join(', ')} without an execute bit although its marker says it is complete` };
   // A borrower's file is the last pass's business (scripts/tools-borrow.mjs), not part of its folder's identity; an installer's own kept files are.
   const gap = tool.runtime?.fromTool === undefined ? runtimeGap(folder, marker, tool.runtime, existsSync) : undefined;
-  return gap === undefined ? { state: 'in-place' } : { state: 'different', why: gap };
+  if (gap !== undefined) return { state: 'different', why: gap };
+  return await textsState(folder, tool);
+}
+
+/**
+ * What a folder whose program is in place holds of the tool's licence texts: `in-place`; `different` when a text its own download held is gone (a program is, as a missing program is); or `texts`
+ * when only texts the fetch downloads are missing or are not the manifest's (`texts` names them): a folder fetched before the texts, which gets them without its program being fetched again.
+ */
+async function textsState(folder, tool) {
+  const gap = await licenceGap(folder, tool);
+  if (gap.kept.length > 0) return { state: 'different', why: `lacks its licence text ${gap.kept.join(', ')} although its marker says it is complete` };
+  if (gap.texts.length === 0) return { state: 'in-place' };
+  return { state: 'texts', texts: gap.texts, why: `lacks its licence text ${gap.texts.map((entry) => entry.to).join(', ')} (it is added without fetching the program again)` };
 }
 
 const refusedMessage = (folder, why) => `${folder} is there and ${why}; it is left alone (delete that folder yourself to fetch again)`;
@@ -394,10 +419,10 @@ async function obtainArchive({ name, tool, tmp, from, deps, manifest }) {
 
 /**
  * What the marker of a fetched tool says (written last: its presence means the tool is complete): the tool, its version and kind, `sha256` (the archive's hash, or a set's identity: a hash over
- * its sorted part hashes), where it came from, how many bytes were downloaded, when, and the files. `made.extra` adds what only some have: an installer tool's `runtime` (the files kept from the installer), and a set's `parts` (each package's name, version, file, hash,
+ * its sorted part hashes), where it came from, how many bytes were downloaded, when, the files and (a tool with `licenceFiles`) its licence texts, `[{ path, sha256 }]`. `made.extra` adds what only some have: an installer tool's `runtime` (the files kept from the installer), and a set's `parts` (each package's name, version, file, hash,
  * size and whether its copyright file stayed) and `run` (the library path and PATH entries, relative to the tool's folder, and the environment entries, that the worker adds to the tool's spawn: tools-manifest.json; written as the manifest has them, a `${dir}` in an environment value unexpanded, because the worker expands it).
  */
-const markerOf = (name, tool, made, at) => ({ schema: 1, tool: name, version: tool.version, kind: tool.kind, sha256: archiveIdentity(tool), sourceUrl: tool.url, archiveBytes: made.archiveBytes, fetchedAt: at, files: made.files, ...made.extra });
+const markerOf = (name, tool, made, at) => ({ schema: 1, tool: name, version: tool.version, kind: tool.kind, sha256: archiveIdentity(tool), sourceUrl: tool.url, archiveBytes: made.archiveBytes, fetchedAt: at, files: made.files, ...(made.licenceFiles === undefined ? {} : { licenceFiles: made.licenceFiles }), ...made.extra });
 
 /** What a tar, a .deb or a bz2 needs of the system, and what each kind does with the verified bytes: the unpackers of scripts/tools-unpack.mjs, with the fetch's own process runner. */
 const unpackers = {
@@ -472,6 +497,8 @@ async function buildFromParts(ctx, tmp, stage) {
   }
   const done = await set.finish();
   const programNames = await refuseReservedNames(ctx, stage);
+  const pointers = await pointerProblems({ set: name, stage, packages: parts.filter((part) => part.copyright).map((part) => part.name) }); // the common texts the kept copyright files point to must be in the set
+  if (pointers.length > 0) throw new Error(pointers.join('; '));
   const files = [{ to: '.', size: done.keptBytes, entries: done.kept }];
   if (done.dangling.length > 0) deps.progress(danglingLine(name, done.dangling));
   return { files, archiveBytes, source: ctx.from === undefined ? new URL(tool.parts[0].url).hostname : 'a folder given with --from', extra: { parts, run: tool.run, programNames, danglingLinks: done.dangling.length }, amount: `${parts.length} packages, ${done.kept} files and links` };
@@ -501,6 +528,53 @@ async function refuseBadPrograms(ctx, stage) {
   return undefined;
 }
 
+// ── the licence texts ────────────────────────────────────────────────────────────────────────────────────────────────
+
+/** Whether `file` is a plain file (a link and a folder are not). */
+const isPlainFile = (file) => {
+  try {
+    return lstatSync(file).isFile();
+  } catch {
+    return false;
+  }
+};
+
+/**
+ * Fetches each of `entries` (the licence texts a tool downloads) into `stage`, each at its `to`: with the program's own checks, the same host lists and tries, `LICENCE_MAX_BYTES` as the cap,
+ * the entry's size and SHA-256 on the bytes (a text named `<tool>-<file name of to>` in the `--from` folder). One text after the other, the way the program's parts are. A text that does not
+ * match fails the tool, as a program that does not match does.
+ */
+async function fetchTexts(ctx, tmp, stage, entries) {
+  const { name, deps } = ctx;
+  for (const entry of entries) {
+    const text = { url: entry.url, sha256: entry.sha256, size: entry.size, maxBytes: LICENCE_MAX_BYTES, file: `${name}-${path.posix.basename(entry.to)}` };
+    const archive = await obtainArchive({ name, tool: text, tmp, from: ctx.from, deps, manifest: ctx.manifest }); // NOSONAR S9382: one text after the other, so the output stays readable
+    const dest = path.join(stage, ...entry.to.split('/'));
+    await mkdir(path.dirname(dest), { recursive: true }); // NOSONAR S9382: see above
+    await writeFile(dest, archive.buffer, { flag: 'wx' }); // NOSONAR S9382: see above
+    if (ctx.from === undefined) await rm(archive.file, { force: true }); // NOSONAR S9382: a downloaded text is not kept once it is written (a file given with --from is never touched)
+  }
+}
+
+/** Each file a tool's own download should hold as a licence text must be a plain file in `stage`: else the tool fails (the program unpacked, but the tool is not whole). */
+function checkKeptTexts(ctx, stage) {
+  for (const text of keptTexts(ctx.tool)) {
+    if (!isPlainFile(path.join(stage, ...text.split('/')))) throw new Error(`${ctx.name}: its licence text ${text} is not in what its download holds`);
+  }
+}
+
+/**
+ * The tool's licence texts, once its program is in `stage` and before its marker: the files its download holds are checked, the texts it downloads are fetched. Resolves with what the marker
+ * lists, `[{ path, sha256 }]`, or undefined for a tool that names none (a set's texts are its packages': `buildFromParts`).
+ */
+async function licenceTexts(ctx, tmp, stage) {
+  const { tool } = ctx;
+  if (!Array.isArray(tool.licenceFiles)) return undefined;
+  checkKeptTexts(ctx, stage);
+  await fetchTexts(ctx, tmp, stage, downloadedTexts(tool));
+  return await licenceRecords(stage, tool);
+}
+
 async function fetchArchive(ctx) {
   const { name, tool, platformDir, deps } = ctx;
   const folder = path.join(platformDir, name);
@@ -519,7 +593,8 @@ async function fetchArchive(ctx) {
       if (tool.kind === 'msi-admin') return await recordNotUnpacked(ctx, name, tool, { reason: gap }, platformDir);
       throw new Error(`the archive was unpacked but ${gap}`);
     }
-    await writeJson(path.join(stage, MARKER), markerOf(name, tool, made, new Date(deps.now()).toISOString()));
+    const licenceFiles = await licenceTexts(ctx, tmp, stage);
+    await writeJson(path.join(stage, MARKER), markerOf(name, tool, { ...made, licenceFiles }, new Date(deps.now()).toISOString()));
     await at(deps, name, 'beforeRename', {});
     await renameInto(stage, folder, deps.sleep);
     await clearState(platformDir, name);
@@ -687,24 +762,87 @@ function folderState({ name, tool, platform, root }, folder) {
 
 // ── the run ──────────────────────────────────────────────────────────────────────────────────────────────────────────
 
-async function fetchOne(ctx) {
-  const { name, tool, platformDir } = ctx;
-  const folder = path.join(platformDir, name);
-  if (existsSync(folder)) {
-    const here = await folderState(ctx, folder);
-    if (here.state === 'in-place') {
-      await clearState(platformDir, name);
-      if (tool.kind === 'pip-venv') await rm(buildingMarker(path.join(platformDir, `${name}-env`)), { force: true });
-      return result(name, 'skipped', `${tool.version}: already in place (${folder})`);
-    }
-    return result(name, 'refused', `${tool.version}: ${refusedMessage(folder, here.why)}`);
-  }
+/**
+ * A folder of the tool that is in place but lacks texts its manifest entry downloads (it was fetched before the texts): the texts are fetched into a temporary folder beside the tools, then moved
+ * in (a different file there is replaced), and the marker is rewritten with the full list of texts, through the temporary folder too. The program is not fetched again and no other field of
+ * the marker changes (`fetchedAt` stays the program's). A text that cannot be fetched fails the tool and leaves the folder as it was: nothing moves before every text is verified.
+ */
+async function addTexts(ctx, folder, texts) {
+  const { name, tool, platformDir, deps } = ctx;
+  const tmp = await makeTemp(platformDir, name);
   try {
-    return tool.kind === 'pip-venv' ? await fetchPipVenv(ctx) : await fetchArchive(ctx);
-  } catch (e) {
-    // a raw file-system error carries a name taken from the archive (ENOTDIR, EEXIST): it is printed as one line, once, here
-    return result(name, 'failed', `${tool.version}: ${printable(e instanceof Error ? e.message : String(e), 4000)}`);
+    const stage = path.join(tmp, 'stage');
+    await mkdir(stage, { recursive: true });
+    await fetchTexts(ctx, tmp, stage, texts);
+    for (const entry of texts) await moveText(path.join(stage, ...entry.to.split('/')), path.join(folder, ...entry.to.split('/')), deps); // NOSONAR S9382: a few files, one after the other
+    const markerFile = path.join(folder, MARKER);
+    const marker = JSON.parse(await readFile(markerFile, 'utf8'));
+    await writeJson(path.join(tmp, MARKER), { ...marker, licenceFiles: await licenceRecords(folder, tool) });
+    await renameRetrying(path.join(tmp, MARKER), markerFile, deps.sleep, rename);
+  } finally {
+    await removeQuietly(tmp, deps);
   }
+  await clearState(platformDir, name);
+  return result(name, 'skipped', `${tool.version}: already in place (${folder}); its licence texts were added`);
+}
+
+/** Moves the verified text `from` to `to` inside a tool's folder, replacing a file that was there; a folder is no text and is never removed. */
+async function moveText(from, to, deps) {
+  await mkdir(path.dirname(to), { recursive: true });
+  const stats = await lstat(to).catch(() => undefined);
+  if (stats?.isDirectory()) throw new Error(`${to} is a folder, not a licence text: it is left alone`);
+  await rm(to, { force: true });
+  await renameInto(from, to, deps.sleep);
+}
+
+/** The folder of a tool that is not there yet: its archive, or its environment, fetched; a failure is a result, never a throw. */
+async function fetchNew(ctx) {
+  try {
+    return ctx.tool.kind === 'pip-venv' ? await fetchPipVenv(ctx) : await fetchArchive(ctx);
+  } catch (e) {
+    return failure(ctx, e);
+  }
+}
+
+/** The result of a tool that failed: a raw file-system error carries a name taken from the archive (ENOTDIR, EEXIST), so the message is printed as one line, once, here. */
+const failure = ({ name, tool }, e) => result(name, 'failed', `${tool.version}: ${printable(e instanceof Error ? e.message : String(e), 4000)}`);
+
+/**
+ * `--replace`: the folder of the tool, which is there and different, is removed with the fetch's own helper (the waits Windows needs) and fetched again as a new one. The line says what it found and what
+ * it did. Only the folder of this tool, at `<platform folder>/<name>`, is ever removed.
+ */
+async function replaceFolder(ctx, folder, why) {
+  const { name, tool, deps } = ctx;
+  const found = `${tool.version}: ${folder} was there and ${why}`;
+  await removeQuietly(folder, deps);
+  if (existsSync(folder)) return result(name, 'failed', `${found}, and could not be removed (delete it yourself)`);
+  const done = await fetchNew(ctx);
+  const lead = `${tool.version}: `;
+  const rest = done.message.startsWith(lead) ? done.message.slice(lead.length) : done.message;
+  const said = done.status === 'fetched' ? 'it was removed and fetched again' : 'it was removed, and fetching it again did not work';
+  return { ...done, message: `${found}; ${said}: ${rest}` };
+}
+
+/** What `--replace` may remove: a different folder of a tool that is not the pip environment's launchers (their environment is another folder with a marker of its own). */
+const mayReplace = (ctx) => ctx.replace === true && ctx.tool.kind !== 'pip-venv';
+
+/** The folder of the tool is there: skipped when in place, its texts added when only they are missing, replaced with `--replace`, else refused and left alone. */
+async function fetchPresent(ctx, folder) {
+  const { name, tool, platformDir } = ctx;
+  const here = await folderState(ctx, folder);
+  if (here.state === 'in-place') {
+    await clearState(platformDir, name);
+    if (tool.kind === 'pip-venv') await rm(buildingMarker(path.join(platformDir, `${name}-env`)), { force: true });
+    return result(name, 'skipped', `${tool.version}: already in place (${folder})`);
+  }
+  if (here.state === 'texts') return await addTexts(ctx, folder, here.texts).catch((e) => failure(ctx, e));
+  if (mayReplace(ctx)) return await replaceFolder(ctx, folder, here.why);
+  return result(name, 'refused', `${tool.version}: ${refusedMessage(folder, here.why)}`);
+}
+
+async function fetchOne(ctx) {
+  const folder = path.join(ctx.platformDir, ctx.name);
+  return existsSync(folder) ? await fetchPresent(ctx, folder) : await fetchNew(ctx);
 }
 
 /** How each kind is unpacked, for the plan line. */
@@ -721,13 +859,20 @@ const HOW = {
 /** What a tool downloads: its archive's size (a set: all its parts), else the cap, else nothing known. */
 const downloadBytes = (tool) => (tool.kind === 'deb-set' ? tool.parts.reduce((sum, part) => sum + part.size, 0) : (tool.size ?? tool.maxBytes ?? 0));
 
+/** What a dry run says of a folder that is there, by its state; `verb` is what it would do with a different one (`replace` with the flag, else `refuse`). */
+function hereWords(checked, verb) {
+  if (checked.state === 'in-place') return 'already in place: would skip';
+  if (checked.state === 'texts') return 'already in place: would add its licence texts';
+  return `there but ${checked.why}: would ${verb}`;
+}
+
 /** The plan line of `--dry-run` for one tool: what, from where, how large, into what, and whether it is already there. */
-async function planLine(name, tool, platformDir, platform, root) {
+async function planLine(name, tool, { platformDir, platform, root, replace }) {
   const folder = path.join(platformDir, name);
   let here = 'to fetch';
   if (existsSync(folder)) {
     const checked = await folderState({ name, tool, platform, root }, folder);
-    here = checked.state === 'in-place' ? 'already in place: would skip' : `there but ${checked.why}: would refuse`;
+    here = hereWords(checked, mayReplace({ tool, replace }) ? 'replace' : 'refuse');
   }
   if (tool.kind === 'pip-venv') {
     const envDir = path.join(platformDir, `${name}-env`);
@@ -751,9 +896,9 @@ function summaryOf(results) {
 }
 
 /** What the command does for `--dry-run`: says what it would fetch and writes nothing. */
-async function dryRun({ names, all, platformDir, platform, root, key }, deps) {
+async function dryRun({ names, all, platformDir, platform, root, key, replace }, deps) {
   deps.log(`tools:fetch --dry-run for ${key}: nothing is downloaded or written`);
-  for (const name of names) deps.log(await planLine(name, all[name], platformDir, platform, root)); // NOSONAR S9382: in the order they would be fetched
+  for (const name of names) deps.log(await planLine(name, all[name], { platformDir, platform, root, replace })); // NOSONAR S9382: in the order they would be fetched
   const total = names.reduce((sum, n) => sum + downloadBytes(all[n]), 0);
   deps.log(`total download: up to ${megabytes(total)}; the tools folder is ${platformDir}`);
   await lastPass({ platformDir, platform, root, deps, tools: toolsOf(deps.manifest, key), dryRun: true });
@@ -891,7 +1036,7 @@ const IN_PLACE = new Set(['fetched', 'skipped', 'completed']);
 async function fetchAll({ names, all, platformDir, platform, root, options }, deps) {
   const results = [];
   for (const name of names) {
-    const ctx = { name, tool: all[name], all, platformDir, platform, root, deps, manifest: deps.manifest, from: options.from, python: options.python };
+    const ctx = { name, tool: all[name], all, platformDir, platform, root, deps, manifest: deps.manifest, from: options.from, python: options.python, replace: options.replace === true };
     const done = await fetchOne(ctx); // NOSONAR S9382: one tool after the other, so the output and the disk use stay readable
     results.push(done);
     deps.log(`${done.status.padEnd(12)} ${done.name}: ${done.message}`);
@@ -913,7 +1058,7 @@ export async function fetchTools(options, deps) {
   const { all, names, end } = chooseTools(options, deps, key);
   if (end !== undefined) return end;
   const platformDir = options.to ?? vendorToolsDir(root, key);
-  if (options.dryRun === true) return dryRun({ names, all, platformDir, platform, root, key }, deps);
+  if (options.dryRun === true) return dryRun({ names, all, platformDir, platform, root, key, replace: options.replace === true }, deps);
   if (deps.env?.NODE_TLS_REJECT_UNAUTHORIZED === '0') {
     deps.log('tools:fetch: NODE_TLS_REJECT_UNAUTHORIZED=0 turns certificate checking off for everything this command downloads; unset it and run again. Nothing was fetched.');
     return { exitCode: 2, results: [] };
@@ -944,7 +1089,7 @@ export async function fetchTools(options, deps) {
 
 // ── the command line ─────────────────────────────────────────────────────────────────────────────────────────────────
 
-const USAGE = 'usage: tools-fetch.mjs [--dry-run] [--only=<tool>[,<tool>...]] [--skip=<tool>[,<tool>...]] [--from=<folder>] [--to=<folder>] [--python=<python.exe>] [--for=<platform>-<arch> (with --dry-run)]';
+const USAGE = 'usage: tools-fetch.mjs [--dry-run] [--replace] [--only=<tool>[,<tool>...]] [--skip=<tool>[,<tool>...]] [--from=<folder>] [--to=<folder>] [--python=<python.exe>] [--for=<platform>-<arch> (with --dry-run)]';
 
 /** A comma list as names, or undefined when it holds none (`--only=` and `--only=,` name nothing, which is an error and not "everything"). */
 const namesOf = (value) => {
@@ -969,6 +1114,7 @@ export function parseArgs(argv) {
     const value = at === -1 ? '' : arg.slice(at + 1);
     let parsed;
     if (arg === '--dry-run') parsed = { dryRun: true };
+    else if (arg === '--replace') parsed = { replace: true };
     else if (value !== '') parsed = VALUED[arg.slice(0, at)]?.(value);
     if (parsed === undefined) return { error: `unknown or incomplete option ${arg}` };
     Object.assign(options, parsed);

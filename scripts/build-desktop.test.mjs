@@ -44,7 +44,7 @@ import { FLOOR } from './elf-needs.mjs';
 import { makeElf } from './elf-fixture.mjs';
 import { nativeModuleProblems } from './native-modules.mjs';
 import { peBytes } from './test-pe.mjs';
-import { loadManifest } from './tools-manifest.mjs';
+import { licenceTextPaths, loadManifest, toolsOf } from './tools-manifest.mjs';
 
 const ROOT = path.join(import.meta.dirname, '..');
 const VERSION = '1.19.3';
@@ -621,7 +621,7 @@ describe('the build', () => {
     it('makes one archive for each of the five, from the server folder and into dist/desktop-tools, after the server folder and before the packager', async () => {
       const { input, archived, root } = world();
       await buildDesktop({ ...input, options: full });
-      assert.deepEqual(archived, [{ serverDir: path.join(root, 'dist', 'desktop-aim'), key: 'win32-x64', ids: TOOLS, outDir: path.join(root, 'dist', 'desktop-tools'), say: undefined, packagerCallsBefore: 1 }]);
+      assert.deepEqual(archived, [{ serverDir: path.join(root, 'dist', 'desktop-aim'), key: 'win32-x64', ids: TOOLS, tools: toolsOf(loadManifest(), 'win32-x64'), outDir: path.join(root, 'dist', 'desktop-tools'), say: undefined, packagerCallsBefore: 1 }]);
     });
 
     it('puts them back into the unpacked app and the zip after the packager, and before the layout is read', async () => {
@@ -665,7 +665,7 @@ describe('the build', () => {
     it('does the archives and the putting back through scripts/installer-tools.mjs in the real build', () => {
       const source = readFileSync(path.join(ROOT, 'scripts', 'build-desktop.mjs'), 'utf8');
       assert.ok(source.includes("import { ARCHIVES_FOLDER, makeToolArchives, restoreTools, shippedToolIds } from './installer-tools.mjs';"));
-      assert.ok(source.includes('makeArchives = ({ serverDir, key, ids, outDir, say }) => makeToolArchives({ serverDir, key, ids, outDir, say }),'));
+      assert.ok(source.includes('makeArchives = ({ serverDir, key, ids, tools, outDir, say }) => makeToolArchives({ serverDir, key, ids, tools, outDir, say }),'));
       assert.ok(source.includes('putToolsBack = ({ serverDir, unpackedDir, zipFile, key, ids }) => restoreTools({ serverDir, unpackedDir, zipFile, key, ids }),'));
     });
   });
@@ -735,6 +735,20 @@ function makeLinuxApp(appDir, { version = VERSION, arch = 'x64', archive = REQUI
   writeFileSync(path.join(appDir, 'resources', 'aim', 'VERSION'), version + '\n');
   writeFileSync(path.join(appDir, 'resources', 'aim', 'node', 'bin', 'node'), node);
   put(path.join(appDir, 'resources', 'aim', 'tools', 'linux-' + arch, 'ffmpeg', 'bin', 'ffmpeg'));
+  putLicenceTexts(appDir, 'linux-' + arch);
+}
+
+/** The tools of `key` that the manifest ships, as the layout check is given them. */
+const shippedTools = (key) => Object.fromEntries(Object.entries(toolsOf(loadManifest(), key)).filter(([, tool]) => tool.ships !== false));
+
+/** Every licence text the manifest names for the shipped tools of `key`, in the tool folders of the unpacked app (a set's folder of common texts holds one file). */
+function putLicenceTexts(appDir, key) {
+  for (const [name, tool] of Object.entries(shippedTools(key))) {
+    for (const text of licenceTextPaths(tool)) {
+      const folder = path.join(appDir, 'resources', 'aim', 'tools', key, name, ...text.split('/'));
+      put(tool.kind === 'deb-set' ? path.join(folder, 'GPL-3') : folder, `the text ${text}`);
+    }
+  }
 }
 
 /** An ELF file that asks libc for \`version\`: what the floor check reads of a program or a library. */
@@ -781,6 +795,57 @@ describe('the layout check of an unpacked Linux app', () => {
       rmSync(path.join(appDir, ...file.split('/')));
       assert.ok(checkLayout(appDir, options()).includes(file + ' is missing'), file);
     }
+  });
+
+  describe('the licence texts of the shipped tools', () => {
+    const tools = shippedTools('linux-x64');
+    const textOf = (appDir, name, text) => path.join(appDir, 'resources', 'aim', 'tools', 'linux-x64', name, ...text.split('/'));
+
+    it('finds nothing wrong when every tool the manifest ships has its texts, and asks nothing of them when it is not given the tools', () => {
+      const appDir = path.join(dir, 'texts-ok');
+      makeLinuxApp(appDir);
+      assert.deepEqual(checkLayout(appDir, options({ tools })), []);
+      rmSync(textOf(appDir, 'rclone', 'COPYING'));
+      assert.deepEqual(checkLayout(appDir, options()), [], 'a Windows or a test call without tools checks no text');
+    });
+
+    it('names each text a shipped tool lacks, with the path in the app and the tool, and does the same for a text that is a folder', () => {
+      const appDir = path.join(dir, 'texts-missing');
+      makeLinuxApp(appDir);
+      rmSync(textOf(appDir, 'rclone', 'COPYING'));
+      rmSync(textOf(appDir, 'ffmpeg', 'LICENSE.txt'));
+      mkdirSync(textOf(appDir, 'ffmpeg', 'LICENSE.txt'));
+      assert.deepEqual(checkLayout(appDir, options({ tools })), [
+        'resources/aim/tools/linux-x64/ffmpeg/LICENSE.txt is not a plain file: the licence text of ffmpeg is not in the app; run corepack pnpm tools:fetch, then build again',
+        'resources/aim/tools/linux-x64/rclone/COPYING is missing: the licence text of rclone is not in the app; run corepack pnpm tools:fetch, then build again',
+      ], 'in the manifest\'s order of tools');
+    });
+
+    it('wants a set\'s usr/share/common-licenses to be a folder holding at least one plain file', () => {
+      const appDir = path.join(dir, 'texts-set');
+      makeLinuxApp(appDir);
+      const folder = textOf(appDir, 'perl', 'usr/share/common-licenses');
+      rmSync(folder, { recursive: true });
+      const gone = checkLayout(appDir, options({ tools }));
+      assert.deepEqual(gone, ['resources/aim/tools/linux-x64/perl/usr/share/common-licenses holds no plain file: the common licence texts of perl are not in the app; run corepack pnpm tools:fetch, then build again']);
+      mkdirSync(path.join(folder, 'a-folder'), { recursive: true });
+      assert.equal(checkLayout(appDir, options({ tools })).length, 1, 'a folder inside is no text');
+      put(path.join(folder, 'Apache-2.0'), 'text');
+      assert.deepEqual(checkLayout(appDir, options({ tools })), []);
+    });
+
+    it('does not ask for the texts of a tool that does not ship', () => {
+      const appDir = path.join(dir, 'texts-unshipped');
+      makeLinuxApp(appDir);
+      const withOne = { ...tools, extra: { ...tools.rclone, ships: false, licenceFiles: [{ kept: 'nothing-here' }] } };
+      assert.deepEqual(checkLayout(appDir, options({ tools: withOne })), []);
+    });
+
+    it('leaves the Windows list, and the count the app smoke matches, as they were', () => {
+      assert.deepEqual(requiredFiles('win32', 'x64'), REQUIRED_FILES);
+      assert.equal(REQUIRED_FILES.length, 21);
+      assert.equal(requiredFiles('linux', 'x64').some((file) => /COPYING|LICENSE\.txt$|common-licenses/.test(file) && file.includes('tools/')), false, 'the texts are checked beside the list, not in it');
+    });
   });
 
   describe('a symbolic link', () => {
@@ -1097,6 +1162,13 @@ describe('the Linux build', () => {
     assert.equal(calls.filter((c) => c.argv.includes('--prepackaged')).length, 0);
     assert.equal(steps.includes('appimage'), false);
     assert.equal(existsSync(path.join(root, 'dist', 'desktop', 'AIM-1.20.3-linux-x86_64.AppImage')), false);
+  });
+
+  it('never makes an AppImage of an app whose tool lacks its licence text: the build fails naming the text and the tool, and the second packager run never starts', async () => {
+    const { input, calls, steps } = linuxWorld({ break: (appDir) => rmSync(path.join(appDir, 'resources', 'aim', 'tools', 'linux-x64', 'rclone', 'COPYING')) });
+    await assert.rejects(buildDesktop({ ...input, options: optionsFor('x64') }), /the build is wrong \(1 problem\(s\)\):\n {2}resources\/aim\/tools\/linux-x64\/rclone\/COPYING is missing: the licence text of rclone is not in the app; run corepack pnpm tools:fetch/);
+    assert.equal(calls.filter((c) => c.argv.includes('--prepackaged')).length, 0);
+    assert.equal(steps.includes('appimage'), false);
   });
 
   it('fails on a wrong layout, saying each problem, and makes no AppImage', async () => {

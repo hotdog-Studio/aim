@@ -8,7 +8,8 @@
 //                      by dpkg-deb -x, which runs no maintainer script)
 //   unpackBz2          one compressed program: bzip2 -d, and the result lands under the manifest's output name
 //   createSetUnpacker  a set of Debian packages: each .deb is unpacked by dpkg-deb -x and merged into ONE folder that keeps Debian's layout; the manifest's
-//                      `drop` folders are dropped but for each package's own copyright file; a file two packages both carry is refused; a symbolic link is allowed when
+//                      `drop` folders are dropped but for each package's own copyright file; a part with `keep` (the package of the common licence texts) keeps only the files under its
+//                      folders and its own copyright file; a file two packages both carry is refused; a symbolic link is allowed when
 //                      its target resolves inside the folder, and any other fails the step
 //
 // Both caps (the entry count and the unpacked bytes) are checked AFTER the program has written, as the MSI's are: a hostile package could fill the disk within the ten-minute bound before it is refused,
@@ -168,10 +169,18 @@ function linkProblem(at, target) {
   return resolved === '..' || resolved.startsWith('../') ? `points at ${printable(target)}, which leaves the folder` : undefined;
 }
 
-/** Whether the file at `at` of package `name` stays: everything outside the dropped folders, and (with keepCopyright) the package's own copyright file in them. */
-function staysIn(tool, name, at) {
-  const dropped = tool.drop.some((folder) => at === folder || at.startsWith(`${folder}/`));
-  return !dropped || (tool.keepCopyright === true && at === `usr/share/doc/${name}/copyright`);
+/** Whether `at` is `folder` or inside it. */
+const within = (folder, at) => at === folder || at.startsWith(`${folder}/`);
+
+/**
+ * Whether the file or link at `at` of `part` stays. A part with `keep` (the package that carries the common licence texts: Debian's `base-files`) keeps only what is under its folders, and its own
+ * copyright file when the set keeps copyright files: the rest of that package is not part of any program. Any other part keeps everything outside the dropped folders, and (with keepCopyright) its
+ * own copyright file in them.
+ */
+function staysIn(tool, part, at) {
+  const copyright = tool.keepCopyright === true && at === `usr/share/doc/${part.name}/copyright`;
+  if (part.keep !== undefined) return part.keep.some((folder) => within(folder, at)) || copyright;
+  return !tool.drop.some((folder) => within(folder, at)) || copyright;
 }
 
 /** Counts one more entry (a folder too) against the set's cap. */
@@ -218,7 +227,7 @@ async function settle(ctx, source, at, mode) {
 
 /** One link of a package: refused when its target leaves the folder, kept like a file when it stays. */
 async function placeLink(ctx, source, at) {
-  const stays = staysIn(ctx.tool, ctx.part.name, at);
+  const stays = staysIn(ctx.tool, ctx.part, at);
   if (!stays) return;
   const problem = linkProblem(at, await readlink(source));
   if (problem !== undefined) throw new Error(`${printable(at)} of ${printable(ctx.part.name)} is a link that ${problem}: refused`);
@@ -231,7 +240,7 @@ async function placeFile(ctx, source, at) {
   const stats = await lstat(source);
   ctx.state.bytes += stats.size;
   if (ctx.state.bytes > ctx.tool.limits.maxUnpackedBytes) throw new Error(`the set unpacks to more than ${ctx.tool.limits.maxUnpackedBytes} bytes: refused`);
-  if (!staysIn(ctx.tool, ctx.part.name, at)) return;
+  if (!staysIn(ctx.tool, ctx.part, at)) return;
   await settle(ctx, source, at, modeOf(stats));
   ctx.state.keptBytes += stats.size;
   if (at === `usr/share/doc/${ctx.part.name}/copyright`) ctx.copyright = true;

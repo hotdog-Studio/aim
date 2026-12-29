@@ -523,6 +523,21 @@ function licenceEntryProblems(at, entry, tool, manifest, taken) {
   return licenceKeptProblems(at, entry.kept, tool, taken);
 }
 
+/**
+ * Where a tool's licence texts are in its folder, relative to it, in the manifest's order: each entry of `licenceFiles` gives its `to` (a text the fetch downloads) or its `kept` (a file its own
+ * download holds); a deb set gives its folder of common texts. One list for the fetch, the installer's archives, the AppImage's layout check and the notices. A tool with no
+ * `licenceFiles` (Node, a tool only the tests use) gives none, and a malformed entry is passed over (`manifestProblems` is what says so).
+ */
+export function licenceTextPaths(tool) {
+  if (!isObject(tool)) return [];
+  if (tool.kind === 'deb-set') return [COMMON_LICENCES];
+  if (!Array.isArray(tool.licenceFiles)) return [];
+  return tool.licenceFiles.flatMap((entry) => {
+    const path = isObject(entry) ? (entry.kept ?? entry.to) : undefined;
+    return typeof path === 'string' ? [path] : [];
+  });
+}
+
 /** The licence texts of a deb set: its packages' copyright files (`keepCopyright`) and the common texts one part keeps. A set has no `licenceFiles`. */
 function setLicenceProblems(label, tool) {
   const problems = [];

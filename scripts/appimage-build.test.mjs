@@ -45,9 +45,17 @@ describe('buildSteps and buildScript', () => {
       { name: 'unpack the source', command: 'tar -xf -' },
       { name: 'stamp the version', command: 'env VERSION=1.20.0 node scripts/ci-desktop.mjs stamp' },
       { name: 'install the dependencies', command: 'corepack pnpm install --frozen-lockfile' },
-      { name: 'fetch the tools', command: 'corepack pnpm tools:fetch --to=/caches/tools/linux-x64' },
+      { name: 'fetch the tools', command: 'corepack pnpm tools:fetch --replace --to=/caches/tools/linux-x64' },
       { name: 'build the AppImage', command: 'corepack pnpm build:desktop --target=linux --arch=x64 --fetch' },
     ]);
+  });
+
+  it('fetches into the tools volume with --replace: the build owns that folder, and a folder of an older fetch is removed and fetched again with no step by hand', () => {
+    for (const arch of ['x64', 'arm64']) {
+      const fetch = buildSteps({ arch, version: '1.20.0' }).find((step) => step.name === 'fetch the tools');
+      assert.deepEqual(fetch.command.split(' '), ['corepack', 'pnpm', 'tools:fetch', '--replace', `--to=/caches/tools/linux-${arch}`]);
+    }
+    assert.ok(buildScript({ arch: 'x64', version: '1.20.0' }).includes('tools:fetch --replace --to=/caches/tools/linux-x64'));
   });
 
   it('has no step of build:app of its own: build:desktop makes its own server folder, which nothing else reads', () => {
@@ -58,7 +66,7 @@ describe('buildSteps and buildScript', () => {
   it('builds for the architecture it is asked for', () => {
     const steps = buildSteps({ arch: 'arm64', version: '2.0.1' });
     assert.ok(steps.some((step) => step.command === 'corepack pnpm build:desktop --target=linux --arch=arm64 --fetch'));
-    assert.ok(steps.some((step) => step.command === 'corepack pnpm tools:fetch --to=/caches/tools/linux-arm64'));
+    assert.ok(steps.some((step) => step.command === 'corepack pnpm tools:fetch --replace --to=/caches/tools/linux-arm64'));
     assert.ok(steps.some((step) => step.command === 'env VERSION=2.0.1 node scripts/ci-desktop.mjs stamp'));
   });
 

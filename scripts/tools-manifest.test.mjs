@@ -9,7 +9,7 @@ import { describe, it } from 'node:test';
 import { URL } from 'node:url';
 import { git } from './git.mjs';
 import { ascmhlVersion, dockerfilePin } from './lane-tools.mjs';
-import { fetchedToolsDir, LICENCE_MAX_BYTES, loadManifest, manifestProblems, MARKER, nodeOf, nodePinProblems, pinProblems, platformKey, runtimeFileName, safeRelative, SNAPSHOT_HOSTS, toolsOf, vendorToolsDir } from './tools-manifest.mjs';
+import { fetchedToolsDir, LICENCE_MAX_BYTES, licenceTextPaths, loadManifest, manifestProblems, MARKER, nodeOf, nodePinProblems, pinProblems, platformKey, runtimeFileName, safeRelative, SNAPSHOT_HOSTS, toolsOf, vendorToolsDir } from './tools-manifest.mjs';
 import { probesFor } from './lane-tools.mjs';
 import { LANE_PROGRAMS, SYSTEM_PROGRAMS } from './tools-set-programs.mjs';
 
@@ -1021,5 +1021,25 @@ describe('the check gives sentences and never throws, whatever one value of the 
     assert.deepEqual(failures, []);
     assert.ok(places > 500, `${places} places walked`);
     assert.deepEqual(manifestProblems(m), [], 'every value was put back');
+  });
+});
+
+describe('licenceTextPaths: where a tool\'s licence texts are in its folder', () => {
+  it('gives each entry\'s to or kept, in the manifest\'s order, and a set\'s folder of common texts', () => {
+    const tools = toolsOf(manifest, 'win32-x64');
+    assert.deepEqual(licenceTextPaths(tools.ffmpeg), ['COPYING.GPLv3', 'LICENSE.md']);
+    assert.deepEqual(licenceTextPaths(tools.rclone), ['COPYING']);
+    assert.deepEqual(licenceTextPaths(tools.hugin), ['doc/hugin/COPYING.txt', 'doc/panotools/COPYING']);
+    assert.deepEqual(licenceTextPaths(toolsOf(manifest, 'linux-x64').ffmpeg), ['LICENSE.txt']);
+    for (const key of ['linux-x64', 'linux-arm64']) {
+      for (const name of ['hugin', 'gphoto2', 'perl']) assert.deepEqual(licenceTextPaths(toolsOf(manifest, key)[name]), ['usr/share/common-licenses'], `${key}/${name}`);
+    }
+  });
+
+  it('gives nothing for a tool with no licenceFiles (Node, a test-only tool) and never throws on a malformed entry', () => {
+    assert.deepEqual(licenceTextPaths(nodeOf(manifest, 'win32-x64')), []);
+    assert.deepEqual(licenceTextPaths({ licenceFiles: [{ kept: 'a' }, null, 5, { to: 7 }, { to: 'b' }, { url: 'x' }] }), ['a', 'b']);
+    assert.deepEqual(licenceTextPaths({ licenceFiles: 'LICENSE' }), []);
+    assert.deepEqual(licenceTextPaths(undefined), []);
   });
 });
