@@ -126,6 +126,7 @@ function urlProblems(label, value, allowedHosts) {
 }
 
 function fileEntryProblems(label, file) {
+  if (!isObject(file)) return [`${label} is not an object (a files entry has from or find, and to)`];
   const problems = [];
   const sources = ['from', 'find'].filter((k) => file[k] !== undefined);
   if (sources.length !== 1) problems.push(`${label}: a files entry needs exactly one of from and find`);
@@ -148,6 +149,7 @@ function limitProblems(label, tool) {
 
 /** A member entry of a tar or a .deb: the exact name of one member (`from`, no `find`, no `beside`) and where it lands. */
 function memberEntryProblems(label, kind, file) {
+  if (!isObject(file)) return [`${label} is not an object (a files entry has from, and to)`];
   if (file.from === undefined || file.find !== undefined || file.beside !== undefined) return [`${label}: a ${kind} takes files by from (the exact member name) and nothing else`];
   return fileEntryProblems(label, file);
 }
@@ -157,7 +159,7 @@ function filesProblems(label, tool) {
   if (!Array.isArray(tool.files) || tool.files.length === 0) return [`${label}.files is a non-empty list`];
   const each = MEMBER_KINDS.has(tool.kind) ? (at, file) => memberEntryProblems(at, tool.kind, file) : fileEntryProblems;
   const problems = tool.files.flatMap((file, i) => each(`${label}.files[${i}]`, file));
-  const targets = tool.files.map((f) => f.to);
+  const targets = tool.files.filter((f) => isObject(f)).map((f) => f.to);
   if (new Set(targets).size !== targets.length) problems.push(`${label}.files lands two files at one path`);
   return problems;
 }
@@ -219,6 +221,12 @@ function partProblems(label, part, tool, hosts) {
   return problems;
 }
 
+/** One entry of a set's `parts`: no property of it is read before it is known to be an object. */
+function partEntryProblems(label, part, tool, hosts) {
+  if (!isObject(part)) return [`${label} is not an object (a part has name, version, file, url, sha256 and size)`];
+  return [...partProblems(label, part, tool, hosts), ...keepProblems(label, part.keep, tool)];
+}
+
 /** One folder of a part's `keep`: a safe relative folder, named once, and not inside a folder the set drops (that would contradict `drop`). */
 function keepFolderProblems(label, folder, index, keep, dropped) {
   const named = JSON.stringify(folder);
@@ -241,7 +249,7 @@ function partsUniqueProblems(label, parts) {
   const problems = [];
   for (const field of ['name', 'file']) {
     const seen = new Set();
-    for (const part of parts) {
+    for (const part of parts.filter((part) => isObject(part))) {
       if (seen.has(part[field])) problems.push(`${label}: two parts ${field === 'name' ? 'are named' : 'have the file name'} ${String(part[field])}`);
       seen.add(part[field]);
     }
@@ -251,7 +259,7 @@ function partsUniqueProblems(label, parts) {
 
 /** A set takes all its packages from one snapshot host: the problem when its parts are on two, naming both (a part on no snapshot host is its own problem). */
 function partsHostProblems(label, parts) {
-  const used = SNAPSHOT_HOSTS.filter((host) => parts.some((part) => snapshotHostOf(part.url) === host));
+  const used = SNAPSHOT_HOSTS.filter((host) => parts.some((part) => isObject(part) && snapshotHostOf(part.url) === host));
   return used.length < 2 ? [] : [`${label}: the parts come from both ${used.join(' and ')}: a set takes all its packages from one snapshot`];
 }
 
@@ -304,7 +312,7 @@ function setProblems(label, tool, manifest) {
   if (!Number.isInteger(tool.limits?.maxEntries) || !Number.isInteger(tool.limits?.maxUnpackedBytes)) problems.push(`${label}.limits needs integer maxEntries and maxUnpackedBytes (of the whole set)`);
   if (!Array.isArray(tool.parts) || tool.parts.length === 0) return [...problems, `${label}.parts is a non-empty list`];
   problems.push(
-    ...tool.parts.flatMap((part, i) => [...partProblems(`${label}.parts[${i}]`, part, tool, manifest.allowedHosts), ...keepProblems(`${label}.parts[${i}]`, part.keep, tool)]),
+    ...tool.parts.flatMap((part, i) => partEntryProblems(`${label}.parts[${i}]`, part, tool, manifest.allowedHosts)),
     ...partsUniqueProblems(label, tool.parts),
     ...partsHostProblems(label, tool.parts),
     ...runProblems(label, tool),
@@ -436,28 +444,33 @@ const keptFilePaths = (tool) => (Array.isArray(tool.files) ? tool.files : []).fi
 
 /** The paths a tool's own download puts in its folder, each with what it is: the kept files, a bz2 tool's program and the files `runtime` places (`runtime.into` joined with each of `runtime.files`, `.` being the folder's top). */
 function placedPaths(tool) {
-  const places = keptFilePaths(tool).map((path) => ({ path, is: 'the path of a file the tool keeps (files[].to)' }));
-  if (typeof tool.output === 'string') places.push({ path: tool.output, is: 'the program the tool unpacks (output)' });
+  const places = keptFilePaths(tool).map((path) => ({ path, is: 'the path of a file the tool keeps (files[].to)', what: 'the kept file' }));
+  if (typeof tool.output === 'string') places.push({ path: tool.output, is: 'the program the tool unpacks (output)', what: "the program's file" });
   const { runtime } = tool;
   if (isObject(runtime) && typeof runtime.into === 'string' && Array.isArray(runtime.files)) {
-    places.push(...runtime.files.filter((file) => typeof file === 'string').map((file) => ({ path: runtime.into === '.' ? file : `${runtime.into}/${file}`, is: "a file the tool's runtime places (runtime.into with runtime.files)" })));
+    places.push(...runtime.files.filter((file) => typeof file === 'string').map((file) => ({ path: runtime.into === '.' ? file : `${runtime.into}/${file}`, is: "a file the tool's runtime places (runtime.into with runtime.files)", what: 'the runtime file' })));
   }
   return places;
 }
 
 /**
  * The problem when `path` (the licence entry's `field`, `to` or `kept`) is the path of an earlier entry, its twin in another letter case, or a folder above or inside one: a file cannot also be a folder.
- * `same` finishes the sentence for the exact same path. `taken` holds the paths the earlier entries took.
+ * `others` are the paths it meets, each `{ path, what }` (`what` names it in the sentence: another licence text, the kept file, the program's file, the runtime file).
+ * `same` finishes the sentence for the exact same path as another licence text.
  */
-function licenceClash(at, field, path, taken, same) {
+function licenceClash(at, field, path, others, same) {
   const head = `${at}.${field} ${JSON.stringify(path)}`;
-  for (const other of taken) {
-    if (other === path) return `${head} ${same}`;
-    if (folded(other) === folded(path)) return `${head} is the same file as ${JSON.stringify(other)} (another entry), letter case aside: on Windows LICENSE and license are one file`;
-    if (folded(path).startsWith(`${folded(other)}/`) || folded(other).startsWith(`${folded(path)}/`)) return `${head} is a folder above or inside ${JSON.stringify(other)} (another entry): a file cannot also be a folder`;
+  for (const other of others) {
+    const met = `${other.what} ${JSON.stringify(other.path)}`;
+    if (other.path === path) return `${head} ${same}`;
+    if (folded(other.path) === folded(path)) return `${head} is the same file as ${met}, letter case aside: on Windows LICENSE and license are one file`;
+    if (folded(path).startsWith(`${folded(other.path)}/`) || folded(other.path).startsWith(`${folded(path)}/`)) return `${head} is a folder above or inside ${met}: a file cannot also be a folder`;
   }
   return undefined;
 }
+
+/** The licence paths the earlier entries took, as `licenceClash` meets them. */
+const takenPaths = (taken) => [...taken].map((path) => ({ path, what: 'another licence text' }));
 
 /** Where a downloaded text lands: a safe relative path that no kept file, no unpacked program, no file `runtime` places and no other entry of the list takes (letter case aside). `taken` holds the paths the earlier entries took. */
 function licenceToProblems(at, to, tool, taken) {
@@ -466,7 +479,7 @@ function licenceToProblems(at, to, tool, taken) {
   const placed = placedPaths(tool);
   const owner = placed.find((place) => folded(place.path) === folded(to));
   const aside = owner?.path === to ? '' : ', letter case aside (on Windows LICENSE and license are one file)';
-  const problem = owner === undefined ? licenceClash(at, 'to', to, [...taken, ...placed.map((place) => place.path)], 'is the path of another entry') : `${at}.to ${JSON.stringify(to)} is ${owner.is}${aside}`;
+  const problem = owner === undefined ? licenceClash(at, 'to', to, [...takenPaths(taken), ...placed], 'is the path of another entry') : `${at}.to ${JSON.stringify(to)} is ${owner.is}${aside}`;
   taken.add(to);
   return problem === undefined ? [] : [problem];
 }
@@ -486,7 +499,7 @@ function licenceKeptProblems(at, kept, tool, taken) {
   const named = `${at}.kept ${JSON.stringify(kept)}`;
   if (!safeRelative(kept)) return [`${named} is not a safe relative path`];
   if (isMarkerName(kept)) return [markerNamed(`${at}.kept`)];
-  const clash = licenceClash(at, 'kept', kept, taken, 'is named twice');
+  const clash = licenceClash(at, 'kept', kept, takenPaths(taken), 'is named twice');
   taken.add(kept);
   if (clash !== undefined) return [clash];
   if (tool.kind === 'bz2') return [`${named}: a bz2 tool unpacks one program and keeps no other file`];
