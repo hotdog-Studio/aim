@@ -161,10 +161,7 @@ describe('the notes on a card, as the ticks stand', () => {
   it('name each destination or transform that will not be here, by the name the file gives it', () => {
     const list = listOf({ items: [NAS, RESTIC, HEIC] });
     const rules = { exporters: ['nas', 'restic', 'old'], transforms: ['heic'] };
-    expect(cardNotes(list, card({ id: 'A', rules }), ticksOf('exporters:nas'), here)).toEqual([
-      '"Backup (restic)" is taken out of its rules',
-      '"HEIC to JPEG" is taken out of its rules',
-    ]);
+    expect(cardNotes(list, card({ id: 'A', rules }), ticksOf('exporters:nas'), here)).toEqual(['"Backup (restic)" and "HEIC to JPEG" are taken out of its rules']);
   });
 
   it('add that it copies nothing here until set when no destination is left', () => {

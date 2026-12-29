@@ -10,6 +10,7 @@ import type { ApplyAnswer } from '../../server/settings-file-apply.ts';
 import type { FileList } from '../../server/settings-file-list.ts';
 import { Button } from '../ui/Button.tsx';
 import { ERROR, MUTED, WARNING } from '../ui/text.ts';
+import { FocusedLine, FocusedStatus } from './FocusedLine.tsx';
 import { ListView } from './LoadSettingsList.tsx';
 import type { Refusal } from './LoadSettingsList.tsx';
 
@@ -71,8 +72,17 @@ export function LoadSettingsReview({
   tz,
   here,
   onApplied,
+  onBusy,
   onClose,
-}: Readonly<{ loaded: Loaded; tz: string; here: HereIds; onApplied(answer: ApplyAnswer, list: FileList): void; onClose(): void }>): ReactElement {
+}: Readonly<{
+  loaded: Loaded;
+  tz: string;
+  here: HereIds;
+  onApplied(answer: ApplyAnswer, list: FileList): void;
+  /** Told when a load starts and when it is over, so the window can stay open while one runs. */
+  onBusy(busy: boolean): void;
+  onClose(): void;
+}>): ReactElement {
   const [list, setList] = useState(loaded.list);
   const [ticks, setTicks] = useState<Ticks>(() => initialTicks(loaded.list));
   const [typed, setTyped] = useState<Typed>({});
@@ -88,6 +98,7 @@ export function LoadSettingsReview({
 
   async function load(): Promise<void> {
     setBusy(true);
+    onBusy(true);
     setProblems([]);
     setRefusal(undefined);
     setNotice(undefined);
@@ -107,14 +118,17 @@ export function LoadSettingsReview({
       }
     } finally {
       setBusy(false);
+      onBusy(false);
     }
   }
 
   return (
     <div className="space-y-3">
-      <p>{headLine(list.head, tz)}</p>
+      <FocusedLine>
+        <p>{headLine(list.head, tz)}</p>
+      </FocusedLine>
       <p className={WARNING}>{TRUST}</p>
-      {notice !== undefined && <output className="block">{notice}</output>}
+      {notice !== undefined && <FocusedStatus className="block">{notice}</FocusedStatus>}
       <OwnSettings lines={loose} />
       <ListView
         list={list}
@@ -132,21 +146,23 @@ export function LoadSettingsReview({
         }}
       />
       {refusal !== undefined && (
-        <p role="alert" className={ERROR}>
+        <FocusedLine role="alert" className={ERROR}>
           Nothing was loaded.
-        </p>
+        </FocusedLine>
       )}
       {problems.length > 0 && (
-        <div role="alert" className={ERROR}>
+        <FocusedLine role="alert" className={ERROR}>
           {problems.map((line) => (
             <p key={line}>{line}</p>
           ))}
-        </div>
+        </FocusedLine>
       )}
       {nothing && <p className={MUTED}>Nothing is ticked.</p>}
       {/* The buttons stay at the foot of the window while a long list scrolls. */}
       <div className="sticky -bottom-4 -mx-4 -mb-4 flex justify-end gap-2 border-t border-zinc-200 bg-white px-4 py-2 dark:border-zinc-800 dark:bg-zinc-900">
-        <Button onClick={onClose}>Cancel</Button>
+        <Button disabled={busy} onClick={onClose}>
+          Cancel
+        </Button>
         <Button variant="primary" loading={busy} disabled={loose.length > 0 || nothing} onClick={() => void load()}>
           {loadLabel(counts)}
         </Button>

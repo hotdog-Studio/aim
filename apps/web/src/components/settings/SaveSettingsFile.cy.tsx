@@ -67,6 +67,14 @@ describe('<SaveSettingsFile>', () => {
     cy.get('@close').should('have.been.calledOnce');
   });
 
+  it('moves the focus to the line that says it is saved, when the button that had it goes', () => {
+    stubDownload();
+    mountWindow();
+    cy.contains('button', 'Save').click();
+    cy.contains(`Saved as ${NAME}`).should('be.visible');
+    cy.focused().should('have.text', `Saved as ${NAME}`);
+  });
+
   it('saves with keys with the password, once it is long enough and typed twice', () => {
     stubDownload();
     mountWindow();
@@ -120,6 +128,8 @@ describe('<SaveSettingsFile>', () => {
     mountWindow();
     cy.contains('button', 'Save').click();
     cy.get('[role=alert]').should('contain.text', 'Import service restarting');
+    // The Save button was disabled while the request ran, so the focus is on the line that says what came of it.
+    cy.focused().should('have.attr', 'role', 'alert').and('contain.text', 'Import service restarting');
     cy.get('@create').should('not.have.been.called');
     cy.contains('button', 'Save').should('be.enabled');
   });

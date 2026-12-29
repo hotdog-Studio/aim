@@ -5,6 +5,7 @@ import type { ItemList } from '@aim/core/settings-file';
 import { trimRules } from '@aim/core/rules';
 import type { CardView, FileList, ItemView } from '../server/settings-file-list.ts';
 import { formatTimestamp } from './format.ts';
+import { trimmedLines } from './settings-file-notes.ts';
 
 /** The keys typed in the list: item key, then the secret field's dotted path, then the text. */
 export type Typed = Record<string, Record<string, string>>;
@@ -185,7 +186,7 @@ export function cardNotes(list: FileList, card: CardView, ticks: Ticks, here: He
   if (taken.length === 0) return [];
   const nameOf = (id: string): string => list.items.find((item) => item.id === id && (item.list === 'exporters' || item.list === 'transforms'))?.name ?? id;
   const emptied = (card.rules.exporters ?? []).length > 0 && (rules.exporters ?? []).length === 0;
-  return [...taken.map((id) => `"${nameOf(id)}" is taken out of its rules`), ...(emptied ? ['copies nothing here until set'] : [])];
+  return trimmedLines(taken.map((id) => nameOf(id)), emptied);
 }
 
 /** A row's mark and notes for the page: a row that cannot come in says why in its mark, and keeps its other notes. */

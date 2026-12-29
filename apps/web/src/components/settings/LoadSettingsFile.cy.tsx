@@ -1,3 +1,4 @@
+import { pressEscape } from '../../../cypress/support/escape.ts';
 import type { CardView, FileList, ItemView } from '../../server/settings-file-list.ts';
 import type { ApplyAnswer } from '../../server/settings-file-apply.ts';
 import { LoadSettingsFile } from './LoadSettingsFile.tsx';
@@ -53,14 +54,14 @@ const WIFI = item({ list: 'sources', id: 'wifi', name: 'Camera over Wi-Fi' });
 const A7 = card({ id: 'A7', label: 'SONY_A7', rules: { exporters: ['restic'] } });
 const A6 = card({ id: 'A6', nickname: 'SONY_A6', rules: { exporters: ['restic', 'old-here'] } });
 const B1 = card({ id: 'B1', nickname: 'Body 1' });
-const R6 = card({ id: 'R6', nickname: 'EOS_R6', mark: 'replaces', ticked: false });
+const REPLACED = card({ id: 'REPLACED', nickname: 'EOS_R6', mark: 'replaces', ticked: false });
 
 const LIST: FileList = {
   head: { aim_version: '1.20.9', platform: 'win32', packaging: 'desktop', saved_at: '2026-12-28T10:30:00.000Z', secrets: false },
   revision: 7,
   items: [IMMICH, NAS, RESTIC, OLD, PROXY, HEIC, NTFY, BAD, READER, WIFI],
   general: { mark: 'replaces', changes: ['unmount_when_done', 'thumb_size'] },
-  cards: [A7, A6, B1, R6],
+  cards: [A7, A6, B1, REPLACED],
   errors: [],
 };
 
@@ -111,6 +112,8 @@ describe('<LoadSettingsFile> picking the file', () => {
     chooseFile();
     cy.wait('@read').its('request.body').should('deep.equal', { file: FILE });
     cy.contains('h4', 'Destinations').should('be.visible');
+    // The button that opened the picker is gone: the focus is on the first line of the list.
+    cy.focused().should('contain.text', 'From: AIM 1.20.9');
   });
 
   it('sends a text that is not JSON as it is, so the server says what is wrong, and shows its words', () => {
@@ -132,14 +135,17 @@ describe('<LoadSettingsFile> picking the file', () => {
     mountWindow();
     chooseFile(LOCKED);
     cy.contains('label', 'Password').find('input').should('have.attr', 'type', 'password').and('have.attr', 'autocomplete', 'off');
+    cy.focused().should('have.attr', 'type', 'password');
     cy.contains('This file is locked').should('be.visible');
     cy.contains('label', 'Password').find('input').type('wrong one');
     cy.contains('button', 'Read the file').click();
     cy.get('[role=alert]').should('contain.text', 'Wrong password, or the file is damaged');
+    cy.focused().should('have.attr', 'role', 'alert');
     cy.contains('h4', 'Destinations').should('not.exist');
     cy.contains('label', 'Password').find('input').clear().type('right one');
     cy.contains('button', 'Read the file').click();
     cy.contains('h4', 'Destinations').should('be.visible');
+    cy.focused().should('contain.text', 'From: AIM 1.20.9');
     cy.contains('with passwords and keys').should('be.visible');
     cy.get('@read.all').then((calls) => {
       const sent = (calls as unknown as Array<{ request: { body: { password?: string } } }>).map((call) => call.request.body.password);
@@ -310,6 +316,8 @@ describe('<LoadSettingsFile> loading', () => {
     cy.contains('li', 'SONY_A7: "Backup (restic)" is taken out of its rules').should('be.visible');
     cy.get('@loaded').should('have.been.calledOnce');
     cy.contains('h4', 'Destinations').should('not.exist');
+    // The Load button went with the list: the focus is on the line that says it is done.
+    cy.focused().should('have.text', 'Settings loaded.');
     cy.contains('dialog button', 'Close').click();
     cy.get('@close').should('have.been.calledOnce');
   });
@@ -349,6 +357,7 @@ describe('<LoadSettingsFile> loading', () => {
     loadButton('Load 5 items and 3 cards').click();
     cy.wait('@apply');
     cy.contains('The settings changed meanwhile; here is the list again').scrollIntoView().should('be.visible');
+    cy.focused().should('have.text', 'The settings changed meanwhile; here is the list again');
     cy.get(row('Backup (restic)')).should('not.exist');
     tick('Old destination').should('be.checked');
     tick('NAS folder').should('not.be.checked');
@@ -378,6 +387,7 @@ describe('<LoadSettingsFile> loading', () => {
     cy.contains("This machine's settings do not pass their checks; fix them on the Settings page, then load the file again:").scrollIntoView().should('be.visible');
     cy.contains('li', 'Thumbnail size is too small').should('be.visible');
     cy.contains('Nothing was loaded').scrollIntoView().should('be.visible');
+    cy.focused().should('have.text', 'Nothing was loaded.');
     cy.get('@loaded').should('not.have.been.called');
     cy.contains('h4', 'Came in').should('not.exist');
   });
@@ -387,8 +397,31 @@ describe('<LoadSettingsFile> loading', () => {
     mountList();
     loadButton('Load 5 items and 3 cards').click();
     cy.get('[role=alert]').should('contain.text', 'Import service restarting');
+    cy.focused().should('have.attr', 'role', 'alert');
     cy.get(row('NAS folder')).scrollIntoView().should('be.visible');
     loadButton('Load 5 items and 3 cards').should('be.enabled');
+  });
+
+  it('cannot be closed while a load runs: Cancel is off, Escape does nothing, and the result is shown', () => {
+    let release: () => void = () => undefined;
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    cy.intercept(APPLY, (req) => gate.then(() => req.reply({ body: APPLIED }))).as('apply');
+    mountList();
+    loadButton('Load 5 items and 3 cards').click();
+    cy.contains('dialog button', 'Cancel').should('be.disabled');
+    pressEscape();
+    pressEscape();
+    cy.get('dialog[open]').should('be.visible');
+    cy.get('@close').should('not.have.been.called');
+    cy.then(() => release());
+    cy.wait('@apply');
+    cy.contains('h4', 'Came in').should('be.visible');
+    cy.get('dialog[open]').should('be.visible');
+    // Once it is done the window closes as it always did.
+    pressEscape();
+    cy.get('@close').should('have.been.calledOnce');
   });
 
   it('closes on Cancel without sending anything', () => {

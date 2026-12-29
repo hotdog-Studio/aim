@@ -1,6 +1,6 @@
 'use client';
 
-import { useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import type { ChangeEvent, ReactElement, SubmitEvent } from 'react';
 import { ApiError, api, errorMessages } from '../../lib/api.ts';
 import type { HereIds } from '../../lib/settings-file-client.ts';
@@ -9,6 +9,7 @@ import type { FileList } from '../../server/settings-file-list.ts';
 import { Button } from '../ui/Button.tsx';
 import { Field } from '../ui/Field.tsx';
 import { ERROR } from '../ui/text.ts';
+import { FocusedLine, FocusedStatus } from './FocusedLine.tsx';
 import { LoadSettingsResult } from './LoadSettingsResult.tsx';
 import { LoadSettingsReview } from './LoadSettingsReview.tsx';
 import type { Loaded } from './LoadSettingsReview.tsx';
@@ -52,6 +53,9 @@ function ChooseFile({ onText }: Readonly<{ onText(text: string): void }>): React
 /** A locked file asks for its password here. */
 function AskPassword({ busy, onPassword }: Readonly<{ busy: boolean; onPassword(password: string): void }>): ReactElement {
   const [typed, setTyped] = useState('');
+  const field = useRef<HTMLInputElement>(null);
+  // The button that chose the file is gone: the question takes the focus.
+  useEffect(() => field.current?.focus(), []);
   return (
     <form
       noValidate
@@ -63,7 +67,7 @@ function AskPassword({ busy, onPassword }: Readonly<{ busy: boolean; onPassword(
     >
       <p>This file is locked with a password.</p>
       <Field label="Password">
-        <input type="password" autoComplete="off" className="w-full" value={typed} onChange={(e) => setTyped(e.target.value)} />
+        <input ref={field} type="password" autoComplete="off" className="w-full" value={typed} onChange={(e) => setTyped(e.target.value)} />
       </Field>
       <Button type="submit" variant="primary" loading={busy} disabled={typed === ''}>
         Read the file
@@ -107,9 +111,9 @@ function ReadFile({ onRead, onClose }: Readonly<{ onRead(loaded: Loaded): void; 
         <AskPassword busy={busy} onPassword={(password) => void read(waiting, password)} />
       )}
       {problem !== undefined && (
-        <p role="alert" className={ERROR}>
+        <FocusedLine role="alert" className={ERROR}>
           {problem}
-        </p>
+        </FocusedLine>
       )}
       <div className="flex justify-end">
         <Button onClick={onClose}>Cancel</Button>
@@ -118,12 +122,19 @@ function ReadFile({ onRead, onClose }: Readonly<{ onRead(loaded: Loaded): void; 
   );
 }
 
-function LoadBody({ tz, here, onClose, onLoaded }: Readonly<{ tz: string; here: HereIds; onClose(): void; onLoaded(): void | Promise<void> }>): ReactElement {
+function LoadBody({
+  tz,
+  here,
+  onClose,
+  onLoaded,
+  onBusy,
+}: Readonly<{ tz: string; here: HereIds; onClose(): void; onLoaded(): void | Promise<void>; onBusy(busy: boolean): void }>): ReactElement {
   const [loaded, setLoaded] = useState<Loaded>();
   const [done, setDone] = useState<{ answer: ApplyAnswer; list: FileList }>();
   if (done !== undefined) {
     return (
       <div className="space-y-3">
+        <FocusedStatus>Settings loaded.</FocusedStatus>
         <LoadSettingsResult answer={done.answer} list={done.list} />
         <div className="flex justify-end">
           <Button variant="primary" onClick={onClose}>
@@ -140,6 +151,7 @@ function LoadBody({ tz, here, onClose, onLoaded }: Readonly<{ tz: string; here: 
       tz={tz}
       here={here}
       onClose={onClose}
+      onBusy={onBusy}
       onApplied={(answer, list) => {
         void onLoaded();
         // What the window held is let go: the file, the password and every key typed.
@@ -162,9 +174,11 @@ export function LoadSettingsFile({
   here,
   onLoaded,
 }: Readonly<{ open: boolean; onClose(): void; tz: string; here: HereIds; onLoaded(): void | Promise<void> }>): ReactElement {
+  /** A load is running: the window stays open until the result is in, so it is always shown. */
+  const [loading, setLoading] = useState(false);
   return (
-    <SettingsDialog title="Load settings from a file" open={open} onClose={onClose}>
-      <LoadBody tz={tz} here={here} onClose={onClose} onLoaded={onLoaded} />
+    <SettingsDialog title="Load settings from a file" open={open} onClose={onClose} locked={loading}>
+      <LoadBody tz={tz} here={here} onClose={onClose} onLoaded={onLoaded} onBusy={setLoading} />
     </SettingsDialog>
   );
 }

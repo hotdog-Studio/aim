@@ -10,6 +10,7 @@ import { cardsToWrite, itemKey, markItems, mergeSettings, readSettingsFile } fro
 import type { ItemList, ItemMark, MergeChoice, MergeOptions, SettingsFileBody, SettingsFileCard, SettingsFileHead } from '@aim/core/settings-file';
 import { isRecord } from '@aim/core/util';
 import type { FieldError } from '@aim/core/util';
+import { trimmedLines } from '../lib/settings-file-notes.ts';
 import { readStoredSettingsRow } from './queries.ts';
 import { SettingsFileLockError, unlockBody } from './settings-lock.ts';
 import { SLOW_TIMEOUT_MS, workerJson } from './worker-client.ts';
@@ -281,17 +282,11 @@ export async function trialCards(cards: readonly CardToWrite[], settings: AppSet
 
 export const unboxedNote = (path: string): string => `${path} is not in the file; set it on the Settings page`;
 
-/** `"a"`, `"a" and "b"`, `"a", "b" and "c"`. */
-function listed(names: readonly string[]): string {
-  const quoted = names.map((name) => `"${name}"`);
-  return quoted.length < 2 ? quoted.join('') : `${quoted.slice(0, -1).join(', ')} and ${quoted.at(-1)}`;
-}
-
 /** What a card's trimming says: the names taken out of its rules, and what follows when that leaves it no destination. */
 export function trimNotes(ctx: Context, original: SettingsFileCard, written: CardToWrite): string[] {
   if (written.taken.length === 0) return [];
   const nameOf = (id: string): string => LISTS.flatMap((list) => instancesOf(ctx.opened.body.settings, list)).find((item) => item.id === id)?.name ?? id;
   const names = written.taken.map((id) => nameOf(id));
   const emptied = (original.rules?.exporters ?? []).length > 0 && (written.card.rules?.exporters ?? []).length === 0;
-  return [`${listed(names)} ${names.length === 1 ? 'is' : 'are'} taken out of its rules`, ...(emptied ? ['it copies nothing here until a destination is set'] : [])];
+  return trimmedLines(names, emptied);
 }

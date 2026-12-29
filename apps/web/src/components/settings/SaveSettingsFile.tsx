@@ -8,6 +8,7 @@ import { passwordProblems } from '../../lib/settings-form.ts';
 import { Button } from '../ui/Button.tsx';
 import { Field } from '../ui/Field.tsx';
 import { ERROR, HINT, MUTED } from '../ui/text.ts';
+import { FocusedLine, FocusedStatus } from './FocusedLine.tsx';
 import { SettingsDialog } from './SettingsDialog.tsx';
 
 /** What `POST /api/settings/file` answers: the file as an object, the name to save it under, and what it left out. */
@@ -50,7 +51,7 @@ function SaveBody({ onClose }: Readonly<{ onClose(): void }>): ReactElement {
   if (saved !== undefined) {
     return (
       <div className="space-y-3">
-        <p>{`Saved as ${saved.name}`}</p>
+        <FocusedStatus>{`Saved as ${saved.name}`}</FocusedStatus>
         {saved.left_out.length > 0 && (
           <div>
             <p>These were left out of the file, because this AIM cannot describe their type:</p>
@@ -100,9 +101,9 @@ function SaveBody({ onClose }: Readonly<{ onClose(): void }>): ReactElement {
         </div>
       )}
       {error !== undefined && (
-        <p role="alert" className={ERROR}>
+        <FocusedLine role="alert" className={ERROR}>
           {error}
-        </p>
+        </FocusedLine>
       )}
       <div className="flex justify-end gap-2">
         <Button onClick={onClose}>Cancel</Button>

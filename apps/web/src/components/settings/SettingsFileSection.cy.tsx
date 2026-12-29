@@ -1,4 +1,5 @@
 import { FakeEventSource, holdStateFetches, installFakeEventSource, streamsOpened } from '../../../cypress/support/fake-event-source.ts';
+import { pressEscape } from '../../../cypress/support/escape.ts';
 import { EventsProvider } from '../../hooks/EventsProvider.tsx';
 import { SettingsFileSection } from './SettingsFileSection.tsx';
 
@@ -6,19 +7,6 @@ const SAVE = 'Save to a file…';
 const LOAD = 'Load from a file…';
 const UNSAVED = 'Save or undo the changes above first';
 const DOWN = 'The import service is not reachable';
-
-/** Escape as a keyboard sends it, through the debugger, so the browser's own close request for a modal dialog sees it. */
-function pressEscape(): void {
-  cy.window({ log: false }).then((win) => win.focus());
-  for (const type of ['keyDown', 'keyUp']) {
-    cy.then(() =>
-      Cypress.automation('remote:debugger:protocol', {
-        command: 'Input.dispatchKeyEvent',
-        params: { type, key: 'Escape', code: 'Escape', windowsVirtualKeyCode: 27 },
-      }),
-    );
-  }
-}
 
 function mountSection(props: { unsaved?: boolean } = {}): void {
   cy.mount(
