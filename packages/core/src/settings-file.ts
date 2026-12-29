@@ -380,12 +380,12 @@ export function mergeSettings(
 
 /** `rules` with each name in its lists and each key of its overrides replaced by its entry in `ids`, where it has one. */
 function renamed(rules: CardRules, ids: Record<string, string>): CardRules {
-  const rename = (name: string): string => (Object.hasOwn(ids, name) ? (ids[name] ?? name) : name);
+  const newName = (name: string): string => (Object.hasOwn(ids, name) ? (ids[name] ?? name) : name);
   const out: CardRules = { ...rules };
-  if (rules.exporters !== undefined) out.exporters = rules.exporters.map((name) => rename(name));
-  if (rules.transforms !== undefined) out.transforms = rules.transforms.map((name) => rename(name));
+  if (rules.exporters !== undefined) out.exporters = rules.exporters.map((name) => newName(name));
+  if (rules.transforms !== undefined) out.transforms = rules.transforms.map((name) => newName(name));
   if (rules.exporter_overrides !== undefined) {
-    out.exporter_overrides = Object.fromEntries(Object.entries(rules.exporter_overrides).map(([name, override]) => [rename(name), override]));
+    out.exporter_overrides = Object.fromEntries(Object.entries(rules.exporter_overrides).map(([name, override]) => [newName(name), override]));
   }
   return out;
 }
