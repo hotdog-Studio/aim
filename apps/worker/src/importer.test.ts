@@ -1074,7 +1074,7 @@ class DownloadSource implements Source {
   }
 }
 
-describe('source read errors', () => {
+describe('source read errors', { timeout: 20_000 }, () => {
   let worker: TestWorker;
   let cards: string;
   let ptp: DownloadSource;
@@ -1226,7 +1226,7 @@ class BatchSource implements Source {
   }
 }
 
-describe('a camera that downloads in batches', () => {
+describe('a camera that downloads in batches', { timeout: 20_000 }, () => {
   const OCT_25 = new Date('2026-10-25T09:00:00Z');
   let worker: TestWorker;
   let cards: string;

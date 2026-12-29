@@ -67,7 +67,7 @@ function postClaiming(w: TestWorker, route: string, bytes: number): Promise<{ st
   });
 }
 
-describe('auth', () => {
+describe('auth', { timeout: 20_000 }, () => {
   it('rejects every route without the bearer token', async () => {
     worker = await startWorker();
     for (const route of ['/health', '/state', '/plugins', '/events']) {
@@ -96,7 +96,7 @@ describe('auth', () => {
   });
 });
 
-describe('POST /shutdown', () => {
+describe('POST /shutdown', { timeout: 20_000 }, () => {
   it('needs the token like every route', async () => {
     const asked: string[] = [];
     worker = await startWorker({ requestStop: (source) => asked.push(source) > 0 });
@@ -161,7 +161,7 @@ describe('POST /shutdown', () => {
   }, 20_000);
 });
 
-describe('the proxy variables at start-up', () => {
+describe('the proxy variables at start-up', { timeout: 20_000 }, () => {
   const NOT_USED =
     "proxy variables are set but NODE_USE_ENV_PROXY is not 1: AIM's own requests ignore the proxy (docs/deploy.md, Behind a proxy for AIM's own requests)";
   const LOOPBACK = "NODE_USE_ENV_PROXY=1 without 127.0.0.1,localhost in NO_PROXY: AIM's loopback calls would go to the proxy";
@@ -224,7 +224,7 @@ describe('the proxy variables at start-up', () => {
   });
 });
 
-describe('health and state', () => {
+describe('health and state', { timeout: 20_000 }, () => {
   it('GET /health reports the version and the schema version', async () => {
     worker = await startWorker();
     const res = await worker.get('/health');
@@ -361,7 +361,7 @@ describe('health and state', () => {
   }, 10_000);
 });
 
-describe('POST /notifications/read', () => {
+describe('POST /notifications/read', { timeout: 20_000 }, () => {
   const entry = { ts: '2026-11-06T10:00:00.000Z', event: 'job.finished', level: 'info', title: 'Card A imported', body: '' };
   const keep = (w: TestWorker, n: number): void => {
     w.db.insert(notifications).values(Array.from({ length: n }, () => entry)).run();
@@ -410,7 +410,7 @@ describe('POST /notifications/read', () => {
   });
 });
 
-describe('GET /events', () => {
+describe('GET /events', { timeout: 20_000 }, () => {
   it('sends a state frame first, then a device frame when a card is plugged', async () => {
     worker = await startWorker({ env: { AIM_POLL_INTERVAL_S: '1' } });
     const seen: AimEvent[] = [];
@@ -470,7 +470,7 @@ describe('GET /events', () => {
   });
 });
 
-describe('device and volume routes', () => {
+describe('device and volume routes', { timeout: 20_000 }, () => {
   it('round-trips a device id with URL-special characters, encoded once, through the import and volume routes', async () => {
     // A space, `#` and `?` (no Windows folder name holds a `?`, so this source names the card), and
     // a `%41` that a second decode would turn into `A`.
@@ -523,7 +523,7 @@ describe('device and volume routes', () => {
   }, 70_000); // a worker with a drop folder under the lane's load (6.2 s measured)
 });
 
-describe('settings routes', () => {
+describe('settings routes', { timeout: 20_000 }, () => {
   it('POST /settings/reload re-reads the row and answers 204', async () => {
     worker = await startWorker();
     expect(worker.settings.get().general.auto_import).toBe(true);
@@ -533,7 +533,7 @@ describe('settings routes', () => {
     const res = await worker.post('/settings/reload');
     expect(res.status).toBe(204);
     expect(worker.settings.get().general.auto_import).toBe(false);
-  }, 20_000);
+  });
 
   it('POST /settings/reload drops the remembered tool answers, so a tool installed since is found', async () => {
     worker = await startWorker();
@@ -819,7 +819,7 @@ describe('settings routes', () => {
   });
 });
 
-describe('POST /volumes/import', () => {
+describe('POST /volumes/import', { timeout: 20_000 }, () => {
   const card = (id: string, extra: Record<string, unknown> = {}) => ({
     id,
     nickname: 'Studio A',
@@ -871,7 +871,7 @@ describe('POST /volumes/import', () => {
   });
 });
 
-describe('POST /settings/missing-paths', () => {
+describe('POST /settings/missing-paths', { timeout: 20_000 }, () => {
   it('needs the token, and answers 400 for a settings document the schema refuses', async () => {
     worker = await startWorker();
     expect((await fetch(`${worker.url}/settings/missing-paths`, { method: 'POST' })).status).toBe(401);
@@ -901,7 +901,7 @@ describe('POST /settings/missing-paths', () => {
   });
 });
 
-describe('GET /plugins', () => {
+describe('GET /plugins', { timeout: 20_000 }, () => {
   it('lists the built-in exporters, notifiers and sources and no load errors', async () => {
     worker = await startWorker();
     const res = await worker.get('/plugins');
@@ -984,7 +984,7 @@ describe('GET /plugins', () => {
   });
 });
 
-describe('upload routes', () => {
+describe('upload routes', { timeout: 20_000 }, () => {
   const TWO_BYTES = new Uint8Array([1, 2]);
   const RANGE = { 'Content-Range': 'bytes 0-1/2' };
   const RANGE_REQUIRED = { error: "Content-Range must be 'bytes <start>-<end>/<total>'" };

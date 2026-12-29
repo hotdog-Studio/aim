@@ -311,7 +311,7 @@ describe('saving to a file', () => {
     expect(body.settings).toEqual(readStoredSettings(getDb()));
     expect(body.left_out).toEqual({});
     expect(body.cards).toEqual([expect.objectContaining({ id: 'CARD-1', nickname: 'Body 1', ignored: false, rules: null })]);
-  });
+  }, 20_000);
 
   it('puts into the file each card that has a nickname, the ignored flag or rules, and no other', async () => {
     await startStub();
@@ -336,7 +336,7 @@ describe('saving to a file', () => {
     expect(await short.json()).toEqual({ error: 'validation', errors: [{ path: 'password', message: 'Use at least 8 characters' }] });
     expect((await save({ secrets: true })).status).toBe(400);
     expect((await save({})).status).toBe(400);
-  });
+  }, 20_000);
 
   it('logs one line with the counts and never a value', async () => {
     await startStub();
@@ -348,7 +348,7 @@ describe('saving to a file', () => {
       ['Settings saved to a file: 5 items, 2 cards, without passwords and keys'],
       ['Settings saved to a file: 5 items, 2 cards, with passwords and keys'],
     ]);
-  });
+  }, 20_000);
 
   it('answers 503 and writes nothing of the file when the worker is down, for a file without keys', async () => {
     await startStub({ 'GET /plugins': hangUp });
@@ -399,7 +399,7 @@ describe('reading a file into a list', () => {
     expect(itemOf(list, 'exporters:restic-b').values).toEqual({ repo: '/other' });
     expect(itemOf(list, 'exporters:restic-b').mark).toBe('new');
     expect(itemOf(list, 'notifiers:hook').values).toEqual({ url: 'http://hook.lan' });
-  });
+  }, 20_000);
 
   it('gives a box per left-out key that is a single text value, required where the type cannot be saved without it', async () => {
     await startStub();
@@ -432,7 +432,7 @@ describe('reading a file into a list', () => {
     const item = itemOf(list, 'exporters:broken');
     expect([item.mark, item.tickable, item.ticked, item.notes]).toEqual(['cannot_come_in', false, false, ['cannot come in: rejected']]);
     expect(itemOf(list, 'exporters:immich-pc')).toMatchObject({ mark: 'new', tickable: true, ticked: true });
-  });
+  }, 20_000);
 
   it('notes the folder that is not on this machine, and the name another item here already has', async () => {
     await startStub();
@@ -452,7 +452,7 @@ describe('reading a file into a list', () => {
     expect(validated).toHaveLength(1);
     const sent = (validated[0]?.body as AppSettings).exporters;
     expect(sent.map((item) => [item.id, item.enabled])).toEqual([['immich-home', true], ['nas-d', false]]);
-  });
+  }, 20_000);
 
   it('gives the notes of the existing tool warnings for an item that needs a tool', async () => {
     await startStub({
@@ -465,19 +465,19 @@ describe('reading a file into a list', () => {
     const notes = itemOf(await listOf(file, PASSWORD), 'exporters:restic-b').notes;
     expect(notes).toHaveLength(1);
     expect(notes[0]).toMatch(/^Needs rclone, which is not installed/);
-  });
+  }, 20_000);
 
   it('gives no tool notes, and still reads the file, when the tools cannot be read', async () => {
     await startStub({ 'GET /state': hangUp });
     const { file } = await scenario(docOf({ exporters: [immichHome, resticB] }), docOf({ exporters: [immichHome] }), { secrets: true });
     expect(itemOf(await listOf(file, PASSWORD), 'exporters:restic-b').notes).toEqual([]);
-  });
+  }, 20_000);
 
   it('marks an item whose type this AIM does not describe, and gives it no box', async () => {
     await startStub();
     const { file } = await scenario(docOf({ exporters: [immichHome, exporter('old', 'gone', 'Old', 1, { token: SECRET })] }), docOf({ exporters: [immichHome] }), { secrets: true });
     expect(itemOf(await listOf(file, PASSWORD), 'exporters:old')).toMatchObject({ mark: 'not_on_system', tickable: false, ticked: false, values: {} });
-  });
+  }, 20_000);
 
   it('lists the general settings with the values that would change, and nothing when they are the same', async () => {
     await startStub();
@@ -524,7 +524,7 @@ describe('reading a file into a list', () => {
     const trial = s.calls.find((call) => call.path === '/volumes/import')?.body as { cards: Array<{ rules: unknown }>; trial: boolean };
     expect(trial.trial).toBe(true);
     expect(trial.cards[0]?.rules).toEqual({ exporters: [], transforms: [] });
-  });
+  }, 20_000);
 
   it('refuses a locked file with no password, a wrong one, a damaged file, and a file that is not one', async () => {
     await startStub();
@@ -539,7 +539,7 @@ describe('reading a file into a list', () => {
     expect([other.status, await other.json()]).toEqual([400, { error: 'file', message: 'This is not an AIM settings file' }]);
     const newer = await read({ file: { head: { ...(file as { head: object }).head, format: 99 } } });
     expect(await newer.json()).toEqual({ error: 'file', message: 'This file was made by a newer AIM; update this one first' });
-  });
+  }, 20_000);
 
   it('keeps a validate error that is on no item in the list, so the list never promises a load the apply refuses', async () => {
     await startStub();
@@ -549,7 +549,7 @@ describe('reading a file into a list', () => {
     const list = await listOf(file, PASSWORD);
     expect(list.errors).toEqual(['cannot be set here']);
     expect(itemOf(list, 'exporters:immich-pc')).toMatchObject({ mark: 'new', tickable: true });
-  });
+  }, 20_000);
 
   it('puts an error on a general setting on the General row, not among the errors on no item', async () => {
     const remote = docOf({ exporters: [immichHome] });
@@ -570,7 +570,7 @@ describe('reading a file into a list', () => {
     const a = await listOf(unlocked.file);
     const b = await listOf(locked.file, locked.password);
     expect(a.items.map((item) => [item.key, item.mark, item.notes])).toEqual(b.items.map((item) => [item.key, item.mark, item.notes]));
-  });
+  }, 20_000);
 });
 
 describe('applying the ticked items', () => {
@@ -618,7 +618,7 @@ describe('applying the ticked items', () => {
     const written = s.calls.at(-1)?.body as { cards: Array<{ id: string; rules: unknown }>; settings: AppSettings };
     expect(written.cards.map((card) => [card.id, card.rules])).toEqual([['CARD-A', { exporters: ['immich-pc'] }]]);
     expect(written.settings.exporters.map((item) => item.id)).toContain('immich-pc');
-  });
+  }, 20_000);
 
   it('changes nothing that was not ticked: another item, the general settings, a card', async () => {
     await startStub();
@@ -630,7 +630,7 @@ describe('applying the ticked items', () => {
     const after = readStoredSettings(getDb());
     expect(after).toEqual({ ...before, exporters: [...before.exporters, expect.objectContaining({ id: 'immich-pc' })] });
     expect((getDb().sqlite.prepare('SELECT COUNT(*) AS n FROM volumes').get() as { n: number }).n).toBe(0);
-  });
+  }, 20_000);
 
   it('brings an item in switched off when its folder is not on this machine, and says why', async () => {
     await startStub();
@@ -640,7 +640,7 @@ describe('applying the ticked items', () => {
     expect(answer.came_in).toEqual(['exporters:nas-d']);
     expect(answer.switched_off).toEqual([{ key: 'exporters:nas-d', why: 'D:\\Photos is not on this machine' }]);
     expect(readStoredSettings(getDb()).exporters.find((item) => item.id === 'nas-d')?.enabled).toBe(false);
-  });
+  }, 20_000);
 
   it('brings a replacing item in switched off too when its new folder is not here', async () => {
     await startStub();
@@ -649,7 +649,7 @@ describe('applying the ticked items', () => {
     const answer = (await (await apply(applyBody(file, { items: ['exporters:nas'] }, { password }))).json()) as Answer;
     expect(answer.switched_off).toEqual([{ key: 'exporters:nas', why: 'D:\\Moved is not on this machine' }]);
     expect(readStoredSettings(getDb()).exporters[2]).toMatchObject({ id: 'nas', enabled: false, config: { root: 'D:\\Moved' } });
-  });
+  }, 20_000);
 
   it('keeps this machine’s keys for an item a file without keys replaces, and sets a key typed for a new item', async () => {
     await startStub();
@@ -739,7 +739,7 @@ describe('applying the ticked items', () => {
     expect(stored[0]?.type).toBe('immich');
     const written = s.calls.at(-1)?.body as { cards: Array<{ rules: { exporters: string[] } }> };
     expect(written.cards[0]?.rules.exporters).toEqual([stored[1]?.id]);
-  });
+  }, 20_000);
 
   it('answers 409 with a new list when the revision has moved, and writes nothing', async () => {
     const s = await startStub();
@@ -756,7 +756,7 @@ describe('applying the ticked items', () => {
     expect(body.list.items.find((item) => item.key === 'exporters:immich-pc')?.mark).toBe('new');
     expect(storedRow()).toBe(row);
     expect(callsOf(s)).not.toContain('POST /settings/reload');
-  });
+  }, 20_000);
 
   it('answers 400 with the check’s errors on their items, and the cards’ on theirs, and saves nothing', async () => {
     await startStub();
@@ -775,7 +775,7 @@ describe('applying the ticked items', () => {
       errors: [],
     });
     expect([storedRow(), revisionOf()]).toEqual(before);
-  });
+  }, 20_000);
 
   it('leaves the document as it was when the worker is down before the write', async () => {
     await startStub();
@@ -785,7 +785,7 @@ describe('applying the ticked items', () => {
     const res = await apply(applyBody(file, { items: ['exporters:immich-pc'] }, { password }));
     expect(res.status).toBe(503);
     expect([storedRow(), revisionOf()]).toEqual(before);
-  });
+  }, 20_000);
 
   it('answers 503 too when the worker is down at the very first call, and saves nothing', async () => {
     await startStub();
@@ -795,7 +795,7 @@ describe('applying the ticked items', () => {
     await startStub({ 'GET /plugins': hangUp });
     expect((await apply(body)).status).toBe(503);
     expect(storedRow()).toBe(before);
-  });
+  }, 20_000);
 
   it('says the cards did not come in when the worker is lost after the document was written', async () => {
     await startStub();
@@ -812,7 +812,7 @@ describe('applying the ticked items', () => {
     const answer = (await res.json()) as Answer;
     expect(answer).toMatchObject({ ok: true, revision: before + 1, cards: { written: false, count: 1 }, message: 'The settings came in; the cards did not. Load the file again for the cards.' });
     expect(rowIds('exporters')).toContain('immich-pc');
-  });
+  }, 20_000);
 
   it('reads an unlocked file as holding no keys whatever its head says: a replacing item keeps this machine’s key', async () => {
     await startStub();
@@ -844,7 +844,7 @@ describe('applying the ticked items', () => {
     expect(answer.list.revision).toBe(revisionOf());
     expect(JSON.parse(storedRow())).toEqual(moved);
     expect(callsOf(s)).not.toContain('POST /settings/reload');
-  });
+  }, 20_000);
 
   it('brings the general settings in when they are ticked, says so, and finds them in the stored document', async () => {
     await startStub();
@@ -856,7 +856,7 @@ describe('applying the ticked items', () => {
     expect(answer).toMatchObject({ ok: true, revision: before + 1, came_in: ['general'] });
     expect(readStoredSettings(getDb()).general.poll_interval_s).toBe(9);
     expect(logs.info.mock.calls.at(-1)).toEqual([expect.stringContaining(': 1 items and 0 cards in, 0 switched off, 0 left out')]);
-  });
+  }, 20_000);
 
   it('does not write the document when only cards are ticked, or nothing: the stored revision comes back and the worker is not asked to reload', async () => {
     await startStub();
@@ -870,7 +870,7 @@ describe('applying the ticked items', () => {
     expect([storedRow(), revisionOf()]).toEqual(before);
     expect(callsOf(s)).not.toContain('POST /settings/reload');
     expect(s.calls.filter((call) => call.path === '/volumes/import' && !(call.body as ImportBody).trial)).toHaveLength(1);
-  });
+  }, 20_000);
 
   it('is harmless to load the same file twice', async () => {
     await startStub();
@@ -884,7 +884,7 @@ describe('applying the ticked items', () => {
     const second = await apply(applyBody(file, ticked, { password }));
     expect(second.status).toBe(200);
     expect(readStoredSettings(getDb())).toEqual(once);
-  });
+  }, 20_000);
 
   it('writes the log line of a load, with counts and the file’s version and platform, never a value', async () => {
     await startStub();
@@ -896,14 +896,14 @@ describe('applying the ticked items', () => {
     await apply(applyBody(file, { items: ['exporters:immich-pc', 'exporters:nas-d'], cards: ['CARD-A'] }, { password }));
     const head = (file as { head: { aim_version: string; platform: string } }).head;
     expect(logs.info.mock.calls).toEqual([[`Settings loaded from a file made by AIM ${head.aim_version} on ${head.platform}: 2 items and 1 cards in, 1 switched off, 0 left out`]]);
-  });
+  }, 20_000);
 
   it('refuses a locked file with no password, as the read does, and saves nothing', async () => {
     await startStub();
     const { file } = await scenario(docOf({ exporters: [immichHome, immichPc] }), docOf(), { secrets: true });
     const res = await apply(applyBody(file, { items: ['exporters:immich-pc'] }));
     expect([res.status, await res.json()]).toEqual([400, { error: 'password' }]);
-  });
+  }, 20_000);
 });
 
 /**

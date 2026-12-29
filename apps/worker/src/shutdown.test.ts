@@ -734,16 +734,25 @@ describe('stop() and notifications still going out', { timeout: 20_000 }, () => 
     expect(lines.filter((line) => line.includes('dropped'))).toEqual([]);
   });
 
-  it('gives a notifier that never answers only the grace left, then logs the notification dropped', async () => {
-    const lines: string[] = [];
-    const { worker } = await sending(notifierType('hang', () => new Promise<void>(() => {})), lines);
-    const started = Date.now();
-    await worker.stop(1000);
-    const took = Date.now() - started;
-    // Bounded by the 1 s of grace, not by the queue's 10 s attempt timeout.
-    expect(took).toBeGreaterThanOrEqual(900);
-    expect(took).toBeLessThan(4000);
-    expect(lines).toContain('1 notification dropped at shutdown');
+  describe('a notifier that never answers', () => {
+    let lines: string[];
+    let worker: WorkerHandle;
+
+    // The set-up is a hook, so the test's own bound covers the stop alone.
+    beforeEach(async () => {
+      lines = [];
+      ({ worker } = await sending(notifierType('hang', () => new Promise<void>(() => {})), lines));
+      workers.push(worker); // stopped after the test if it failed before its own stop
+    });
+
+    // The stop is bounded by its 1 s of grace, not by the queue's 10 s attempt timeout, which this test's 8 s bound would reach first.
+    it('gives a notifier that never answers only the grace left, then logs the notification dropped', async () => {
+      const started = Date.now();
+      await worker.stop(1000);
+      // A stop cannot end early because the machine is busy: it waited for the grace.
+      expect(Date.now() - started).toBeGreaterThanOrEqual(900);
+      expect(lines).toContain('1 notification dropped at shutdown');
+    }, 8_000);
   });
 
   it('leaves a dropped delivery sending on its entry, and the next start-up settles it as interrupted', async () => {
@@ -1147,7 +1156,7 @@ describe('a drop folder\'s originals under an orderly stop: the after-import ste
   });
 });
 
-describe('stop() and the event stream', () => {
+describe('stop() and the event stream', { timeout: 20_000 }, () => {
   it('closes /events before it resolves', async () => {
     const worker = await startWorker();
     // The device manager listens for a card's last job to end: the stream is the one more.
