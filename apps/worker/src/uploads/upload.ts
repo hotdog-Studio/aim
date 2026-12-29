@@ -8,7 +8,7 @@ import { MAX_CHUNK_BYTES } from '@aim/core/upload';
 import type { ManifestFile, UploadManifest, UploadOffsets } from '@aim/core/upload';
 import { ChunkRangeError, ConflictError, NotFoundError, TooLargeError, messageOf } from '../errors.ts';
 import { renameRetry } from '../fsutil.ts';
-import { hashFile } from '../hash.ts';
+import { CHECKSUM_MISMATCH, hashFile } from '../hash.ts';
 import { NotReceivingError } from './errors.ts';
 import { Outbox } from './outbox.ts';
 import { Patience } from './patience.ts';
@@ -16,8 +16,6 @@ import type { ChunkAnswer, ChunkListener, ChunkRange, Received, RegistryDeps, Up
 
 /** Why a wanted file the browser never sent fails: `failed` / `not_received` in the job. */
 export const NOT_RECEIVED = 'not received';
-/** Why a file whose bytes twice did not hash to the manifest fails. */
-export const CHECKSUM_MISMATCH = 'checksum mismatch';
 /** A file is sent once more after a mismatch; the second mismatch fails it. */
 const MISMATCHES_ALLOWED = 2;
 
