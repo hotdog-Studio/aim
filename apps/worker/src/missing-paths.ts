@@ -4,6 +4,8 @@ import { isRecord } from '@aim/core/util';
 import type { ItemList } from '@aim/core/settings-file';
 import type { AppSettings } from '@aim/core/settings';
 import { outsideProblem, scriptsDir } from './exporters/script.ts';
+import { ROOT_STAT_TIMEOUT_MS, boundedStat } from './fsutil.ts';
+import type { StatTimer } from './fsutil.ts';
 import type { PluginKind, PluginRegistry } from './plugins/registry.ts';
 
 /** One folder or file field of the document whose local path is not on this machine. */
@@ -56,15 +58,31 @@ function valuesAt(value: unknown, segments: readonly string[], field: readonly s
   return isRecord(value) && Object.hasOwn(value, seg) ? valuesAt(value[seg], rest, [...field, seg]) : [];
 }
 
-/** Whether something is at `file`. Only "no such entry" is a no: a folder AIM may not look into, or any other error, is not known to be missing. */
-async function exists(file: string): Promise<boolean> {
+/** What the check asks the file system with, and the timer the bound runs on; a test gives both. */
+export interface PathProbe {
+  stat?: (file: string) => Promise<unknown>;
+  timer?: StatTimer;
+}
+
+/** `stat`, except that only "no such entry" is a refusal: a folder AIM may not look into, or any other error, is not known to be missing. */
+async function statUnlessMissing(file: string, ask: (file: string) => Promise<unknown>): Promise<unknown> {
   try {
-    await stat(file);
-    return true;
+    return await ask(file);
   } catch (e) {
     const code = (e as NodeJS.ErrnoException).code;
-    return code !== 'ENOENT' && code !== 'ENOTDIR';
+    if (code === 'ENOENT' || code === 'ENOTDIR') throw e;
+    return undefined;
   }
+}
+
+/**
+ * Whether something is at `file`, within the bound a share's root gets. A path that does not answer in time (a share that is down can hold a
+ * stat for a minute or more) is not known to be there, so it counts as missing, and the item comes in switched off.
+ */
+async function exists(file: string, probe: PathProbe | undefined): Promise<boolean> {
+  const ask = probe?.stat ?? ((f: string) => stat(f));
+  const outcome = await boundedStat(file, (f) => statUnlessMissing(f, ask), ROOT_STAT_TIMEOUT_MS, probe?.timer);
+  return outcome.kind === 'answered';
 }
 
 interface Candidate extends MissingPath {
@@ -101,10 +119,12 @@ function candidatesOf(app: AppSettings, plugins: PluginRegistry, env: NodeJS.Pro
 
 /**
  * Every folder or file field of the document, by the marks in its type's schema, whose value is a local path that is not on this machine: yes or no
- * per field, nothing else about the path. A remote value is never reported. Instances are read whether they are switched on or not.
+ * per field, nothing else about the path. A path that does not answer within the root bound counts as missing. A remote value is never reported.
+ * Instances are read whether they are switched on or not.
  */
-export async function missingPaths(app: AppSettings, plugins: PluginRegistry, env: NodeJS.ProcessEnv): Promise<MissingPath[]> {
+export async function missingPaths(app: AppSettings, plugins: PluginRegistry, env: NodeJS.ProcessEnv, probe?: PathProbe): Promise<MissingPath[]> {
   const candidates = candidatesOf(app, plugins, env);
-  const there = await Promise.all(candidates.map((c) => exists(c.file)));
+  // All at once: the whole call takes at most one bound, however many paths do not answer.
+  const there = await Promise.all(candidates.map((c) => exists(c.file, probe)));
   return candidates.filter((_, i) => !there[i]).map(({ list, id, field, path: value }) => ({ list, id, field, path: value }));
 }

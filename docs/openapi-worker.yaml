@@ -188,7 +188,8 @@ paths:
         drop folder's `dir`, a Restic repository, a Manifest's folder) and at the Script exporter's `script`, which is looked for in the
         scripts folder as the exporter finds it when it runs. Only a non-empty local path that does not exist is named; a remote value
         (`s3:`, `b2:`, `rest:`, `rclone:`, `sftp:`, `<scheme>://`) never is. The answer is yes or no for each field and nothing else about
-        the path. The body may be up to 8 MiB.
+        the path. All paths are asked at once, and one that does not answer within 5 seconds (a share that is down) counts as missing. The body may be up
+        to 8 MiB.
       requestBody:
         required: true
         content:
