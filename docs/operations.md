@@ -973,7 +973,10 @@ Writing drop-in exporters, transforms, notifiers and sources, and how AIM runs t
   with the same content, when there is one. Thumbnails an earlier version made per job, under
   `/config/thumbs/<job id>/`, still show, and the next start moves each into the store under its own size,
   in the background, and says `Thumbnails: moved N into the store by checksum; K stay in their job folders (no checksum)`;
-  a file whose row has no checksum stays where it is.
+  a file whose row has no checksum stays where it is. A file that cannot be read as a picture is not filed: the row shows
+  the store's thumbnail of the setting's size when there is one, else none. A row whose move fails stays as it was and the
+  next start tries it again, with one line, `Thumbnails: N could not be moved into the store and will be tried again at the next start: <reason>`;
+  a stop ends the move at the end of a batch and the next start goes on.
 - A render waits in `/config/thumbs/tmp` and is moved into the store once it is whole, so the web
   never serves half a file; a start removes what a killed worker left there.
 - A job that fails, is cancelled or has its card pulled after this step keeps its thumbnails and the

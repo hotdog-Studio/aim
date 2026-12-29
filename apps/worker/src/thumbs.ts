@@ -436,14 +436,14 @@ async function readOld(old: string): Promise<Buffer | undefined> {
   }
 }
 
-/** The size an old thumbnail is filed under: its long side as the header says, within the setting's bounds; `fallback` when it cannot be read. */
-async function sizeOfOld(bytes: Buffer, fallback: number): Promise<number> {
+/** The size an old thumbnail is filed under: its long side as the header says, within the setting's bounds; undefined when the header cannot be read. */
+async function sizeOfOld(bytes: Buffer): Promise<number | undefined> {
   try {
     const { width, height } = await sharp(bytes).metadata();
     const side = Math.max(width ?? 0, height ?? 0);
-    return side > 0 ? clampSize(side) : fallback;
+    return side > 0 ? clampSize(side) : undefined;
   } catch {
-    return fallback;
+    return undefined;
   }
 }
 
@@ -483,33 +483,65 @@ interface OldThumbRow {
   checksum: string;
 }
 
-/** What became of a row: 'moved' points it at the store, 'none' says neither file is there. */
-type MoveOutcome = 'moved' | 'none';
+/**
+ * What became of a row: 'moved' points it at the store, 'none' says no usable file is there, and 'changed' that something else changed the
+ * row meanwhile (a clear of the thumbnails, say), so it was left as it is.
+ */
+type MoveOutcome = 'moved' | 'none' | 'changed';
+
+/** What a run of `moveFrom` knows: the rows pointed at the store, the rows whose move threw (and why, for the first), and the rows whose checksum the store refuses. */
+interface MoveTally {
+  moved: number;
+  failed: number;
+  firstReason: string | undefined;
+  refused: number;
+}
+
+/**
+ * Sets the row's `thumb` while it still says 1, so a row something else changed meanwhile is left as it is, and then removes the old file
+ * (a file that stays, held open say, only wastes its room: the row is settled).
+ */
+async function settle(db: Db, row: OldThumbRow, thumb: number, old: string): Promise<MoveOutcome> {
+  const { changes } = db.update(jobFiles).set({ thumb }).where(and(eq(jobFiles.id, row.id), eq(jobFiles.thumb, 1))).run();
+  if (changes === 0) return 'changed';
+  await rm(old, { force: true, maxRetries: 5, retryDelay: 100 }).catch(() => undefined);
+  return thumb === 0 ? 'none' : 'moved';
+}
 
 /**
  * One row, in an order where a stop at any step loses nothing: find the store file; else link the old file into the store; then point the
- * row at it; then remove the old file. Throws, leaving the row as it was, at the first step that fails.
+ * row at it; then remove the old file. A file that was read but whose header cannot be read is not filed: it is treated as a file that is
+ * gone (the store is looked at the fallback size; no file there, no thumbnail) and removed. Throws, leaving the row as it was, at the
+ * first step that fails, a read that fails with anything but "not there" included.
  */
 async function moveOne(db: Db, configDir: string, fallback: number, row: OldThumbRow): Promise<MoveOutcome> {
   const old = thumbPath(configDir, row.job_id, row.id);
   const bytes = await readOld(old);
-  const size = bytes === undefined ? fallback : await sizeOfOld(bytes, fallback);
+  const own = bytes === undefined ? undefined : await sizeOfOld(bytes);
+  const size = own ?? fallback;
   const store = thumbStorePath(configDir, size, row.checksum);
-  if (!(await exists(store))) {
-    if (bytes === undefined) {
-      db.update(jobFiles).set({ thumb: 0 }).where(eq(jobFiles.id, row.id)).run();
-      return 'none';
-    }
-    await intoStore(configDir, old, store);
-  }
-  db.update(jobFiles).set({ thumb: size }).where(eq(jobFiles.id, row.id)).run();
-  // The row is pointed at the store now; a file that stays (held open, say) only wastes its room.
-  await rm(old, { force: true, maxRetries: 5, retryDelay: 100 }).catch(() => undefined);
-  return 'moved';
+  if (await exists(store)) return settle(db, row, size, old);
+  if (own === undefined) return settle(db, row, 0, old);
+  await intoStore(configDir, old, store);
+  return settle(db, row, size, old);
 }
 
-/** Moves the rows from `after` on, one batch at a time by id, so rows that change under it never shift the next batch. Returns how many it pointed at the store. */
-async function moveFrom(db: Db, configDir: string, fallback: number, after: number): Promise<number> {
+/** Counts the end of one row's move; a row that threw stays as it was, and the first reason is kept for the line. */
+async function moveAndCount(db: Db, configDir: string, fallback: number, row: OldThumbRow, tally: MoveTally): Promise<void> {
+  try {
+    if ((await moveOne(db, configDir, fallback, row)) === 'moved') tally.moved += 1;
+  } catch (e) {
+    tally.failed += 1;
+    tally.firstReason ??= messageOf(e);
+  }
+}
+
+/**
+ * Moves the rows from `after` on, one batch at a time by id, so rows that change under it never shift the next batch. No batch starts once
+ * `signal` has fired; the rows of the batch in flight finish.
+ */
+async function moveFrom(db: Db, configDir: string, fallback: number, after: number, tally: MoveTally, signal?: AbortSignal): Promise<void> {
+  if (signal?.aborted) return;
   const rows = db
     .select({ id: jobFiles.id, job_id: jobFiles.job_id, checksum: jobFiles.checksum })
     .from(jobFiles)
@@ -518,22 +550,22 @@ async function moveFrom(db: Db, configDir: string, fallback: number, after: numb
     .limit(MOVE_BATCH)
     .all();
   const last = rows.at(-1);
-  if (last === undefined) return 0;
-  // A row of no job has no folder to hold an old file; a checksum the store refuses stays as it is.
-  const todo = rows.flatMap((r) =>
-    r.checksum !== null && r.job_id !== null && Xxh128Schema.safeParse(r.checksum).success ? [{ id: r.id, job_id: r.job_id, checksum: r.checksum }] : [],
-  );
+  if (last === undefined) return;
+  const todo: OldThumbRow[] = [];
+  for (const r of rows) {
+    if (r.checksum === null) continue;
+    if (!Xxh128Schema.safeParse(r.checksum).success) tally.refused += 1;
+    // A row of no job has no folder to hold an old file.
+    else if (r.job_id !== null) todo.push({ id: r.id, job_id: r.job_id, checksum: r.checksum });
+  }
   const limit = pLimit(MOVE_CONCURRENCY);
-  // A row that fails stays as it is, for the next start.
-  const outcomes = await Promise.all(todo.map((row) => limit(() => moveOne(db, configDir, fallback, row).catch(() => undefined))));
-  return outcomes.filter((o) => o === 'moved').length + (await moveFrom(db, configDir, fallback, last.id));
+  await Promise.all(todo.map((row) => limit(() => moveAndCount(db, configDir, fallback, row, tally))));
+  await moveFrom(db, configDir, fallback, last.id, tally, signal);
 }
 
-/** Rows that still say `thumb = 1` with no checksum, or one the store refuses: their file stays in its job folder. */
-function keptInJobFolders(db: Db): number {
-  const bare = db.select({ n: count() }).from(jobFiles).where(and(eq(jobFiles.thumb, 1), isNull(jobFiles.checksum))).get()?.n ?? 0;
-  const withSum = db.select({ checksum: jobFiles.checksum }).from(jobFiles).where(and(eq(jobFiles.thumb, 1), isNotNull(jobFiles.checksum))).all();
-  return bare + withSum.filter((r) => !Xxh128Schema.safeParse(r.checksum).success).length;
+/** Rows that still say `thumb = 1` with no checksum: their file stays in its job folder. */
+function withoutChecksum(db: Db): number {
+  return db.select({ n: count() }).from(jobFiles).where(and(eq(jobFiles.thumb, 1), isNull(jobFiles.checksum))).get()?.n ?? 0;
 }
 
 /** Removes the job folders that are empty now; a folder with anything in it, and every folder that is no job's, stays. */
@@ -546,17 +578,25 @@ async function removeEmptyJobFolders(configDir: string): Promise<void> {
 /**
  * Moves the thumbnails an earlier version made per job (`thumb = 1`, in `<config>/thumbs/<job id>/<row>.webp`) into the store kept by
  * checksum, and points each row at its store file. A file is filed under its own size (its long side, within the setting's bounds);
- * `size`, the current setting, is only the size for a file whose own cannot be read, and for a row whose old file is already gone. Rows
- * whose files are neither there nor in the store get `thumb = 0`. A row with no usable checksum keeps `thumb = 1`, and its file stays
- * where the web still finds it. Says one line, and only when something moved.
+ * `size`, the current setting, is only the size for a row whose old file is already gone or whose header cannot be read. Rows whose
+ * files are neither there nor in the store get `thumb = 0`. A row with no usable checksum keeps `thumb = 1`, and its file stays where the
+ * web still finds it. A row whose move fails stays as it was for the next start. Says one line when something moved and one when a row
+ * could not be moved. Once `signal` fires no further batch of rows starts, and the run returns what it did.
  */
-export async function moveOldThumbs(db: Db, configDir: string, size: number, log: (line: string) => void): Promise<{ moved: number; kept: number }> {
-  const fallback = clampSize(size);
-  const moved = await moveFrom(db, configDir, fallback, 0);
+export async function moveOldThumbs(
+  db: Db,
+  configDir: string,
+  size: number,
+  log: (line: string) => void,
+  signal?: AbortSignal,
+): Promise<{ moved: number; kept: number }> {
+  const tally: MoveTally = { moved: 0, failed: 0, firstReason: undefined, refused: 0 };
+  await moveFrom(db, configDir, clampSize(size), 0, tally, signal);
   await removeEmptyJobFolders(configDir);
-  const kept = keptInJobFolders(db);
-  if (moved > 0) log(`Thumbnails: moved ${moved} into the store by checksum; ${kept} stay in their job folders (no checksum)`);
-  return { moved, kept };
+  const kept = withoutChecksum(db) + tally.refused;
+  if (tally.moved > 0) log(`Thumbnails: moved ${tally.moved} into the store by checksum; ${kept} stay in their job folders (no checksum)`);
+  if (tally.failed > 0) log(`Thumbnails: ${tally.failed} could not be moved into the store and will be tried again at the next start: ${tally.firstReason}`);
+  return { moved: tally.moved, kept };
 }
 
 /** Removes every thumbnail and marks every file as having none. */

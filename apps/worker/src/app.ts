@@ -648,11 +648,16 @@ export async function createWorker(opts: WorkerOptions): Promise<WorkerHandle> {
     // Never echoes the value: it may carry a password (user:pw@host). The notifications treat it as unset.
     if (env.AIM_PUBLIC_URL && !parsePublicUrl(env.AIM_PUBLIC_URL)) log(IGNORED_PUBLIC_URL_WARNING);
     // The thumbnails an earlier version made per job move into the store in the background: jobs and the web carry on, the web
-    // finding a thumbnail where its row says. The stop waits for the move, so it never races the database closing under it.
-    const movingThumbs = moveOldThumbs(db, opts.configDir, settings.get().general.thumb_size, log).catch((e: unknown) =>
+    // finding a thumbnail where its row says. The stop ends the move at the end of its batch and waits for it, so it never races the
+    // database closing under it; the next start goes on where it left off.
+    const stopMoving = new AbortController();
+    const movingThumbs = moveOldThumbs(db, opts.configDir, settings.get().general.thumb_size, log, stopMoving.signal).catch((e: unknown) =>
       log(`moving the old thumbnails failed: ${messageOf(e)}`),
     );
-    undo.push(() => movingThumbs);
+    undo.push(() => {
+      stopMoving.abort();
+      return movingThumbs;
+    });
     // The sources' own walkers first, so the drop folders are on their way when the first poll asks for them.
     sourceSet.start();
     undo.push(() => sourceSet.stop());

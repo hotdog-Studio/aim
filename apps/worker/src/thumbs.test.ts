@@ -3,6 +3,7 @@ import { link, mkdir, mkdtemp, readFile, readdir, rename, rm, stat, truncate, wr
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
+import { fileURLToPath } from 'node:url';
 import { eq } from 'drizzle-orm';
 import sharp from 'sharp';
 import type { Metadata } from 'sharp';
@@ -1295,15 +1296,32 @@ describe('moveOldThumbs', () => {
     expect([tiny, huge, tall].map((r) => rowOf(db, r.id)?.thumb)).toEqual([64, 512, 200]);
   });
 
-  it('files a file whose size cannot be read under the setting', async () => {
-    const { db, jobId } = memoryDb();
-    const { id, old } = await oldRow(db, jobId, sumOf(1), Buffer.from('not a picture'));
+  describe('a file whose header cannot be read', () => {
+    it('points the row at the store file of the setting when there is one, and removes the unreadable file', async () => {
+      const { db, jobId } = memoryDb();
+      const { id, old } = await oldRow(db, jobId, sumOf(1), Buffer.from('not a picture'));
+      await mkdir(path.dirname(storeFile(256, sumOf(1))), { recursive: true });
+      await writeFile(storeFile(256, sumOf(1)), 'real thumbnail');
 
-    await moveOldThumbs(db, dir, 256, () => undefined);
+      const result = await moveOldThumbs(db, dir, 256, () => undefined);
 
-    expect(rowOf(db, id)?.thumb).toBe(256);
-    expect(await readFile(storeFile(256, sumOf(1)), 'utf8')).toBe('not a picture');
-    expect(existsSync(old)).toBe(false);
+      expect(result.moved).toBe(1);
+      expect(rowOf(db, id)?.thumb).toBe(256);
+      expect(await readFile(storeFile(256, sumOf(1)), 'utf8')).toBe('real thumbnail');
+      expect(existsSync(old)).toBe(false);
+    });
+
+    it('marks the row as having none when the store has no file of the setting, files nothing, and removes the unreadable file', async () => {
+      const { db, jobId } = memoryDb();
+      const { id, old } = await oldRow(db, jobId, sumOf(1), Buffer.from('not a picture'));
+
+      const result = await moveOldThumbs(db, dir, 256, () => undefined);
+
+      expect(result).toEqual({ moved: 0, kept: 0 });
+      expect(rowOf(db, id)?.thumb).toBe(0);
+      expect(existsSync(old)).toBe(false);
+      expect(await filesUnder(path.join(dir, 'thumbs'))).toEqual([]);
+    });
   });
 
   it('gives two rows of one content a single store file', async () => {
@@ -1319,7 +1337,7 @@ describe('moveOldThumbs', () => {
     expect(await filesUnder(path.join(dir, 'thumbs'))).toEqual([`by-checksum/160/ab/${sumOf(1)}.webp`]);
   });
 
-  it('points a row at the store file when its old file is already gone (a start that stopped after the link)', async () => {
+  it('points a row at the store file when its old file is already gone (something else removed it)', async () => {
     const { db, jobId } = memoryDb();
     const { id } = await oldRow(db, jobId, sumOf(1));
     await mkdir(path.dirname(storeFile(160, sumOf(1))), { recursive: true });
@@ -1438,7 +1456,7 @@ describe('moveOldThumbs', () => {
     expect(existsSync(old)).toBe(false);
   });
 
-  it('leaves a row whose move fails as it was, counts it nowhere, and moves it at the next run', async () => {
+  it('leaves a row whose move fails as it was, says how many and why once, and moves it at the next run', async () => {
     const { db, jobId } = memoryDb();
     const lines: string[] = [];
     const { id, old } = await oldRow(db, jobId, sumOf(1), await webpOf(160));
@@ -1449,13 +1467,115 @@ describe('moveOldThumbs', () => {
     expect(first).toEqual({ moved: 0, kept: 0 });
     expect(rowOf(db, id)?.thumb).toBe(1);
     expect(existsSync(old)).toBe(true);
-    expect(lines).toEqual([]);
+    expect(lines).toEqual(['Thumbnails: 1 could not be moved into the store and will be tried again at the next start: denied']);
 
+    lines.length = 0;
     const second = await moveOldThumbs(db, dir, 160, (line) => lines.push(line));
 
     expect(second.moved).toBe(1);
     expect(rowOf(db, id)?.thumb).toBe(160);
     expect(existsSync(old)).toBe(false);
+    expect(lines).toEqual([MOVED(1, 0)]);
+  });
+
+  it('gives the first reason when several rows fail, and the moved line too when others moved', async () => {
+    const { db, jobId } = memoryDb();
+    const lines: string[] = [];
+    const webp = await webpOf(160);
+    await oldRow(db, jobId, sumOf(1), webp);
+    await oldRow(db, jobId, sumOf(2), webp);
+    await oldRow(db, jobId, sumOf(3), webp);
+    vi.mocked(link)
+      .mockRejectedValueOnce(Object.assign(new Error('denied'), { code: 'EACCES' }))
+      .mockRejectedValueOnce(Object.assign(new Error('denied'), { code: 'EACCES' }));
+
+    const result = await moveOldThumbs(db, dir, 160, (line) => lines.push(line));
+
+    expect(result.moved).toBe(1);
+    expect(lines).toEqual([MOVED(1, 0), 'Thumbnails: 2 could not be moved into the store and will be tried again at the next start: denied']);
+  });
+
+  it('steps over rows that fail in one batch and still moves a row of the next', async () => {
+    const { db, jobId } = memoryDb();
+    const webp = await webpOf(160);
+    const rows = Array.from({ length: 520 }, (_, i) => ({ job_id: jobId, relpath: `IMG_${i}.JPG`, status: 'imported' as const, thumb: 1, checksum: sumOf(i) }));
+    for (let at = 0; at < rows.length; at += 400) db.insert(jobFiles).values(rows.slice(at, at + 400)).run();
+    const ids = db.select({ id: jobFiles.id }).from(jobFiles).orderBy(jobFiles.id).all().map((r) => r.id);
+    const failing = ids.slice(0, 3);
+    const later = ids[510]!;
+    for (const id of [...failing, later]) {
+      await mkdir(path.dirname(thumbPath(dir, jobId, id)), { recursive: true });
+      await writeFile(thumbPath(dir, jobId, id), webp);
+    }
+    for (let n = 0; n < 3; n += 1) vi.mocked(link).mockRejectedValueOnce(Object.assign(new Error('denied'), { code: 'EACCES' }));
+
+    const result = await moveOldThumbs(db, dir, 160, () => undefined);
+
+    expect(result.moved).toBe(1);
+    expect(rowOf(db, later)?.thumb).toBe(160);
+    expect(failing.map((id) => rowOf(db, id)?.thumb)).toEqual([1, 1, 1]);
+  });
+
+  describe('with a signal', () => {
+    it('moves nothing, and leaves the rows as they are, when it has fired already', async () => {
+      const { db, jobId } = memoryDb();
+      const lines: string[] = [];
+      const { id, old } = await oldRow(db, jobId, sumOf(1), await webpOf(160));
+      const stop = new AbortController();
+      stop.abort();
+
+      const result = await moveOldThumbs(db, dir, 160, (line) => lines.push(line), stop.signal);
+
+      expect(result).toEqual({ moved: 0, kept: 0 });
+      expect(rowOf(db, id)?.thumb).toBe(1);
+      expect(existsSync(old)).toBe(true);
+      expect(lines).toEqual([]);
+    });
+
+    it('starts no batch after it fires, and lets the rows in flight finish', async () => {
+      const { db, jobId } = memoryDb();
+      const webp = await webpOf(160);
+      const rows = Array.from({ length: 520 }, (_, i) => ({ job_id: jobId, relpath: `IMG_${i}.JPG`, status: 'imported' as const, thumb: 1, checksum: sumOf(i) }));
+      for (let at = 0; at < rows.length; at += 400) db.insert(jobFiles).values(rows.slice(at, at + 400)).run();
+      const ids = db.select({ id: jobFiles.id }).from(jobFiles).orderBy(jobFiles.id).all().map((r) => r.id);
+      const first = ids[0]!;
+      const second = ids[510]!;
+      for (const id of [first, second]) {
+        await mkdir(path.dirname(thumbPath(dir, jobId, id)), { recursive: true });
+        await writeFile(thumbPath(dir, jobId, id), webp);
+      }
+      const stop = new AbortController();
+      const actual = await vi.importActual<typeof import('node:fs/promises')>('node:fs/promises');
+      vi.mocked(link).mockImplementationOnce((from, to) => {
+        stop.abort();
+        return actual.link(from, to);
+      });
+
+      const result = await moveOldThumbs(db, dir, 160, () => undefined, stop.signal);
+
+      expect(result.moved).toBe(1);
+      expect(rowOf(db, first)?.thumb).toBe(160);
+      expect(rowOf(db, second)?.thumb).toBe(1);
+      expect(existsSync(thumbPath(dir, jobId, second))).toBe(true);
+    });
+  });
+
+  it('leaves a row that something changed while it was moved as it is, counts it nowhere, and keeps its old file', async () => {
+    const { db, jobId } = memoryDb();
+    const lines: string[] = [];
+    const { id, old } = await oldRow(db, jobId, sumOf(1), await webpOf(160));
+    const actual = await vi.importActual<typeof import('node:fs/promises')>('node:fs/promises');
+    vi.mocked(link).mockImplementationOnce((from, to) => {
+      db.update(jobFiles).set({ thumb: 0 }).where(eq(jobFiles.id, id)).run();
+      return actual.link(from, to);
+    });
+
+    const result = await moveOldThumbs(db, dir, 160, (line) => lines.push(line));
+
+    expect(result).toEqual({ moved: 0, kept: 0 });
+    expect(rowOf(db, id)?.thumb).toBe(0);
+    expect(existsSync(old)).toBe(true);
+    expect(lines).toEqual([]);
   });
 
   it('removes the job folders it emptied, and never a folder that is not a job, or one that still holds a file', async () => {
@@ -1476,6 +1596,47 @@ describe('moveOldThumbs', () => {
   it('is fine with no thumbs folder and no rows', async () => {
     const { db } = memoryDb();
     await expect(moveOldThumbs(db, dir, 160, () => undefined)).resolves.toEqual({ moved: 0, kept: 0 });
+  });
+});
+
+describe('the docs of the move of the old thumbnails', () => {
+  const OPERATIONS = fileURLToPath(new URL('../../../docs/operations.md', import.meta.url));
+  const CHANGELOG = fileURLToPath(new URL('../../../CHANGELOG.md', import.meta.url));
+
+  it('operations.md quotes the two lines the move writes, as the code words them', async () => {
+    const { db, jobId } = memoryDb();
+    const lines: string[] = [];
+    const webp = await sharp({ create: { width: 160, height: 120, channels: 3, background: '#808080' } }).webp().toBuffer();
+    for (const n of [1, 2]) {
+      const row = addRow(db, jobId, `IMG_${n}.JPG`);
+      db.update(jobFiles).set({ thumb: 1, checksum: sumOf(n) }).where(eq(jobFiles.id, row)).run();
+      await mkdir(path.dirname(thumbPath(dir, jobId, row)), { recursive: true });
+      await writeFile(thumbPath(dir, jobId, row), webp);
+    }
+    vi.mocked(link).mockRejectedValueOnce(Object.assign(new Error('denied'), { code: 'EACCES' }));
+    await moveOldThumbs(db, dir, 160, (line) => lines.push(line));
+    const [moved, failed] = lines;
+    const docs = await readFile(OPERATIONS, 'utf8');
+
+    expect(moved!.replace('moved 1 ', 'moved N ').replace('; 0 stay', '; K stay')).toBe(
+      'Thumbnails: moved N into the store by checksum; K stay in their job folders (no checksum)',
+    );
+    expect(docs).toContain('`Thumbnails: moved N into the store by checksum; K stay in their job folders (no checksum)`');
+    expect(failed!.replace('Thumbnails: 1 ', 'Thumbnails: N ').replace('denied', '<reason>')).toBe(
+      'Thumbnails: N could not be moved into the store and will be tried again at the next start: <reason>',
+    );
+    expect(docs).toContain('`Thumbnails: N could not be moved into the store and will be tried again at the next start: <reason>`');
+  });
+
+  it('operations.md says the move is in the background, under each file\'s own size, and that a stop ends it at a batch', async () => {
+    const docs = (await readFile(OPERATIONS, 'utf8')).replaceAll(/\s+/g, ' ');
+    expect(docs).toContain('moves each into the store under its own size, in the background');
+    expect(docs).toContain('a stop ends the move at the end of a batch and the next start goes on');
+  });
+
+  it('the changelog says the old thumbnails move into the store at the first start, each under its own size', async () => {
+    const changelog = (await readFile(CHANGELOG, 'utf8')).replaceAll(/\s+/g, ' ');
+    expect(changelog).toContain('the thumbnails an earlier version made per job move into that store at the first start, each under its own size');
   });
 });
 
