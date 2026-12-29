@@ -340,6 +340,8 @@ describe('the whole fetch with the real programs, from a folder, with no network
     const setDeb = makeDeb('hugin-tools', { 'usr/bin/pto_gen': { data: '#!/bin/sh\necho pto_gen\n', mode: 0o755 }, 'usr/bin/nona': { data: '#!/bin/sh\n', mode: 0o755 }, [`${'usr/lib/x86_64-linux-gnu'}/libh.so.1.0`]: 'LIBH', 'usr/share/doc/hugin-tools/copyright': 'C' }, { 'usr/lib/x86_64-linux-gnu/libh.so.1': 'libh.so.1.0' });
     writeFileSync(path.join(from, 'p-1.tar.gz'), targz);
     writeFileSync(path.join(from, 'hugin-tools_1.0-1_amd64.deb'), setDeb);
+    const baseDeb = makeDeb('base-files', { 'usr/share/common-licenses/GPL-3': 'THE GPL-3', 'usr/share/doc/base-files/copyright': 'BC' });
+    writeFileSync(path.join(from, 'base-files_1.0_amd64.deb'), baseDeb);
     const own = (provides, fields) => ({ provides, version: '1.0', ships: true, licence: 'MIT', sourceUrl: 'https://example.org/s', builtBy: { name: 'p', thirdParty: false, url: 'https://example.org/b' }, builtByNote: 'x', readOn: '2026-11-18', sources: ['https://example.org/s'], limits: LIMITS, maxBytes: 1_000_000, ...fields });
     const manifest = {
       schema: 1,
@@ -348,11 +350,14 @@ describe('the whole fetch with the real programs, from a folder, with no network
       platforms: {
         'linux-x64': {
           tools: {
-            prog: own(['prog'], { kind: 'tar.gz', url: 'https://example.org/p-1.tar.gz', file: 'p-1.tar.gz', sha256: sha(targz), size: targz.length, files: [{ from: 'top/bin/prog', to: 'bin/prog' }] }),
+            prog: own(['prog'], { kind: 'tar.gz', url: 'https://example.org/p-1.tar.gz', file: 'p-1.tar.gz', sha256: sha(targz), size: targz.length, files: [{ from: 'top/bin/prog', to: 'bin/prog' }, { from: 'top/LICENSE', to: 'LICENSE' }], licenceFiles: [{ kept: 'LICENSE' }] }),
             hugin: own(['pto_gen'], {
               kind: 'deb-set',
               alsoChecks: ['nona'],
-              parts: [{ name: 'hugin-tools', version: '1.0-1', file: 'hugin-tools_1.0-1_amd64.deb', url: 'https://snapshot.debian.org/archive/debian/20230101T000000Z/pool/main/h/hugin-tools/hugin-tools_1.0-1_amd64.deb', sha256: sha(setDeb), size: setDeb.length }],
+              parts: [
+                { name: 'hugin-tools', version: '1.0-1', file: 'hugin-tools_1.0-1_amd64.deb', url: 'https://snapshot.debian.org/archive/debian/20230101T000000Z/pool/main/h/hugin-tools/hugin-tools_1.0-1_amd64.deb', sha256: sha(setDeb), size: setDeb.length },
+                { name: 'base-files', version: '1.0', file: 'base-files_1.0_amd64.deb', url: 'https://snapshot.debian.org/archive/debian/20230101T000000Z/pool/main/b/base-files/base-files_1.0_amd64.deb', sha256: sha(baseDeb), size: baseDeb.length, keep: ['usr/share/common-licenses'] },
+              ],
               run: { libraryPath: ['usr/lib/x86_64-linux-gnu'], path: ['usr/bin'] },
               drop: ['usr/share/doc', 'usr/share/man', 'usr/share/locale'],
               keepCopyright: true,
@@ -383,10 +388,13 @@ describe('the whole fetch with the real programs, from a folder, with no network
     const from = folder('from');
     const src = folder('src');
     write(src, 'top/bin/prog', '#!/bin/sh\necho prog\n', progMode);
+    write(src, 'top/LICENSE', 'LICENCE');
     const targz = makeTar(src, 'z', 'p.tar.gz');
     const setDeb = makeDeb('hugin-tools', { 'usr/bin/pto_gen': { data: '#!/bin/sh\n', mode: 0o755 }, 'usr/share/doc/hugin-tools/copyright': 'C' }, links);
     writeFileSync(path.join(from, 'p-1.tar.gz'), targz);
     writeFileSync(path.join(from, 'hugin-tools_1.0-1_amd64.deb'), setDeb);
+    const baseDeb = makeDeb('base-files', { 'usr/share/common-licenses/GPL-3': 'THE GPL-3', 'usr/share/doc/base-files/copyright': 'BC' });
+    writeFileSync(path.join(from, 'base-files_1.0_amd64.deb'), baseDeb);
     const own = (provides, fields) => ({ provides, version: '1.0', ships: true, licence: 'MIT', sourceUrl: 'https://example.org/s', builtBy: { name: 'p', thirdParty: false, url: 'https://example.org/b' }, builtByNote: 'x', readOn: '2026-11-18', sources: ['https://example.org/s'], limits: LIMITS, maxBytes: 1_000_000, ...fields });
     const manifest = {
       schema: 1,
@@ -395,10 +403,13 @@ describe('the whole fetch with the real programs, from a folder, with no network
       platforms: {
         'linux-x64': {
           tools: {
-            prog: own(['prog'], { kind: 'tar.gz', url: 'https://example.org/p-1.tar.gz', file: 'p-1.tar.gz', sha256: sha(targz), size: targz.length, files: [{ from: 'top/bin/prog', to: 'bin/prog' }] }),
+            prog: own(['prog'], { kind: 'tar.gz', url: 'https://example.org/p-1.tar.gz', file: 'p-1.tar.gz', sha256: sha(targz), size: targz.length, files: [{ from: 'top/bin/prog', to: 'bin/prog' }, { from: 'top/LICENSE', to: 'LICENSE' }], licenceFiles: [{ kept: 'LICENSE' }] }),
             hugin: own(['pto_gen'], {
               kind: 'deb-set',
-              parts: [{ name: 'hugin-tools', version: '1.0-1', file: 'hugin-tools_1.0-1_amd64.deb', url: 'https://snapshot.debian.org/archive/debian/20230101T000000Z/pool/main/h/hugin-tools/hugin-tools_1.0-1_amd64.deb', sha256: sha(setDeb), size: setDeb.length }],
+              parts: [
+                { name: 'hugin-tools', version: '1.0-1', file: 'hugin-tools_1.0-1_amd64.deb', url: 'https://snapshot.debian.org/archive/debian/20230101T000000Z/pool/main/h/hugin-tools/hugin-tools_1.0-1_amd64.deb', sha256: sha(setDeb), size: setDeb.length },
+                { name: 'base-files', version: '1.0', file: 'base-files_1.0_amd64.deb', url: 'https://snapshot.debian.org/archive/debian/20230101T000000Z/pool/main/b/base-files/base-files_1.0_amd64.deb', sha256: sha(baseDeb), size: baseDeb.length, keep: ['usr/share/common-licenses'] },
+              ],
               run: { libraryPath: ['usr/lib/x86_64-linux-gnu'], path: ['usr/bin'] },
               drop: ['usr/share/doc', 'usr/share/man', 'usr/share/locale'],
               keepCopyright: true,
