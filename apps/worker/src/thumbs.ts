@@ -1,13 +1,15 @@
-import { access, mkdir, open, readFile, rm, stat } from 'node:fs/promises';
+import { access, copyFile, link, mkdir, open, readFile, readdir, rm, rmdir, stat } from 'node:fs/promises';
 import path from 'node:path';
-import { eq } from 'drizzle-orm';
+import { and, asc, count, eq, gt, isNotNull, isNull } from 'drizzle-orm';
 import pLimit from 'p-limit';
 import sharp from 'sharp';
 import { jobFiles } from '@aim/core/db';
 import type { Db } from '@aim/core/db';
 import { RAW_EXTENSIONS } from '@aim/core/layout';
-import { thumbStorePath } from '@aim/core/media';
+import { thumbPath, thumbStorePath } from '@aim/core/media';
 import type { MediaKind } from '@aim/core/media';
+import { THUMB_SIZE_MAX, THUMB_SIZE_MIN } from '@aim/core/settings';
+import { Xxh128Schema } from '@aim/core/upload';
 import type { Bus } from './bus.ts';
 import { jobLogger } from './context.ts';
 import { messageOf } from './errors.ts';
@@ -406,6 +408,155 @@ export async function thumbsForJob(deps: ThumbsDeps, jobId: number, allFiles: Th
   const [level, line] = closingLine(run, files.length);
   run.log(level, line);
   return { made: run.made, had: run.had, checksums: run.checksums };
+}
+
+/** How many rows `moveOldThumbs` reads at a time. */
+const MOVE_BATCH = 500;
+
+/** How many rows of a batch it moves at once: the work is small files on one disk. */
+const MOVE_CONCURRENCY = 4;
+
+/** Why a hard link can be refused where copying the file still puts it in the store (no links on the disk, or none across disks). */
+const LINK_REFUSED = new Set(['EPERM', 'EXDEV', 'ENOTSUP', 'EINVAL']);
+
+/** A job folder of the earlier layout: `<config>/thumbs/<job id>`. */
+const JOB_FOLDER = /^\d+$/;
+
+const codeOf = (e: unknown): string | undefined => (e as NodeJS.ErrnoException).code;
+
+const clampSize = (side: number): number => Math.min(THUMB_SIZE_MAX, Math.max(THUMB_SIZE_MIN, Math.round(side)));
+
+/** The bytes of an old thumbnail; undefined when the file is not there, a throw when it cannot be read. */
+async function readOld(old: string): Promise<Buffer | undefined> {
+  try {
+    return await readFile(old);
+  } catch (e) {
+    if (codeOf(e) === 'ENOENT') return undefined;
+    throw e;
+  }
+}
+
+/** The size an old thumbnail is filed under: its long side as the header says, within the setting's bounds; `fallback` when it cannot be read. */
+async function sizeOfOld(bytes: Buffer, fallback: number): Promise<number> {
+  try {
+    const { width, height } = await sharp(bytes).metadata();
+    const side = Math.max(width ?? 0, height ?? 0);
+    return side > 0 ? clampSize(side) : fallback;
+  } catch {
+    return fallback;
+  }
+}
+
+/** Puts a copy of `old` in the store, through the temp folder, so the store never holds half a file. */
+async function copyIntoStore(configDir: string, old: string, store: string): Promise<void> {
+  tempCount += 1;
+  const temp = path.join(thumbTempDir(configDir), `${path.basename(store, '.webp')}-${process.pid}-${tempCount}.webp`);
+  try {
+    await mkdir(path.dirname(temp), { recursive: true });
+    await copyFile(old, temp);
+  } catch (e) {
+    await rm(temp, { force: true }).catch(() => undefined);
+    throw e;
+  }
+  const placed = await place(temp, store);
+  if (typeof placed !== 'string') throw new Error(placed.reason);
+}
+
+/** Puts the old file in the store: by a hard link, so the two names share one file, or a copy where links are refused. A file another row put there meanwhile counts. */
+async function intoStore(configDir: string, old: string, store: string): Promise<void> {
+  await mkdir(path.dirname(store), { recursive: true });
+  try {
+    await link(old, store);
+    return;
+  } catch (e) {
+    const code = codeOf(e);
+    if (code === 'EEXIST') return;
+    if (code === undefined || !LINK_REFUSED.has(code)) throw e;
+  }
+  await copyIntoStore(configDir, old, store);
+}
+
+/** A row `moveOldThumbs` is to move: it has an old per-job file or none, and a checksum the store accepts. */
+interface OldThumbRow {
+  id: number;
+  job_id: number;
+  checksum: string;
+}
+
+/** What became of a row: 'moved' points it at the store, 'none' says neither file is there. */
+type MoveOutcome = 'moved' | 'none';
+
+/**
+ * One row, in an order where a stop at any step loses nothing: find the store file; else link the old file into the store; then point the
+ * row at it; then remove the old file. Throws, leaving the row as it was, at the first step that fails.
+ */
+async function moveOne(db: Db, configDir: string, fallback: number, row: OldThumbRow): Promise<MoveOutcome> {
+  const old = thumbPath(configDir, row.job_id, row.id);
+  const bytes = await readOld(old);
+  const size = bytes === undefined ? fallback : await sizeOfOld(bytes, fallback);
+  const store = thumbStorePath(configDir, size, row.checksum);
+  if (!(await exists(store))) {
+    if (bytes === undefined) {
+      db.update(jobFiles).set({ thumb: 0 }).where(eq(jobFiles.id, row.id)).run();
+      return 'none';
+    }
+    await intoStore(configDir, old, store);
+  }
+  db.update(jobFiles).set({ thumb: size }).where(eq(jobFiles.id, row.id)).run();
+  // The row is pointed at the store now; a file that stays (held open, say) only wastes its room.
+  await rm(old, { force: true, maxRetries: 5, retryDelay: 100 }).catch(() => undefined);
+  return 'moved';
+}
+
+/** Moves the rows from `after` on, one batch at a time by id, so rows that change under it never shift the next batch. Returns how many it pointed at the store. */
+async function moveFrom(db: Db, configDir: string, fallback: number, after: number): Promise<number> {
+  const rows = db
+    .select({ id: jobFiles.id, job_id: jobFiles.job_id, checksum: jobFiles.checksum })
+    .from(jobFiles)
+    .where(and(eq(jobFiles.thumb, 1), isNotNull(jobFiles.checksum), gt(jobFiles.id, after)))
+    .orderBy(asc(jobFiles.id))
+    .limit(MOVE_BATCH)
+    .all();
+  const last = rows.at(-1);
+  if (last === undefined) return 0;
+  // A row of no job has no folder to hold an old file; a checksum the store refuses stays as it is.
+  const todo = rows.flatMap((r) =>
+    r.checksum !== null && r.job_id !== null && Xxh128Schema.safeParse(r.checksum).success ? [{ id: r.id, job_id: r.job_id, checksum: r.checksum }] : [],
+  );
+  const limit = pLimit(MOVE_CONCURRENCY);
+  // A row that fails stays as it is, for the next start.
+  const outcomes = await Promise.all(todo.map((row) => limit(() => moveOne(db, configDir, fallback, row).catch(() => undefined))));
+  return outcomes.filter((o) => o === 'moved').length + (await moveFrom(db, configDir, fallback, last.id));
+}
+
+/** Rows that still say `thumb = 1` with no checksum, or one the store refuses: their file stays in its job folder. */
+function keptInJobFolders(db: Db): number {
+  const bare = db.select({ n: count() }).from(jobFiles).where(and(eq(jobFiles.thumb, 1), isNull(jobFiles.checksum))).get()?.n ?? 0;
+  const withSum = db.select({ checksum: jobFiles.checksum }).from(jobFiles).where(and(eq(jobFiles.thumb, 1), isNotNull(jobFiles.checksum))).all();
+  return bare + withSum.filter((r) => !Xxh128Schema.safeParse(r.checksum).success).length;
+}
+
+/** Removes the job folders that are empty now; a folder with anything in it, and every folder that is no job's, stays. */
+async function removeEmptyJobFolders(configDir: string): Promise<void> {
+  const root = path.join(configDir, 'thumbs');
+  const names = await readdir(root).catch((): string[] => []);
+  await Promise.all(names.filter((name) => JOB_FOLDER.test(name)).map((name) => rmdir(path.join(root, name)).catch(() => undefined)));
+}
+
+/**
+ * Moves the thumbnails an earlier version made per job (`thumb = 1`, in `<config>/thumbs/<job id>/<row>.webp`) into the store kept by
+ * checksum, and points each row at its store file. A file is filed under its own size (its long side, within the setting's bounds);
+ * `size`, the current setting, is only the size for a file whose own cannot be read, and for a row whose old file is already gone. Rows
+ * whose files are neither there nor in the store get `thumb = 0`. A row with no usable checksum keeps `thumb = 1`, and its file stays
+ * where the web still finds it. Says one line, and only when something moved.
+ */
+export async function moveOldThumbs(db: Db, configDir: string, size: number, log: (line: string) => void): Promise<{ moved: number; kept: number }> {
+  const fallback = clampSize(size);
+  const moved = await moveFrom(db, configDir, fallback, 0);
+  await removeEmptyJobFolders(configDir);
+  const kept = keptInJobFolders(db);
+  if (moved > 0) log(`Thumbnails: moved ${moved} into the store by checksum; ${kept} stay in their job folders (no checksum)`);
+  return { moved, kept };
 }
 
 /** Removes every thumbnail and marks every file as having none. */

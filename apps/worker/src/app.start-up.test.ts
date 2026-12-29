@@ -5,9 +5,10 @@ import path from 'node:path';
 import { eq } from 'drizzle-orm';
 import { settings } from '@aim/core/db';
 import type { Db } from '@aim/core/db';
-import { afterEach, describe, expect, it } from 'vitest';
-import { jobLog, jobs, migrateDb, notificationLog, notifications, openDb, volumes } from '@aim/core/db';
-import { thumbStorePath } from '@aim/core/media';
+import sharp from 'sharp';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { jobFiles, jobLog, jobs, migrateDb, notificationLog, notifications, openDb, volumes } from '@aim/core/db';
+import { thumbPath, thumbStorePath } from '@aim/core/media';
 import { startWorker } from '../test/harness.ts';
 import type { TestWorker } from '../test/harness.ts';
 import { createWorker } from './app.ts';
@@ -94,6 +95,35 @@ describe('start-up recovery of the work dir', () => {
       },
     });
     expect([existsSync(left), existsSync(kept)]).toEqual([false, true]);
+  }, 20_000);
+
+  it('moves the thumbnails an earlier version made per job into the store at the start, and says so', async () => {
+    const lines: string[] = [];
+    let old = '';
+    let rowid = 0;
+    worker = await startWorker({
+      log: (line) => lines.push(line),
+      prepare: async (fakeDir) => {
+        const configDir = path.dirname(fakeDir);
+        const db = openDb(path.join(configDir, 'aim.db'));
+        try {
+          migrateDb(db);
+          db.insert(volumes).values({ id: 'v1' }).run();
+          const job = db.insert(jobs).values({ volume_id: 'v1', status: 'done' }).returning({ id: jobs.id }).get();
+          rowid = db.insert(jobFiles).values({ job_id: job.id, relpath: 'A.JPG', status: 'imported', thumb: 1, checksum: 'ab'.repeat(16) }).returning({ id: jobFiles.id }).get().id;
+          old = thumbPath(configDir, job.id, rowid);
+        } finally {
+          db.sqlite.close();
+        }
+        await mkdir(path.dirname(old), { recursive: true });
+        await writeFile(old, await sharp({ create: { width: 160, height: 120, channels: 3, background: '#808080' } }).webp().toBuffer());
+      },
+    });
+    // It runs in the background, so the start does not wait for it.
+    await vi.waitFor(() => expect(lines).toContain('Thumbnails: moved 1 into the store by checksum; 0 stay in their job folders (no checksum)'), { timeout: 10_000 });
+    expect(existsSync(thumbStorePath(worker.configDir, 160, 'ab'.repeat(16)))).toBe(true);
+    expect(existsSync(old)).toBe(false);
+    expect(worker.db.select({ thumb: jobFiles.thumb }).from(jobFiles).where(eq(jobFiles.id, rowid)).get()).toEqual({ thumb: 160 });
   }, 20_000);
 
   it('probes the work dir for case sensitivity once and tells the work-path builder', async () => {

@@ -971,7 +971,9 @@ Writing drop-in exporters, transforms, notifiers and sources, and how AIM runs t
   is not rendered again, but its row is flagged the same: `job_files.thumb` holds the size (0 for
   none) and `checksum` the checksum. A file shown with no thumbnail of its own shows the one of a file
   with the same content, when there is one. Thumbnails an earlier version made per job, under
-  `/config/thumbs/<job id>/`, still show.
+  `/config/thumbs/<job id>/`, still show, and the next start moves each into the store under its own size,
+  in the background, and says `Thumbnails: moved N into the store by checksum; K stay in their job folders (no checksum)`;
+  a file whose row has no checksum stays where it is.
 - A render waits in `/config/thumbs/tmp` and is moved into the store once it is whole, so the web
   never serves half a file; a start removes what a killed worker left there.
 - A job that fails, is cancelled or has its card pulled after this step keeps its thumbnails and the

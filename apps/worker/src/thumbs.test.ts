@@ -1,5 +1,5 @@
 import fs, { existsSync } from 'node:fs';
-import { mkdir, mkdtemp, readFile, readdir, rename, rm, stat, truncate, writeFile } from 'node:fs/promises';
+import { link, mkdir, mkdtemp, readFile, readdir, rename, rm, stat, truncate, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
@@ -17,14 +17,14 @@ import { endExiftool, getExiftool } from './dates.ts';
 import { hashFile } from './hash.ts';
 import { SysError, commandExists, run, setRunner } from './sys.ts';
 import type { RunOptions } from './sys.ts';
-import { clearThumbs, makeThumb, thumbTempDir, thumbsForJob } from './thumbs.ts';
+import { clearThumbs, makeThumb, moveOldThumbs, thumbTempDir, thumbsForJob } from './thumbs.ts';
 import { setSaidLines, setToolResolver } from './tools.ts';
 import type { ThumbFile, ThumbInput } from './thumbs.ts';
 
 // A pass-through spy, so a test can tell whether a file was read whole.
 vi.mock('node:fs/promises', async (importOriginal) => {
   const actual = await importOriginal<typeof import('node:fs/promises')>();
-  return { ...actual, readFile: vi.fn(actual.readFile) };
+  return { ...actual, readFile: vi.fn(actual.readFile), link: vi.fn(actual.link) };
 });
 
 /** Every file read whole so far in this test. */
@@ -1226,6 +1226,256 @@ describe('clearThumbs', () => {
   it('is fine when there is no thumbs directory', async () => {
     const { db } = memoryDb();
     await expect(clearThumbs(db, dir)).resolves.toBeUndefined();
+  });
+});
+
+describe('moveOldThumbs', () => {
+  const MOVED = (moved: number, kept: number): string =>
+    `Thumbnails: moved ${moved} into the store by checksum; ${kept} stay in their job folders (no checksum)`;
+
+  /** A WebP whose long side is `long` pixels (the other side three quarters of it). */
+  const webpOf = (long: number): Promise<Buffer> =>
+    sharp({ create: { width: long, height: Math.round(long * 0.75), channels: 3, background: '#808080' } }).webp().toBuffer();
+
+  /** A row of the job an earlier version made a thumbnail for: `thumb = 1`, the checksum when given, and the old file when `webp` is. */
+  async function oldRow(db: Db, jobId: number, sum: string | null, webp?: Buffer): Promise<{ id: number; old: string }> {
+    const id = addRow(db, jobId, `IMG_${sum ?? 'none'}_${Math.random()}.JPG`);
+    db.update(jobFiles).set({ thumb: 1, checksum: sum }).where(eq(jobFiles.id, id)).run();
+    const old = thumbPath(dir, jobId, id);
+    if (webp !== undefined) {
+      await mkdir(path.dirname(old), { recursive: true });
+      await writeFile(old, webp);
+    }
+    return { id, old };
+  }
+
+  const rowOf = (db: Db, id: number) => db.select({ thumb: jobFiles.thumb, checksum: jobFiles.checksum }).from(jobFiles).where(eq(jobFiles.id, id)).get();
+
+  /** A second job, for rows of another job with a thumbnail of their own. */
+  const otherJob = (db: Db): number => db.insert(jobs).values({ volume_id: 'v1', status: 'done' }).returning({ id: jobs.id }).get().id;
+
+  it('files an old thumbnail in the store under its checksum, removes the old file and points the row at the store', async () => {
+    const { db, jobId } = memoryDb();
+    const lines: string[] = [];
+    const webp = await webpOf(160);
+    const { id, old } = await oldRow(db, jobId, sumOf(1), webp);
+
+    const result = await moveOldThumbs(db, dir, 160, (line) => lines.push(line));
+
+    expect(result).toEqual({ moved: 1, kept: 0 });
+    expect(rowOf(db, id)).toEqual({ thumb: 160, checksum: sumOf(1) });
+    expect(await readFile(storeFile(160, sumOf(1)))).toEqual(webp);
+    expect(existsSync(old)).toBe(false);
+    expect(lines).toEqual([MOVED(1, 0)]);
+  });
+
+  it('files each old thumbnail under its own size, the setting being only the fallback', async () => {
+    const { db, jobId } = memoryDb();
+    const small = await oldRow(db, jobId, sumOf(1), await webpOf(160));
+    const large = await oldRow(db, jobId, sumOf(2), await webpOf(256));
+
+    await moveOldThumbs(db, dir, 128, () => undefined);
+
+    expect(rowOf(db, small.id)?.thumb).toBe(160);
+    expect(rowOf(db, large.id)?.thumb).toBe(256);
+    expect(existsSync(storeFile(160, sumOf(1)))).toBe(true);
+    expect(existsSync(storeFile(256, sumOf(2)))).toBe(true);
+    expect(existsSync(storeFile(128, sumOf(1)))).toBe(false);
+  });
+
+  it('takes the long side of a portrait thumbnail, and keeps it within 64 and 512', async () => {
+    const { db, jobId } = memoryDb();
+    const portrait = await sharp({ create: { width: 120, height: 200, channels: 3, background: '#808080' } }).webp().toBuffer();
+    const tiny = await oldRow(db, jobId, sumOf(1), await webpOf(20));
+    const huge = await oldRow(db, jobId, sumOf(2), await webpOf(900));
+    const tall = await oldRow(db, jobId, sumOf(3), portrait);
+
+    await moveOldThumbs(db, dir, 160, () => undefined);
+
+    expect([tiny, huge, tall].map((r) => rowOf(db, r.id)?.thumb)).toEqual([64, 512, 200]);
+  });
+
+  it('files a file whose size cannot be read under the setting', async () => {
+    const { db, jobId } = memoryDb();
+    const { id, old } = await oldRow(db, jobId, sumOf(1), Buffer.from('not a picture'));
+
+    await moveOldThumbs(db, dir, 256, () => undefined);
+
+    expect(rowOf(db, id)?.thumb).toBe(256);
+    expect(await readFile(storeFile(256, sumOf(1)), 'utf8')).toBe('not a picture');
+    expect(existsSync(old)).toBe(false);
+  });
+
+  it('gives two rows of one content a single store file', async () => {
+    const { db, jobId } = memoryDb();
+    const webp = await webpOf(160);
+    const first = await oldRow(db, jobId, sumOf(1), webp);
+    const second = await oldRow(db, otherJob(db), sumOf(1), webp);
+
+    const result = await moveOldThumbs(db, dir, 160, () => undefined);
+
+    expect(result.moved).toBe(2);
+    expect([first, second].map((r) => rowOf(db, r.id)?.thumb)).toEqual([160, 160]);
+    expect(await filesUnder(path.join(dir, 'thumbs'))).toEqual([`by-checksum/160/ab/${sumOf(1)}.webp`]);
+  });
+
+  it('points a row at the store file when its old file is already gone (a start that stopped after the link)', async () => {
+    const { db, jobId } = memoryDb();
+    const { id } = await oldRow(db, jobId, sumOf(1));
+    await mkdir(path.dirname(storeFile(160, sumOf(1))), { recursive: true });
+    await writeFile(storeFile(160, sumOf(1)), 'webp');
+
+    const result = await moveOldThumbs(db, dir, 160, () => undefined);
+
+    expect(result.moved).toBe(1);
+    expect(rowOf(db, id)?.thumb).toBe(160);
+    expect(await readFile(storeFile(160, sumOf(1)), 'utf8')).toBe('webp');
+  });
+
+  it('keeps the store file it finds and removes the old file of a row whose content is there already', async () => {
+    const { db, jobId } = memoryDb();
+    const { id, old } = await oldRow(db, jobId, sumOf(1), await webpOf(160));
+    await mkdir(path.dirname(storeFile(160, sumOf(1))), { recursive: true });
+    await writeFile(storeFile(160, sumOf(1)), 'made later');
+
+    await moveOldThumbs(db, dir, 160, () => undefined);
+
+    expect(rowOf(db, id)?.thumb).toBe(160);
+    expect(await readFile(storeFile(160, sumOf(1)), 'utf8')).toBe('made later');
+    expect(existsSync(old)).toBe(false);
+  });
+
+  it('marks a row with neither file as having none, and says nothing for it', async () => {
+    const { db, jobId } = memoryDb();
+    const lines: string[] = [];
+    const { id } = await oldRow(db, jobId, sumOf(1));
+
+    const result = await moveOldThumbs(db, dir, 160, (line) => lines.push(line));
+
+    expect(result).toEqual({ moved: 0, kept: 0 });
+    expect(rowOf(db, id)).toEqual({ thumb: 0, checksum: sumOf(1) });
+    expect(lines).toEqual([]);
+  });
+
+  it('leaves a row with no checksum, and its file, where they are, and counts it', async () => {
+    const { db, jobId } = memoryDb();
+    const lines: string[] = [];
+    const bare = await oldRow(db, jobId, null, await webpOf(160));
+    const moving = await oldRow(db, jobId, sumOf(1), await webpOf(160));
+
+    const result = await moveOldThumbs(db, dir, 160, (line) => lines.push(line));
+
+    expect(result).toEqual({ moved: 1, kept: 1 });
+    expect(rowOf(db, bare.id)).toEqual({ thumb: 1, checksum: null });
+    expect(existsSync(bare.old)).toBe(true);
+    expect(rowOf(db, moving.id)?.thumb).toBe(160);
+    expect(lines).toEqual([MOVED(1, 1)]);
+  });
+
+  it('counts a checksum the store would refuse as a row that stays, and leaves it alone', async () => {
+    const { db, jobId } = memoryDb();
+    const odd = await oldRow(db, jobId, 'not-a-checksum', await webpOf(160));
+
+    const result = await moveOldThumbs(db, dir, 160, () => undefined);
+
+    expect(result).toEqual({ moved: 0, kept: 1 });
+    expect(rowOf(db, odd.id)?.thumb).toBe(1);
+    expect(existsSync(odd.old)).toBe(true);
+  });
+
+  it('moves nothing and writes no line the second time', async () => {
+    const { db, jobId } = memoryDb();
+    await oldRow(db, jobId, sumOf(1), await webpOf(160));
+    await oldRow(db, jobId, null, await webpOf(160));
+    await moveOldThumbs(db, dir, 160, () => undefined);
+    const again: string[] = [];
+
+    const result = await moveOldThumbs(db, dir, 160, (line) => again.push(line));
+
+    expect(result).toEqual({ moved: 0, kept: 1 });
+    expect(again).toEqual([]);
+  });
+
+  it('works through more rows than one batch holds', async () => {
+    const { db, jobId } = memoryDb();
+    const rows = Array.from({ length: 1_203 }, (_, i) => ({ job_id: jobId, relpath: `IMG_${i}.JPG`, status: 'imported' as const, thumb: 1, checksum: sumOf(i) }));
+    for (let at = 0; at < rows.length; at += 400) db.insert(jobFiles).values(rows.slice(at, at + 400)).run();
+
+    const result = await moveOldThumbs(db, dir, 160, () => undefined);
+
+    expect(result).toEqual({ moved: 0, kept: 0 });
+    expect(db.select({ id: jobFiles.id }).from(jobFiles).where(eq(jobFiles.thumb, 0)).all()).toHaveLength(1_203);
+  });
+
+  it('copies the file into the store, through the temp folder, where a hard link is refused', async () => {
+    const { db, jobId } = memoryDb();
+    const webp = await webpOf(160);
+    const { id, old } = await oldRow(db, jobId, sumOf(1), webp);
+    vi.mocked(link).mockRejectedValueOnce(Object.assign(new Error('cross-device link'), { code: 'EXDEV' }));
+
+    const result = await moveOldThumbs(db, dir, 160, () => undefined);
+
+    expect(result.moved).toBe(1);
+    expect(rowOf(db, id)?.thumb).toBe(160);
+    expect(await readFile(storeFile(160, sumOf(1)))).toEqual(webp);
+    expect(existsSync(old)).toBe(false);
+    expect(await filesUnder(thumbTempDir(dir))).toEqual([]);
+  });
+
+  it('takes a store file another row put there meanwhile as found', async () => {
+    const { db, jobId } = memoryDb();
+    const { id, old } = await oldRow(db, jobId, sumOf(1), await webpOf(160));
+    vi.mocked(link).mockImplementationOnce(async () => {
+      await mkdir(path.dirname(storeFile(160, sumOf(1))), { recursive: true });
+      await writeFile(storeFile(160, sumOf(1)), 'put there');
+      throw Object.assign(new Error('exists'), { code: 'EEXIST' });
+    });
+
+    const result = await moveOldThumbs(db, dir, 160, () => undefined);
+
+    expect(result.moved).toBe(1);
+    expect(rowOf(db, id)?.thumb).toBe(160);
+    expect(existsSync(old)).toBe(false);
+  });
+
+  it('leaves a row whose move fails as it was, counts it nowhere, and moves it at the next run', async () => {
+    const { db, jobId } = memoryDb();
+    const lines: string[] = [];
+    const { id, old } = await oldRow(db, jobId, sumOf(1), await webpOf(160));
+    vi.mocked(link).mockRejectedValueOnce(Object.assign(new Error('denied'), { code: 'EACCES' }));
+
+    const first = await moveOldThumbs(db, dir, 160, (line) => lines.push(line));
+
+    expect(first).toEqual({ moved: 0, kept: 0 });
+    expect(rowOf(db, id)?.thumb).toBe(1);
+    expect(existsSync(old)).toBe(true);
+    expect(lines).toEqual([]);
+
+    const second = await moveOldThumbs(db, dir, 160, (line) => lines.push(line));
+
+    expect(second.moved).toBe(1);
+    expect(rowOf(db, id)?.thumb).toBe(160);
+    expect(existsSync(old)).toBe(false);
+  });
+
+  it('removes the job folders it emptied, and never a folder that is not a job, or one that still holds a file', async () => {
+    const { db, jobId } = memoryDb();
+    const { old } = await oldRow(db, jobId, sumOf(1), await webpOf(160));
+    const bare = await oldRow(db, otherJob(db), null, await webpOf(160));
+    const stray = path.join(dir, 'thumbs', 'notes');
+    await mkdir(stray, { recursive: true });
+
+    await moveOldThumbs(db, dir, 160, () => undefined);
+
+    expect(existsSync(path.dirname(old))).toBe(false);
+    expect(existsSync(path.dirname(bare.old))).toBe(true);
+    expect(existsSync(stray)).toBe(true);
+    expect(existsSync(path.join(dir, 'thumbs', 'by-checksum'))).toBe(true);
+  });
+
+  it('is fine with no thumbs folder and no rows', async () => {
+    const { db } = memoryDb();
+    await expect(moveOldThumbs(db, dir, 160, () => undefined)).resolves.toEqual({ moved: 0, kept: 0 });
   });
 });
 
