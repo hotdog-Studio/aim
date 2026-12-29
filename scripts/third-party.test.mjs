@@ -1026,7 +1026,7 @@ describe('the docs say where each program\'s licence text lies, as the notices d
 
   it('deploy.md says a version bump re-reads each licence text, and how the fetch adds the texts to a folder fetched before and what --replace is for', () => {
     assert.match(deploy, /It downloads the licence text of ffmpeg, rclone, restic and dnglab beside the program/);
-    assert.match(deploy, /Hugin's two texts come with its installer and have no URL of their own\. A downloaded text's URL names its program's version \(ffmpeg's, the commit of the source\), so a version bump re-reads each text and changes its `sha256` and `size` too\./);
+    assert.match(deploy, /Hugin's two texts come with its installer and have no URL of their own\. A downloaded text's URL names its program's version \(ffmpeg's, the commit of the source\), so a version bump reads each text again at its new URL and checks its `sha256` and `size` again; they change only when the text does\./);
     assert.match(deploy, /the texts the fetch downloads \(ffmpeg's, rclone's, restic's and dnglab's\) are added to it without a new download of the program, and the run says `<version>: already in place \(<folder>\); its licence texts were added`\. Hugin's two texts come with its installer, so a folder fetched before already holds them\. A folder that lacks a text its own download carries is refused like any other that is not what the manifest says: delete it and run the command again, or pass `--replace`\./);
     assert.match(deploy, /`--replace` is for a build that owns its folder/);
   });
