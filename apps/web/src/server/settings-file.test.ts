@@ -495,12 +495,14 @@ describe('reading a file into a list', () => {
     expect(JSON.stringify(list)).not.toContain(TOPIC);
   });
 
-  it('reads a file whose item id is a property name of every object, and offers its key box', async () => {
+  it('reads a file whose item id is a property name of every object, with nothing left out for it, and offers no box', async () => {
     await startStub();
-    const odd = exporter('constructor', 'immich', 'Odd', 7, { url: 'http://odd.lan', api_key: SECRET });
+    const odd = exporter('constructor', 'folder', 'Odd', 7, { root: '/odd' });
     const { file } = await scenario(docOf({ exporters: [immichHome, resticB, nas, odd] }), docOf());
+    expect(Object.hasOwn((file as { body: { left_out: Record<string, string[]> } }).body.left_out, 'constructor')).toBe(false);
     const item = itemOf(await listOf(file), 'exporters:constructor');
-    expect(item.keys).toEqual([{ path: 'api_key', label: expect.any(String), required: true, masked: true }]);
+    expect(item.keys).toEqual([]);
+    expect([item.mark, item.tickable]).toEqual(['new', true]);
   });
 
   it('gives no box and keeps the link whole for an item from a locked file', async () => {
