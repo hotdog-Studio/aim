@@ -41,6 +41,8 @@ import {
   shipsOn,
 } from './third-party.mjs';
 import { immichClosure } from './lane-tools.mjs';
+import { IMAGE_LICENCE_FILES } from './image-licences.mjs';
+import { licenceTextPaths } from './tools-manifest.mjs';
 
 const root = path.resolve(import.meta.dirname, '..');
 /** Where the Windows sections end and the Linux ones begin in THIRD-PARTY-NOTICES.md. */
@@ -421,8 +423,37 @@ describe('the desktop app\'s section: Electron, Node and every bundled program',
     for (const [name] of tools.filter(([, tool]) => !tool.ships)) assert.equal(rowOf(`${name} (`), undefined, `${name} is not shipped and is not listed`);
   });
 
-  it('says plainly where a shipped program\'s licence text is not carried, draws no legal conclusion, and holds no machine path', () => {
-    assert.match(section, /not carried in the app \(the source has it\)/);
+  it('names, for each shipped program, the path of every licence text the manifest lists in the app, in the manifest\'s order', () => {
+    const shipped = Object.entries(manifest.platforms['win32-x64'].tools).filter(([, tool]) => tool.ships);
+    assert.ok(shipped.length >= 5, 'the manifest ships the programs this test expects');
+    for (const [name, tool] of shipped) {
+      const paths = licenceTextPaths(tool);
+      assert.ok(paths.length > 0, `${name} lists a licence text in the manifest`);
+      assert.equal(cellsOf(rowOf(`${name} (`))[3], paths.map((p) => `\`resources/aim/tools/win32-x64/${name}/${p}\``).join(', '), name);
+    }
+  });
+
+  it('names both texts of Hugin\'s doc folder, and ffmpeg\'s two', () => {
+    assert.equal(cellsOf(rowOf('hugin ('))[3], '`resources/aim/tools/win32-x64/hugin/doc/hugin/COPYING.txt`, `resources/aim/tools/win32-x64/hugin/doc/panotools/COPYING`');
+    assert.equal(cellsOf(rowOf('ffmpeg ('))[3], '`resources/aim/tools/win32-x64/ffmpeg/COPYING.GPLv3`, `resources/aim/tools/win32-x64/ffmpeg/LICENSE.md`');
+    assert.equal(cellsOf(rowOf('rclone ('))[3], '`resources/aim/tools/win32-x64/rclone/COPYING`');
+  });
+
+  it('never says a shipped program\'s licence text is not carried, whatever the manifest holds, and refuses a shipped program the manifest gives no text', () => {
+    assert.doesNotMatch(notices, /not carried in the app \(the source has it\)/);
+    const bare = globalThis.structuredClone(manifest);
+    delete bare.platforms['win32-x64'].tools.rclone.licenceFiles;
+    assert.throws(() => desktopAppSection(bare, electronVersionOf(desktop), 'win32-x64'), /rclone/);
+    bare.platforms['win32-x64'].tools.rclone.licenceFiles = [{ kept: 'COPYING' }];
+    assert.doesNotThrow(() => desktopAppSection(bare, electronVersionOf(desktop), 'win32-x64'));
+  });
+
+  it('gives the Microsoft runtime row its own words, a licence page and no file of the app', () => {
+    const cells = cellsOf(section.split('\n').find((l) => l.startsWith('| Microsoft Visual C++ Runtime')));
+    assert.equal(cells[3], `not carried in the app (licence page: ${manifest.platforms['win32-x64'].tools.hugin.runtime.licenceUrl})`);
+  });
+
+  it('draws no legal conclusion about the texts, and holds no machine path', () => {
     assert.doesNotMatch(section, /\b(?:complies|compliant|permitted|is allowed|may be distributed|no obligation)\b/i);
     assert.doesNotMatch(section, /[A-Za-z]:\|\/Users\/|\/home\//);
   });
@@ -605,7 +636,7 @@ describe("the Linux app's notices: the programs the Linux build fetches, and wha
       assert.equal(exiftoolPerlVersionOf('  exiftool-vendored.exe@1.2.3:\n'), undefined, 'the Windows package is not this one');
     });
 
-    it('lists every program the Linux build ships, and none it does not; a set that keeps copyright files says where each lies, the rest say the source has the text', () => {
+    it('lists every program the Linux build ships, and none it does not; each cell names the text paths the manifest lists, and a set names its copyright files and the common licence texts', () => {
       const shipped = tools.filter(([, tool]) => tool.ships);
       assert.ok(shipped.length > 0);
       for (const [name, tool] of shipped) {
@@ -614,38 +645,48 @@ describe("the Linux app's notices: the programs the Linux build fetches, and wha
         assert.equal(cells[2], tool.licence, name);
         assert.equal(cells[5], tool.sourceUrl, name);
         for (const provided of tool.provides) assert.ok(cells[0].includes(provided), `${name} provides ${provided}`);
-        const licenceFile = (tool.files ?? []).map((f) => f.to).find((to) => /^(?:license|copying)/i.test(path.posix.basename(to)));
-        if (licenceFile !== undefined) {
-          assert.ok(cells[3].includes(`resources/aim/tools/linux-<arch>/${name}/${licenceFile}`), `${name}: ${cells[3]}`);
-        } else if (tool.keepCopyright) {
+        const paths = licenceTextPaths(tool);
+        assert.ok(paths.length > 0, `${name} lists a licence text in the manifest`);
+        if (tool.kind === 'deb-set') {
           assert.ok(cells[3].includes('usr/share/doc/<package>/copyright') && cells[3].includes(`resources/aim/tools/linux-<arch>/${name}/`), `${name}: ${cells[3]}`);
+          for (const place of paths) assert.ok(cells[3].includes(`\`${place}/\``), `${name} names ${place}: ${cells[3]}`);
         } else {
-          assert.equal(cells[3], 'not carried in the app (the source has it)', name);
+          assert.equal(cells[3], paths.map((place) => `\`resources/aim/tools/linux-<arch>/${name}/${place}\``).join(', '), name);
         }
       }
       for (const [name] of tools.filter(([, tool]) => !tool.ships)) assert.equal(rowOf(`${name} (`), undefined, `${name} is not shipped and is not listed`);
     });
 
-    it('names the licence file ffmpeg keeps (LICENSE.txt) with its place in the app, and a tool that keeps none still reads "not carried"', () => {
-      assert.ok(tools.find(([name]) => name === 'ffmpeg')[1].files.some((f) => f.to === 'LICENSE.txt'), 'the Linux ffmpeg keeps LICENSE.txt');
+    it('names the text each program keeps or downloads (ffmpeg, rclone, restic, dnglab), and for each set its copyright files and usr/share/common-licenses', () => {
       assert.equal(cellsOf(rowOf('ffmpeg ('))[3], '`resources/aim/tools/linux-<arch>/ffmpeg/LICENSE.txt`');
-      assert.equal(cellsOf(rowOf('rclone ('))[3], 'not carried in the app (the source has it)');
-      assert.equal(cellsOf(rowOf('dnglab ('))[3], 'not carried in the app (the source has it)');
+      assert.equal(cellsOf(rowOf('rclone ('))[3], '`resources/aim/tools/linux-<arch>/rclone/COPYING`');
+      assert.equal(cellsOf(rowOf('restic ('))[3], '`resources/aim/tools/linux-<arch>/restic/LICENSE`');
+      assert.equal(cellsOf(rowOf('dnglab ('))[3], '`resources/aim/tools/linux-<arch>/dnglab/LICENSE`');
+      for (const name of ['hugin', 'gphoto2', 'perl']) {
+        const cell = cellsOf(rowOf(`${name} (`))[3];
+        assert.ok(cell.includes('usr/share/common-licenses'), `${name}: ${cell}`);
+        assert.ok(cell.includes('a package whose doc folder is a link has none of its own'), `${name}: ${cell}`);
+      }
     });
 
-    it('takes a kept file whose name is a licence (LICENSE or COPYING, any case, any folder) as the licence text, before the copyright files of a set, and no other file', () => {
+    it('says nowhere that a shipped program\'s licence text is not carried', () => {
+      assert.doesNotMatch(app, /not carried in the app/);
+    });
+
+    it('builds a cell from the manifest, never from a file name: a kept or downloaded text is named by its path, in manifest order, and a program with none is refused', () => {
       const cellOf = (change) => {
         const changed = copy();
         for (const key of KEYS) change(changed.platforms[key].tools);
         const row = linuxDesktopAppSection(changed, '1.0.0', undefined).find((line) => line.startsWith('| rclone ('));
         return cellsOf(row)[3];
       };
-      const keeps = (...names) => (tools) => (tools.rclone.files = names.map((to) => ({ from: `x/${to}`, to })));
-      assert.equal(cellOf(keeps('rclone', 'doc/copying.md')), '`resources/aim/tools/linux-<arch>/rclone/doc/copying.md`');
-      assert.equal(cellOf(keeps('rclone', 'Licence-of-things.txt', 'COPYING')), '`resources/aim/tools/linux-<arch>/rclone/COPYING`');
-      assert.equal(cellOf(keeps('rclone', 'NOTICE', 'README')), 'not carried in the app (the source has it)', 'a notice or a readme is no licence file');
-      assert.match(cellOf((tools) => { tools.rclone.files = [{ from: 'x/LICENSE', to: 'LICENSE' }]; tools.rclone.keepCopyright = true; }), /^`resources\/aim\/tools\/linux-<arch>\/rclone\/LICENSE`/);
-      assert.match(cellOf((tools) => { tools.rclone.keepCopyright = true; }), /^each package's `usr\/share\/doc\/<package>\/copyright` in/);
+      assert.equal(cellOf((tools) => { tools.rclone.licenceFiles = [{ kept: 'COPYING' }]; tools.rclone.files.push({ from: 'x/NOTICE', to: 'NOTICE' }); tools.rclone.licenceFiles.push({ kept: 'NOTICE' }); }), '`resources/aim/tools/linux-<arch>/rclone/COPYING`, `resources/aim/tools/linux-<arch>/rclone/NOTICE`');
+      assert.equal(cellOf((tools) => { tools.rclone.licenceFiles = [{ url: 'https://example.invalid/x', sha256: 'a'.repeat(64), size: 10, to: 'doc/terms.txt', readOn: '2026-12-29' }]; }), '`resources/aim/tools/linux-<arch>/rclone/doc/terms.txt`');
+      assert.throws(() => cellOf((tools) => { delete tools.rclone.licenceFiles; }), /rclone/);
+      assert.throws(() => cellOf((tools) => { tools.rclone.licenceFiles = []; }), /rclone/);
+      const noCopyright = copy();
+      for (const key of KEYS) noCopyright.platforms[key].tools.hugin.keepCopyright = false;
+      assert.throws(() => linuxDesktopAppSection(noCopyright, '1.0.0', undefined), /hugin/, 'a set that keeps no copyright files has nothing to name');
     });
 
     it('gives the AppImage\'s own runtime one row, with the facts its own --appimage-version and --appimage-help print, and no row for a Windows runtime', () => {
@@ -946,5 +987,67 @@ describe('THIRD-PARTY-NOTICES.md and the desktop shell\'s bundle of this checkou
   it('keeps the committed list in one file, which the generator reads', () => {
     assert.equal(BUNDLED_MAP, 'scripts/third-party-bundled.json');
     assert.ok(existsSync(path.join(root, BUNDLED_MAP)));
+  });
+});
+
+describe('the notices\' line for the programs the image installs: where each licence text lies in the image', () => {
+  const notices = current(root);
+  const start = notices.indexOf('## Not in the list');
+  const line = notices.slice(start, notices.indexOf('## Bundled assets', start)).replaceAll('\n  ', ' ');
+
+  it('names /app, /usr/share/doc and /usr/share/common-licenses, and the three programs\' own folders', () => {
+    assert.match(line, /- The programs the image installs: .*\/usr\/share\/doc\/<package>\/copyright/);
+    assert.ok(line.includes('`/usr/share/common-licenses`'), line);
+    assert.ok(line.includes('`/usr/share/doc/<name>/`') && line.includes('rclone\'s, restic\'s and dnglab\'s'), line);
+    assert.ok(line.includes('AIM\'s own `LICENSE`') && line.includes('`/app`'), line);
+  });
+
+  it('covers every path the image smoke checks: each lies in one of the three places the line names', () => {
+    const places = ['/app/', '/usr/share/doc/', '/usr/share/common-licenses/'];
+    for (const file of IMAGE_LICENCE_FILES) assert.ok(places.some((place) => file.startsWith(place)), `${file} is in none of ${places.join(', ')}`);
+    for (const place of places) assert.ok(IMAGE_LICENCE_FILES.some((file) => file.startsWith(place)), `no checked file lies in ${place}`);
+  });
+
+  it('is generated by render() and draws no legal conclusion', () => {
+    assert.match(render([]), /- The programs the image installs: .*\n.*\n.*\/app/);
+    assert.doesNotMatch(line, /\b(?:complies|compliant|permitted|is allowed|may be distributed|no obligation)\b/i);
+  });
+});
+
+describe('the docs say where each program\'s licence text lies, as the notices do', () => {
+  const read = (...parts) => readFileSync(path.join(root, ...parts), 'utf8');
+  const deploy = read('docs', 'deploy.md');
+  const sentence = 'Every program AIM ships carries its licence text.';
+
+  it('deploy.md names the folder of the Windows app that holds each text and no longer says the texts are not carried', () => {
+    assert.doesNotMatch(deploy, /not carried in the app/);
+    assert.match(deploy, /Each program's licence text is in its own folder under `resources\\aim\\tools\\win32-x64\\`/);
+  });
+
+  it('deploy.md says a version bump re-reads each licence text, and how the fetch adds the texts to a folder fetched before and what --replace is for', () => {
+    assert.match(deploy, /A version bump re-reads each licence text: its URL names the version, so its `sha256` and `size` change with the program's\./);
+    assert.match(deploy, /the run adds only the texts and says `<version>: already in place \(<folder>\); its licence texts were added`/);
+    assert.match(deploy, /`--replace` is for a build that owns its folder/);
+  });
+
+  it('deploy.md tells where a new text\'s hash goes when rclone, restic or dnglab move to a new version', () => {
+    for (const arg of ['RCLONE_LICENCE_SHA256', 'RESTIC_LICENCE_SHA256', 'DNGLAB_LICENCE_SHA256']) assert.ok(deploy.includes(`\`ARG ${arg}\``), arg);
+    assert.equal(deploy.split("read the new text's hash at the new tag too").length - 1, 3, 'one bump paragraph each for rclone, restic and dnglab');
+  });
+
+  it('deploy.md says where the image keeps its texts, and versioning.md names the licenses label and annotation', () => {
+    assert.match(deploy, /AIM's own `LICENSE` and `THIRD-PARTY-NOTICES\.md` are in `\/app`; rclone's, restic's and dnglab's texts are in `\/usr\/share\/doc\/<name>\/`/);
+    const versioning = read('docs', 'versioning.md');
+    assert.match(versioning, /`description`, `licenses` \(AIM's own licence, `MIT`; the image's notices name the rest\) and `version` annotations/);
+    assert.match(versioning, /`org\.opencontainers\.image\.\{revision,version,source,licenses\}`/);
+  });
+
+  it('the README, the changelog and the release notes carry the one sentence, and the README no longer says the file leaves the image\'s programs out', () => {
+    assert.match(read('CHANGELOG.md'), new RegExp(`\\*\\*${sentence.replaceAll('.', '\\.')}\\*\\*`));
+    assert.ok(read('docs', 'release-notes', '1.20.md').includes(`**${sentence}**`));
+    const readme = read('README.md');
+    assert.doesNotMatch(readme, /which that file does not list/);
+    assert.match(readme, /Each carries its licence text in the image, and that file says where each text lies\./);
+    assert.match(readme, /has not been settled yet/);
   });
 });

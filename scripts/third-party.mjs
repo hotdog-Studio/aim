@@ -22,6 +22,7 @@ import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import process from 'node:process';
+import { licenceTextPaths } from './tools-manifest.mjs';
 
 const { fetch } = globalThis;
 
@@ -319,9 +320,24 @@ export const ELECTRON_LICENCE = 'MIT';
 export const electronVersionOf = (desktopPackage) => desktopPackage.devDependencies.electron;
 
 /**
+ * Where the licence text of a shipped program lies in the app, from the tools manifest (`licenceTextPaths`, the one list the fetch and the builds check too): each text's place under
+ * `resources/aim/tools/<key>/<name>/`, joined with `, `. A set of packages names its packages' copyright files and the common licence texts they point to. A shipped program the manifest gives
+ * no text throws: the manifest's checks refuse it, so the table never says a text is missing.
+ */
+function licenceTextCell(name, tool, key) {
+  const folder = `resources/aim/tools/${key}/${name}`;
+  const paths = licenceTextPaths(tool);
+  if (paths.length === 0) throw new Error(`${TOOLS_MANIFEST}: ${name} ships with no licence text (licenceFiles)`);
+  if (tool.kind !== 'deb-set') return paths.map((place) => `\`${folder}/${place}\``).join(', ');
+  if (tool.keepCopyright !== true) throw new Error(`${TOOLS_MANIFEST}: ${name} is a set that keeps no copyright files`);
+  const common = paths.map((place) => `\`${place}/\``).join(', ');
+  return `each package's \`usr/share/doc/<package>/copyright\`, with the common licence texts they point to in ${common}, in \`${folder}/\` (a package whose doc folder is a link has none of its own: the set's note in the manifest names them)`;
+}
+
+/**
  * The notices section for the desktop app, as lines: what the Windows app carries besides the packages above. Electron (with Chromium), Node (AIM's own,
  * beside the server) and every program a build folder ships (the manifest's `ships: true`), each with its version, licence, who built the binary, where its licence text lies in
- * the app (a program whose licence file the build folder does not carry says so) and where the source is. Facts only, no legal conclusion; what releasing the app obliges is the releases sprint's.
+ * the app (the paths the manifest lists, from `licenceTextCell`) and where the source is. Facts only, no legal conclusion; what releasing the app obliges is the releases sprint's.
  */
 export function desktopAppSection(manifest, electronVersion, key = FETCHED_KEY, exiftoolVersion = undefined) {
   const platform = manifest.platforms?.[key] ?? {};
@@ -332,7 +348,7 @@ export function desktopAppSection(manifest, electronVersion, key = FETCHED_KEY, 
     `| Electron, with Chromium | ${electronVersion} | ${ELECTRON_LICENCE}; Chromium and its dependencies carry others | \`LICENSE.electron.txt\` and \`LICENSES.chromium.html\`, beside \`AIM.exe\` | the Electron project | https://github.com/electron/electron/tree/v${electronVersion} |`,
     `| Node.js (AIM's own, the program that runs the server) | ${node.version} | ${node.licence}; its file also holds the licences of the dependencies Node bundles | \`resources/aim/node/LICENSE\` | ${built(node)} | ${node.sourceUrl} |`,
     ...(exiftoolVersion === undefined ? [] : [exiftoolRow(exiftoolVersion)]),
-    ...shipped.map(([name, tool]) => `| ${name} (${tool.provides.join(', ')}) | ${tool.version} | ${tool.licence} | not carried in the app (the source has it) | ${built(tool)} | ${tool.sourceUrl} |`),
+    ...shipped.map(([name, tool]) => `| ${name} (${tool.provides.join(', ')}) | ${tool.version} | ${tool.licence} | ${licenceTextCell(name, tool, key)} | ${built(tool)} | ${tool.sourceUrl} |`),
     ...withRuntime(shipped).map(([name, tool]) => `| ${tool.runtime.name} (${placesOf(name, tool, shipped)}) | the ones in ${labelOf(name)} ${tool.version}'s installer | Microsoft's, at its licence page | not carried in the app (licence page: ${tool.runtime.licenceUrl}) | Microsoft (carried by ${labelOf(name)}'s installer) | not published by this project: see the licence page |`),
   ];
   return [
@@ -433,21 +449,6 @@ export const exiftoolPerlVersionOf = (lockfileText) => /^ {2}exiftool-vendored\.
 const exiftoolPerlRow = (version) =>
   `| ExifTool (the \`exiftool-vendored.pl\` package: Phil Harvey's ExifTool, a Perl program, as the Linux app runs it) | ${version} | the same terms as Perl itself (Perl's Artistic License or the GPL); the npm packaging is MIT | the package's own \`LICENSE\`: \`resources/aim/worker/node_modules/exiftool-vendored.pl/LICENSE\` | Phil Harvey (ExifTool), packaged for npm by Matthew McEachen | https://exiftool.org/ (the package: https://github.com/photostructure/exiftool-vendored.pl) |`;
 
-/** The first file a tool keeps (its `files`, by destination) whose name is a licence (`LICENSE*` or `COPYING*`, any case), or undefined. */
-const keptLicenceFile = (tool) => (tool.files ?? []).map((file) => file.to).find((to) => /^(?:license|copying)/i.test(path.posix.basename(to)));
-
-/**
- * Where the licence text of a shipped Linux program lies in the app, from what the tool keeps: a licence file it keeps is named with its place; else a set that keeps
- * copyright files has them in its folder; for the rest the source has the text.
- */
-const linuxLicenceText = (name, tool) => {
-  const kept = keptLicenceFile(tool);
-  if (kept !== undefined) return `\`resources/aim/tools/linux-<arch>/${name}/${kept}\``;
-  return tool.keepCopyright === true
-    ? `each package's \`usr/share/doc/<package>/copyright\` in \`resources/aim/tools/linux-<arch>/${name}/\` (a package whose doc folder is a link has none of its own: the set's note in the manifest names them)`
-    : 'not carried in the app (the source has it)';
-};
-
 /** The row of the AppImage's own runtime (the start of every AppImage file), from what `--appimage-version` and `--appimage-help` print: one table row, in the notices' own style. */
 const APPIMAGE_RUNTIME_ROW = [
   'AppImage runtime (type2, static; the start of each AppImage file)',
@@ -481,7 +482,7 @@ export function linuxDesktopAppSection(manifest, electronVersion, exiftoolVersio
     APPIMAGE_RUNTIME_ROW,
     `| Node.js (AIM's own, the program that runs the server) | ${node.version} | ${node.licence}; its file also holds the licences of the dependencies Node bundles | \`resources/aim/node/LICENSE\` | ${builtOf(node)} | ${node.sourceUrl} |`,
     ...(exiftoolVersion === undefined ? [] : [exiftoolPerlRow(exiftoolVersion)]),
-    ...shipped.map(([name, tool]) => `| ${name} (${tool.provides.join(', ')}) | ${tool.version} | ${tool.licence} | ${linuxLicenceText(name, tool)} | ${builtOf(tool)} | ${tool.sourceUrl} |`),
+    ...shipped.map(([name, tool]) => `| ${name} (${tool.provides.join(', ')}) | ${tool.version} | ${tool.licence} | ${licenceTextCell(name, tool, 'linux-<arch>')} | ${builtOf(tool)} | ${tool.sourceUrl} |`),
   ];
   return [
     '## The desktop app (Linux x64 and arm64)',
@@ -657,7 +658,8 @@ export function render(rows, fetched = [], app = [], linux = [], bundled = []) {
     '',
     '- Builds for other platforms than Linux on x64 and arm64 (Windows, macOS, musl, 32-bit), which the image cannot load; they are the same packages under the same licences. A native Windows build folder carries the same JavaScript packages with the Windows builds of the native ones.',
     '- The programs the image installs: ffmpeg, Hugin, enfuse, enblend, gphoto2, exfatprogs, tini and Perl from Debian, and rclone, restic and dnglab at the',
-    '  versions its `Dockerfile` pins. Each keeps its own licence.',
+    "  versions its `Dockerfile` pins. Each keeps its own licence. The Debian programs' licence texts are their packages' `/usr/share/doc/<package>/copyright` files, with the common licence texts they point to in `/usr/share/common-licenses`;",
+    "  rclone's, restic's and dnglab's are in `/usr/share/doc/<name>/`. AIM's own `LICENSE` and this file are in `/app`.",
     '- The packages that the global install of `@immich/cli` in the `Dockerfile` fetches when the image is built: the same release as the bundled copy, whose dependencies are in the list above.',
     '',
     '## Bundled assets',
