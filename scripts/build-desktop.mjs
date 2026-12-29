@@ -39,7 +39,7 @@ import { ARCHIVES_FOLDER, makeToolArchives, restoreTools, shippedToolIds } from 
 import { modulesWord, nativeModuleProblems } from './native-modules.mjs';
 import { removeWaitingSync } from './remove-waiting.mjs';
 import { toolLinkProblem } from './tool-links.mjs';
-import { missingTexts } from './tools-licence.mjs';
+import { copyrightPackages, missingTexts, pointerProblems } from './tools-licence.mjs';
 import { MARKER, loadManifest, platformKey, toolsOf } from './tools-manifest.mjs';
 
 const ROOT = path.join(import.meta.dirname, '..');
@@ -287,16 +287,36 @@ export function checkLayout(appDir, { version, arch = BUILT.arch, platform = 'wi
 }
 
 /**
- * The problems of the licence texts of the tools an unpacked app ships: each text the manifest names for a tool that ships must be a plain file in the tool's folder (`resources/aim/tools/<key>/<tool>/...`), and a set's
- * `usr/share/common-licenses` must be a folder holding a plain file. Each problem names the path in the app and the tool.
+ * The problems of the licence texts of the tools an unpacked app ships: each text the manifest names for a tool that ships must be a plain file in the tool's folder (`resources/aim/tools/<key>/<tool>/...`), a set's
+ * `usr/share/common-licenses` must be a folder holding a plain file, and so must be the copyright file of each package of the set that the set's marker says kept its own. Each problem names the path in the app and the tool.
  */
 function textProblems(appDir, key, tools) {
   return Object.entries(tools).flatMap(([name, tool]) => {
     if (tool.ships === false) return [];
     const folder = path.join(appDir, 'resources', 'aim', 'tools', key, name);
-    const what = tool.kind === 'deb-set' ? `the common licence texts of ${name} are` : `the licence text of ${name} is`;
-    return missingTexts(folder, tool).map((gap) => `resources/aim/tools/${key}/${name}/${gap.path} ${gap.problem}: ${what} not in the app; run corepack pnpm tools:fetch, then build again`);
+    return missingTexts(folder, tool).map((gap) => `resources/aim/tools/${key}/${name}/${gap.path} ${gap.problem}: ${textWords(name, gap)} not in the app; run corepack pnpm tools:fetch, then build again`);
   });
+}
+
+/** What a text that an app lacks is, in words: `gap` is one of `missingTexts` for the tool `name`. */
+function textWords(name, gap) {
+  if (gap.part !== undefined) return `the copyright file of ${gap.part} in ${name} is`;
+  if (gap.path === MARKER) return `the marker of ${name}, which says which copyright files it holds, is`;
+  return gap.path === 'usr/share/common-licenses' ? `the common licence texts of ${name} are` : `the licence text of ${name} is`;
+}
+
+/**
+ * The problems of the pointers of the sets an unpacked app ships (an empty list when every one leads to a text): in the folder of each set that ships, every common text that the copyright file of a package
+ * of the set names (`/usr/share/common-licenses/<name>`) must be carried by the set, as the fetch proves of the folder it makes. Each problem is the sentence of `pointerProblems`, which names the set,
+ * the package and the text. Async, as `pointerProblems` is, so it is asked beside `checkLayout`, which is not.
+ */
+export async function licencePointerProblems(appDir, key, tools) {
+  const sets = Object.entries(tools).filter(([, tool]) => tool.kind === 'deb-set' && tool.ships !== false);
+  const found = await Promise.all(sets.map(([name]) => {
+    const stage = path.join(appDir, 'resources', 'aim', 'tools', key, name);
+    return pointerProblems({ set: name, stage, packages: copyrightPackages(stage) ?? [] });
+  }));
+  return found.flat();
 }
 
 /**
@@ -666,7 +686,8 @@ async function buildLinux({ options, root, app, cli, outDir, serverDir, version,
   const configFile = writeLinuxConfig({ root, arch, version, serverDir, outputDir: outDir });
   await step(`electron-builder (the unpacked app; ${downloadWords(options)})`, packagerArgs({ cli, arch, platform: 'linux', configFile }), app, packagerEnv(options));
   const floor = await checkFloor(unpacked);
-  const problems = [...checkLayout(unpacked, { version, arch, platform: 'linux', tools: toolsOf(manifest, key) }), ...floor.problems];
+  const tools = toolsOf(manifest, key);
+  const problems = [...checkLayout(unpacked, { version, arch, platform: 'linux', tools }), ...(await licencePointerProblems(unpacked, key, tools)), ...floor.problems];
   if (problems.length > 0) throw new Error(`the build is wrong (${problems.length} problem(s)):\n  ${problems.join('\n  ')}`);
   log(`build-desktop: the programs and libraries of the app are within the floor (${floorText()}; ${floor.elf} ELF file${floor.elf === 1 ? '' : 's'} read)`);
   log(linuxLayoutLine(arch));

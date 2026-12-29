@@ -597,6 +597,22 @@ describe('the licence texts of a Linux tool and of a set', () => {
     assert.equal(run.unpack.calls.length, 0);
   });
 
+  it('refuses a set that is in place but lacks the copyright file of a package whose own file stayed, and leaves one alone for a package that has none', async () => {
+    writeDownloads();
+    const manifest = manifestFor();
+    await fetchTools(options({ only: ['hugin'] }), depsFor(manifest).deps);
+    const doc = path.join(platformDir(), 'hugin', 'usr', 'share', 'doc');
+    assert.equal(existsSync(path.join(doc, 'libgomp1')), false, 'a package with no copyright file of its own has none in the set');
+    const settled = await fetchTools(options({ only: ['hugin'] }), depsFor(manifest).deps);
+    assert.equal(settled.results[0].status, 'skipped', 'the set as it was made is in place');
+    rmSync(path.join(doc, 'libaec0', 'copyright'));
+    const run = depsFor(manifest);
+    const done = await fetchTools(options({ only: ['hugin'] }), run.deps);
+    assert.equal(done.results[0].status, 'refused');
+    assert.match(done.results[0].message, /lacks its licence text usr\/share\/doc\/libaec0\/copyright although its marker says it is complete/);
+    assert.equal(run.unpack.calls.length, 0);
+  });
+
   it('puts the text a bz2 tool downloads beside its program, and a --from file named <tool>-<file> is what it reads', async () => {
     writeDownloads();
     const done = await fetchTools(options({ only: ['restic'] }), depsFor(manifestFor()).deps);

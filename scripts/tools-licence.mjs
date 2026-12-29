@@ -6,11 +6,11 @@
 //   - `missingTexts`      the texts a folder lacks, for the builds that refuse a program without its text (the installer's archives, the AppImage's layout check);
 //   - `pointerProblems`   after a set is merged: every text in /usr/share/common-licenses that a kept copyright file names must be carried by the set.
 // Nothing here downloads or writes a file.
-import { readdirSync, lstatSync } from 'node:fs';
+import { readdirSync, lstatSync, readFileSync } from 'node:fs';
 import { readFile, realpath, stat } from 'node:fs/promises';
 import path from 'node:path';
 import { hashFile } from './tools-download.mjs';
-import { licenceTextPaths } from './tools-manifest.mjs';
+import { licenceTextPaths, MARKER } from './tools-manifest.mjs';
 
 /** The place of the common licence texts in a set's folder (what Debian's `base-files` carries and the copyright files of its packages point to). */
 const COMMON_LICENCES = ['usr', 'share', 'common-licenses'];
@@ -36,15 +36,49 @@ function holdsPlainFile(dir) {
   }
 }
 
+/**
+ * The names of the packages of a set whose own copyright file stayed, as the marker in `folder` lists them (`parts[].copyright`), or undefined when the folder has no marker that can be read or its marker has no
+ * `parts` list. A name that is a path (not one folder name) is left out: it names no package.
+ */
+export function copyrightPackages(folder) {
+  let parts;
+  try {
+    parts = JSON.parse(readFileSync(path.join(folder, MARKER), 'utf8'))?.parts;
+  } catch {
+    return undefined;
+  }
+  if (!Array.isArray(parts)) return undefined;
+  return parts.filter((part) => part?.copyright === true && typeof part.name === 'string' && part.name !== '' && path.basename(part.name) === part.name && part.name !== '..').map((part) => part.name);
+}
+
 /** Where the text `text` (a path of the manifest, `/`-separated) is in `folder`. */
 export const placeOf = (folder, text) => path.join(folder, ...text.split('/'));
 
 /**
- * The texts of `tool` that `folder` (the tool's folder, absolute) lacks: `[{ path, problem }]`, in the manifest's order, `problem` being `is missing`, `is not a plain file` (a folder or a link
- * where a text goes) or, for a set, `holds no plain file` (its folder of common texts is not there or has no text in it).
+ * What a set's folder lacks of its texts: its folder of common texts holds no plain file, and then, for each package whose own copyright file stayed (the marker in the folder says which),
+ * that file is not a plain file at `usr/share/doc/<package>/copyright` (`part` names the package). A folder with no marker that lists packages gives one gap for the marker: the copyright files it
+ * must hold are then not known.
+ */
+function setTextGaps(folder) {
+  const common = holdsPlainFile(placeOf(folder, COMMON_LICENCES.join('/'))) ? [] : [{ path: COMMON_LICENCES.join('/'), problem: 'holds no plain file' }];
+  const packages = copyrightPackages(folder);
+  if (packages === undefined) return [...common, { path: MARKER, problem: 'is missing or lists no packages' }];
+  const copyrights = packages.flatMap((part) => {
+    const text = `usr/share/doc/${part}/copyright`;
+    const stats = statOf(placeOf(folder, text));
+    if (stats === undefined) return [{ path: text, problem: 'is missing', part }];
+    return stats.isFile() ? [] : [{ path: text, problem: 'is not a plain file', part }];
+  });
+  return [...common, ...copyrights];
+}
+
+/**
+ * The texts of `tool` that `folder` (the tool's folder, absolute) lacks: `[{ path, problem, part? }]`, in the manifest's order, `problem` being `is missing`, `is not a plain file` (a folder or a link
+ * where a text goes) or, for a set, `holds no plain file` (its folder of common texts is not there or has no text in it); a set's copyright files come after (`part`: the package), and its marker is
+ * a gap of its own when it cannot say which they are (`setTextGaps`).
  */
 export function missingTexts(folder, tool) {
-  if (tool.kind === 'deb-set') return holdsPlainFile(placeOf(folder, COMMON_LICENCES.join('/'))) ? [] : [{ path: COMMON_LICENCES.join('/'), problem: 'holds no plain file' }];
+  if (tool.kind === 'deb-set') return setTextGaps(folder);
   return licenceTextPaths(tool).flatMap((text) => {
     const stats = statOf(placeOf(folder, text));
     if (stats === undefined) return [{ path: text, problem: 'is missing' }];

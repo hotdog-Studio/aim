@@ -28,6 +28,7 @@ import {
   clearOutput,
   floorProblems,
   hostProblem,
+  licencePointerProblems,
   linuxConfigFile,
   modulesCheck,
   packagerArgs,
@@ -44,7 +45,7 @@ import { FLOOR } from './elf-needs.mjs';
 import { makeElf } from './elf-fixture.mjs';
 import { nativeModuleProblems } from './native-modules.mjs';
 import { peBytes } from './test-pe.mjs';
-import { licenceTextPaths, loadManifest, toolsOf } from './tools-manifest.mjs';
+import { licenceTextPaths, loadManifest, MARKER, toolsOf } from './tools-manifest.mjs';
 
 const ROOT = path.join(import.meta.dirname, '..');
 const VERSION = '1.19.3';
@@ -741,14 +742,25 @@ function makeLinuxApp(appDir, { version = VERSION, arch = 'x64', archive = REQUI
 /** The tools of `key` that the manifest ships, as the layout check is given them. */
 const shippedTools = (key) => Object.fromEntries(Object.entries(toolsOf(loadManifest(), key)).filter(([, tool]) => tool.ships !== false));
 
-/** Every licence text the manifest names for the shipped tools of `key`, in the tool folders of the unpacked app (a set's folder of common texts holds one file). */
+/**
+ * Every licence text the manifest names for the shipped tools of `key`, in the tool folders of the unpacked app (a set's folder of common texts holds one file). A set also holds the marker the fetch
+ * writes, which lists its packages (the first one's own copyright file stayed, the others' did not), and that one package's copyright file.
+ */
 function putLicenceTexts(appDir, key) {
   for (const [name, tool] of Object.entries(shippedTools(key))) {
+    if (tool.kind === 'deb-set') putSetMarker(path.join(appDir, 'resources', 'aim', 'tools', key, name), tool);
     for (const text of licenceTextPaths(tool)) {
       const folder = path.join(appDir, 'resources', 'aim', 'tools', key, name, ...text.split('/'));
       put(tool.kind === 'deb-set' ? path.join(folder, 'GPL-3') : folder, `the text ${text}`);
     }
   }
+}
+
+/** The marker of a set in `folder`, as the fetch writes the part of it that lists the packages, and the copyright file of the one package whose own file stayed. */
+function putSetMarker(folder, tool) {
+  const parts = tool.parts.map((part, at) => ({ name: part.name, copyright: at === 0 }));
+  put(path.join(folder, MARKER), JSON.stringify({ schema: 1, parts }));
+  put(path.join(folder, 'usr', 'share', 'doc', parts[0].name, 'copyright'), 'the copyright file of ' + parts[0].name);
 }
 
 /** An ELF file that asks libc for \`version\`: what the floor check reads of a program or a library. */
@@ -832,6 +844,45 @@ describe('the layout check of an unpacked Linux app', () => {
       assert.equal(checkLayout(appDir, options({ tools })).length, 1, 'a folder inside is no text');
       put(path.join(folder, 'Apache-2.0'), 'text');
       assert.deepEqual(checkLayout(appDir, options({ tools })), []);
+    });
+
+    it('wants the copyright file of each package of a set that the marker says kept its own, naming the file, the package and the set', () => {
+      const appDir = path.join(dir, 'texts-copyright');
+      makeLinuxApp(appDir);
+      const [kept, other] = tools.perl.parts.map((part) => part.name);
+      const file = textOf(appDir, 'perl', `usr/share/doc/${kept}/copyright`);
+      rmSync(file);
+      assert.deepEqual(checkLayout(appDir, options({ tools })), [`resources/aim/tools/linux-x64/perl/usr/share/doc/${kept}/copyright is missing: the copyright file of ${kept} in perl is not in the app; run corepack pnpm tools:fetch, then build again`]);
+      mkdirSync(file);
+      assert.deepEqual(checkLayout(appDir, options({ tools })), [`resources/aim/tools/linux-x64/perl/usr/share/doc/${kept}/copyright is not a plain file: the copyright file of ${kept} in perl is not in the app; run corepack pnpm tools:fetch, then build again`]);
+      rmSync(file, { recursive: true });
+      put(file, 'back');
+      assert.deepEqual(checkLayout(appDir, options({ tools })), []);
+      assert.equal(existsSync(textOf(appDir, 'perl', `usr/share/doc/${other}/copyright`)), false, 'a package whose own file did not stay has none, and none is asked for');
+    });
+
+    it('says so when a set\'s marker is gone or lists no packages, since the copyright files it asks for are then not known', () => {
+      const appDir = path.join(dir, 'texts-marker');
+      makeLinuxApp(appDir);
+      const marker = textOf(appDir, 'perl', MARKER);
+      const wanted = ['resources/aim/tools/linux-x64/perl/' + MARKER + ' is missing or lists no packages: the marker of perl, which says which copyright files it holds, is not in the app; run corepack pnpm tools:fetch, then build again'];
+      rmSync(marker);
+      assert.deepEqual(checkLayout(appDir, options({ tools })), wanted);
+      put(marker, 'not json');
+      assert.deepEqual(checkLayout(appDir, options({ tools })), wanted);
+      put(marker, JSON.stringify({ schema: 1 }));
+      assert.deepEqual(checkLayout(appDir, options({ tools })), wanted);
+    });
+
+    it('proves in the app that each common text a kept copyright file points to is there, as the fetch does', async () => {
+      const appDir = path.join(dir, 'texts-pointers');
+      makeLinuxApp(appDir);
+      assert.deepEqual(await licencePointerProblems(appDir, 'linux-x64', tools), []);
+      const [kept] = tools.perl.parts.map((part) => part.name);
+      put(textOf(appDir, 'perl', `usr/share/doc/${kept}/copyright`), 'under /usr/share/common-licenses/Artistic and /usr/share/common-licenses/GPL-3.');
+      assert.deepEqual(await licencePointerProblems(appDir, 'linux-x64', tools), [`perl: ${kept}'s copyright file points to /usr/share/common-licenses/Artistic, which the set does not carry`]);
+      assert.deepEqual(await licencePointerProblems(appDir, 'linux-x64', { ...tools, perl: { ...tools.perl, ships: false } }), [], 'a tool that does not ship is not asked');
+      assert.deepEqual(await licencePointerProblems(appDir, 'linux-x64', { rclone: tools.rclone }), [], 'a tool that is not a set has no pointers');
     });
 
     it('does not ask for the texts of a tool that does not ship', () => {
