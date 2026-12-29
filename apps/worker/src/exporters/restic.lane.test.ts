@@ -6,7 +6,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import type { FileResult, MediaFile } from '@aim/core/plugins';
 import { currentPlatform } from '@aim/core/platform';
 import { READ_ERROR_PREFIX } from '@aim/core/plugins';
@@ -241,11 +241,8 @@ describe.skipIf(!HAS_RESTIC)('the Restic exporter against the real restic', { ti
     });
     const exited = once(child, 'exit');
     try {
-      // Waiting for the effect (the lock file), bounded: restic takes it within a second or so of starting.
-      for (let waited = 0; (await locksNow()).length === 0; waited += 50) {
-        if (waited > 20_000) throw new Error('restic took no lock within 20 s');
-        await new Promise((resolve) => setTimeout(resolve, 50)); // NOSONAR S9382: polling for the lock file, one look after the other
-      }
+      // Waiting for the effect (the lock file): restic takes it within a second or so of starting.
+      await vi.waitFor(async () => expect(await locksNow()).not.toHaveLength(0), { timeout: 20_000, interval: 50 });
       expect(child.exitCode).toBeNull();
       await endTree(child.pid!, { platform: currentPlatform(), grace: false, fallback: (signal) => child.kill(signal) });
       await exited; // our own child's exit event: it is gone, by identity and not by its pid

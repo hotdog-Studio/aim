@@ -500,19 +500,22 @@ describe('DropSource poll', () => {
     expect(logs).toHaveLength(2);
   });
 
-  it('answers at once from the last walk while a slow walk (a 2 s stubbed fingerprint) runs', async () => {
-    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+  it('answers at once from the last walk while a slow walk (one held on a gate) runs', async () => {
     await put({ 'phone/A.JPG': 'abc' });
     let slow = false;
     let started = (): void => {};
     const slowWalkStarted = new Promise<void>((resolve) => {
       started = resolve;
     });
+    let release = (): void => {};
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
     const src = make({
       fingerprint: async (folder, opts) => {
         if (slow) {
           started();
-          await new Promise((resolve) => setTimeout(resolve, 2_000));
+          await gate;
         }
         return fingerprintDir(folder, opts);
       },
@@ -520,14 +523,17 @@ describe('DropSource poll', () => {
     await src.walkNow();
     slow = true;
     clock += 2_000;
-    const walking = src.walkNow();
+    let walkSettled = false;
+    const walking = src.walkNow().finally(() => {
+      walkSettled = true;
+    });
     await slowWalkStarted;
-    const askedAt = process.hrtime.bigint();
+    // The poll comes back while the walk is still held: it answered from the last walk, and did not wait for this one.
     const devices = await src.poll();
-    const ms = Number(process.hrtime.bigint() - askedAt) / 1e6;
-    await vi.advanceTimersByTimeAsync(2_000);
+    const settledWhenPollReturned = walkSettled;
+    release();
     await walking;
-    expect({ ids: devices.map((d) => d.id), fast: ms < 50 }).toEqual({ ids: ['drop-phone'], fast: true });
+    expect({ ids: devices.map((d) => d.id), settledWhenPollReturned }).toEqual({ ids: ['drop-phone'], settledWhenPollReturned: false });
   });
 });
 

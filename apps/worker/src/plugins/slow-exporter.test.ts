@@ -74,11 +74,10 @@ describe('the slow-exporter drop-in', () => {
     const fixture = await setup(10_000);
     try {
       const exporter = fixture.type.create('slow', fixture.type.config.parse(fixture.config));
-      const started = Date.now();
       setTimeout(() => fixture.ctx.cancel(), 50);
       const results: FileResult[] = [];
+      // Each file waits 10 s, longer than the runner's bound: a cancel that did not end the wait fails the test there.
       for await (const r of exporter.export(fixture.files, fixture.ctx)) results.push(r);
-      expect(Date.now() - started).toBeLessThan(2000);
       expect(results).toEqual([]);
       expect(await readdir(fixture.root)).toEqual([]);
     } finally {

@@ -475,8 +475,8 @@ describe('an orderly stop finishes the file in flight, however long it takes', (
     const stopping = worker.stop(NO_TIME_LIMIT);
     const early = await Promise.race([stopping.then(() => 'stopped' as const), delay(1300).then(() => 'waiting' as const)]);
     expect(early).toBe('waiting');
-    // At once, and again a second later: the sign of life the supervisor's bounds count from.
-    expect(reports.length).toBeGreaterThanOrEqual(2);
+    // At once, and again a second later: the sign of life the supervisor's bounds count from. The second one is waited for, not read at an instant.
+    await vi.waitFor(() => expect(reports.length).toBeGreaterThanOrEqual(2), { timeout: 15_000 });
     expect(reports[0]).toEqual({ file: 'DSC01.JPG', bytesDone: PARTIAL_BYTES, bytesTotal: size, files: 1 });
     expect(readJob(configDir, jobId).status).toBe('running');
 
@@ -897,10 +897,9 @@ describe('start-up recovery', { timeout: 20_000 }, () => {
     const workDir = path.join(configDir, 'work', String(jobId));
     expect(existsSync(path.join(workDir, '0.part'))).toBe(true);
 
-    const stopping = Date.now();
-    await first.stop(10_000);
-    // The shutdown's cancel ends the wait for the browser; the grace is not spent on it.
-    expect(Date.now() - stopping).toBeLessThan(5000);
+    // The shutdown's cancel ends the wait for the browser; the grace is not spent on it. A minute of grace is far past the describe's bound,
+    // so a cancel that did not end the wait fails the test there.
+    await first.stop(60_000);
 
     const second = await startRaw(configDir, {}, []);
     expect(second.db.select().from(jobs).where(eq(jobs.id, jobId)).get()).toMatchObject({ status: 'failed', message: 'interrupted' });
@@ -1169,9 +1168,9 @@ describe('stop() and the event stream', { timeout: 20_000 }, () => {
     await worker.stop();
 
     expect(worker.bus.listenerCount()).toBe(0);
-    const next = await Promise.race([reader.read(), delay(2000).then(() => 'hung' as const)]);
-    expect(next).not.toBe('hung');
-    expect(next !== 'hung' && next.done).toBe(true);
+    // A stream the stop left open would hang here until the describe's bound.
+    const next = await reader.read();
+    expect(next.done).toBe(true);
   });
 
   it('refuses new jobs once stopping', async () => {

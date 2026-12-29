@@ -1,7 +1,6 @@
 import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { setTimeout as delay } from 'node:timers/promises';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { http, HttpResponse } from 'msw';
 import { setupServer } from 'msw/node';
@@ -1078,7 +1077,7 @@ describe('HealthMonitor', () => {
   });
 });
 
-describe('health in the worker', () => {
+describe('health in the worker', { timeout: 20_000 }, () => {
   let worker: TestWorker | undefined;
 
   afterEach(async () => {
@@ -1102,20 +1101,10 @@ describe('health in the worker', () => {
     expect((await w.post('/settings/reload')).status).toBe(204);
   }
 
-  /** The next `state` frame for which `pred` holds, within `ms`; other frames are skipped. */
-  async function stateWhere(
-    stream: AsyncIterator<AimEvent>,
-    pred: (s: StateSnapshot) => boolean = () => true,
-    ms = 5000,
-  ): Promise<StateSnapshot> {
-    const deadline = Date.now() + ms;
+  /** The next `state` frame for which `pred` holds; other frames are skipped. A frame that never comes ends at the describe's bound. */
+  async function stateWhere(stream: AsyncIterator<AimEvent>, pred: (s: StateSnapshot) => boolean = () => true): Promise<StateSnapshot> {
     for (;;) {
-      const timer = new AbortController();
-      const next = await Promise.race([
-        stream.next(),
-        delay(Math.max(0, deadline - Date.now()), 'late' as const, { signal: timer.signal }),
-      ]).finally(() => timer.abort());
-      if (next === 'late') throw new Error(`no matching state frame within ${ms} ms`);
+      const next = await stream.next();
       if (next.done) throw new Error('the event stream ended');
       if (next.value.type === 'state' && pred(next.value.state)) return next.value.state;
     }

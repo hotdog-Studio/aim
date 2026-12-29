@@ -226,9 +226,8 @@ describe('sendRequest', () => {
 
   it('aborts a request still unanswered at its timeout', async () => {
     mock.server.use(http.post(`${NTFY}/hang`, () => delay('infinite')));
-    const started = Date.now();
+    // Unanswered for good: a timeout that did not abort it would leave this to the runner's bound.
     await expect(sendRequest(`${NTFY}/hang`, { ...POST, timeoutMs: 50 })).rejects.toMatchObject({ name: 'TimeoutError' });
-    expect(Date.now() - started).toBeLessThan(5_000);
   });
 
   it('gives a request 10 s unless told otherwise', async () => {
