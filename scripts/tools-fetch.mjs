@@ -45,7 +45,7 @@
 // drives it against stand-in archives served from 127.0.0.1 and a fake msiexec and pip. `main` wires the real ones.
 import { createHash, randomBytes } from 'node:crypto';
 import console from 'node:console';
-import { accessSync, constants, existsSync, lstatSync, readFileSync, statSync } from 'node:fs';
+import { accessSync, constants, existsSync, readFileSync, statSync } from 'node:fs';
 import { chmod, copyFile, lstat, mkdir, readdir, readFile, rename, rm, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import process from 'node:process';
@@ -57,7 +57,7 @@ import { archiveIdentity, LICENCE_MAX_BYTES, loadManifest, manifestProblems, MAR
 import { createdAt, readWindows } from './test-processes.mjs';
 import { endProcessTree, runInstaller, runProgram, systemDirectory } from './tools-run.mjs';
 import { borrowedNames, borrowPass, comesLaterLine } from './tools-borrow.mjs';
-import { downloadedTexts, keptTexts, licenceGap, licenceRecords, pointerProblems } from './tools-licence.mjs';
+import { downloadedTexts, isPlainFile, keptTexts, licenceGap, licenceRecords, placeOf, pointerProblems } from './tools-licence.mjs';
 import { keepRuntime, runtimeGap } from './tools-runtime.mjs';
 import { printable } from './printable.mjs';
 import { programNamesIn, programNamesLine, setProgramNames, setProgramProblems } from './tools-set-programs.mjs';
@@ -530,15 +530,6 @@ async function refuseBadPrograms(ctx, stage) {
 
 // ── the licence texts ────────────────────────────────────────────────────────────────────────────────────────────────
 
-/** Whether `file` is a plain file (a link and a folder are not). */
-const isPlainFile = (file) => {
-  try {
-    return lstatSync(file).isFile();
-  } catch {
-    return false;
-  }
-};
-
 /**
  * Fetches each of `entries` (the licence texts a tool downloads) into `stage`, each at its `to`: with the program's own checks, the same host lists and tries, `LICENCE_MAX_BYTES` as the cap,
  * the entry's size and SHA-256 on the bytes (a text named `<tool>-<file name of to>` in the `--from` folder). One text after the other, the way the program's parts are. A text that does not
@@ -549,7 +540,7 @@ async function fetchTexts(ctx, tmp, stage, entries) {
   for (const entry of entries) {
     const text = { url: entry.url, sha256: entry.sha256, size: entry.size, maxBytes: LICENCE_MAX_BYTES, file: `${name}-${path.posix.basename(entry.to)}` };
     const archive = await obtainArchive({ name, tool: text, tmp, from: ctx.from, deps, manifest: ctx.manifest }); // NOSONAR S9382: one text after the other, so the output stays readable
-    const dest = path.join(stage, ...entry.to.split('/'));
+    const dest = placeOf(stage, entry.to);
     await mkdir(path.dirname(dest), { recursive: true }); // NOSONAR S9382: see above
     await writeFile(dest, archive.buffer, { flag: 'wx' }); // NOSONAR S9382: see above
     if (ctx.from === undefined) await rm(archive.file, { force: true }); // NOSONAR S9382: a downloaded text is not kept once it is written (a file given with --from is never touched)
@@ -559,7 +550,7 @@ async function fetchTexts(ctx, tmp, stage, entries) {
 /** Each file a tool's own download should hold as a licence text must be a plain file in `stage`: else the tool fails (the program unpacked, but the tool is not whole). */
 function checkKeptTexts(ctx, stage) {
   for (const text of keptTexts(ctx.tool)) {
-    if (!isPlainFile(path.join(stage, ...text.split('/')))) throw new Error(`${ctx.name}: its licence text ${text} is not in what its download holds`);
+    if (!isPlainFile(placeOf(stage, text))) throw new Error(`${ctx.name}: its licence text ${text} is not in what its download holds`);
   }
 }
 
@@ -774,7 +765,7 @@ async function addTexts(ctx, folder, texts) {
     const stage = path.join(tmp, 'stage');
     await mkdir(stage, { recursive: true });
     await fetchTexts(ctx, tmp, stage, texts);
-    for (const entry of texts) await moveText(path.join(stage, ...entry.to.split('/')), path.join(folder, ...entry.to.split('/')), deps); // NOSONAR S9382: a few files, one after the other
+    for (const entry of texts) await moveText(placeOf(stage, entry.to), placeOf(folder, entry.to), deps); // NOSONAR S9382: a few files, one after the other
     const markerFile = path.join(folder, MARKER);
     const marker = JSON.parse(await readFile(markerFile, 'utf8'));
     await writeJson(path.join(tmp, MARKER), { ...marker, licenceFiles: await licenceRecords(folder, tool) });
@@ -1045,7 +1036,7 @@ async function fetchAll({ names, all, platformDir, platform, root, options }, de
 }
 
 /**
- * The command. `options`: `{ root, platform, arch, only, skip, from, to, dryRun, python }` (`to`: the platform's folder of fetched tools, in place of `vendor/tools/<platform>-<arch>`). `deps`: `manifest`, `download`, `run(file, args, { timeout })`
+ * The command. `options`: `{ root, platform, arch, only, skip, from, to, dryRun, replace, python }` (`to`: the platform's folder of fetched tools, in place of `vendor/tools/<platform>-<arch>`; `replace`: remove a folder that is there but differs and fetch it again, never a folder in place nor a pip venv's). `deps`: `manifest`, `download`, `run(file, args, { timeout })`
  * (async, `{ status, stdout, stderr, error }`: the system Python, whose timeout ends the whole process tree), `runInstaller(file, args, { timeout })` (async: Windows' installer, whose timeout ends its process
  * tree), `systemTools` (`{ tar, gzip, xz, bzip2, 'dpkg-deb' }` to absolute paths, found once on Linux and empty elsewhere: the programs a tar, a bz2 or a .deb is unpacked by, started through `run` with `env`),
  * `systemDirectory()` (where Windows keeps msiexec, from the process loader), `identityOf(pid)` (for the lock), `now()` (ms), `sleep(ms)`,

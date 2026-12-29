@@ -24,6 +24,9 @@ function statOf(file) {
   }
 }
 
+/** Whether `file` is a plain file (a link and a folder are not). */
+export const isPlainFile = (file) => statOf(file)?.isFile() === true;
+
 /** Whether `dir` is a folder that holds at least one plain file (a link is none: a text is the file itself). */
 function holdsPlainFile(dir) {
   try {
@@ -34,7 +37,7 @@ function holdsPlainFile(dir) {
 }
 
 /** Where the text `text` (a path of the manifest, `/`-separated) is in `folder`. */
-const placeOf = (folder, text) => path.join(folder, ...text.split('/'));
+export const placeOf = (folder, text) => path.join(folder, ...text.split('/'));
 
 /**
  * The texts of `tool` that `folder` (the tool's folder, absolute) lacks: `[{ path, problem }]`, in the manifest's order, `problem` being `is missing`, `is not a plain file` (a folder or a link

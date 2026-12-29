@@ -43,6 +43,12 @@ async function lstatOf(file) {
   }
 }
 
+/**
+ * Whether a folder's state counts as in place for this pass: `in-place`, or `texts` (the program and its checks are fine and only a downloaded licence text is missing; the borrow reads
+ * only the program and its runtime, the texts are added by a run that includes the tool, and the builds refuse a folder without them).
+ */
+const isPlaced = (view) => view.state === 'in-place' || view.state === 'texts';
+
 /** How a lender that is not in place is said: not fetched, did not unpack (with the state file's reason), or a folder that is not current (with why). */
 function lenderWhy(lender, state, fetchState) {
   const entry = fetchState[lender];
@@ -96,7 +102,7 @@ async function decide(ctx, { name, tool, folder, file, recorded }) {
   const mine = recorded.get(file.toLowerCase());
   if (destSha !== undefined && mine?.sha256 === destSha) return { file, action: 'have', record: { name: file, from: mine.from, size: info.size, sha256: destSha } };
   const state = await ctx.stateOf(lender);
-  if (state.state !== 'in-place') return { file, action: 'wait', why: lenderWhy(lender, state, ctx.fetchState), fix: state.state === 'different' ? fixSentence(lender, ctx.tools[lender]) : undefined };
+  if (!isPlaced(state)) return { file, action: 'wait', why: lenderWhy(lender, state, ctx.fetchState), fix: state.state === 'different' ? fixSentence(lender, ctx.tools[lender]) : undefined };
   const lenderTool = ctx.tools[lender];
   const record = recordedOf(state.marker).get(file.toLowerCase());
   const source = await sourceOf({ lender, lenderFolder: path.join(ctx.platformDir, lender), lenderRuntime: lenderTool.runtime, file, record, platformDir: ctx.platformDir });
@@ -158,7 +164,7 @@ async function apply(ctx, { name, tool, folder, marker, decisions }) {
 /** One borrower: the result of the pass for it, or undefined when it is not in place (its own step said why). */
 async function completeOne(ctx, name, tool) {
   const own = await ctx.stateOf(name);
-  if (own.state !== 'in-place') return undefined;
+  if (!isPlaced(own)) return undefined;
   const folder = path.join(ctx.platformDir, name);
   // From the platform folder down: the borrower's own folder is the first step (a borrower that is a link would have the file and its marker written outside the tools
   // folder). The fetch's general view of a tool folder that is a link is not changed here: only this pass refuses it.
@@ -179,7 +185,7 @@ async function completeOne(ctx, name, tool) {
 }
 
 /**
- * The pass. `ctx`: `tools` (the platform's tools), `platformDir`, `stateOf(name)` (`{ state: 'in-place' | 'different' | 'absent', why?, marker? }`), `fetchState` (the
+ * The pass. `ctx`: `tools` (the platform's tools), `platformDir`, `stateOf(name)` (`{ state: 'in-place' | 'texts' | 'different' | 'absent', why?, marker? }`; `texts` counts as in place), `fetchState` (the
  * state file's tools), `writeJson(file, value)`, `check` (the guard's reader), `log(line)`, `dryRun`. Resolves with the results (`{ name, status, message }`) of the
  * borrowers that are in place; the statuses are completed, skipped, not-ready, refused and (a dry run) plan.
  */

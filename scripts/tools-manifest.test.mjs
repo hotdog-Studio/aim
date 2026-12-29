@@ -715,6 +715,15 @@ describe('the licence text of every shipped program (licenceFiles)', () => {
       for (const bad of ['yesterday', '2026-12-29T00:00:00Z', undefined]) assert.match(text((e) => (e.readOn = bad)), /rclone\.licenceFiles\[0\]\.readOn is a date \(YYYY-MM-DD\)/, String(bad));
     });
 
+    it('two downloaded texts of one tool with one file name in different folders, letter case aside (--from would read one file for both), and not the same name in another tool or a kept file', () => {
+      const same = after('win32-x64', (tools) => tools.ffmpeg.licenceFiles.push({ ...TEXTS.md, to: 'doc/LICENSE.md' }));
+      assert.match(same, /ffmpeg\.licenceFiles\[2\]\.to "doc\/LICENSE\.md" has the file name "LICENSE\.md", as licenceFiles\[1\]\.to "LICENSE\.md" has, letter case aside: --from reads each text as <tool>-<file name>, so the two would read one file/);
+      assert.match(after('win32-x64', (tools) => tools.ffmpeg.licenceFiles.push({ ...TEXTS.md, to: 'doc/license.MD' })), /ffmpeg\.licenceFiles\[2\]\.to "doc\/license\.MD" has the file name "license\.MD"/);
+      assert.equal(after('win32-x64', (tools) => tools.ffmpeg.licenceFiles.push({ ...TEXTS.md, to: 'doc/OTHER.md' })), '', 'two names are two files');
+      assert.doesNotMatch(after('win32-x64', (tools) => tools.ffmpeg.licenceFiles.push({ ...TEXTS.md, to: 'LICENSE.md' })), /has the file name/, 'the same path is the other check\'s sentence');
+      assert.equal(after('win32-x64', (tools) => { tools.hugin.licenceFiles = [{ kept: 'doc/hugin/COPYING.txt' }, { kept: 'doc/panotools/COPYING.txt' }]; }), '', 'kept files are not read from --from');
+    });
+
     it('an unsafe to, one that is a kept file\'s, the program a bz2 tool unpacks, another text\'s, or a kept path', () => {
       for (const bad of ['../COPYING', '/COPYING', 'C:/COPYING', 'a\\COPYING', 'a//b', '', undefined, 7]) {
         assert.match(text((e) => (e.to = bad)), /rclone\.licenceFiles\[0\]\.to .* is not a safe relative path/, String(bad));

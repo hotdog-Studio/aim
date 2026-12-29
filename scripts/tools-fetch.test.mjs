@@ -8,7 +8,7 @@ import assert from 'node:assert/strict';
 import { Buffer } from 'node:buffer';
 import { execFile, execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs';
+import { existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import process from 'node:process';
@@ -1316,6 +1316,49 @@ describe('a tool that borrows a runtime file from another: the last pass of tool
     assert.match(alphaLine(second.lines).join('\n'), /completed\s+alpha: /);
   });
 
+  /** `manifest` with each of `names` (alpha, gamma) naming a licence text it downloads (`/<name>-LICENSE`), as a manifest does after the texts were added to it. */
+  function withTexts(manifest, names) {
+    const { tools } = manifest.platforms['win32-x64'];
+    for (const name of names) {
+      const text = Buffer.from(`THE LICENCE TEXT OF ${name}\n`);
+      tools[name].licenceFiles = [{ url: server.url(`/${name}-LICENSE`), sha256: sha(text), size: text.length, to: 'LICENSE', readOn: '2026-12-29' }];
+      served.set(`/${name}-LICENSE`, text);
+    }
+    return manifest;
+  }
+
+  it('a borrower that only lacks its licence text is completed all the same (the last pass reads its program, not its texts), keeps every field of its marker, and is topped up by a run that includes it', async () => {
+    await runIt(manifestOf({ borrow: false }), { only: ['alpha'] }, OLD);
+    const before = markerOf('alpha');
+    const manifest = withTexts(manifestOf(), ['alpha', 'gamma']);
+    const second = await runIt(manifest, { only: ['gamma'] });
+    assert.equal(second.exitCode, 0, second.lines.join('\n'));
+    assert.match(alphaLine(second.lines).join('\n'), /completed\s+alpha: vc1\.dll beside it \(from gamma\)/);
+    assert.equal(sha(readFileSync(path.join(alphaDir(), 'vc1.dll'))), SHA_ONE);
+    assert.equal(existsSync(path.join(alphaDir(), 'LICENSE')), false, 'the pass adds no text: a run that includes the tool does');
+    assert.ok(!server.requests.includes('/alpha-LICENSE'));
+    const completed = markerOf('alpha');
+    assert.deepEqual({ ...completed, runtime: undefined }, { ...before, runtime: undefined }, 'every other field of the marker stays');
+    assert.equal(completed.runtime[0].from, 'gamma');
+    const topped = await runIt(manifest, { only: ['alpha'] });
+    assert.equal(topped.exitCode, 0, topped.lines.join('\n'));
+    assert.match(topped.lines.join('\n'), /alpha: 1\.0: already in place .*; its licence texts were added/);
+    assert.equal(readFileSync(path.join(alphaDir(), 'LICENSE'), 'utf8'), 'THE LICENCE TEXT OF alpha\n');
+    assert.deepEqual(markerOf('alpha').runtime, completed.runtime, 'the record of the borrowed file survives the top-up');
+    assert.equal(sha(readFileSync(path.join(alphaDir(), 'vc1.dll'))), SHA_ONE);
+  });
+
+  it('a lender that only lacks its licence text lends: no wait line, and the borrower is completed', async () => {
+    await runIt(manifestOf(), { only: ['gamma'] });
+    await runIt(manifestOf({ borrow: false }), { only: ['alpha'] }, OLD);
+    const { exitCode, lines } = await runIt(withTexts(manifestOf(), ['gamma']), { only: ['alpha'] });
+    assert.equal(exitCode, 0, lines.join('\n'));
+    assert.match(alphaLine(lines).join('\n'), /completed\s+alpha: vc1\.dll beside it \(from gamma\)/);
+    assert.ok(!lines.some((l) => /not-ready|lacks its licence text|comes from gamma's installer/.test(l)), lines.join('\n'));
+    assert.equal(sha(readFileSync(path.join(alphaDir(), 'vc1.dll'))), SHA_ONE);
+    assert.equal(existsSync(path.join(platformDir(), 'gamma', 'LICENSE')), false, 'gamma is not topped up by a run that leaves it out');
+  });
+
   it('a second run copies nothing and rewrites nothing (the file and the marker are as they were), and says nothing of kept files', async () => {
     await runIt(manifestOf());
     const marker = readFileSync(path.join(alphaDir(), MARKER), 'utf8');
@@ -1915,6 +1958,34 @@ describe('the licence texts of a tool', () => {
       assert.deepEqual(readdirSync(platformDir()).filter((n) => n.startsWith('.tmp-')), []);
     });
 
+    it('reads the text of the top-up from <folder>/<tool>-<file name of its path> with --from, asks the network for nothing, and keeps the user\'s file', async () => {
+      await runFetch(serveGood(), { only: ['alpha'] });
+      clock += 60_000;
+      server.requests.length = 0;
+      const from = path.join(root, 'downloads');
+      mkdirSync(from);
+      writeFileSync(path.join(from, 'alpha-LICENSE'), TEXT);
+      const { exitCode, results, lines } = await runFetch(withText(serveGood(), { to: 'doc/LICENSE' }), { from, only: ['alpha'] });
+      assert.equal(exitCode, 0, lines.join('\n'));
+      assert.deepEqual(statuses(results), { alpha: 'skipped' });
+      assert.match(lines[0], /its licence texts were added/);
+      assert.deepEqual(server.requests, [], 'neither the archive nor the text was requested');
+      assert.deepEqual(readFileSync(path.join(platformDir(), 'alpha', 'doc', 'LICENSE')), TEXT);
+      assert.deepEqual(readFileSync(path.join(from, 'alpha-LICENSE')), TEXT, 'a file given with --from is never deleted');
+    });
+
+    it('is topped up, not removed, with --replace: the texts are added, a file of the user\'s in the folder stays, and the archive is not requested again', async () => {
+      const manifest = await fetchedBefore();
+      writeFileSync(path.join(platformDir(), 'alpha', 'mine.txt'), 'my own file');
+      const { exitCode, results, lines } = await runFetch(manifest, { only: ['alpha'], replace: true });
+      assert.equal(exitCode, 0, lines.join('\n'));
+      assert.deepEqual(statuses(results), { alpha: 'skipped' });
+      assert.match(lines[0], /already in place .*; its licence texts were added$/);
+      assert.deepEqual(server.requests, ['/alpha-LICENSE'], 'the archive is not requested again');
+      assert.equal(readFileSync(path.join(platformDir(), 'alpha', 'mine.txt'), 'utf8'), 'my own file', 'the folder was not removed');
+      assert.deepEqual(readFileSync(path.join(platformDir(), 'alpha', 'LICENSE')), TEXT);
+    });
+
     it('is in place on the next run: no request, no line about texts', async () => {
       const manifest = await fetchedBefore();
       await runFetch(manifest, { only: ['alpha'] });
@@ -1924,7 +1995,7 @@ describe('the licence texts of a tool', () => {
       assert.equal(again.lines[0], `skipped      alpha: 1.0: already in place (${path.join(platformDir(), 'alpha')})`);
     });
 
-    it('replaces a text that differs from the manifest\'s, and a text that is a link or a folder is not a text', async () => {
+    it('replaces a text that differs from the manifest\'s, replaces a link where a text goes (what it leads to is not touched), and refuses a folder there', async () => {
       const manifest = await fetchedBefore();
       await runFetch(manifest, { only: ['alpha'] });
       const file = path.join(platformDir(), 'alpha', 'LICENSE');
@@ -1932,6 +2003,16 @@ describe('the licence texts of a tool', () => {
       const fixed = await runFetch(manifest, { only: ['alpha'] });
       assert.match(fixed.lines[0], /its licence texts were added/);
       assert.deepEqual(readFileSync(file), TEXT);
+      const outside = path.join(root, 'outside');
+      mkdirSync(outside);
+      writeFileSync(path.join(outside, 'mine.txt'), 'not a licence text');
+      rmSync(file);
+      symlinkSync(outside, file, 'junction');
+      const linked = await runFetch(manifest, { only: ['alpha'] });
+      assert.match(linked.lines[0], /its licence texts were added/);
+      assert.equal(lstatSync(file).isFile(), true, 'the link is gone and a plain file is there');
+      assert.deepEqual(readFileSync(file), TEXT);
+      assert.equal(readFileSync(path.join(outside, 'mine.txt'), 'utf8'), 'not a licence text', 'what the link led to is left as it was');
       rmSync(file);
       mkdirSync(file);
       const folder = await runFetch(manifest, { only: ['alpha'] });
@@ -2020,6 +2101,17 @@ describe('the licence texts of a tool', () => {
       assert.match(lines.join('\n'), /beta: 1\.0: .* was there and lacks beta although its marker says it is complete; it was removed and fetched again/);
       assert.deepEqual(server.requests, ['/beta.zip'], 'alpha, which was in place, was not fetched again');
       assert.equal(readFileSync(path.join(platformDir(), 'stranger', 'keep.txt'), 'utf8'), 'not a tool of the manifest');
+    });
+
+    it('never removes the launchers folder of a pip environment, whatever --replace says: it is refused and left as it was', async () => {
+      mkdirSync(path.join(platformDir(), 'delta'), { recursive: true });
+      writeFileSync(path.join(platformDir(), 'delta', 'mine.txt'), 'my own launcher');
+      const was = snapshot();
+      const { exitCode, results, lines } = await runFetch(serveGood(), { only: ['delta'], replace: true });
+      assert.equal(exitCode, 1);
+      assert.deepEqual(statuses(results), { delta: 'refused' });
+      assert.match(lines[0], /has no marker.*left alone/);
+      assert.deepEqual(snapshot(), was);
     });
 
     it('says the fetch that follows the removal failed, with the removal said first', async () => {

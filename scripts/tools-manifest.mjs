@@ -548,13 +548,32 @@ function setLicenceProblems(label, tool) {
   return problems;
 }
 
+/** The file name of a licence path: its last part. */
+const fileNameOf = (to) => to.slice(to.lastIndexOf('/') + 1);
+
+/**
+ * The problems of two downloaded texts of one tool that share a file name (the last part of `to`, compared as Windows compares names) in different folders: `--from` reads each text as
+ * `<tool>-<file name>`, so both would read one file of the user's. The same path is already named by the clash check, and a path that is not a string by its own sentence.
+ */
+function licenceNameProblems(label, entries) {
+  const seen = new Map();
+  return entries.flatMap((entry, i) => {
+    if (!isObject(entry) || typeof entry.to !== 'string' || entry.url === undefined || !safeRelative(entry.to)) return [];
+    const name = folded(fileNameOf(entry.to));
+    const first = seen.get(name);
+    if (first === undefined) seen.set(name, { i, to: entry.to });
+    if (first === undefined || folded(first.to) === folded(entry.to)) return [];
+    return [`${label}.licenceFiles[${i}].to ${JSON.stringify(entry.to)} has the file name ${JSON.stringify(fileNameOf(entry.to))}, as licenceFiles[${first.i}].to ${JSON.stringify(first.to)} has, letter case aside: --from reads each text as <tool>-<file name>, so the two would read one file; give the texts different file names`];
+  });
+}
+
 /** The licence texts of a tool: every tool that ships has some, a download or a file its own download holds; a set has its packages' and the common ones instead. */
 function licenceTextProblems(label, tool, manifest) {
   if (tool.kind === 'deb-set') return setLicenceProblems(label, tool);
   if (tool.licenceFiles === undefined) return tool.ships === true ? [`${label} ships with no licence text: give it licenceFiles (a text it downloads, or one its folder keeps)`] : [];
   if (!Array.isArray(tool.licenceFiles) || tool.licenceFiles.length === 0) return [`${label}.licenceFiles is a non-empty list`];
   const taken = new Set();
-  return tool.licenceFiles.flatMap((entry, i) => licenceEntryProblems(`${label}.licenceFiles[${i}]`, entry, tool, manifest, taken));
+  return [...tool.licenceFiles.flatMap((entry, i) => licenceEntryProblems(`${label}.licenceFiles[${i}]`, entry, tool, manifest, taken)), ...licenceNameProblems(label, tool.licenceFiles)];
 }
 
 function toolProblems(label, tool, manifest, tools) {
