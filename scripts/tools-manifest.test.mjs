@@ -862,3 +862,35 @@ describe('the licence text of every shipped program (licenceFiles)', () => {
     });
   });
 });
+
+describe('a platform, its tools and a tool that are not objects give sentences and never throw', () => {
+  const problemsAfter = (change) => {
+    const m = win();
+    change(m);
+    return manifestProblems(m);
+  };
+
+  it('a platform entry that is not an object, on any key', () => {
+    for (const bad of [null, 'x', 5, ['x'], true]) {
+      let problems;
+      assert.doesNotThrow(() => (problems = problemsAfter((m) => (m.platforms['linux-x64'] = bad))), JSON.stringify(bad));
+      assert.deepEqual(problems, ['linux-x64 is not an object (its node and its tools)'], JSON.stringify(bad));
+    }
+  });
+
+  it('a tools map that is not an object, and a tool of the map that is not', () => {
+    for (const bad of [null, 'x', 5, ['x'], true]) {
+      let problems;
+      assert.doesNotThrow(() => (problems = problemsAfter((m) => (m.platforms['win32-x64'].tools = bad))), JSON.stringify(bad));
+      assert.deepEqual(problems, ['win32-x64.tools is not an object (tool names to their entries)'], JSON.stringify(bad));
+      assert.doesNotThrow(() => (problems = problemsAfter((m) => (m.platforms['linux-arm64'].tools.rclone = bad))), JSON.stringify(bad));
+      assert.deepEqual(problems, ['linux-arm64.tools.rclone is not an object'], JSON.stringify(bad));
+    }
+    assert.deepEqual(problemsAfter((m) => (m.platforms['win32-x64'].tools.ffmpeg = null)), ['win32-x64.tools.ffmpeg is not an object'], 'the one sentence, and nothing of it is read by the other tools');
+  });
+
+  it('a manifest with no tools for a key, or no platforms, is still no problem of this kind', () => {
+    assert.deepEqual(problemsAfter((m) => delete m.platforms['linux-x64'].tools), []);
+    assert.deepEqual(problemsAfter((m) => (m.platforms = {})), []);
+  });
+});

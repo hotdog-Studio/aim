@@ -602,18 +602,31 @@ function toolNameProblems(key, name, tool) {
   return problems;
 }
 
-/** The tools of one platform key, which program is provided by two, and its Node. */
-function platformProblems(key, platform, manifest) {
-  const problems = KEY.test(key) ? [] : [`platform key ${JSON.stringify(key)} is not <win32|linux|darwin>-<x64|arm64>`];
+/** The tools of one platform key: each one's name and entry, and which program is provided by two. A tool that is not an object gives one sentence and nothing of it is read. */
+function platformToolsProblems(key, platform, manifest) {
+  const problems = [];
   const providedBy = new Map();
-  if (platform.node !== undefined) problems.push(...(isObject(platform.node) ? nodeProblems(key, platform.node, manifest) : [`${key}/${NODE_NAME} is an object (the Node entry), not ${JSON.stringify(platform.node)}`]));
   for (const [name, tool] of Object.entries(platform.tools ?? {})) {
+    if (!isObject(tool)) {
+      problems.push(`${key}.tools.${name} is not an object`);
+      continue;
+    }
     problems.push(...toolNameProblems(key, name, tool), ...toolProblems(`${key}/${name}`, tool, manifest, platform.tools));
     for (const program of Array.isArray(tool.provides) ? tool.provides : []) {
       if (providedBy.has(program)) problems.push(`${key}: ${program} is provided by both ${providedBy.get(program)} and ${name}`);
       providedBy.set(program, name);
     }
   }
+  return problems;
+}
+
+/** One platform key: its key, its Node and its tools. A platform or a tools map that is not an object gives one sentence. */
+function platformProblems(key, platform, manifest) {
+  const problems = KEY.test(key) ? [] : [`platform key ${JSON.stringify(key)} is not <win32|linux|darwin>-<x64|arm64>`];
+  if (!isObject(platform)) return [...problems, `${key} is not an object (its node and its tools)`];
+  if (platform.tools !== undefined && !isObject(platform.tools)) return [...problems, `${key}.tools is not an object (tool names to their entries)`];
+  if (platform.node !== undefined) problems.push(...(isObject(platform.node) ? nodeProblems(key, platform.node, manifest) : [`${key}/${NODE_NAME} is an object (the Node entry), not ${JSON.stringify(platform.node)}`]));
+  problems.push(...platformToolsProblems(key, platform, manifest));
   return problems;
 }
 
