@@ -308,14 +308,15 @@ function textWords(name, gap) {
 /**
  * The problems of the pointers of the sets an unpacked app ships (an empty list when every one leads to a text): in the folder of each set that ships, every common text that the copyright file of a package
  * of the set names (`/usr/share/common-licenses/<name>`) must be carried by the set, as the fetch proves of the folder it makes. Each problem is the sentence of `pointerProblems`, which names the set,
- * the package and the text. Async, as `pointerProblems` is, so it is asked beside `checkLayout`, which is not.
+ * the package and the text. Async, as `pointerProblems` is, so it is asked beside `checkLayout`, which is not. A set whose folder is not in the app has no pointers to read: `checkLayout` names what
+ * is missing of it (its marker and its common texts), so it is left to that list and not read here.
  */
 export async function licencePointerProblems(appDir, key, tools) {
-  const sets = Object.entries(tools).filter(([, tool]) => tool.kind === 'deb-set' && tool.ships !== false);
-  const found = await Promise.all(sets.map(([name]) => {
-    const stage = path.join(appDir, 'resources', 'aim', 'tools', key, name);
-    return pointerProblems({ set: name, stage, packages: copyrightPackages(stage) ?? [] });
-  }));
+  const sets = Object.entries(tools)
+    .filter(([, tool]) => tool.kind === 'deb-set' && tool.ships !== false)
+    .map(([name]) => ({ name, stage: path.join(appDir, 'resources', 'aim', 'tools', key, name) }))
+    .filter(({ stage }) => statOf(stage)?.isDirectory() === true);
+  const found = await Promise.all(sets.map(({ name, stage }) => pointerProblems({ set: name, stage, packages: copyrightPackages(stage) ?? [] })));
   return found.flat();
 }
 

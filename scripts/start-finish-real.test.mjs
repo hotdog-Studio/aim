@@ -11,11 +11,12 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { after, afterEach, beforeEach, describe, it } from 'node:test';
 import { setTimeout as sleep } from 'node:timers/promises';
+import { pollsForFile } from './test-polls.mjs';
 
-// The waits below have no deadline of their own: the runner's timeout of the case that calls one ends the case. A wait that is still going when its case has timed out ends when the
-// file's cases are over (it would otherwise keep this file's process running for ever).
-const fileOver = new globalThis.AbortController();
-after(() => fileOver.abort());
+// The waits below have no deadline of their own: the runner's timeout of the case that calls one ends the case. A wait still going when the file's cases are over is said, with its name,
+// and stopped (scripts/test-polls.mjs).
+const polls = pollsForFile();
+after(polls.end);
 
 const START = join(import.meta.dirname, 'start.mjs');
 
@@ -164,10 +165,8 @@ describe('the real supervisor and a worker that is finishing the file in flight 
     return { child, exited, stdout: () => stdout, stderr: () => stderr };
   }
 
-  // No deadline of its own: the runner's timeout of the case that calls it ends a file that never comes.
-  async function waitFor(file) {
-    while (!existsSync(file)) await sleep(20, undefined, { signal: fileOver.signal }); // NOSONAR S9382: a poll
-  }
+  // No deadline of its own: the runner's timeout of the case that calls it ends the wait, and its name is said if it is still going when the file's cases are over.
+  const waitFor = (file) => polls.poll(`the file ${file}`, () => existsSync(file), 20);
   const ready = async () => {
     await waitFor(join(dir, 'w.ready'));
     await waitFor(join(dir, 'web.ready'));
@@ -202,7 +201,7 @@ describe('the real supervisor and a worker that is finishing the file in flight 
     const sup = supervise('endless');
     await ready();
     sup.child.stdin.write('stop\n');
-    while (finishingLines(sup.stdout()).length === 0) await sleep(50, undefined, { signal: fileOver.signal }); // NOSONAR S9382: a poll: a report arrives, or the case's timeout ends it
+    await polls.poll('a report of the file in flight on the supervisor\'s output', () => finishingLines(sup.stdout()).length > 0, 50);
     assert.equal(existsSync(join(dir, 'w.quit')), false, 'it is still finishing: nobody has said Quit now');
     // Longer than the kill delay: alive and finishing keeps it up.
     await sleep(1500);

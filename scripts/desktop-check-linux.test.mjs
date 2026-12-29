@@ -27,11 +27,12 @@ import {
   createWorld, linkFallsBack, oldAimLineProblems, parseHealth, serversRootsUnder, shellsUnder,
   runCheck, runProcessesOf, runSteps, serversUnchangedProblems, sessionProblems, stateText, textDifferences, versionOfFile,
 } from './desktop-check-linux.mjs';
+import { pollsForFile } from './test-polls.mjs';
 
-// The wait below has no deadline of its own: the runner's timeout of the case that calls it ends the case. A wait that is still going when its case has timed out ends when the
-// file's cases are over (it would otherwise keep this file's process running for ever).
-const fileOver = new globalThis.AbortController();
-after(() => fileOver.abort());
+// The waits below have no deadline of their own: the runner's timeout of the case that calls one ends the case. A wait still going when the file's cases are over is said, with its name,
+// and stopped (scripts/test-polls.mjs).
+const polls = pollsForFile();
+after(polls.end);
 const APP_ID = 'io.github.hotdog-studio.aim';
 const WORKSPACE = '/home/agent/workspace/aim';
 const FIRST_COPY = `${WORKSPACE}/${DOWNLOADS}/${FIRST_FOLDER}/AIM-1.20.4-linux-x86_64.AppImage`;
@@ -2302,17 +2303,17 @@ describe('the real parts of the update round: the page, the link and the mode', 
  * case that calls it ends the wait when the process is still there. The wait is needed before the child's working folder is removed: Windows keeps a live process's working folder, and `rmSync`'s retries do not wait there (they throw `EPERM` at once), while it ends a
  * killed process a moment later.
  */
-async function waitUntilGone(pid) {
-  for (;;) {
+function waitUntilGone(pid) {
+  return polls.poll(`the child (pid ${pid}) to be gone`, () => {
     try {
       process.kill(pid, 0);
+      return false;
     } catch (error) {
-      if (error.code === 'ESRCH') return;
+      if (error.code === 'ESRCH') return true;
       // any other error (EPERM: the pid exists and is not ours to signal) says the process is NOT known to be gone, so it is not read as gone: it ends the wait at once instead of being waited out
       throw error;
     }
-    await sleep(50, undefined, { signal: fileOver.signal }); // NOSONAR S9382: one look after another, a pause between
-  }
+  }, 50);
 }
 
 describe('the programs the check starts', () => {

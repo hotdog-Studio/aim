@@ -12,15 +12,16 @@ import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import process from 'node:process';
 import { after, afterEach, beforeEach, describe, it } from 'node:test';
-import { setImmediate as nextTurn, setTimeout as sleep } from 'node:timers/promises';
+import { setImmediate as nextTurn } from 'node:timers/promises';
 import { once } from 'node:events';
 import { devCommands, devDefaults, launch, makeDefaultDirs } from './dev.mjs';
 import { ANNOUNCE_SOURCE, knownAliveWhenWritten, readyJson, stillOurs } from './test-processes.mjs';
+import { pollsForFile } from './test-polls.mjs';
 
-// The waits below have no deadline of their own: the runner's timeout of the case that calls one ends the case. A wait that is still going when its case has timed out ends when the
-// file's cases are over (it would otherwise keep this file's process running for ever).
-const fileOver = new globalThis.AbortController();
-after(() => fileOver.abort());
+// The waits below have no deadline of their own: the runner's timeout of the case that calls one ends the case. A wait still going when the file's cases are over is said, with its name,
+// and stopped (scripts/test-polls.mjs).
+const polls = pollsForFile();
+after(polls.end);
 
 const DEV = join(import.meta.dirname, 'dev.mjs');
 const ROOT = resolve(import.meta.dirname, '..');
@@ -93,14 +94,9 @@ function startDev(commands, env = {}) {
   return { child, exited, stderr: () => stderr };
 }
 
-// The two waits below have no deadline of their own: the runner's timeout of the case that calls them ends a wait that never comes true.
-async function waitFor(file) {
-  while (!existsSync(file)) await sleep(20, undefined, { signal: fileOver.signal }); // NOSONAR S9382: a poll
-}
-
-async function waitUntil(check) {
-  while (!(await check())) await sleep(20, undefined, { signal: fileOver.signal }); // NOSONAR S9382: a poll
-}
+// No deadline of its own: the runner's timeout of the case that calls it ends the wait, and its name is said if it is still going when the file's cases are over.
+const waitFor = (file) => polls.poll(`the file ${file}`, () => existsSync(file), 20);
+const waitUntil = (check) => polls.poll(check, check, 20);
 
 const readyOf = (name) => readyJson(join(dir, `${name}.ready`));
 
@@ -186,7 +182,7 @@ describe('dev.mjs', () => {
   it('ends with the worker, stopping the web app', { timeout: 60_000 }, async () => {
     // The worker crashes once the web app is up: a crash that came first would race the stand-in's start, and a stop
     // that reached it before its handlers were in place would end it with no web.ready to read (about 1 run in 4 on Linux).
-    // The bounds (the test's 60 s, the stand-in's 30 s, the last wait's 45 s) only end a hang: on a loaded machine (several test runs at once, a build)
+    // The bounds (the test's 60 s and the stand-in's 30 s; the waits have none of their own) only end a hang: on a loaded machine (several test runs at once, a build)
     // the start can take long, and a bound proves nothing here.
     const crashOnceWebIsUp = `const fs = require('fs');
       const ready = ${JSON.stringify(join(dir, 'web.ready'))};

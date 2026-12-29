@@ -13,11 +13,12 @@ import process from 'node:process';
 import { after, afterEach, beforeEach, describe, it } from 'node:test';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { ANNOUNCE_SOURCE, readReady, readyObject, readyPort } from './test-processes.mjs';
+import { pollsForFile } from './test-polls.mjs';
 
-// The waits below have no deadline of their own: the runner's timeout of the case that calls one ends the case. A wait that is still going when its case has timed out ends when the
-// file's cases are over (it would otherwise keep this file's process running for ever).
-const fileOver = new globalThis.AbortController();
-after(() => fileOver.abort());
+// The waits below have no deadline of their own: the runner's timeout of the case that calls one ends the case. A wait still going when the file's cases are over is said, with its name,
+// and stopped (scripts/test-polls.mjs).
+const polls = pollsForFile();
+after(polls.end);
 
 const START = join(import.meta.dirname, 'start.mjs');
 
@@ -200,14 +201,8 @@ describe('the real supervisor and its door, over a fake tree (both machines)', (
     };
   }
 
-  // No deadline of its own: the runner's timeout of the case that calls it ends a condition that never comes true.
-  async function until(check) {
-    for (;;) {
-      const value = await check();
-      if (value) return value;
-      await sleep(20, undefined, { signal: fileOver.signal }); // NOSONAR S9382: a poll, the proof is the condition
-    }
-  }
+  // No deadline of its own: the runner's timeout of the case that calls it ends the wait, and its name is said if it is still going when the file's cases are over.
+  const until = (check) => polls.poll(check, check, 20);
   const ready = async (sup) => {
     await until(() => existsSync(join(dir, 'w.ready')) && existsSync(join(dir, 'web.ready')));
     return sup;

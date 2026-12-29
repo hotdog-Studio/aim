@@ -47,11 +47,12 @@ import {
   watchParentLines,
 } from './start.mjs';
 import { ANNOUNCE_SOURCE, goneWithin, knownAlive, readyPid, readyPort, stillOurs } from './test-processes.mjs';
+import { pollsForFile } from './test-polls.mjs';
 
-// The waits below have no deadline of their own: the runner's timeout of the case that calls one ends the case. A wait that is still going when its case has timed out ends when the
-// file's cases are over (it would otherwise keep this file's process running for ever).
-const fileOver = new globalThis.AbortController();
-after(() => fileOver.abort());
+// The waits below have no deadline of their own: the runner's timeout of the case that calls one ends the case. A wait still going when the file's cases are over is said, with its name,
+// and stopped (scripts/test-polls.mjs).
+const polls = pollsForFile();
+after(polls.end);
 
 const { fetch } = globalThis;
 
@@ -647,10 +648,8 @@ describe('the real supervisor under a parent link, over a fake tree (both machin
 
   const linked = (env = {}) => startSupervisor({ AIM_PARENT_LINK: 'stdin', ...env });
 
-  // No deadline of its own: the runner's timeout of the case that calls it ends a file that never comes.
-  async function waitFor(file) {
-    while (!existsSync(file)) await sleep(20, undefined, { signal: fileOver.signal }); // NOSONAR S9382: a poll
-  }
+  // No deadline of its own: the runner's timeout of the case that calls it ends the wait, and its name is said if it is still going when the file's cases are over.
+  const waitFor = (file) => polls.poll(`the file ${file}`, () => existsSync(file), 20);
   const ready = async () => {
     await waitFor(join(dir, 'w.ready'));
     await waitFor(join(dir, 'web.ready'));
@@ -956,14 +955,8 @@ describe('a supervisor killed with SIGKILL leaves no worker and no web (POSIX)',
     await rm(dir, { recursive: true, force: true, maxRetries: 5 });
   });
 
-  // No deadline of its own: the runner's timeout of the case that calls it ends a condition that never comes true.
-  async function waitUntil(check) {
-    for (;;) {
-      const found = await check(); // NOSONAR S9382: a poll
-      if (found) return found;
-      await sleep(25, undefined, { signal: fileOver.signal }); // NOSONAR S9382: a poll
-    }
-  }
+  // No deadline of its own: the runner's timeout of the case that calls it ends the wait, and its name is said if it is still going when the file's cases are over.
+  const waitUntil = (check) => polls.poll(check, check, 25);
 
   it('the real worker and the real web-entry.mjs end when the supervisor is killed outright: the worker is stopped in order (the lock is released, no dirty marker), the web is gone, and both say so in the log', { timeout: 120_000 }, async () => {
     const cfg = join(dir, 'cfg');

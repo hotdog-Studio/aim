@@ -279,7 +279,7 @@ describe('served once', () => {
     await settled(feed);
     assert.ok((await (await get(feed, '/latest.yml')).text()).startsWith('version: 1.20.4\n'), 'the whole file, once, is');
     assert.equal(streams.every((stream) => stream.destroyed), true, 'the stream of a whole download ends too');
-  }, { timeout: 20_000 });
+  });
 
   it('is not triggered by a request for anything else: the blockmap, the root, another name', async () => {
     const feed = await feedFor('1.20.4');
@@ -506,21 +506,21 @@ describe('when the feed stops offering the update', () => {
   const slow = { bytes: BYTES, streamOf: holdingItsEnd(200) };
   const ranged = async (feed, value) => (await get(feed, `/${FILE_NAME}`, { headers: { Range: value } })).arrayBuffer();
 
-  it('keeps offering it through a range that does not reach the last byte (a changed block in the middle)', async () => {
+  it('keeps offering it through a range that does not reach the last byte (a changed block in the middle)', { timeout: 20_000 }, async () => {
     const feed = await feedFor('1.20.4', slow);
     await ranged(feed, 'bytes=0-9');
     await ranged(feed, 'bytes=10-20');
     assert.equal(await advertised(feed), 'version: 1.20.5');
   });
 
-  it('stops offering it once a range that ends at the last byte has been sent whole: the partial download\'s read of the blockmap at the tail, which may be its only request', async () => {
+  it('stops offering it once a range that ends at the last byte has been sent whole: the partial download\'s read of the blockmap at the tail, which may be its only request', { timeout: 20_000 }, async () => {
     const feed = await feedFor('1.20.4', slow);
     assert.equal(await advertised(feed), 'version: 1.20.5');
     await ranged(feed, 'bytes=22-35');
     assert.equal(await advertised(feed), 'version: 1.20.4');
   });
 
-  it('stops offering it after the whole download, as before, and after a request for several ranges (the whole file)', async () => {
+  it('stops offering it after the whole download, as before, and after a request for several ranges (the whole file)', { timeout: 20_000 }, async () => {
     const whole = await feedFor('1.20.4', slow);
     await (await get(whole, `/${FILE_NAME}`)).arrayBuffer();
     assert.equal(await advertised(whole), 'version: 1.20.4');

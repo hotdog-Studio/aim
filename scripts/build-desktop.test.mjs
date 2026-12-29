@@ -883,6 +883,8 @@ describe('the layout check of an unpacked Linux app', () => {
       assert.deepEqual(await licencePointerProblems(appDir, 'linux-x64', tools), [`perl: ${kept}'s copyright file points to /usr/share/common-licenses/Artistic, which the set does not carry`]);
       assert.deepEqual(await licencePointerProblems(appDir, 'linux-x64', { ...tools, perl: { ...tools.perl, ships: false } }), [], 'a tool that does not ship is not asked');
       assert.deepEqual(await licencePointerProblems(appDir, 'linux-x64', { rclone: tools.rclone }), [], 'a tool that is not a set has no pointers');
+      rmSync(textOf(appDir, 'perl', ''), { recursive: true });
+      assert.deepEqual(await licencePointerProblems(appDir, 'linux-x64', tools), [], 'a set whose folder is not there has no pointers to read (the layout check names what is missing)');
     });
 
     it('does not ask for the texts of a tool that does not ship', () => {
@@ -1226,6 +1228,16 @@ describe('the Linux build', () => {
     const [kept] = shippedTools('linux-x64').perl.parts.map((part) => part.name);
     const { input, calls } = linuxWorld({ break: (appDir) => put(path.join(appDir, 'resources', 'aim', 'tools', 'linux-x64', 'perl', 'usr', 'share', 'doc', kept, 'copyright'), 'see /usr/share/common-licenses/Artistic') });
     await assert.rejects(buildDesktop({ ...input, options: optionsFor('x64') }), new RegExp(`the build is wrong \\(1 problem\\(s\\)\\):\\n {2}perl: ${kept}'s copyright file points to /usr/share/common-licenses/Artistic, which the set does not carry`));
+    assert.equal(calls.filter((c) => c.argv.includes('--prepackaged')).length, 0);
+  });
+
+  it('names the missing marker and texts of a set whose folder is not in the app, and not a raw file error: the pointer check leaves a folder that is not there to the layout check', async () => {
+    const { input, calls } = linuxWorld({ break: (appDir) => rmSync(path.join(appDir, 'resources', 'aim', 'tools', 'linux-x64', 'perl'), { recursive: true }) });
+    await assert.rejects(buildDesktop({ ...input, options: optionsFor('x64') }), (error) => {
+      assert.match(error.message, /^the build is wrong \(2 problem\(s\)\):\n {2}resources\/aim\/tools\/linux-x64\/perl\/usr\/share\/common-licenses holds no plain file: .*\n {2}resources\/aim\/tools\/linux-x64\/perl\/\.aim-tool\.json is missing or lists no packages: /);
+      assert.doesNotMatch(error.message, /ENOENT/);
+      return true;
+    });
     assert.equal(calls.filter((c) => c.argv.includes('--prepackaged')).length, 0);
   });
 

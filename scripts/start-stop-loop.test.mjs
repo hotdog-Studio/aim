@@ -15,13 +15,13 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import process from 'node:process';
 import { after, afterEach, beforeEach, describe, it } from 'node:test';
-import { setTimeout as sleep } from 'node:timers/promises';
 import { ANNOUNCE_SOURCE, knownAlive, readyPid, stillOurs } from './test-processes.mjs';
+import { pollsForFile } from './test-polls.mjs';
 
-// The waits below have no deadline of their own: the runner's timeout of the case that calls one ends the case. A wait that is still going when its case has timed out ends when the
-// file's cases are over (it would otherwise keep this file's process running for ever).
-const fileOver = new globalThis.AbortController();
-after(() => fileOver.abort());
+// The waits below have no deadline of their own: the runner's timeout of the case that calls one ends the case. A wait still going when the file's cases are over is said, with its name,
+// and stopped (scripts/test-polls.mjs).
+const polls = pollsForFile();
+after(polls.end);
 
 const { fetch } = globalThis;
 const START = join(import.meta.dirname, 'start.mjs');
@@ -69,14 +69,8 @@ function freePort() {
   });
 }
 
-// No deadline of its own: the runner's timeout of the case that calls it ends a condition that never comes true.
-async function waitFor(check) {
-  for (;;) {
-    const found = await check();
-    if (found) return found;
-    await sleep(25, undefined, { signal: fileOver.signal }); // NOSONAR S9382: a poll
-  }
-}
+// No deadline of its own: the runner's timeout of the case that calls it ends the wait, and its name is said if it is still going when the file's cases are over.
+const waitFor = (check) => polls.poll(check, check, 25);
 
 /**
  * SIGINT to `pid`, as a terminal sends it to each of its foreground processes. The supervisor, signalled first, forwards the interrupt to

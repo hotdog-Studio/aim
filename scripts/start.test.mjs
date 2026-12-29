@@ -16,13 +16,13 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import process from 'node:process';
 import { after, afterEach, beforeEach, describe, it } from 'node:test';
-import { setTimeout as sleep } from 'node:timers/promises';
 import { ANNOUNCE_SOURCE, knownAliveWhenWritten, readyPid, stillOurs } from './test-processes.mjs';
+import { pollsForFile } from './test-polls.mjs';
 
-// The waits below have no deadline of their own: the runner's timeout of the case that calls one ends the case. A wait that is still going when its case has timed out ends when the
-// file's cases are over (it would otherwise keep this file's process running for ever).
-const fileOver = new globalThis.AbortController();
-after(() => fileOver.abort());
+// The waits below have no deadline of their own: the runner's timeout of the case that calls one ends the case. A wait still going when the file's cases are over is said, with its name,
+// and stopped (scripts/test-polls.mjs).
+const polls = pollsForFile();
+after(polls.end);
 
 const START = join(import.meta.dirname, 'start.mjs');
 const POSIX_ONLY = process.platform === 'win32' && 'POSIX only: Windows has no catchable SIGTERM (its stops are tested in start-stop, start-console and start-job)';
@@ -140,14 +140,9 @@ function startSupervisor(cmds, env = {}) {
 /** The back-off delays the supervisor has announced so far, in ms. */
 const delaysOf = (stderr) => [...stderr.matchAll(/restarting in (\d+) ms/g)].map((m) => Number(m[1]));
 
-// The two waits below have no deadline of their own: the runner's timeout of the case that calls them ends a wait that never comes true.
-async function waitUntil(check) {
-  while (!check()) await sleep(20, undefined, { signal: fileOver.signal }); // NOSONAR S9382: a poll
-}
-
-async function waitFor(file) {
-  while (!existsSync(file)) await sleep(20, undefined, { signal: fileOver.signal }); // NOSONAR S9382: a poll
-}
+// No deadline of its own: the runner's timeout of the case that calls it ends the wait, and its name is said if it is still going when the file's cases are over.
+const waitUntil = (check) => polls.poll(check, check, 20);
+const waitFor = (file) => polls.poll(`the file ${file}`, () => existsSync(file), 20);
 
 function isRunning(pid) {
   try {
