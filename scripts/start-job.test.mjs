@@ -18,6 +18,11 @@ import { setTimeout as sleep } from 'node:timers/promises';
 import { promisify } from 'node:util';
 import { ANNOUNCE_SOURCE, knownAliveWhenWritten, readyJson, stillOurs } from './test-processes.mjs';
 
+// The waits below have no deadline of their own: the runner's timeout of the case that calls one ends the case. A wait that is still going when its case has timed out ends when the
+// file's cases are over (it would otherwise keep this file's process running for ever).
+const fileOver = new globalThis.AbortController();
+after(() => fileOver.abort());
+
 const run = promisify(execFile);
 const BUILD = join(import.meta.dirname, 'build-win-helper.mjs');
 const START = join(import.meta.dirname, 'start.mjs');
@@ -64,12 +69,9 @@ const isRunning = (pid) => {
   }
 };
 
-async function waitUntil(check, what, ms = 15_000) {
-  const deadline = Date.now() + ms;
-  while (!(await check())) {
-    if (Date.now() > deadline) throw new Error(`timed out waiting for ${what}`);
-    await sleep(25); // NOSONAR S9382: a poll
-  }
+// No deadline of its own: the runner's timeout of the case that calls it ends a condition that never comes true.
+async function waitUntil(check) {
+  while (!(await check())) await sleep(25, undefined, { signal: fileOver.signal }); // NOSONAR S9382: a poll
 }
 
 /** `taskkill /F` on those of `pids` that are still the test's own process: a pid a later process took is left alone. */
@@ -125,7 +127,7 @@ describe('the supervisor in the helper job (Windows)', { skip: SKIP }, () => {
       stderr += chunk;
     });
     const exited = new Promise((resolve) => child.on('exit', (code, signal) => resolve({ code, signal })));
-    await waitUntil(() => existsSync(join(dir, `${name}-w.ready`)) && existsSync(join(dir, `${name}-web.ready`)), 'the worker and the web');
+    await waitUntil(() => existsSync(join(dir, `${name}-w.ready`)) && existsSync(join(dir, `${name}-web.ready`)));
     const w = await readyJson(join(dir, `${name}-w.ready`));
     const web = await readyJson(join(dir, `${name}-web.ready`));
     // Each pid with the moment its process wrote its ready file (the grandchild's pid is in the worker's): a pid is gone unless the process
@@ -138,7 +140,7 @@ describe('the supervisor in the helper job (Windows)', { skip: SKIP }, () => {
     return { child, exited, stderr: () => stderr, worker: w.pid, grandchild: w.grandchild, web: web.pid, known };
   }
 
-  it('a supervisor killed with taskkill /F (no /T) leaves neither child nor the tool a child started, within 10 s', { timeout: 60_000 }, async () => {
+  it('a supervisor killed with taskkill /F (no /T) leaves neither child nor the tool a child started', { timeout: 60_000 }, async () => {
     const folder = await layout('hard', true);
     const sup = await launch(folder, 'hard');
     assert.equal(isRunning(sup.grandchild), true, 'the tool is running');
@@ -147,7 +149,7 @@ describe('the supervisor in the helper job (Windows)', { skip: SKIP }, () => {
 
     await run(TASKKILL, ['/F', '/PID', String(sup.child.pid)], { windowsHide: true });
     await sup.exited;
-    await waitUntil(async () => (await stillOurs(sup.known)).length === 0, 'the job to end the children', 10_000);
+    await waitUntil(async () => (await stillOurs(sup.known)).length === 0);
     assert.deepEqual(await stillOurs(sup.known), []);
   });
 

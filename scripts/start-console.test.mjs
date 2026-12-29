@@ -24,6 +24,11 @@ import { promisify } from 'node:util';
 import { endTree } from './start.mjs';
 import { ANNOUNCE_SOURCE, knownAlive, readyPid, stillOurs } from './test-processes.mjs';
 
+// The waits below have no deadline of their own: the runner's timeout of the case that calls one ends the case. A wait that is still going when its case has timed out ends when the
+// file's cases are over (it would otherwise keep this file's process running for ever).
+const fileOver = new globalThis.AbortController();
+after(() => fileOver.abort());
+
 const { fetch } = globalThis;
 const run = promisify(execFile);
 const BUILD = join(import.meta.dirname, 'build-win-helper.mjs');
@@ -123,12 +128,9 @@ const isRunning = (pid) => {
   }
 };
 
-async function waitUntil(check, what, ms = 60_000) {
-  const deadline = Date.now() + ms;
-  while (!(await check())) {
-    if (Date.now() > deadline) throw new Error(`timed out waiting for ${what}`);
-    await sleep(25); // NOSONAR S9382: a poll
-  }
+// No deadline of its own: the runner's timeout of the case that calls it ends a condition that never comes true.
+async function waitUntil(check) {
+  while (!(await check())) await sleep(25, undefined, { signal: fileOver.signal }); // NOSONAR S9382: a poll
 }
 
 function freePort() {
@@ -157,7 +159,7 @@ function spawnOnOwnConsole(ctl, file, args, env) {
   });
   const exited = new Promise((resolve) => child.on('exit', (code, signal) => resolve({ code, signal })));
   const pid = async () => {
-    await waitUntil(() => /ctl: started \d+/.test(out.stderr), 'the launcher to start the program', 15_000);
+    await waitUntil(() => /ctl: started \d+/.test(out.stderr));
     return Number(/ctl: started (\d+)/.exec(out.stderr)[1]);
   };
   return { child, out, exited, pid };
@@ -229,11 +231,11 @@ describe('a console event at the supervisor tree (Windows)', { skip: SKIP }, () 
     const sup = spawnOnOwnConsole(ctlExe, process.execPath, [join(folder, 'start.mjs')], env);
     started.push(sup);
     const supervisorPid = await sup.pid();
-    const token = await waitUntil(async () => (await readFile(join(cfg, 'worker.token'), 'utf8').catch(() => '')).trim() !== '', 'the token').then(() =>
+    const token = await waitUntil(async () => (await readFile(join(cfg, 'worker.token'), 'utf8').catch(() => '')).trim() !== '').then(() =>
       readFile(join(cfg, 'worker.token'), 'utf8').then((t) => t.trim()),
     );
-    await waitUntil(() => fetch(`http://127.0.0.1:${port}/health`, { headers: { Authorization: `Bearer ${token}` } }).then((r) => r.ok, () => false), 'the worker to answer');
-    await waitUntil(() => existsSync(join(folder, 'web.ready')), 'the web');
+    await waitUntil(() => fetch(`http://127.0.0.1:${port}/health`, { headers: { Authorization: `Bearer ${token}` } }).then((r) => r.ok, () => false));
+    await waitUntil(() => existsSync(join(folder, 'web.ready')));
     const lock = JSON.parse(await readFile(join(cfg, 'aim.lock'), 'utf8'));
     const pids = await helperPids(exe);
     // The supervisor's job helper, the worker's job helper, and the worker's job-less device helper.
@@ -252,7 +254,7 @@ describe('a console event at the supervisor tree (Windows)', { skip: SKIP }, () 
     assert.ok(t.out.stderr.includes('start: stopped, exit 0'), t.out.stderr);
     assert.equal(existsSync(join(t.cfg, 'aim.lock')), false, 'the lock is released');
     assert.equal(existsSync(join(t.cfg, '.dirty-shutdown')), false, 'no dirty marker');
-    await waitUntil(async () => (await stillOurs(t.known)).length === 0, 'nothing left running', 10_000);
+    await waitUntil(async () => (await stillOurs(t.known)).length === 0);
   }
 
   for (const [kind, signal] of [
@@ -262,7 +264,7 @@ describe('a console event at the supervisor tree (Windows)', { skip: SKIP }, () 
     it(`${kind}: the worker is asked to stop and shuts itself down, the supervisor exits 0 and nothing is left`, { timeout: 120_000 }, async () => {
       const t = await tree(`event-${kind}`);
       await fire(t.supervisorPid, kind);
-      const result = await Promise.race([t.exited, sleep(60_000).then(() => 'timeout')]);
+      const result = await t.exited;
       await assertCleanStop(t, result);
       assert.ok(t.out.stdout.includes(`${signal} received; shutting down`), `the worker's own handler ran:\n${t.out.stdout}`);
     });
@@ -272,7 +274,7 @@ describe('a console event at the supervisor tree (Windows)', { skip: SKIP }, () 
     const t = await tree('stop');
     const stop = await run(process.execPath, [join(t.folder, 'start.mjs'), 'stop'], { env: t.env, windowsHide: true });
     assert.equal(stop.stdout.trim(), 'AIM stopped');
-    const result = await Promise.race([t.exited, sleep(60_000).then(() => 'timeout')]);
+    const result = await t.exited;
     await assertCleanStop(t, result);
   });
 
@@ -280,7 +282,7 @@ describe('a console event at the supervisor tree (Windows)', { skip: SKIP }, () 
     it(`${kind}: a helper that shares the console of its parent is not ended by it (defence in depth)`, { timeout: 60_000 }, async () => {
       const holder = spawnOnOwnConsole(ctlExe, process.execPath, [join(dir, 'holder.mjs'), helperExe], process.env);
       started.push(holder);
-      await waitUntil(() => /helper \d+/.test(holder.out.stdout), 'the helper to start');
+      await waitUntil(() => /helper \d+/.test(holder.out.stdout));
       const helperPid = Number(/helper (\d+)/.exec(holder.out.stdout)[1]);
       const helper = knownAlive([helperPid]);
 
@@ -289,10 +291,10 @@ describe('a console event at the supervisor tree (Windows)', { skip: SKIP }, () 
       assert.equal(isRunning(helperPid), true, `the helper survived the event:\n${holder.out.stdout}`);
       assert.deepEqual(await stillOurs(helper), [helperPid]);
       holder.child.stdin.write('hello\n');
-      await waitUntil(() => holder.out.stdout.includes('reply {"id":1,"ok":true'), 'the helper to answer');
+      await waitUntil(() => holder.out.stdout.includes('reply {"id":1,"ok":true'));
       holder.child.stdin.end();
       await holder.exited;
-      await waitUntil(async () => (await stillOurs(helper)).length === 0, 'the helper to end with its stdin', 10_000);
+      await waitUntil(async () => (await stillOurs(helper)).length === 0);
     });
   }
 });

@@ -10,7 +10,6 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { afterEach, describe, it } from 'node:test';
-import { clearTimeout, setTimeout } from 'node:timers';
 import { setImmediate as nextTurn, setTimeout as sleepMs } from 'node:timers/promises';
 import { LOCK_REFUSED_LINE, SMOKE_VARIABLE, SMOKE_FORMAT, STATE_WAIT_MS } from '../apps/desktop/src/smoke.ts';
 import { RELAUNCH_WAIT_MS, launchWaitLine } from '../apps/desktop/src/relaunch.ts';
@@ -2029,33 +2028,21 @@ describe('a program that could not be started', () => {
 
   describe('the read of a stuck launch\'s tree is bounded', () => {
     const CUT = { exe: process.execPath, args: ['-e', 'setTimeout(() => {}, 60000)'], cwd: tmpdir(), env: { SystemRoot: SYSTEM_ROOT }, limitMs: 300, platform: 'linux' };
-    /** The launch, or the failure of the test's own guard, which is far longer than the bound under test (a launch that never returns must fail by its own bound, not by the runner's). */
-    const guarded = async (options) => {
-      let guard;
-      const gave = new Promise((resolve) => {
-        guard = setTimeout(() => resolve('launchApp did not return within 20 s of its bounds'), 20_000);
-      });
-      try {
-        return await Promise.race([launchApp(options), gave]);
-      } finally {
-        clearTimeout(guard);
-      }
-    };
-
+    // A launch that never returns fails its case by the case's timeout (20 s, far longer than the bounds under test, which are 0.3 s to 2 s): the runner has no timeout unless a case sets one.
     it('is a few seconds at most', () => {
       assert.ok(TREE_BOUND_MS > 0 && TREE_BOUND_MS <= 10_000, String(TREE_BOUND_MS));
     });
 
-    it('ends a listing that never settles at its bound: the launch is still returned, cut, with the line that says the listing did not finish', async () => {
-      const cut = await guarded({ ...CUT, treeBoundMs: 300, afterBound: () => new Promise(() => undefined) });
+    it('ends a listing that never settles at its bound: the launch is still returned, cut, with the line that says the listing did not finish', { timeout: 20_000 }, async () => {
+      const cut = await launchApp({ ...CUT, treeBoundMs: 300, afterBound: () => new Promise(() => undefined) });
       assert.equal(typeof cut, 'object', cut);
       assert.equal(cut.timedOut, true);
       assert.deepEqual(cut.tree, ['its process tree listing did not finish within 0.3 s (a read of /proc can wait for ever on a process stuck in the kernel)']);
       assert.equal(endOf(cut), 'no exit; its process tree when the bound ended: its process tree listing did not finish within 0.3 s (a read of /proc can wait for ever on a process stuck in the kernel)');
     });
 
-    it('keeps the lines the listing had when its bound ended, before the line that says it did not finish', async () => {
-      const cut = await guarded({
+    it('keeps the lines the listing had when its bound ended, before the line that says it did not finish', { timeout: 20_000 }, async () => {
+      const cut = await launchApp({
         ...CUT,
         treeBoundMs: 300,
         afterBound: (pid, lines) => {
@@ -2070,13 +2057,13 @@ describe('a program that could not be started', () => {
       assert.match(cut.tree[2], /^its process tree listing did not finish within 0\.3 s/);
     });
 
-    it('takes the lines the listing returns in time, as before', async () => {
-      const cut = await guarded({ ...CUT, treeBoundMs: 2000, afterBound: () => Promise.resolve(['a line']) });
+    it('takes the lines the listing returns in time, as before', { timeout: 20_000 }, async () => {
+      const cut = await launchApp({ ...CUT, treeBoundMs: 2000, afterBound: () => Promise.resolve(['a line']) });
       assert.deepEqual(cut.tree, ['a line']);
     });
 
-    it('keeps the lines it had, and says what failed, when the listing rejects', async () => {
-      const cut = await guarded({
+    it('keeps the lines it had, and says what failed, when the listing rejects', { timeout: 20_000 }, async () => {
+      const cut = await launchApp({
         ...CUT,
         treeBoundMs: 2000,
         afterBound: (pid, lines) => {
@@ -2087,8 +2074,8 @@ describe('a program that could not be started', () => {
       assert.deepEqual(cut.tree, ['a line it had', 'its process tree could not be read: EACCES: proc']);
     });
 
-    it('catches a listing that throws before it returns anything, as it catches a rejection', async () => {
-      const cut = await guarded({
+    it('catches a listing that throws before it returns anything, as it catches a rejection', { timeout: 20_000 }, async () => {
+      const cut = await launchApp({
         ...CUT,
         treeBoundMs: 2000,
         afterBound: () => {
@@ -2100,8 +2087,8 @@ describe('a program that could not be started', () => {
       assert.deepEqual(cut.tree, ['its process tree could not be read: not a function: proc']);
     });
 
-    it('tells the end of its bound apart from a listing that gives no list in time: what the listing had put in partial, and no line that says it did not finish', async () => {
-      const cut = await guarded({
+    it('tells the end of its bound apart from a listing that gives no list in time: what the listing had put in partial, and no line that says it did not finish', { timeout: 20_000 }, async () => {
+      const cut = await launchApp({
         ...CUT,
         treeBoundMs: 2000,
         afterBound: (pid, lines) => {
@@ -2111,14 +2098,14 @@ describe('a program that could not be started', () => {
       });
       assert.equal(typeof cut, 'object', cut);
       assert.deepEqual(cut.tree, ['a line it had']);
-      const bare = await guarded({ ...CUT, treeBoundMs: 2000, afterBound: () => Promise.resolve(undefined) });
+      const bare = await launchApp({ ...CUT, treeBoundMs: 2000, afterBound: () => Promise.resolve(undefined) });
       assert.deepEqual(bare.tree, []);
       assert.equal(endOf(bare), 'no exit');
     });
 
-    it('hands the listing a signal that aborts when its bound ends, for a listing that reads in a program of its own to end it', async () => {
+    it('hands the listing a signal that aborts when its bound ends, for a listing that reads in a program of its own to end it', { timeout: 20_000 }, async () => {
       const signals = [];
-      const cut = await guarded({
+      const cut = await launchApp({
         ...CUT,
         treeBoundMs: 300,
         afterBound: (pid, lines, signal) => {

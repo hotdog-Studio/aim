@@ -27,7 +27,7 @@ const LINUX_NAME = 'AIM-1.20.4-linux-x86_64.AppImage';
 /** The date the packager wrote into the update file (arbitrary: the feed keeps it as it is). */
 const RELEASE_DATE = "releaseDate: '2026-12-23T10:11:12.000Z'";
 
-const { AbortController, fetch } = globalThis;
+const { fetch } = globalThis;
 
 let dir;
 let feeds;
@@ -104,22 +104,11 @@ function holdingItsEnd(ms) {
     );
 }
 
-/** Waits for the feed to finish with every download it has started (its flip, if any, has happened by then), but not for ever. Asked of the feed, never a pause: a download is over for the client before it is over for the feed. */
-const settled = (feed) => bounded(feed.settled(), 'the feed to finish with the download');
-
-/** Waits for `promise`, but not for ever: a feed that sends nothing fails the case saying what it waited for, instead of hanging the runner (which has no timeout of its own). */
-async function bounded(promise, what, ms = 10_000) {
-  const abort = new AbortController();
-  const late = pause(ms, undefined, { signal: abort.signal }).then(() => {
-    throw new Error(`${what}: nothing came within ${ms} ms`);
-  });
-  try {
-    return await Promise.race([promise, late]);
-  } finally {
-    abort.abort();
-    late.catch(() => undefined);
-  }
-}
+/**
+ * Waits for the feed to finish with every download it has started (its flip, if any, has happened by then). Asked of the feed, never a pause: a download is over for the client before it is over for the feed.
+ * It has no deadline of its own: a feed that sends nothing hangs the case, and the runner has no timeout unless the case sets one, so each case that waits on the feed sets its own.
+ */
+const settled = (feed) => feed.settled();
 
 describe('the update file the feed answers', () => {
   it('is the packager\'s own Windows file with only the version raised: no size, as the installer is built without a blockmap, and every other line as it was written', async () => {
@@ -243,7 +232,7 @@ describe('the file the feed answers', () => {
 });
 
 describe('served once', () => {
-  it('advertises the next patch until the file has been sent whole, then the running version, so the AIM the update starts finds nothing newer', async () => {
+  it('advertises the next patch until the file has been sent whole, then the running version, so the AIM the update starts finds nothing newer', { timeout: 20_000 }, async () => {
     const feed = await feedFor('1.20.4', { streamOf: holdingItsEnd(200) });
     assert.ok((await (await get(feed, '/latest.yml')).text()).startsWith('version: 1.20.5\n'));
     assert.ok((await (await get(feed, '/latest.yml')).text()).startsWith('version: 1.20.5\n'), 'asking again changes nothing');
@@ -255,7 +244,7 @@ describe('served once', () => {
     assert.ok(after.includes(`path: ${FILE_NAME}`) && after.includes(`sha512: ${ABC_SHA512_BASE64}`));
   });
 
-  it('still sends the file when it is asked for again, and says the running version for good', async () => {
+  it('still sends the file when it is asked for again, and says the running version for good', { timeout: 20_000 }, async () => {
     const feed = await feedFor('1.20.4', { streamOf: holdingItsEnd(200) });
     await (await get(feed, `/${FILE_NAME}`)).arrayBuffer();
     const again = await get(feed, `/${FILE_NAME}`);
@@ -264,7 +253,7 @@ describe('served once', () => {
     assert.ok((await (await get(feed, '/latest.yml')).text()).startsWith('version: 1.20.4\n'));
   });
 
-  it('counts only a file sent whole: a download cut off half-way leaves the next patch advertised, and its stream is closed (no descriptor is kept per aborted request)', async () => {
+  it('counts only a file sent whole: a download cut off half-way leaves the next patch advertised, and its stream is closed (no descriptor is kept per aborted request)', { timeout: 20_000 }, async () => {
     const streams = [];
     const streamOf = (file, range) => {
       const stream = createReadStream(file, { ...range, highWaterMark: 64 * 1024 });
@@ -275,14 +264,14 @@ describe('served once', () => {
     const { port } = new URL(feed.url);
     const socket = net.connect({ host: '127.0.0.1', port: Number(port) });
     socket.on('error', () => undefined);
-    await bounded(new Promise((resolve) => socket.once('connect', resolve)), 'the connection to the feed');
+    await new Promise((resolve) => socket.once('connect', resolve));
     socket.write(`GET /${FILE_NAME} HTTP/1.1\r\nHost: x\r\n\r\n`);
-    await bounded(new Promise((resolve) => socket.once('data', resolve)), 'the first bytes of the download');
+    await new Promise((resolve) => socket.once('data', resolve));
     // The feed opens the file before it writes the first byte, so the stream exists once data has come: wait on its own close event, never on a clock (a feed that kept it open would hang here until the runner's timeout).
     assert.equal(streams.length, 1, 'the feed opened the file for the request');
     const closed = new Promise((resolve) => streams[0].once('close', resolve));
     socket.destroy();
-    await bounded(closed, 'the close of the aborted request\'s read stream');
+    await closed;
     assert.equal(streams[0].destroyed, true, 'the read stream of the aborted request is closed');
     await settled(feed);
     assert.ok((await (await get(feed, '/latest.yml')).text()).startsWith('version: 1.20.5\n'), 'a cut-off download is not a file sent');
@@ -331,18 +320,18 @@ describe('the address', () => {
 });
 
 describe('closing the feed', () => {
-  it('ends open connections, so a client that holds one cannot keep the check waiting', async () => {
+  it('ends open connections, so a client that holds one cannot keep the check waiting', { timeout: 20_000 }, async () => {
     const feed = await feedFor();
     const { port } = new URL(feed.url);
     const socket = net.connect({ host: '127.0.0.1', port: Number(port) });
     // The feed ends the connection by force, which the client may read as a reset.
     socket.on('error', () => undefined);
-    await bounded(new Promise((resolve) => socket.once('connect', resolve)), 'the connection to the feed');
+    await new Promise((resolve) => socket.once('connect', resolve));
     // A request the feed will never finish answering: a request line and no end of the headers.
     socket.write('GET /latest.yml HTTP/1.1\r\nHost: x\r\n');
     const ended = new Promise((resolve) => socket.once('close', resolve));
     await feed.close();
-    await bounded(ended, 'the end of the held connection');
+    await ended;
     assert.equal(socket.destroyed, true);
   });
 
@@ -499,7 +488,7 @@ describe('the program by single ranges, as GitHub serves them', () => {
     }
   });
 
-  it('still answers 404 to the other methods and paths, the blockmap and the root', async () => {
+  it('still answers 404 to the other methods and paths, the blockmap and the root', { timeout: 20_000 }, async () => {
     const feed = await feedFor('1.20.4', { bytes: BYTES });
     assert.equal((await get(feed, `/${FILE_NAME}`, { method: 'HEAD' })).status, 404);
     assert.equal((await get(feed, `/${FILE_NAME}.blockmap`, { headers: { Range: 'bytes=0-3' } })).status, 404);
@@ -540,7 +529,7 @@ describe('when the feed stops offering the update', () => {
     assert.equal(await advertised(several), 'version: 1.20.4');
   });
 
-  it('does not stop offering it for a range that was cut off, or one that could not be met', async () => {
+  it('does not stop offering it for a range that was cut off, or one that could not be met', { timeout: 20_000 }, async () => {
     const streams = [];
     const streamOf = (file, range) => {
       const stream = createReadStream(file, { ...range, highWaterMark: 64 * 1024 });
@@ -552,9 +541,9 @@ describe('when the feed stops offering the update', () => {
     const { port } = new URL(feed.url);
     const socket = net.connect({ host: '127.0.0.1', port: Number(port) });
     socket.on('error', () => undefined);
-    await bounded(new Promise((resolve) => socket.once('connect', resolve)), 'the connection to the feed');
+    await new Promise((resolve) => socket.once('connect', resolve));
     socket.write(`GET /${FILE_NAME} HTTP/1.1\r\nHost: x\r\nRange: bytes=1000-\r\n\r\n`);
-    await bounded(new Promise((resolve) => socket.once('data', resolve)), 'the first bytes of the range');
+    await new Promise((resolve) => socket.once('data', resolve));
     socket.destroy();
     await settled(feed);
     assert.equal(streams[0]?.destroyed, true, 'the stream of the cut-off range is closed');
@@ -622,7 +611,7 @@ describe('the updater\'s own partial downloader, run against the feed in plain N
     return { feed, seen, result: readFileSync(newFile), next, text };
   }
 
-  it('reads the blockmap at the tail by one range when no block has changed, builds the same file from the old one, and the feed then offers nothing newer', async () => {
+  it('reads the blockmap at the tail by one range when no block has changed, builds the same file from the old one, and the feed then offers nothing newer', { timeout: 20_000 }, async () => {
     const same = blocksOf(1, 2, 3, 4);
     const { feed, seen, result, next } = await download({ oldBlocks: same, newBlocks: same });
     assert.deepEqual(seen, [`bytes=${next.bytes.length - (next.blockMapSize + 4)}-${next.bytes.length - 1}`]);

@@ -11,11 +11,16 @@ import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import process from 'node:process';
-import { afterEach, beforeEach, describe, it } from 'node:test';
+import { after, afterEach, beforeEach, describe, it } from 'node:test';
 import { setImmediate as nextTurn, setTimeout as sleep } from 'node:timers/promises';
 import { once } from 'node:events';
 import { devCommands, devDefaults, launch, makeDefaultDirs } from './dev.mjs';
 import { ANNOUNCE_SOURCE, knownAliveWhenWritten, readyJson, stillOurs } from './test-processes.mjs';
+
+// The waits below have no deadline of their own: the runner's timeout of the case that calls one ends the case. A wait that is still going when its case has timed out ends when the
+// file's cases are over (it would otherwise keep this file's process running for ever).
+const fileOver = new globalThis.AbortController();
+after(() => fileOver.abort());
 
 const DEV = join(import.meta.dirname, 'dev.mjs');
 const ROOT = resolve(import.meta.dirname, '..');
@@ -88,20 +93,13 @@ function startDev(commands, env = {}) {
   return { child, exited, stderr: () => stderr };
 }
 
-async function waitFor(file, ms = 8000) {
-  const deadline = Date.now() + ms;
-  while (!existsSync(file)) {
-    if (Date.now() > deadline) throw new Error(`timed out waiting for ${file}`);
-    await sleep(20);
-  }
+// The two waits below have no deadline of their own: the runner's timeout of the case that calls them ends a wait that never comes true.
+async function waitFor(file) {
+  while (!existsSync(file)) await sleep(20, undefined, { signal: fileOver.signal }); // NOSONAR S9382: a poll
 }
 
-async function waitUntil(check, ms = 8000) {
-  const deadline = Date.now() + ms;
-  while (!(await check())) {
-    if (Date.now() > deadline) throw new Error('timed out');
-    await sleep(20);
-  }
+async function waitUntil(check) {
+  while (!(await check())) await sleep(20, undefined, { signal: fileOver.signal }); // NOSONAR S9382: a poll
 }
 
 const readyOf = (name) => readyJson(join(dir, `${name}.ready`));
@@ -207,7 +205,7 @@ describe('dev.mjs', () => {
     // next process, so the pid alone cannot show it is gone.
     const { pid } = await readyOf('web');
     const web = knownAliveWhenWritten([pid], join(dir, 'web.ready'));
-    await waitUntil(async () => (await stillOurs(web)).length === 0, 45_000);
+    await waitUntil(async () => (await stillOurs(web)).length === 0);
   });
 
   it('stops both on Ctrl-C (SIGINT) and exits 0', { skip: POSIX_ONLY, timeout: 15_000 }, async () => {
@@ -240,7 +238,7 @@ describe('dev.mjs', () => {
 describe('launch: a stop on win32 is over only when the tree killer is', () => {
   const hold = (extra) => ({ argv: [process.execPath, '-e', `setInterval(() => {}, 1000)${extra ?? ''}`], cwd: dir });
 
-  it('reports the child\'s exit (as 0, a stop is not a failure) only after the tree killer has finished', async () => {
+  it('reports the child\'s exit (as 0, a stop is not a failure) only after the tree killer has finished', { timeout: 15_000 }, async () => {
     const release = Promise.withResolvers();
     const seen = [];
     let gone;
@@ -263,7 +261,7 @@ describe('launch: a stop on win32 is over only when the tree killer is', () => {
     assert.deepEqual(seen, [['SIGTERM', 'win32']]);
   });
 
-  it('a tree killer that failed has still finished: the exit is forwarded, and the failure is said, not left as a rejection nobody hears', async () => {
+  it('a tree killer that failed has still finished: the exit is forwarded, and the failure is said, not left as a rejection nobody hears', { timeout: 15_000 }, async () => {
     const lines = [];
     const writeError = console.error;
     console.error = (line) => lines.push(String(line));
@@ -284,7 +282,7 @@ describe('launch: a stop on win32 is over only when the tree killer is', () => {
     }
   });
 
-  it('a listener that throws on the forwarded exit is heard as the handle\'s error', async () => {
+  it('a listener that throws on the forwarded exit is heard as the handle\'s error', { timeout: 15_000 }, async () => {
     const handle = launch(hold(), process.env, 'win32', (child) => {
       child.kill();
     });
@@ -298,7 +296,7 @@ describe('launch: a stop on win32 is over only when the tree killer is', () => {
     assert.deepEqual(errors, ['listener failed']);
   });
 
-  it('elsewhere a stop reports the exit code the child chose, without waiting for anything', async () => {
+  it('elsewhere a stop reports the exit code the child chose, without waiting for anything', { timeout: 15_000 }, async () => {
     const handle = launch(hold(), process.env, 'linux', (child, signal) => {
       child.kill(signal);
     });

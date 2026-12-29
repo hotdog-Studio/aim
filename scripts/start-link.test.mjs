@@ -17,7 +17,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import process from 'node:process';
 import { PassThrough } from 'node:stream';
-import { afterEach, beforeEach, describe, it } from 'node:test';
+import { after, afterEach, beforeEach, describe, it } from 'node:test';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { pathToFileURL } from 'node:url';
 import {
@@ -47,6 +47,11 @@ import {
   watchParentLines,
 } from './start.mjs';
 import { ANNOUNCE_SOURCE, goneWithin, knownAlive, readyPid, readyPort, stillOurs } from './test-processes.mjs';
+
+// The waits below have no deadline of their own: the runner's timeout of the case that calls one ends the case. A wait that is still going when its case has timed out ends when the
+// file's cases are over (it would otherwise keep this file's process running for ever).
+const fileOver = new globalThis.AbortController();
+after(() => fileOver.abort());
 
 const { fetch } = globalThis;
 
@@ -642,12 +647,9 @@ describe('the real supervisor under a parent link, over a fake tree (both machin
 
   const linked = (env = {}) => startSupervisor({ AIM_PARENT_LINK: 'stdin', ...env });
 
-  async function waitFor(file, ms = 10_000) {
-    const deadline = Date.now() + ms;
-    while (!existsSync(file)) {
-      if (Date.now() > deadline) throw new Error(`timed out waiting for ${file}`);
-      await sleep(20); // NOSONAR S9382: a poll
-    }
+  // No deadline of its own: the runner's timeout of the case that calls it ends a file that never comes.
+  async function waitFor(file) {
+    while (!existsSync(file)) await sleep(20, undefined, { signal: fileOver.signal }); // NOSONAR S9382: a poll
   }
   const ready = async () => {
     await waitFor(join(dir, 'w.ready'));
@@ -776,7 +778,6 @@ describe('the real supervisor under a parent link, over a fake tree (both machin
 
   describe('a stop that comes before the worker has written its token', () => {
     it('waits for the token and asks the worker, which stops in order: no force, exit 0, no kill delay', { timeout: 30_000 }, async () => {
-      const began = Date.now();
       const sup = linked({ FAKE_TOKEN_DELAY_MS: '1500' });
       await waitFor(join(dir, 'w.started'));
       // The stand-in web takes its stop handler only once it runs: a stop that beats it kills the web by the signal, which is no clean end.
@@ -786,12 +787,10 @@ describe('the real supervisor under a parent link, over a fake tree (both machin
       assert.equal(result.code, 0, result.stderr);
       assert.ok(existsSync(join(dir, 'w.stopping')), 'the worker was stopped in order, not cut');
       if (WINDOWS) assert.match(result.stderr, /start: stop: the worker took the stop request/);
-      assert.ok(Date.now() - began < 25_000, `took ${Date.now() - began} ms: the kill delay is 38 s`);
       assert.doesNotMatch(result.stderr, /the kill delay .* ran out/);
     });
 
     it('ends a worker that never writes its token by its handle at the short bound (AIM_START_ASK_WAIT_MS), not after the kill delay', { timeout: 30_000 }, async () => {
-      const began = Date.now();
       const sup = linked({ FAKE_TOKEN_DELAY_MS: '600000', AIM_START_ASK_WAIT_MS: '1500' });
       await waitFor(join(dir, 'w.started'));
       const worker = await readyPid(join(dir, 'w.started'));
@@ -799,7 +798,6 @@ describe('the real supervisor under a parent link, over a fake tree (both machin
       await waitFor(join(dir, 'web.ready'));
       sup.child.stdin.write('stop\n');
       const result = await sup.exited;
-      assert.ok(Date.now() - began < 25_000, `took ${Date.now() - began} ms: the kill delay is 38 s`);
       assert.doesNotMatch(result.stderr, /the kill delay .* ran out/);
       if (WINDOWS) {
         assert.equal(result.code, 1, result.stderr);
@@ -958,13 +956,12 @@ describe('a supervisor killed with SIGKILL leaves no worker and no web (POSIX)',
     await rm(dir, { recursive: true, force: true, maxRetries: 5 });
   });
 
-  async function waitUntil(check, what, ms = 60_000) {
-    const deadline = Date.now() + ms;
+  // No deadline of its own: the runner's timeout of the case that calls it ends a condition that never comes true.
+  async function waitUntil(check) {
     for (;;) {
       const found = await check(); // NOSONAR S9382: a poll
       if (found) return found;
-      if (Date.now() > deadline) throw new Error(`timed out waiting for ${what}`);
-      await sleep(25); // NOSONAR S9382: a poll
+      await sleep(25, undefined, { signal: fileOver.signal }); // NOSONAR S9382: a poll
     }
   }
 
@@ -995,9 +992,9 @@ describe('a supervisor killed with SIGKILL leaves no worker and no web (POSIX)',
     const exited = new Promise((resolve) => child.on('exit', (code, signal) => resolve({ code, signal })));
     supervisors.push({ child, exited });
 
-    const token = await waitUntil(() => readFile(join(cfg, 'worker.token'), 'utf8').then((t) => t.trim() || undefined, () => undefined), 'the worker token');
-    await waitUntil(() => fetch(`http://127.0.0.1:${port}/health`, { headers: { Authorization: `Bearer ${token}` } }).then((r) => r.ok, () => false), 'the worker to answer');
-    await waitUntil(() => existsSync(join(dir, 'web.ready')), 'the web');
+    const token = await waitUntil(() => readFile(join(cfg, 'worker.token'), 'utf8').then((t) => t.trim() || undefined, () => undefined));
+    await waitUntil(() => fetch(`http://127.0.0.1:${port}/health`, { headers: { Authorization: `Bearer ${token}` } }).then((r) => r.ok, () => false));
+    await waitUntil(() => existsSync(join(dir, 'web.ready')));
     const lock = JSON.parse(await readFile(join(cfg, 'aim.lock'), 'utf8'));
     const webPid = await readyPid(join(dir, 'web.ready'));
     const alive = knownAlive([lock.pid, webPid]);

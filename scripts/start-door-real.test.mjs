@@ -10,9 +10,14 @@ import { connect, createServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import process from 'node:process';
-import { afterEach, beforeEach, describe, it } from 'node:test';
+import { after, afterEach, beforeEach, describe, it } from 'node:test';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { ANNOUNCE_SOURCE, readReady, readyObject, readyPort } from './test-processes.mjs';
+
+// The waits below have no deadline of their own: the runner's timeout of the case that calls one ends the case. A wait that is still going when its case has timed out ends when the
+// file's cases are over (it would otherwise keep this file's process running for ever).
+const fileOver = new globalThis.AbortController();
+after(() => fileOver.abort());
 
 const START = join(import.meta.dirname, 'start.mjs');
 
@@ -195,17 +200,16 @@ describe('the real supervisor and its door, over a fake tree (both machines)', (
     };
   }
 
-  async function until(check, what, ms = 10_000) {
-    const deadline = Date.now() + ms;
+  // No deadline of its own: the runner's timeout of the case that calls it ends a condition that never comes true.
+  async function until(check) {
     for (;;) {
       const value = await check();
       if (value) return value;
-      if (Date.now() > deadline) throw new Error(`timed out waiting for ${what}`);
-      await sleep(20); // NOSONAR S9382: a poll with a bound, the proof is the condition
+      await sleep(20, undefined, { signal: fileOver.signal }); // NOSONAR S9382: a poll, the proof is the condition
     }
   }
   const ready = async (sup) => {
-    await until(() => existsSync(join(dir, 'w.ready')) && existsSync(join(dir, 'web.ready')), 'the worker and the web');
+    await until(() => existsSync(join(dir, 'w.ready')) && existsSync(join(dir, 'web.ready')));
     return sup;
   };
   const doorStarts = () => (existsSync(join(dir, 'd.log')) ? readFileSync(join(dir, 'd.log'), 'utf8').trim().split('\n').length : 0);
@@ -228,7 +232,7 @@ describe('the real supervisor and its door, over a fake tree (both machines)', (
   it('`lan on` starts the door; its report comes back as an @aim line with the web\'s port; the standard output holds nothing else, though both children write to theirs', { timeout: 30_000 }, async () => {
     const sup = await ready(startSupervisor());
     sup.child.stdin.write('lan on\n');
-    await until(() => statusOf(sup, 'on').length === 1, 'the on line');
+    await until(() => statusOf(sup, 'on').length === 1);
     assert.deepEqual(sup.statuses(), [{ type: 'door', state: 'on', port: webPort, held: [{ address: '10.0.0.5', family: 4, interface: 'eth0' }], failed: [] }]);
     for (const line of sup.stdout().split('\n').filter((l) => l !== '')) assert.ok(line.startsWith('@aim {'), `a stray line on the standard output: ${line}`);
     assert.ok(sup.stdout().endsWith('\n'));
@@ -270,11 +274,11 @@ describe('the real supervisor and its door, over a fake tree (both machines)', (
   it('a second `lan on` changes nothing: one door, one status line', { timeout: 30_000 }, async () => {
     const sup = await ready(startSupervisor());
     sup.child.stdin.write('lan on\nlan on\n  lan on  \n');
-    await until(() => statusOf(sup, 'on').length === 1, 'the on line');
+    await until(() => statusOf(sup, 'on').length === 1);
     sup.child.stdin.write('lan on\n');
     // The next line of the parent is read after the one before it: this one is answered, so the `lan on`s are all through.
     sup.child.stdin.write('lan off\n');
-    await until(() => statusOf(sup, 'off').length === 1, 'the off line');
+    await until(() => statusOf(sup, 'off').length === 1);
     assert.equal(doorStarts(), 1);
     assert.equal(statusOf(sup, 'on').length, 1);
     sup.child.stdin.write('stop\n');
@@ -290,10 +294,10 @@ describe('the real supervisor and its door, over a fake tree (both machines)', (
     it(`refuses \`lan on\` with ${name}: the line says why, and no door starts`, { timeout: 30_000 }, async () => {
       const sup = await ready(startSupervisor(env));
       sup.child.stdin.write('lan on\n');
-      await until(() => statusOf(sup, 'refused').length === 1, 'the refused line');
+      await until(() => statusOf(sup, 'refused').length === 1);
       assert.deepEqual(sup.statuses(), [{ type: 'door', state: 'refused', reason }]);
       sup.child.stdin.write('lan off\n');
-      await until(() => statusOf(sup, 'off').length === 1, 'the off line');
+      await until(() => statusOf(sup, 'off').length === 1);
       assert.equal(doorStarts(), 0, 'it never started');
       sup.child.stdin.write('stop\n');
       assert.equal((await sup.exited).code, 0);
@@ -303,13 +307,13 @@ describe('the real supervisor and its door, over a fake tree (both machines)', (
   it('`lan off` ends the door and says off; `lan on` after it starts a new one', { timeout: 30_000 }, async () => {
     const sup = await ready(startSupervisor());
     sup.child.stdin.write('lan on\n');
-    await until(() => statusOf(sup, 'on').length === 1, 'the first on line');
+    await until(() => statusOf(sup, 'on').length === 1);
     assert.equal(await doorAnswers(), true);
     sup.child.stdin.write('lan off\n');
-    await until(() => statusOf(sup, 'off').length === 1, 'the off line');
-    await until(async () => !(await doorAnswers()), 'the door to be gone');
+    await until(() => statusOf(sup, 'off').length === 1);
+    await until(async () => !(await doorAnswers()));
     sup.child.stdin.write('lan on\n');
-    await until(() => statusOf(sup, 'on').length === 2, 'the second on line');
+    await until(() => statusOf(sup, 'on').length === 2);
     assert.equal(doorStarts(), 2);
     sup.child.stdin.write('stop\n');
     assert.equal((await sup.exited).code, 0);
@@ -318,7 +322,7 @@ describe('the real supervisor and its door, over a fake tree (both machines)', (
   it('a stop ends the door FIRST: when the worker is stopped nothing answers on the door\'s port, and the log says the order', { timeout: 30_000 }, async () => {
     const sup = await ready(startSupervisor());
     sup.child.stdin.write('lan on\n');
-    await until(() => statusOf(sup, 'on').length === 1, 'the on line');
+    await until(() => statusOf(sup, 'on').length === 1);
     assert.equal(await doorAnswers(), true);
     sup.child.stdin.write('stop\n');
     const result = await sup.exited;
@@ -334,10 +338,10 @@ describe('the real supervisor and its door, over a fake tree (both machines)', (
   it('a door that dies is said to be down and is started again, and says on again', { timeout: 30_000 }, async () => {
     const sup = await ready(startSupervisor({ AIM_START_WEB_BACKOFF_MS: '50', AIM_START_WEB_BACKOFF_MAX_MS: '50' }));
     sup.child.stdin.write('lan on\n');
-    await until(() => statusOf(sup, 'on').length === 1, 'the on line');
+    await until(() => statusOf(sup, 'on').length === 1);
     await writeFile(join(dir, 'd.die'), '1');
-    await until(() => statusOf(sup, 'down').length === 1, 'the down line');
-    await until(() => statusOf(sup, 'on').length === 2, 'the second on line');
+    await until(() => statusOf(sup, 'down').length === 1);
+    await until(() => statusOf(sup, 'on').length === 2);
     assert.equal(doorStarts(), 2);
     assert.deepEqual(
       sup.statuses().map((s) => s.state),
@@ -353,7 +357,7 @@ describe('the real supervisor and its door, over a fake tree (both machines)', (
     sup.child.stdin.write('x'.repeat(5000));
     sup.child.stdin.write(`\nwhat is this\nwhat is this\nlan sideways\n`);
     sup.child.stdin.write('lan on\n');
-    await until(() => statusOf(sup, 'on').length === 1, 'the on line');
+    await until(() => statusOf(sup, 'on').length === 1);
     assert.equal(doorStarts(), 1, 'the padded line did not start a door, the plain one did');
     assert.equal(sup.stderr().split('what is this').length - 1, 1, 'said once per distinct text');
     assert.match(sup.stderr(), /ignored a line of the parent that is not a command: "lan sideways"/);
@@ -366,7 +370,7 @@ describe('the real supervisor and its door, over a fake tree (both machines)', (
   it('the web that ends ends AIM with its own code, door first, worker stopped in order, and the web is not started again', { timeout: 30_000 }, async () => {
     const sup = await ready(startSupervisor());
     sup.child.stdin.write('lan on\n');
-    await until(() => statusOf(sup, 'on').length === 1, 'the on line');
+    await until(() => statusOf(sup, 'on').length === 1);
     await writeFile(join(dir, 'web.die'), '1');
     const result = await sup.exited;
     assert.equal(result.code, 70, result.stderr);
@@ -390,10 +394,10 @@ describe('the real supervisor and its door, over a fake tree (both machines)', (
   it('the first act of a web that ends is the line that says so, while the worker is still in its stop; exit 70 comes after, and the door is gone by then', { timeout: 30_000 }, async () => {
     const sup = await ready(startSupervisor());
     sup.child.stdin.write('lan on\n');
-    await until(() => statusOf(sup, 'on').length === 1, 'the on line');
+    await until(() => statusOf(sup, 'on').length === 1);
     await writeFile(join(dir, 'w.hold'), '1');
     await writeFile(join(dir, 'web.die'), '1');
-    await until(() => sup.stdout().includes('@aim {"type":"web","state":"ended"}\n'), 'the web-ended line');
+    await until(() => sup.stdout().includes('@aim {"type":"web","state":"ended"}\n'));
     assert.equal(sup.child.exitCode, null, 'the supervisor is still winding down: the worker is held in its stop');
     assert.ok(sup.statuses().findIndex((s) => s.type === 'web') > sup.statuses().findIndex((s) => s.state === 'on'));
     assert.equal(await doorUpAtStop(), 'false', 'the door was gone before the worker was stopped');
@@ -408,12 +412,12 @@ describe('the real supervisor and its door, over a fake tree (both machines)', (
     sup.child.stdout.destroy();
     await sleep(100); // NOSONAR S9382: the reader is gone on our side before the line is sent
     sup.child.stdin.write('lan on\n');
-    await until(() => existsSync(join(dir, 'd.port')), 'the door to start');
+    await until(() => existsSync(join(dir, 'd.port')));
     assert.equal(doorStarts(), 1);
     assert.equal(await doorAnswers(), true);
     assert.equal(sup.child.exitCode, null, 'the write to the closed pipe did not end the supervisor');
     sup.child.stdin.write('lan off\n');
-    await until(async () => !(await doorAnswers()), 'the door to end');
+    await until(async () => !(await doorAnswers()));
     sup.child.stdin.write('stop\n');
     assert.equal((await sup.exited).code, 0);
   });
@@ -422,7 +426,7 @@ describe('the real supervisor and its door, over a fake tree (both machines)', (
     it(`a door command that is not an array of strings (${value}) is refused as unavailable under the link: the supervisor runs on, nothing loops, stop works`, { timeout: 30_000 }, async () => {
       const sup = await ready(startSupervisor({ AIM_START_DOOR_CMD: value }));
       sup.child.stdin.write('lan on\nlan on\n');
-      await until(() => statusOf(sup, 'refused').length === 2, 'the refused lines');
+      await until(() => statusOf(sup, 'refused').length === 2);
       assert.deepEqual(statusOf(sup, 'refused'), [{ type: 'door', state: 'refused', reason: 'unavailable' }, { type: 'door', state: 'refused', reason: 'unavailable' }]);
       assert.equal(doorStarts(), 0);
       assert.equal(sup.child.exitCode, null);
@@ -445,7 +449,7 @@ describe('the real supervisor and its door, over a fake tree (both machines)', (
     // Windows has no signal to send to a child (it would end the supervisor outright): there the worker ends by itself, the other stop the parent did not ask for.
     const trigger = process.platform === 'win32' ? () => writeFile(join(dir, 'w.die'), '1') : () => sup.child.kill('SIGTERM');
     await trigger();
-    await until(() => sup.stdout().includes('@aim {"type":"stopping"}\n'), 'the stopping line');
+    await until(() => sup.stdout().includes('@aim {"type":"stopping"}\n'));
     assert.deepEqual(sup.statuses(), [{ type: 'stopping' }], 'one line, and not the web-ended one');
     await rm(join(dir, 'w.hold'));
     const result = await sup.exited;
@@ -457,7 +461,7 @@ describe('the real supervisor and its door, over a fake tree (both machines)', (
     const sup = await ready(startSupervisor());
     await writeFile(join(dir, 'w.hold'), '1');
     await writeFile(join(dir, 'w.die'), '1');
-    await until(() => sup.stdout().includes('@aim {"type":"stopping"}\n'), 'the stopping line');
+    await until(() => sup.stdout().includes('@aim {"type":"stopping"}\n'));
     const result = await sup.exited;
     assert.deepEqual(result.stdout.split('\n').filter((l) => l !== ''), ['@aim {"type":"stopping"}']);
     assert.equal(result.code, 1);
@@ -481,7 +485,7 @@ describe('the real supervisor and its door, over a fake tree (both machines)', (
   it('closing the input ends everything with the door: the supervisor and the door both go', { timeout: 30_000 }, async () => {
     const sup = await ready(startSupervisor());
     sup.child.stdin.write('lan on\n');
-    await until(() => statusOf(sup, 'on').length === 1, 'the on line');
+    await until(() => statusOf(sup, 'on').length === 1);
     sup.child.stdin.end();
     assert.equal((await sup.exited).code, 0);
     assert.equal(await doorAnswers(), false);

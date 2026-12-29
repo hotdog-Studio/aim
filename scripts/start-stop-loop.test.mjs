@@ -14,11 +14,16 @@ import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import process from 'node:process';
-import { afterEach, beforeEach, describe, it } from 'node:test';
+import { after, afterEach, beforeEach, describe, it } from 'node:test';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { ANNOUNCE_SOURCE, knownAlive, readyPid, stillOurs } from './test-processes.mjs';
 
-const { AbortController, fetch } = globalThis;
+// The waits below have no deadline of their own: the runner's timeout of the case that calls one ends the case. A wait that is still going when its case has timed out ends when the
+// file's cases are over (it would otherwise keep this file's process running for ever).
+const fileOver = new globalThis.AbortController();
+after(() => fileOver.abort());
+
+const { fetch } = globalThis;
 const START = join(import.meta.dirname, 'start.mjs');
 const WORKER_MAIN = join(import.meta.dirname, '..', 'apps', 'worker', 'src', 'main.ts');
 const ROUNDS = 20;
@@ -64,13 +69,12 @@ function freePort() {
   });
 }
 
-async function waitFor(check, what, ms = 60_000) {
-  const deadline = Date.now() + ms;
+// No deadline of its own: the runner's timeout of the case that calls it ends a condition that never comes true.
+async function waitFor(check) {
   for (;;) {
     const found = await check();
     if (found) return found;
-    if (Date.now() > deadline) throw new Error(`timed out waiting for ${what}`);
-    await sleep(25); // NOSONAR S9382: a poll
+    await sleep(25, undefined, { signal: fileOver.signal }); // NOSONAR S9382: a poll
   }
 }
 
@@ -116,11 +120,11 @@ async function round(n, port) {
   });
   supervisors.push({ child, exited });
 
-  const token = await waitFor(() => readFile(join(cfg, 'worker.token'), 'utf8').then((t) => t.trim() || undefined, () => undefined), 'the worker token');
+  const token = await waitFor(() => readFile(join(cfg, 'worker.token'), 'utf8').then((t) => t.trim() || undefined, () => undefined));
   const auth = { Authorization: `Bearer ${token}` };
   const url = `http://127.0.0.1:${port}`;
-  await waitFor(() => fetch(`${url}/health`, { headers: auth }).then((r) => r.ok, () => false), 'the worker to answer');
-  await waitFor(() => existsSync(join(dir, `web${n}.ready`)), 'the web');
+  await waitFor(() => fetch(`${url}/health`, { headers: auth }).then((r) => r.ok, () => false));
+  await waitFor(() => existsSync(join(dir, `web${n}.ready`)));
   const lock = JSON.parse(await readFile(join(cfg, 'aim.lock'), 'utf8'));
   const webPid = await readyPid(join(dir, `web${n}.ready`));
   // Both alive now: gone later means no process created by this moment holds the pid (Windows gives a dead pid to the next process).
@@ -136,12 +140,7 @@ async function round(n, port) {
     interrupt = Promise.resolve(204);
   }
   const answers = await Promise.all([stop, interrupt]).catch(() => 'the requests were cut off by the shutdown');
-  const giveUp = new AbortController();
-  const result = await Promise.race([exited, sleep(60_000, undefined, { signal: giveUp.signal }).then(
-      () => ({ code: 'timeout', signal: null }),
-      () => undefined,
-    )]);
-  giveUp.abort();
+  const result = await exited;
   return {
     n,
     answers,

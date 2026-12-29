@@ -7,7 +7,7 @@ import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import process from 'node:process';
-import { describe, it } from 'node:test';
+import { after, describe, it } from 'node:test';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { pathToFileURL } from 'node:url';
 import { desktopEntryText } from '../apps/desktop/src/desktop-file.ts';
@@ -28,6 +28,10 @@ import {
   runCheck, runProcessesOf, runSteps, serversUnchangedProblems, sessionProblems, stateText, textDifferences, versionOfFile,
 } from './desktop-check-linux.mjs';
 
+// The wait below has no deadline of its own: the runner's timeout of the case that calls it ends the case. A wait that is still going when its case has timed out ends when the
+// file's cases are over (it would otherwise keep this file's process running for ever).
+const fileOver = new globalThis.AbortController();
+after(() => fileOver.abort());
 const APP_ID = 'io.github.hotdog-studio.aim';
 const WORKSPACE = '/home/agent/workspace/aim';
 const FIRST_COPY = `${WORKSPACE}/${DOWNLOADS}/${FIRST_FOLDER}/AIM-1.20.4-linux-x86_64.AppImage`;
@@ -2294,12 +2298,11 @@ describe('the real parts of the update round: the page, the link and the mode', 
 });
 
 /**
- * Waits until process `pid` (a child this test started and killed, whose parent has ended: its exit event cannot be waited for) is gone, asking every 50 ms for at most `boundMs`, and fails naming the pid when it is
- * still there. The wait is needed before the child's working folder is removed: Windows keeps a live process's working folder, and `rmSync`'s retries do not wait there (they throw `EPERM` at once), while it ends a
+ * Waits until process `pid` (a child this test started and killed, whose parent has ended: its exit event cannot be waited for) is gone, asking every 50 ms, with no deadline of its own: the runner's timeout of the
+ * case that calls it ends the wait when the process is still there. The wait is needed before the child's working folder is removed: Windows keeps a live process's working folder, and `rmSync`'s retries do not wait there (they throw `EPERM` at once), while it ends a
  * killed process a moment later.
  */
-async function waitUntilGone(pid, boundMs = 10_000) {
-  const until = Date.now() + boundMs;
+async function waitUntilGone(pid) {
   for (;;) {
     try {
       process.kill(pid, 0);
@@ -2308,13 +2311,12 @@ async function waitUntilGone(pid, boundMs = 10_000) {
       // any other error (EPERM: the pid exists and is not ours to signal) says the process is NOT known to be gone, so it is not read as gone: it ends the wait at once instead of being waited out
       throw error;
     }
-    if (Date.now() >= until) throw new Error(`the child (pid ${pid}) was still there ${boundMs} ms after it was killed`);
-    await sleep(50); // NOSONAR S9382: one look after another, a pause between
+    await sleep(50, undefined, { signal: fileOver.signal }); // NOSONAR S9382: one look after another, a pause between
   }
 }
 
 describe('the programs the check starts', () => {
-  it('never keep the check open: a child that will not end does not stop the process from ending once the run is done', async () => {
+  it('never keep the check open: a child that will not end does not stop the process from ending once the run is done', { timeout: 60_000 }, async () => {
     const dir = mkdtempSync(path.join(tmpdir(), 'desktop-check-test-'));
     const script = pathToFileURL(path.join(import.meta.dirname, 'desktop-check-linux.mjs')).href;
     const program = [

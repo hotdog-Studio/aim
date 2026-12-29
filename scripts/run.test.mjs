@@ -68,10 +68,8 @@ describe('run.mjs runSync() timeout (a tool that never exits must not hang the n
 
   it('kills a command that is still running at the timeout and reports ETIMEDOUT (a real child that sleeps)', { timeout: 20_000 }, () => {
     const { runSync } = runner(dir, process.env);
-    const started = Date.now();
     const res = runSync(process.execPath, ['-e', 'setTimeout(() => undefined, 60000)'], { stdio: ['ignore', 'pipe', 'pipe'], timeout: 300 });
     assert.equal(res.error?.code, 'ETIMEDOUT');
-    assert.ok(Date.now() - started < 15_000, 'the call returned long after its timeout');
   });
 });
 

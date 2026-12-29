@@ -258,15 +258,13 @@ describe('the long clip and the rclone config', () => {
       await assert.rejects(makeLongClip('ffmpeg.exe', 'o.mp4', () => Promise.reject(timedOut())), /within \d+ s \(the machine may be slow\)/);
     });
 
-    it('ends a real ffmpeg stand-in that never finishes, by the bound it was given, and says so', async () => {
+    it('ends a real ffmpeg stand-in that never finishes, by the bound it was given, and says so', { timeout: 20_000 }, async () => {
       // a Node program that never ends stands for the ffmpeg; the run is the real execFile, bounded to 300 ms
       const real = promisify(execFile);
-      const began = Date.now();
       await assert.rejects(
         makeLongClip(process.execPath, 'unused', (file, args, options) => real(file, ['-e', 'setTimeout(() => {}, 60000)'], options), 300),
         /did not finish making the long clip within 0\.3 s \(the machine may be slow\)/,
       );
-      assert.ok(Date.now() - began < 20_000);
     });
 
     it('leaves a full output buffer as it was: Node kills the child for it too, but no bound ended it', async () => {

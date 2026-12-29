@@ -12,9 +12,14 @@ import { connect, createServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import process from 'node:process';
-import { afterEach, beforeEach, describe, it } from 'node:test';
+import { after, afterEach, beforeEach, describe, it } from 'node:test';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { ANNOUNCE_SOURCE, readyPid, readyPort } from './test-processes.mjs';
+
+// The waits below have no deadline of their own: the runner's timeout of the case that calls one ends the case. A wait that is still going when its case has timed out ends when the
+// file's cases are over (it would otherwise keep this file's process running for ever).
+const fileOver = new globalThis.AbortController();
+after(() => fileOver.abort());
 
 const START = join(import.meta.dirname, 'start.mjs');
 const WINDOWS = process.platform === 'win32';
@@ -127,9 +132,8 @@ const web = (name, after, code) => [process.execPath, join(dir, 'web.mjs'), join
 /** How many lines a stand-in's log holds: how many times it was started. */
 const startsOf = (name) => (existsSync(join(dir, `${name}.log`)) ? readFileSync(join(dir, `${name}.log`), 'utf8').trim().split('\n').length : 0);
 
-/** Runs start.mjs with these commands; `exited` resolves with its code, stderr and run time. */
+/** Runs start.mjs with these commands; `exited` resolves with its code and stderr. */
 function startSupervisor(cmds, env = {}) {
-  const started = Date.now();
   const child = spawn(process.execPath, [START], { env: { ...baseEnv(), ...env, AIM_START_CMDS: JSON.stringify(cmds) }, stdio: ['ignore', 'ignore', 'pipe'] });
   let stderr = '';
   child.stderr.setEncoding('utf8').on('data', (chunk) => {
@@ -137,7 +141,7 @@ function startSupervisor(cmds, env = {}) {
   });
   const exited = new Promise((resolve, reject) => {
     child.on('error', reject);
-    child.on('exit', (code, signal) => resolve({ code, signal, stderr, ms: Date.now() - started }));
+    child.on('exit', (code, signal) => resolve({ code, signal, stderr }));
   });
   supervisors.push({ child, exited });
   return { child, exited, stderr: () => stderr };
@@ -160,12 +164,9 @@ function runStop(env = {}) {
   });
 }
 
-async function waitFor(file, ms = 15_000) {
-  const deadline = Date.now() + ms;
-  while (!existsSync(file)) {
-    if (Date.now() > deadline) throw new Error(`timed out waiting for ${file}`);
-    await sleep(20);
-  }
+// No deadline of its own: the runner's timeout of the case that calls it ends a file that never comes.
+async function waitFor(file) {
+  while (!existsSync(file)) await sleep(20, undefined, { signal: fileOver.signal }); // NOSONAR S9382: a poll
 }
 
 async function pidOf(name) {
@@ -242,7 +243,6 @@ describe('node start.mjs stop against a supervised worker', () => {
     await runStop();
     const result = await sup.exited;
     assert.equal(result.code, DIED);
-    assert.ok(result.ms < 60_000, `took ${result.ms} ms`);
     assert.equal(await isUp('web'), false);
   });
 

@@ -15,9 +15,14 @@ import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import process from 'node:process';
-import { afterEach, beforeEach, describe, it } from 'node:test';
+import { after, afterEach, beforeEach, describe, it } from 'node:test';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { ANNOUNCE_SOURCE, knownAliveWhenWritten, readyPid, stillOurs } from './test-processes.mjs';
+
+// The waits below have no deadline of their own: the runner's timeout of the case that calls one ends the case. A wait that is still going when its case has timed out ends when the
+// file's cases are over (it would otherwise keep this file's process running for ever).
+const fileOver = new globalThis.AbortController();
+after(() => fileOver.abort());
 
 const START = join(import.meta.dirname, 'start.mjs');
 const POSIX_ONLY = process.platform === 'win32' && 'POSIX only: Windows has no catchable SIGTERM (its stops are tested in start-stop, start-console and start-job)';
@@ -135,20 +140,13 @@ function startSupervisor(cmds, env = {}) {
 /** The back-off delays the supervisor has announced so far, in ms. */
 const delaysOf = (stderr) => [...stderr.matchAll(/restarting in (\d+) ms/g)].map((m) => Number(m[1]));
 
-async function waitUntil(check, what, ms = 8000) {
-  const deadline = Date.now() + ms;
-  while (!check()) {
-    if (Date.now() > deadline) throw new Error(`timed out waiting for ${what}`);
-    await sleep(20);
-  }
+// The two waits below have no deadline of their own: the runner's timeout of the case that calls them ends a wait that never comes true.
+async function waitUntil(check) {
+  while (!check()) await sleep(20, undefined, { signal: fileOver.signal }); // NOSONAR S9382: a poll
 }
 
-async function waitFor(file, ms = 5000) {
-  const deadline = Date.now() + ms;
-  while (!existsSync(file)) {
-    if (Date.now() > deadline) throw new Error(`timed out waiting for ${file}`);
-    await sleep(20);
-  }
+async function waitFor(file) {
+  while (!existsSync(file)) await sleep(20, undefined, { signal: fileOver.signal }); // NOSONAR S9382: a poll
 }
 
 function isRunning(pid) {
@@ -244,7 +242,7 @@ describe('start.mjs', () => {
     await waitFor(join(dir, 'worker.ready'));
     const workerPid = await readyPid(join(dir, 'worker.ready'));
 
-    await waitUntil(() => starts('web') >= 2, 'the web to start a second time');
+    await waitUntil(() => starts('web') >= 2);
     // The first web is dead, the second is up, and nothing else was touched.
     assert.equal(isRunning(workerPid), true);
     assert.equal(sup.child.exitCode, null);
@@ -255,7 +253,7 @@ describe('start.mjs', () => {
     if (process.platform !== 'win32') {
       // The second web logs its start before it installs its SIGTERM handler, and writes `.ready` after the log: wait for the ready file of THAT start, or the signal can arrive
       // first and kill it (a code of null, which the supervisor turns into 1). It was a race of this test on the base too.
-      await waitUntil(() => existsSync(join(dir, 'web.ready')) && readFileSync(join(dir, 'web.ready'), 'utf8') === readFileSync(join(dir, 'web.log'), 'utf8').trim().split('\n').at(-1), 'the second web to be ready');
+      await waitUntil(() => existsSync(join(dir, 'web.ready')) && readFileSync(join(dir, 'web.ready'), 'utf8') === readFileSync(join(dir, 'web.log'), 'utf8').trim().split('\n').at(-1));
       sup.child.kill('SIGTERM');
       const result = await sup.exited;
       assert.equal(result.code, 0);
@@ -265,7 +263,7 @@ describe('start.mjs', () => {
 
   it('exits 0 on SIGTERM while the web waits to restart', { skip: POSIX_ONLY, timeout: 20_000 }, async () => {
     const sup = startSupervisor([sleeper('worker'), flaky('web', [0])], SLOW_BACKOFF);
-    await waitUntil(() => delaysOf(sup.stderr()).length >= 1, 'the web to die');
+    await waitUntil(() => delaysOf(sup.stderr()).length >= 1);
     // The web has died at once, long before a slow worker (a loaded machine) has installed its SIGTERM handler: a worker that the signal reaches first is killed, its code is
     // null and the supervisor exits 1. That was a race of this test on the base too; the signal is sent when the worker is ready.
     await waitFor(join(dir, 'worker.ready'));
