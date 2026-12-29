@@ -1,5 +1,5 @@
 import type { Db } from '@aim/core/db';
-import { cardsToWrite } from '@aim/core/settings-file';
+import { cardsToWrite, markGeneral } from '@aim/core/settings-file';
 import type { ItemMark, MergeChoice } from '@aim/core/settings-file';
 import type { AppSettings } from '@aim/core/settings';
 import type { FieldError } from '@aim/core/util';
@@ -39,6 +39,10 @@ interface Checked {
   plan: Plan;
   cards: CardToWrite[];
   marks: ItemMark[];
+  /** The general settings are ticked and would change. */
+  general: boolean;
+  /** Something for the document is ticked: an item that can come in, or the general settings that would change. */
+  changesDocument: boolean;
 }
 
 /** The whole of what is ticked, checked as one: the document by the worker's validate, the cards by its trial. A refusal saves nothing. */
@@ -55,7 +59,11 @@ async function checkTicked(ctx: Context, input: SettingsFileApplyBody): Promise<
   const blamed = blame(await validateDocument(plan.settings), ctx, plan, new Set(input.ticked.items));
   const cards = cardsToWrite(ctx.opened.body.cards, input.ticked.cards, presentOf(plan.settings), plan.ids);
   const refused = (await trialCards(cards, plan.settings)).filter((one) => one.errors.length > 0);
-  if (blamed.byItem.size === 0 && blamed.loose.length === 0 && refused.length === 0) return { plan, cards, marks };
+  if (blamed.byItem.size === 0 && blamed.loose.length === 0 && refused.length === 0) {
+    const general = input.ticked.general && markGeneral(ctx.opened.body.settings.general, ctx.here.general).mark === 'replaces';
+    const ticked = new Set(input.ticked.items);
+    return { plan, cards, marks, general, changesDocument: general || marks.some((mark) => comes(mark.mark) && ticked.has(mark.key)) };
+  }
   return {
     kind: 'refused',
     items: [...blamed.byItem].map(([key, errors]) => ({ key, errors: errors.map((error) => error.message) })),
@@ -99,7 +107,7 @@ function answerOf(ctx: Context, input: SettingsFileApplyBody, checked: Checked, 
     ok: true,
     revision: written.revision,
     reloaded: written.reloaded,
-    came_in: members.filter((mark) => comes(mark.mark)).map((mark) => mark.key),
+    came_in: [...members.filter((mark) => comes(mark.mark)).map((mark) => mark.key), ...(checked.general ? ['general'] : [])],
     switched_off: [...checked.plan.off].map(([key, paths]) => ({ key, why: paths.map((path) => `${path} is not on this machine`).join('; ') })),
     left_out: [...unlisted, ...unboxed, ...trimmed],
     cards,
@@ -119,7 +127,8 @@ export async function applyFromFile(db: Db, input: SettingsFileApplyBody): Promi
   if (input.revision !== ctx.revision) return { kind: 'stale', list: await buildList(db, ctx) };
   const checked = await checkTicked(ctx, input);
   if ('kind' in checked) return checked;
-  const written = await persistSettings(db, checked.plan.settings, input.revision);
+  // Nothing for the document ticked: it is not written, so the revision stays and the worker is not asked to reload what it already runs on.
+  const written = checked.changesDocument ? await persistSettings(db, checked.plan.settings, input.revision) : { revision: ctx.revision, reloaded: true };
   if (written === undefined) return { kind: 'stale', list: await buildList(db, await loadContext(db, opened)) };
   const cards = await writeCards(checked.cards, checked.plan.settings);
   const answer = answerOf(ctx, input, checked, written, cards);

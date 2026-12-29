@@ -60,7 +60,7 @@ export interface PluginsReply {
 interface Opened {
   head: SettingsFileHead;
   body: SettingsFileBody;
-  /** Whether the file holds the secrets: a locked file always does. */
+  /** Whether the file holds the secrets: a locked file does, one that is not locked never does. */
   secrets: boolean;
 }
 
@@ -69,7 +69,8 @@ export async function openFile(file: unknown, password: string | undefined): Pro
   const read = readSettingsFile(file === undefined ? '' : JSON.stringify(file));
   if (!read.ok) throw new HttpError(400, 'file', { message: read.problem });
   const { head } = read.file;
-  if ('body' in read.file) return { head, body: read.file.body, secrets: head.secrets };
+  // A file with its content in the open holds no keys, whatever its head says: only a lock carries them.
+  if ('body' in read.file) return { head, body: read.file.body, secrets: false };
   if (password === undefined || password === '') throw new HttpError(400, 'password');
   try {
     return { head, body: await unlockBody(read.head, read.file.locked, password), secrets: true };

@@ -838,7 +838,7 @@ paths:
         values without secrets, and for a new item from a file without keys one `keys` box per left-out secret field that is one text
         value (`required` where the type cannot be saved without it). A new item starts ticked, except one that needs a key; an item
         that replaces one here, the general settings and a card that replaces one start unticked. `general` is null when the file's
-        general settings are the same as here. The body may be up to 8 MiB.
+        general settings are the same as here. `errors` holds what the checks found on no item of the file; the apply refuses on it. The body may be up to 8 MiB.
 
         A locked file with no password is 400 `{error: password}`; a wrong password or a damaged file 400 `{error: locked, message}`; a
         file that is not a settings file, or was made by a newer AIM, 400 `{error: file, message}`.
@@ -877,7 +877,7 @@ paths:
         one is 409 `{error: stale, list}` with a new list and nothing saved. A worker that is down before the document is written is 503
         and nothing is saved. A worker lost after it is 200 with `cards.written: false` and `message`: the settings came in and the
         cards did not, and loading the same file again is harmless. A new item whose folder or file is not on this machine comes in
-        switched off, and so does a replacing one. The body may be up to 8 MiB.
+        switched off, and so does a replacing one. When no item and not the general settings are ticked, the document is not written: the answer carries the stored `revision` and `reloaded: true`, and the cards, if any are ticked, are still written. The body may be up to 8 MiB.
       security: [{session: [], csrf: []}]
       requestBody:
         required: true
@@ -2020,7 +2020,7 @@ components:
         ticked: {type: boolean}
     SettingsFileList:
       type: object
-      required: [head, revision, items, general, cards]
+      required: [head, revision, items, general, cards, errors]
       properties:
         head:
           type: object
@@ -2043,6 +2043,7 @@ components:
                 mark: {type: string, enum: [replaces]}
                 changes: {type: array, items: {type: string}, description: The settings whose values would change.}
         cards: {type: array, items: {$ref: '#/components/schemas/SettingsFileCard'}}
+        errors: {type: array, items: {type: string}, description: 'What the checks found that is on no item of the file, as the worker words it (the stored document is already invalid). The apply refuses on these, so a load cannot be made until they are put right.'}
     SettingsFileApplyReply:
       type: object
       required: [ok, revision, reloaded, came_in, switched_off, left_out, cards]
@@ -2050,7 +2051,7 @@ components:
         ok: {type: boolean, enum: [true]}
         revision: {type: integer, description: The new revision.}
         reloaded: {type: boolean, description: 'Whether the worker reloaded the document (false: it picks it up at its next start).'}
-        came_in: {type: array, items: {type: string}, description: The item keys that came in.}
+        came_in: {type: array, items: {type: string}, description: 'The item keys that came in, and `general` when the general settings did.'}
         switched_off:
           type: array
           items:

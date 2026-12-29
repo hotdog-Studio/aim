@@ -44,6 +44,8 @@ export interface FileList {
   items: ItemView[];
   general: { mark: 'replaces'; changes: string[] } | null;
   cards: CardView[];
+  /** What the check found that is on no item of the file (a stored document that is already invalid); the apply refuses on it. */
+  errors: string[];
 }
 
 /** What the check says of one item of the file: its boxes, the keys it cannot be saved without, and the words that stop it. */
@@ -151,6 +153,7 @@ export async function buildList(db: Db, ctx: Context): Promise<FileList> {
     items: states.map((state) => itemView(ctx, state, plan, tools)),
     general: general.mark === 'replaces' ? { mark: 'replaces', changes: general.changes } : null,
     cards: cardViews(ctx, cardMarks, written, trial),
+    errors: blamed.loose.map((error) => error.message),
   };
 }
 

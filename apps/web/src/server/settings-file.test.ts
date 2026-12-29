@@ -19,6 +19,7 @@ import { CSRF_HEADER, SESSION_COOKIE, createSession } from './auth.ts';
 import { getDb, resetDbForTests } from './db.ts';
 import { readStoredSettings } from './queries.ts';
 import { unlockBody } from './settings-lock.ts';
+import { WEB_DOC, loadYaml } from '@test/helpers/openapi-docs.ts';
 
 const SECRET = 'fixture-secret-7f3a';
 const TYPED = 'typed-secret-9c1d';
@@ -203,6 +204,7 @@ interface List {
   items: ListItem[];
   general: { mark: string; changes: string[] } | null;
   cards: ListCard[];
+  errors: string[];
 }
 async function listOf(file: unknown, password?: string): Promise<List> {
   const res = await read({ file, ...(password === undefined ? {} : { password }) });
@@ -536,6 +538,16 @@ describe('reading a file into a list', () => {
     expect(await newer.json()).toEqual({ error: 'file', message: 'This file was made by a newer AIM; update this one first' });
   });
 
+  it('keeps a validate error that is on no item in the list, so the list never promises a load the apply refuses', async () => {
+    await startStub();
+    const { file } = await scenario(docOf({ exporters: [immichHome, immichPc] }), docOf({ exporters: [immichHome] }), { secrets: true });
+    expect((await listOf(file, PASSWORD)).errors).toEqual([]);
+    await startStub({ 'POST /settings/validate': () => ({ status: 200, body: { errors: [{ path: 'general.thumbnails', message: 'cannot be off here' }] } }) });
+    const list = await listOf(file, PASSWORD);
+    expect(list.errors).toEqual(['cannot be off here']);
+    expect(itemOf(list, 'exporters:immich-pc')).toMatchObject({ mark: 'new', tickable: true });
+  });
+
   it('gives the same list for a locked file and for one without keys, apart from the keys', async () => {
     await startStub();
     const unlocked = await scenario(docOf({ exporters: [immichHome, nasD] }), docOf({ exporters: [immichHome] }));
@@ -763,6 +775,64 @@ describe('applying the ticked items', () => {
     expect(rowIds('exporters')).toContain('immich-pc');
   });
 
+  it('reads an unlocked file as holding no keys whatever its head says: a replacing item keeps this machine’s key', async () => {
+    await startStub();
+    const changed = exporter('immich-home', 'immich', 'Immich (home)', 0, { url: 'http://elsewhere.lan', api_key: 'whatever' });
+    const { file } = await scenario(docOf({ exporters: [changed, resticB, nas] }), docOf());
+    (file as { head: { secrets: boolean } }).head.secrets = true;
+    expect(((await listOf(file)).head as { secrets: boolean }).secrets).toBe(false);
+    const res = await apply(applyBody(file, { items: ['exporters:immich-home'] }));
+    expect(res.status).toBe(200);
+    expect(readStoredSettings(getDb()).exporters[0]?.config).toEqual({ url: 'http://elsewhere.lan', api_key: SECRET });
+  });
+
+  it('answers 409 with a new list when the row moves after the early check and before the write, and writes nothing', async () => {
+    await startStub();
+    const { file, password } = await scenario(docOf({ exporters: [immichHome, resticB, nas, immichPc] }), docOf(), { secrets: true });
+    const body = applyBody(file, { items: ['exporters:immich-pc'] }, { password });
+    const moved = docOf({ exporters: [immichHome] });
+    let moves = 0;
+    const s = await startStub({
+      'POST /settings/validate': (_req, doc) => {
+        if (moves++ === 0) useDoc(moved);
+        return { status: 200, body: { errors: errorsOf(doc) } };
+      },
+    });
+    const res = await apply(body);
+    expect(res.status).toBe(409);
+    const answer = (await res.json()) as { error: string; list: List };
+    expect(answer.error).toBe('stale');
+    expect(answer.list.revision).toBe(revisionOf());
+    expect(JSON.parse(storedRow())).toEqual(moved);
+    expect(callsOf(s)).not.toContain('POST /settings/reload');
+  });
+
+  it('brings the general settings in when they are ticked, says so, and finds them in the stored document', async () => {
+    await startStub();
+    const remote = docOf();
+    remote.general.poll_interval_s = 9;
+    const { file, password } = await scenario(remote, docOf(), { secrets: true });
+    const before = revisionOf();
+    const answer = (await (await apply(applyBody(file, { general: true }, { password }))).json()) as Answer;
+    expect(answer).toMatchObject({ ok: true, revision: before + 1, came_in: ['general'] });
+    expect(readStoredSettings(getDb()).general.poll_interval_s).toBe(9);
+    expect(logs.info.mock.calls.at(-1)).toEqual([expect.stringContaining(': 1 items and 0 cards in, 0 switched off, 0 left out')]);
+  });
+
+  it('does not write the document when only cards are ticked, or nothing: the stored revision comes back and the worker is not asked to reload', async () => {
+    await startStub();
+    const { file, password } = await scenario(docOf({ exporters: [immichHome, resticB, nas, immichPc] }), docOf(), { secrets: true, cards: [{ id: 'CARD-A', nickname: 'A7' }] });
+    const before = [storedRow(), revisionOf()];
+    const s = await startStub();
+    const cardsOnly = (await (await apply(applyBody(file, { cards: ['CARD-A'] }, { password }))).json()) as Answer;
+    expect(cardsOnly).toMatchObject({ ok: true, revision: before[1], reloaded: true, came_in: [], cards: { written: true, count: 1 } });
+    const nothing = (await (await apply(applyBody(file, {}, { password }))).json()) as Answer;
+    expect(nothing).toMatchObject({ ok: true, revision: before[1], reloaded: true, came_in: [], cards: { written: true, count: 0 } });
+    expect([storedRow(), revisionOf()]).toEqual(before);
+    expect(callsOf(s)).not.toContain('POST /settings/reload');
+    expect(s.calls.filter((call) => call.path === '/volumes/import' && !(call.body as ImportBody).trial)).toHaveLength(1);
+  });
+
   it('is harmless to load the same file twice', async () => {
     await startStub();
     const { file, password } = await scenario(docOf({ exporters: [immichHome, resticB, nas, immichPc, nasD] }), docOf(), {
@@ -794,6 +864,55 @@ describe('applying the ticked items', () => {
     const { file } = await scenario(docOf({ exporters: [immichHome, immichPc] }), docOf(), { secrets: true });
     const res = await apply(applyBody(file, { items: ['exporters:immich-pc'] }));
     expect([res.status, await res.json()]).toEqual([400, { error: 'password' }]);
+  });
+});
+
+/**
+ * The reply schemas of docs/openapi.yaml are written by hand: each one has the property names (and the required ones) of a real answer, so
+ * a field renamed in the code and not in the document fails here.
+ */
+describe('the reply schemas of docs/openapi.yaml', () => {
+  type Schema = { properties?: Record<string, unknown>; required?: string[]; oneOf?: Schema[] };
+  const schemas = (): Record<string, Schema> => (loadYaml(WEB_DOC) as { components: { schemas: Record<string, Schema> } }).components.schemas;
+  /** The schema's properties are the answer's keys and the `optional` ones; its required list is the answer's keys (or `required`). */
+  function expectShape(name: string, answer: object, optional: string[] = [], schema: Schema | undefined = schemas()[name], required?: string[]): void {
+    const keys = Object.keys(answer).toSorted();
+    expect(Object.keys(schema?.properties ?? {}).toSorted(), `${name} properties`).toEqual([...keys, ...optional].toSorted());
+    expect((schema?.required ?? []).toSorted(), `${name} required`).toEqual(required ?? keys);
+  }
+
+  it('name the keys the save, the list, an item, a card, the apply and a refusal answer with', async () => {
+    const immichPc = exporter('immich-pc', 'immich', 'Immich (pc)', 3, { url: 'http://pc.lan', api_key: SECRET });
+    const remote = docOf({ exporters: [immichHome, resticB, nas, immichPc] });
+    remote.general.poll_interval_s = 9;
+    await startStub();
+    const { file, password } = await scenario(remote, docOf(), { secrets: true, cards: [{ id: 'CARD-A', nickname: 'A7', label: 'EOS' }] });
+    expectShape('SettingsFileSaveReply', await savedFile());
+
+    const list = await listOf(file, password);
+    expectShape('SettingsFileList', list);
+    expectShape('head of the list', list.head, [], schemas()['SettingsFileList']?.properties?.['head'] as Schema);
+    const general = schemas()['SettingsFileList']?.properties?.['general'] as Schema;
+    expectShape('general of the list', list.general ?? {}, [], general.oneOf?.find((one) => one.properties !== undefined));
+    expectShape('SettingsFileItem', itemOf(list, 'exporters:immich-pc'));
+    expectShape('SettingsFileCard', list.cards[0] ?? {});
+
+    // The first apply loses the worker at the cards; its answer carries the message.
+    const lost = await startStub({ 'POST /volumes/import': (req, body) => ((body as ImportBody).trial ? importAnswer(req, body) : hangUp(req, body)) });
+    const ticked = { items: ['exporters:immich-pc'], cards: ['CARD-A'] };
+    const withMessage = (await (await apply(applyBody(file, ticked, { password }))).json()) as object;
+    expect(Object.keys(withMessage)).toContain('message');
+    await lost.close();
+    await startStub();
+    const plain = (await (await apply(applyBody(file, { general: true, cards: ['CARD-A'] }, { password }))).json()) as object;
+    expectShape('SettingsFileApplyReply', plain, ['message']);
+    expectShape('SettingsFileApplyReply', Object.fromEntries(Object.entries(withMessage).filter(([key]) => key !== 'message')), ['message']);
+
+    const broken = exporter('broken', 'folder', 'Broken', 5, { root: '/x', reject: true });
+    useDoc(docOf());
+    const refused = await scenario(docOf({ exporters: [immichHome, resticB, nas, broken] }), docOf(), { secrets: true });
+    const refusal = (await (await apply(applyBody(refused.file, { items: ['exporters:broken'] }, { password: refused.password }))).json()) as object;
+    expectShape('SettingsFileRefusal', refusal, ['message'], undefined, ['error']);
   });
 });
 
