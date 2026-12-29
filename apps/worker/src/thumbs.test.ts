@@ -1431,7 +1431,7 @@ describe('moveOldThumbs', () => {
 
     expect(result).toEqual({ moved: 0, kept: 0 });
     expect(db.select({ id: jobFiles.id }).from(jobFiles).where(eq(jobFiles.thumb, 0)).all()).toHaveLength(1_203);
-  }, 20_000); // its rows cross a batch of the move and each is real file work, so it takes the bound of a test doing real work
+  }, 20_000); // the rows cross a batch of the move, and each row is real file work
 
   it('copies the file into the store, through the temp folder, where a hard link is refused', async () => {
     const { db, jobId } = memoryDb();
@@ -1522,7 +1522,7 @@ describe('moveOldThumbs', () => {
     expect(result.moved).toBe(1);
     expect(rowOf(db, later)?.thumb).toBe(160);
     expect(failing.map((id) => rowOf(db, id)?.thumb)).toEqual([1, 1, 1]);
-  }, 20_000); // the 520 rows cross a batch of the move, each real file work, so the bound of a test doing real work
+  }, 20_000); // the rows cross a batch of the move, and each row is real file work
 
   describe('with a signal', () => {
     it('moves nothing, and leaves the rows as they are, when it has fired already', async () => {
@@ -1565,7 +1565,7 @@ describe('moveOldThumbs', () => {
       expect(rowOf(db, first)?.thumb).toBe(160);
       expect(rowOf(db, second)?.thumb).toBe(1);
       expect(existsSync(thumbPath(dir, jobId, second))).toBe(true);
-    }, 20_000); // the 520 rows cross a batch of the move, each real file work, so the bound of a test doing real work
+    }, 20_000); // the rows cross a batch of the move, and each row is real file work
   });
 
   it('leaves a row that something changed while it was moved as it is, counts it nowhere, and keeps its old file', async () => {
