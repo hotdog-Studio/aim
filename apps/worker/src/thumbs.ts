@@ -510,7 +510,7 @@ async function settle(db: Db, row: OldThumbRow, thumb: number, old: string): Pro
 
 /**
  * One row, in an order where a stop at any step loses nothing: find the store file; else link the old file into the store; then point the
- * row at it; then remove the old file. A file that was read but whose header cannot be read is not filed: it is treated as a file that is
+ * row at it; then remove the old file. An empty file at the store path is no thumbnail: the old one replaces it. A file that was read but whose header cannot be read is not filed: it is treated as a file that is
  * gone (the store is looked at the fallback size; no file there, no thumbnail) and removed. Throws, leaving the row as it was, at the
  * first step that fails, a read that fails with anything but "not there" included.
  */
@@ -522,6 +522,8 @@ async function moveOne(db: Db, configDir: string, fallback: number, row: OldThum
   const store = thumbStorePath(configDir, size, row.checksum);
   if (await exists(store)) return settle(db, row, size, old);
   if (own === undefined) return settle(db, row, 0, old);
+  // `exists` is false for a missing file and for an empty one: an empty file is no thumbnail, and would make the link below answer EEXIST.
+  await rm(store, { force: true });
   await intoStore(configDir, old, store);
   return settle(db, row, size, old);
 }

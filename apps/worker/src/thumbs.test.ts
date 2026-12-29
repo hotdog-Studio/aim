@@ -1294,6 +1294,34 @@ describe('moveOldThumbs', () => {
     expect(lines).toEqual([MOVED(1, 0)]);
   });
 
+  it('replaces an empty file at the store path with the old thumbnail, which is removed only once its bytes are in the store', async () => {
+    const { db, jobId } = memoryDb();
+    const webp = await webpOf(160);
+    const { id, old } = await oldRow(db, jobId, sumOf(1), webp);
+    await mkdir(path.dirname(storeFile(160, sumOf(1))), { recursive: true });
+    await writeFile(storeFile(160, sumOf(1)), '');
+
+    const result = await moveOldThumbs(db, dir, 160, () => undefined);
+
+    expect(result).toEqual({ moved: 1, kept: 0 });
+    expect(rowOf(db, id)).toEqual({ thumb: 160, checksum: sumOf(1) });
+    expect(await readFile(storeFile(160, sumOf(1)))).toEqual(webp);
+    expect(existsSync(old)).toBe(false);
+  });
+
+  it('lets a real file at the store path win over the old thumbnail, which is removed', async () => {
+    const { db, jobId } = memoryDb();
+    const { id, old } = await oldRow(db, jobId, sumOf(1), await webpOf(160));
+    await mkdir(path.dirname(storeFile(160, sumOf(1))), { recursive: true });
+    await writeFile(storeFile(160, sumOf(1)), 'already there');
+
+    await moveOldThumbs(db, dir, 160, () => undefined);
+
+    expect(rowOf(db, id)).toEqual({ thumb: 160, checksum: sumOf(1) });
+    expect(await readFile(storeFile(160, sumOf(1)), 'utf8')).toBe('already there');
+    expect(existsSync(old)).toBe(false);
+  });
+
   it('files each old thumbnail under its own size, the setting being only the fallback', async () => {
     const { db, jobId } = memoryDb();
     const small = await oldRow(db, jobId, sumOf(1), await webpOf(160));
