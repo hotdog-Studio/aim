@@ -83,7 +83,7 @@ const plural = (n: number, one: string, many: string): string => `${n} ${n === 1
  * Whether the orderly stop found nothing left to do: every file the job listed has its final result and the last ones landed while the stop waited for them.
  * ALL of this must hold, and in any doubt the job ends `failed` / "interrupted" as it always did: the reason is the orderly stop's and it never became hard (no Quit now, no
  * person's cancel, no pulled card); the scan ran to its end; no file is cancelled (an unfinished file, a file of an exporter that did not run, one a stop during the download, the
- * dates or the transforms left, all read cancelled); no step the job still owed was left out (an exporter that did not run, an exporter's end-of-job hook); the job had no fatal
+ * dates, the thumbnails or the transforms left, all read cancelled); no step the job still owed was left out (an exporter that did not run, an exporter's end-of-job hook); the job had no fatal
  * error; and this job imported at least one file, so a stop never turns a job that did nothing into a success.
  */
 function endedWholeUnderStop(st: JobState, counts: Counts): boolean {

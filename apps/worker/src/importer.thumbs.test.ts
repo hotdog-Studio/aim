@@ -1,5 +1,5 @@
 import { existsSync } from 'node:fs';
-import { cp, mkdir, readFile, readdir, writeFile } from 'node:fs/promises';
+import { cp, mkdir, readFile, readdir, rm, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { eq } from 'drizzle-orm';
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -32,7 +32,7 @@ vi.mock('./hash.ts', async (importOriginal) => {
 const DCIM = 'DCIM/100TEST';
 const OCT_23 = '2026:10:23 10:00:00';
 const BODY = { Make: 'SONY', Model: 'ILCE-9M3', 'XMP-aux:SerialNumber': '3012345', DateTimeOriginal: OCT_23 };
-const CARDS = ['order', 'failing', 'cut', 'again', 'dup', 'off', 'changed', 'mixed'] as const;
+const CARDS = ['order', 'failing', 'cut', 'again', 'dup', 'off', 'changed', 'mixed', 'carry'] as const;
 
 const SIZE = 160;
 
@@ -61,6 +61,8 @@ beforeAll(async () => {
       await writeTinyJpeg(path.join(fakeDir, 'off', ...DCIM.split('/'), 'DSC00001.JPG'), { DateTimeOriginal: OCT_23, ImageDescription: 'off' });
       await mkdir(path.join(fakeDir, 'changed', ...DCIM.split('/')), { recursive: true });
       await writeTinyJpeg(path.join(fakeDir, 'changed', ...DCIM.split('/'), 'DSC00001.JPG'), { DateTimeOriginal: OCT_23, ImageDescription: 'changed' });
+      await mkdir(path.join(fakeDir, 'carry', ...DCIM.split('/')), { recursive: true });
+      await writeTinyJpeg(path.join(fakeDir, 'carry', ...DCIM.split('/'), 'DSC00001.JPG'), { DateTimeOriginal: OCT_23, ImageDescription: 'carry' });
       const mixed = path.join(fakeDir, 'mixed', ...DCIM.split('/'));
       await mkdir(mixed, { recursive: true });
       await writeTinyJpeg(path.join(mixed, 'DSC00001.JPG'), { DateTimeOriginal: OCT_23, ImageDescription: 'mixed' });
@@ -350,6 +352,34 @@ describe('the thumbnails phase', () => {
     expect(rowsOf(job.id).find((r) => r.relpath === `${DCIM}/DSC00001.JPG`)!.checksum).toBe(sum);
   });
 
+  it('never replaces the checksum a retried file carries, whatever the step returns for it', async () => {
+    // A job whose copy fails (another file holds the name and the instance skips on collision), so its file is retried with the checksum its row recorded.
+    const nas = root('nas-carry');
+    const blocked = path.join(nas, '2026', '2026-10-23', 'DSC00001.JPG');
+    await mkdir(path.dirname(blocked), { recursive: true });
+    await writeFile(blocked, 'a different photo, same name');
+    configure([folder('nas', nas, 'folder', { collision: 'skip', verify: 'stream' })]);
+    const first = await importCard('fake-carry');
+    expect(first.status).toBe('failed');
+    const carried = await realHash(path.join(worker.fakeDir, 'carry', ...DCIM.split('/'), 'DSC00001.JPG'));
+    expect(rowsOf(first.id)[0]!.checksum).toBe(carried);
+
+    await rm(blocked);
+    const other = 'ef'.repeat(16);
+    const given: Array<string | undefined> = [];
+    const makeThumbs: NonNullable<ImportDeps['makeThumbs']> = (_jobId, files) => {
+      given.push(...files.map((f) => f.checksum));
+      return Promise.resolve({ made: 0, had: 0, checksums: new Map(files.map((f) => [f.rowid, other])) });
+    };
+    const { id } = worker.db.insert(jobs).values({ volume_id: 'fake-carry', trigger: 'manual', status: 'running', retry_of: first.id }).returning({ id: jobs.id }).get();
+    const status = await runImport(depsOf({ makeThumbs }), { id, volumeId: 'fake-carry', trigger: 'manual', retryOf: first.id }, new CancelToken());
+
+    // The step was told the carried checksum, and the one it answered with replaced nothing: the copy verified against the carried one.
+    expect(given).toEqual([carried]);
+    expect(status).toBe('success');
+    expect(rowsOf(id).map((r) => [r.status, r.checksum])).toEqual([['imported', carried]]);
+  });
+
   it('is a warn line, and the job goes on, when the step itself fails', async () => {
     configure([folder('nas', root('nas-mixed-fail'))]);
     forget('fake-mixed');
@@ -358,6 +388,37 @@ describe('the thumbnails phase', () => {
 
     expect(job.status).toBe('success');
     expect(logOf(job.id)).toContain('warn: Thumbnails failed: thumbs down');
+  });
+
+  it('leaves the flag and checksum a row already holds when the step fails after flagging it', async () => {
+    // An exporter that hashes nothing, so no result gives the row a checksum of its own.
+    const nohash: ExporterType = {
+      pluginKind: 'exporter',
+      typeId: `nohash-${tests}`,
+      displayName: 'nohash',
+      config: z.object({}),
+      create: () => ({
+        validate: async () => [],
+        export: async function* (files) {
+          for (const file of files) yield { file, status: 'done' as const, location: `remote://${file.relpath}` };
+        },
+      }),
+    };
+    worker.plugins.register(nohash);
+    configure([{ id: 'far', type: `nohash-${tests}`, name: 'Far', order: 0, config: {} }]);
+    forget('fake-carry');
+    const makeThumbs: NonNullable<ImportDeps['makeThumbs']> = (_jobId, files) => {
+      const [first] = files;
+      // The step got as far as the first file, as the real one does row by row, and then failed as a whole: the importer never gets its checksums.
+      worker.db.update(jobFiles).set({ thumb: SIZE, checksum: 'ab'.repeat(16) }).where(eq(jobFiles.id, first!.rowid)).run();
+      return Promise.reject(new Error('disk full'));
+    };
+
+    const job = await run(depsOf({ makeThumbs }), 'fake-carry');
+
+    expect(job.status).toBe('success');
+    expect(rowsOf(job.id).map((r) => [r.thumb, r.checksum])).toEqual([[SIZE, 'ab'.repeat(16)]]);
+    expect(logOf(job.id)).toContain('warn: Thumbnails failed: disk full');
   });
 
   it('fails a file whose bytes changed between the phase and its copy with a checksum mismatch, under stream verify', async () => {

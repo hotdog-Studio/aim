@@ -1005,7 +1005,7 @@ All settings are editable in the UI. An env var of the same name in caps (e.g. `
 | `poll_interval_s` | int | `3` | 1–30 |
 | `max_concurrent_jobs` | int | `2` | 1–4 |
 | `ask_on_new_card` | bool | `false` | Hold a never-seen card in `waiting` until it is imported or its rules are set (see Per-card rules) |
-| `thumbnails` | bool | `true` | Keep small previews of imported photos for the job page |
+| `thumbnails` | bool | `true` | Keep a small preview of every file a job reads, for the job page |
 | `thumb_size` | int | `160` | 64–512, in pixels |
 | `drop_settle_s` | int | `60` | 5–3600. A drop folder is offered once its fingerprint has held this long |
 | `drop_rescan_s` | int | `300` | 30–86400. How often an imported drop folder is re-walked for new files |

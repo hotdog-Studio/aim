@@ -340,6 +340,86 @@ describe('stop() with a job that outlives the grace', () => {
   }, 60_000);
 });
 
+describe('a job the shutdown failed while its finish still reads files', () => {
+  /** An exporter that copies nothing and hashes nothing, as a remote or Immich one reports no xxh128: the finish reads each file for its checksum. */
+  const nohash: ExporterType = {
+    pluginKind: 'exporter',
+    typeId: 'nohash',
+    displayName: 'nohash',
+    config: z.object({}),
+    create: () => ({
+      validate: async () => [],
+      export: async function* (files) {
+        for (const file of files) yield { file, status: 'done' as const, location: `remote://${file.relpath}` };
+      },
+    }),
+  };
+
+  it('keeps the end failRunning wrote, whatever its files and counters say', async () => {
+    const configDir = await tempDir();
+    const fakeDir = path.join(configDir, 'fake');
+    await mkdir(path.join(fakeDir, 'card', DCIM), { recursive: true });
+    for (const sec of ['01', '02']) {
+      // A known camera body for each file (two files of one body would be compared by the duplicate check, which reads them), so the finish reads each file once more for the checksum a later import compares by.
+      await writeTinyJpeg(path.join(fakeDir, 'card', DCIM, `DSC${sec}.JPG`), {
+        DateTimeOriginal: `2026:10:23 14:30:${sec}`,
+        Make: 'SONY',
+        Model: 'ILCE-9M3',
+        'XMP-aux:SerialNumber': `30123${sec}`,
+      });
+    }
+    const worker = await startRaw(configDir, { AIM_FAKE_DEVICES: fakeDir });
+    await until(worker, () => worker.devices.list().some((d) => d.id === 'fake-card' && d.state === 'waiting'));
+    worker.plugins.register(nohash);
+    const doc = { version: 1, general: { auto_import: false }, exporters: [{ id: 'far', type: 'nohash', name: 'Far', order: 0, enabled: true, config: {} }] };
+    worker.db.update(settings).set({ value: JSON.stringify(doc) }).where(eq(settings.key, 'app')).run();
+    worker.settings.reload();
+    const { id } = worker.db.insert(jobs).values({ volume_id: 'fake-card', trigger: 'manual', status: 'running' }).returning({ id: jobs.id }).get();
+    const token = new CancelToken();
+    const failedAt = new Date('2026-10-25T10:00:00.000Z');
+    const events: NotifyEvent[] = [];
+    // The shutdown comes as the finish starts reading the first file for its checksum: the one await left between the finish's two looks at its row.
+    const original = worker.queue.updateView.bind(worker.queue);
+    let reading = 0;
+    const spy = vi.spyOn(worker.queue, 'updateView').mockImplementation((jobId, patch) => {
+      original(jobId, patch);
+      const phase = worker.db.select({ phase: jobs.phase }).from(jobs).where(eq(jobs.id, jobId)).get()?.phase;
+      if (jobId === id && phase === 'finishing' && patch.current_file !== undefined && reading++ === 0) {
+        token.cancel(INTERRUPTED);
+        failUnfinished(worker.db, INTERRUPTED, failedAt, [jobId]);
+      }
+    });
+    const deps: ImportDeps = {
+      db: worker.db,
+      bus: worker.bus,
+      devices: worker.devices,
+      settings: worker.settings,
+      plugins: worker.plugins,
+      queue: worker.queue,
+      configDir,
+      tz: 'UTC',
+      notify: (ev) => events.push(ev),
+    };
+
+    let status: string;
+    try {
+      status = await runImport(deps, { id, volumeId: 'fake-card', trigger: 'manual' }, token);
+    } finally {
+      spy.mockRestore();
+    }
+
+    expect(reading).toBeGreaterThan(0);
+    expect(status).toBe('failed');
+    expect(worker.db.select().from(jobs).where(eq(jobs.id, id)).get()).toMatchObject({
+      status: 'failed',
+      message: 'interrupted',
+      finished_at: failedAt.toISOString(),
+      files_done: 2,
+    });
+    expect(events).toEqual([]);
+  }, 60_000);
+});
+
 describe('an orderly stop finishes the file in flight, however long it takes', () => {
   /** A worker with a card of one file and an exporter whose first file ends only on `release()`, having moved PARTIAL_BYTES of it. */
   async function holdingOne(reports: FinishingReport[], movesBytes = true, finishingQuietMs?: number) {

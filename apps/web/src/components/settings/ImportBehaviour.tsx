@@ -26,7 +26,7 @@ const FLAGS: ReadonlyArray<{ key: GeneralFlag; label: string; help: string }> = 
     label: 'Ask on new card',
     help: 'Hold a card AIM has never seen until you import it or set its rules.',
   },
-  { key: 'thumbnails', label: 'Thumbnails', help: 'Keep small previews of imported photos for the job page.' },
+  { key: 'thumbnails', label: 'Thumbnails', help: 'Keep a small preview of every file a job reads, for the job page.' },
 ];
 
 // The ranges of GeneralSettingsSchema; the schema checks them again on save.

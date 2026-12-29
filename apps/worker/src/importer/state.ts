@@ -252,11 +252,13 @@ function rowStatus(p: PendingFile, status: FinalFileStatus): { status: string; r
  */
 export function settleFile(st: JobState, p: PendingFile, status: FinalFileStatus, fallback?: string): void {
   p.final = status;
+  // A file with no checksum of its own leaves the one its row holds (the thumbnails step files one on the row as it goes).
+  const checksum = p.media?.checksum ?? p.hash;
   st.deps.db
     .update(jobFiles)
     .set({
       ...rowStatus(p, status),
-      checksum: p.media?.checksum ?? p.hash ?? null,
+      ...(checksum === undefined ? {} : { checksum }),
       error: failureText(p.results) ?? fallback ?? null,
     })
     .where(eq(jobFiles.id, p.rowId))
