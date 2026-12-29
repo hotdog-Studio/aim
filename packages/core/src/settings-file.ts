@@ -462,16 +462,18 @@ export function fileFieldValues(config: Record<string, unknown>, schema: JsonSch
 }
 
 /**
- * Whether a folder or file value names another machine's share: `\\server\share…` or `//server/share…`, and the long forms of those,
- * `\\?\UNC\server\share…` and `\\.\UNC\…`. A drive path in the long form (`\\?\C:\…`) is on this machine. The same on every platform: on
- * Windows looking such a path up contacts the machine, and on Linux it is not a folder of this one either. Pure string work.
+ * Whether a folder or file value may reach another machine. A list that names the shares would miss a spelling (the device namespace has
+ * many), so this is the other way round: a value (trimmed) that starts with two separators, \\ or // or any mix of them, or with the
+ * device prefix \??\ (either separator), counts, unless it is a drive path in the long form: \\?\C:\…, \\.\C:\… or \??\C:\…
+ * (a letter and a colon, either separator), which is on this machine. Every other value (a drive path, a POSIX path, a relative one) is
+ * not. The same on every platform: on Windows looking such a path up contacts the machine, and on Linux it is not a folder of this one
+ * either. Pure string work.
  */
 export function isNetworkPath(value: string): boolean {
   const text = value.trim();
-  if (!/^[\\/]{2}/.test(text)) return false;
-  const rest = text.slice(2);
-  if (!/^[?.][\\/]/.test(rest)) return true;
-  return /^[?.][\\/]UNC(?:[\\/]|$)/i.test(rest);
+  const long = /^[\\/]{2}[?.][\\/][A-Za-z]:/.test(text) || /^[\\/]\?\?[\\/][A-Za-z]:/.test(text);
+  if (long) return false;
+  return /^[\\/]{2}/.test(text) || /^[\\/]\?\?[\\/]/.test(text);
 }
 
 /** The values of the folder and file fields of `config` that are a network folder, each as the config has it. */

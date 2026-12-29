@@ -684,14 +684,15 @@ describe('removingAfterImport and itemRemovesFiles', () => {
 });
 
 describe('isNetworkPath', () => {
-  it.each(['\\\\nas\\photos', '\\\\nas\\photos\\2026', '//nas/photos', '//nas/photos/2026', '\\\\?\\UNC\\nas\\photos', '\\\\.\\UNC\\nas\\photos', '//?/unc/nas/photos', '  \\\\nas\\photos  ', '\\\\nas', '//'])(
+  it.each(['\\\\nas\\photos', '\\\\nas\\photos\\2026', '//nas/photos', '//nas/photos/2026', '\\\\?\\UNC\\nas\\photos', '\\\\.\\UNC\\nas\\photos', '//?/unc/nas/photos', '  \\\\nas\\photos  ', '\\\\nas', '//',
+      '\\??\\UNC\\host\\share', '\\??\\unc\\host\\share', '/??/UNC/host/share', '\\\\?\\GLOBALROOT\\Device\\Mup\\host\\share', '\\\\.\\pipe\\x', '\\\\?\\Volume{0123}\\photos', '\\/nas/photos', '/\\nas\\photos', '//?\\UNC/nas/photos'])(
     'is true for %j',
     (value) => {
       expect(isNetworkPath(value)).toBe(true);
     },
   );
 
-  it.each(['\\\\?\\C:\\photos', '\\\\.\\C:\\photos', '//?/C:/photos', 'C:\\photos', 'D:/photos', '/mnt/nas/photos', '/photos', 'photos/2026', '', 's3:bucket/path', '\\photos'])(
+  it.each(['\\\\?\\C:\\photos', '\\\\.\\C:\\photos', '//?/C:/photos', '\\??\\C:\\photos', '/??/c:/photos', '\\\\?/d:/photos', 'C:\\photos', 'D:/photos', '/mnt/nas/photos', '/photos', 'photos/2026', '', 's3:bucket/path', '\\photos'])(
     'is false for %j',
     (value) => {
       expect(isNetworkPath(value)).toBe(false);

@@ -120,6 +120,9 @@ describe('missingPaths', () => {
       e: '  \\\\nas\\padded  ',
       f: '/there',
       g: '\\\\?\\C:\\photos',
+      h: '\\??\\UNC\\nas\\photos',
+      i: '\\\\?\\GLOBALROOT\\Device\\Mup\\nas\\photos',
+      j: '/??/UNC/nas/photos',
     });
     const missing = await missingPaths(doc, registry, {}, { stat, timer });
     // Only the local ones were asked; a drive path in the long form is one of them. The network ones are not reported either: nothing was learnt about them.
