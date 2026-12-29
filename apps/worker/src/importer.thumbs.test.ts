@@ -1,5 +1,5 @@
 import { existsSync } from 'node:fs';
-import { cp, mkdir, readFile, readdir, rm, writeFile } from 'node:fs/promises';
+import { cp, mkdir, readFile, readdir, rm, stat, utimes, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { eq } from 'drizzle-orm';
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -176,7 +176,7 @@ function watched(typeId: string, hooks: { start?: () => void; after?: (r: FileRe
   };
 }
 
-describe('the thumbnails phase', () => {
+describe('the thumbnails phase', { timeout: 20_000 }, () => {
   it('runs right after the dates and before the duplicate check and the first exporter, counting its files up', async () => {
     const timeline: string[] = [];
     const patches: Array<Partial<JobView>> = [];
@@ -421,11 +421,12 @@ describe('the thumbnails phase', () => {
     expect(logOf(job.id)).toContain('warn: Thumbnails failed: disk full');
   });
 
-  it('fails a file whose bytes changed between the phase and its copy with a checksum mismatch, under stream verify', async () => {
+  it('fails a file whose bytes changed between the phase and its copy with a checksum mismatch, under stream verify, and a Retry reads it again', async () => {
     configure([folder('nas', root('nas-changed'), 'folder', { verify: 'stream' })]);
     forget('fake-changed');
     const file = path.join(worker.fakeDir, 'changed', ...DCIM.split('/'), 'DSC00001.JPG');
     const original = await readFile(file);
+    const originalTime = (await stat(file)).mtime;
     const makeThumbs: NonNullable<ImportDeps['makeThumbs']> = async (_jobId, files) => {
       const checksums = new Map(await Promise.all(files.map(async (f): Promise<[number, string]> => [f.rowid, await realHash(f.path)])));
       // Other bytes of the same size: the copy then reads what the phase did not.
@@ -442,6 +443,17 @@ describe('the thumbnails phase', () => {
       expect(row.status).toBe('failed');
       expect(row.error).toContain('checksum mismatch');
       expect(logOf(job.id).some((line) => line.includes('Checksum mismatch copying') && line.includes('(attempt 1 of 2)'))).toBe(true);
+      // The checksum that no copy matched may be the bad read: the failed row does not keep it, so the Retry hashes the file again.
+      expect(row.checksum).toBeNull();
+
+      // The file as the card had it: its bytes and its time, so the Retry finds it listed as it was planned.
+      await writeFile(file, original);
+      await utimes(file, originalTime, originalTime);
+      const { id } = worker.db.insert(jobs).values({ volume_id: 'fake-changed', trigger: 'manual', status: 'running', retry_of: job.id }).returning({ id: jobs.id }).get();
+      const status = await runImport(depsOf({ makeThumbs: realThumbs }), { id, volumeId: 'fake-changed', trigger: 'manual', retryOf: job.id }, new CancelToken());
+
+      expect(status).toBe('success');
+      expect(rowsOf(id).map((r) => [r.status, r.checksum])).toEqual([['imported', await realHash(file)]]);
     } finally {
       await writeFile(file, original);
     }

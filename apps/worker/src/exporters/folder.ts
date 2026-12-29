@@ -13,7 +13,7 @@ import type { ExporterInstance } from '@aim/core/settings';
 import { messageOf } from '../errors.ts';
 import { underConfigDir } from '../fsdirs.ts';
 import { freeBytes, isMountpoint, renameRetry } from '../fsutil.ts';
-import { hashFile, hashingCopy, hashingLink, isDestinationTaken, isLinkRefused, isSourceError, markSourceError, partPathFor } from '../hash.ts';
+import { CHECKSUM_MISMATCH, hashFile, hashingCopy, hashingLink, isDestinationTaken, isLinkRefused, isSourceError, markSourceError, partPathFor } from '../hash.ts';
 import type { CopyHashes, CopyOptions, LinkOptions } from '../hash.ts';
 import { dedupeRoots, rootKey } from '../root-compare.ts';
 import { isEssentialSidecar } from '../scan-pairing.ts';
@@ -500,7 +500,7 @@ function fillHashes(file: MediaFile, hashes: CopyHashes): void {
 
 class ChecksumMismatchError extends Error {
   constructor() {
-    super('checksum mismatch');
+    super(CHECKSUM_MISMATCH);
     this.name = 'ChecksumMismatchError';
   }
 }

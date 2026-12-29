@@ -14,6 +14,7 @@ import type { FlightBoard } from '../finishing.ts';
 import type { FinalFileStatus } from '../counters.ts';
 import type { DeviceManager } from '../devices.ts';
 import { messageOf } from '../errors.ts';
+import { CHECKSUM_MISMATCH } from '../hash.ts';
 import { jobEvent } from '../jobs.ts';
 import type { CancelToken, JobQueue, QueuedJob } from '../jobs.ts';
 import type { PluginRegistry } from '../plugins/registry.ts';
@@ -246,6 +247,16 @@ function rowStatus(p: PendingFile, status: FinalFileStatus): { status: string; r
 }
 
 /**
+ * The checksum column a settled file's row is written with. A file that failed only because every copy of it did not match its checksum drops it
+ * (null): that checksum may be the bad read, and a Retry that carried it would fail the same way for good, so the Retry reads the file again.
+ * Else the file's own, when it has one; none leaves the row's.
+ */
+function checksumOf(status: FinalFileStatus, p: PendingFile, checksum: string | undefined): { checksum?: string | null } {
+  if (status === 'failed' && p.results.length > 0 && p.results.every((r) => r.status === 'failed' && r.error === CHECKSUM_MISMATCH)) return { checksum: null };
+  return checksum === undefined ? {} : { checksum };
+}
+
+/**
  * Writes a file's final status (its error: the instances' failures, else `fallback`). A file every
  * instance that ran for it did or skipped enters the dedupe index at once; one they all
  * skipped is `skipped` / `at_destination`.
@@ -258,7 +269,7 @@ export function settleFile(st: JobState, p: PendingFile, status: FinalFileStatus
     .update(jobFiles)
     .set({
       ...rowStatus(p, status),
-      ...(checksum === undefined ? {} : { checksum }),
+      ...checksumOf(status, p, checksum),
       error: failureText(p.results) ?? fallback ?? null,
     })
     .where(eq(jobFiles.id, p.rowId))

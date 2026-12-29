@@ -124,6 +124,9 @@ export function isSourceError(err: unknown): boolean {
   return typeof err === 'object' && err !== null && (err as { source?: unknown }).source === 'src';
 }
 
+/** What a file's result says when a copy did not match the checksum it was checked against, and the words of the error that raises it. */
+export const CHECKSUM_MISMATCH = 'checksum mismatch';
+
 /** Lower-case, zero-padded 32 hex characters (the canonical XXH128 text form, `xxhsum -H2`). */
 export function xxh128Hex(digest: bigint): string {
   return digest.toString(16).padStart(32, '0');
