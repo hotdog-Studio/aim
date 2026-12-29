@@ -721,6 +721,22 @@ describe('thumbsForJob', () => {
     expect(marksOf(db, jobId)).toEqual([{ id: file.rowid, thumb: 96, checksum: sumOf(3) }]);
   });
 
+  it('counts an empty file in the store as no thumbnail, and renders the content again', async () => {
+    // A crash after the rename but before the data was on disk can leave one; the content would stay blank for every job.
+    const { db, jobId } = memoryDb();
+    const file = photoOf(db, jobId, 'A.JPG', sumOf(4));
+    await mkdir(path.dirname(storeFile(160, sumOf(4))), { recursive: true });
+    await writeFile(storeFile(160, sumOf(4)), '');
+    const asked: string[] = [];
+
+    const result = await thumbsForJob({ db, configDir: dir, size: 160, bus: new Bus(), makeThumb: writing(asked) }, jobId, [file]);
+
+    expect(asked).toEqual([file.path]);
+    expect([result.made, result.had]).toEqual([1, 0]);
+    expect(await readFile(storeFile(160, sumOf(4)), 'utf8')).toBe('webp');
+    expect(marksOf(db, jobId)).toEqual([{ id: file.rowid, thumb: 160, checksum: sumOf(4) }]);
+  });
+
   it('does not hash a file that carries its checksum', async () => {
     const { db, jobId } = memoryDb();
     const file = photoOf(db, jobId, 'A.JPG', sumOf(2));

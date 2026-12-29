@@ -1,4 +1,4 @@
-import { access, copyFile, link, mkdir, open, readFile, readdir, rm, rmdir, stat } from 'node:fs/promises';
+import { copyFile, link, mkdir, open, readFile, readdir, rm, rmdir, stat } from 'node:fs/promises';
 import path from 'node:path';
 import { and, asc, count, eq, gt, isNotNull, isNull } from 'drizzle-orm';
 import pLimit from 'p-limit';
@@ -291,10 +291,10 @@ async function keyOf(run: ThumbRun, file: ThumbFile): Promise<string | undefined
   }
 }
 
-/** Whether the store holds the file at `at`. */
+/** Whether the store holds the file at `at`. An empty file is none: a crash can leave one, and it would blank its content for every job. */
 const exists = (at: string): Promise<boolean> =>
-  access(at).then(
-    () => true,
+  stat(at).then(
+    (s) => s.isFile() && s.size > 0,
     () => false,
   );
 
