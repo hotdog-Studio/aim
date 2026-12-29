@@ -683,7 +683,7 @@ describe('the licence text of every shipped program (licenceFiles)', () => {
   });
 
   it('says in the top-level note that a version bump re-reads the licence texts with the programs, and in the Windows ffmpeg note why its texts are FFmpeg\'s', () => {
-    assert.match(manifest.note, /A version bump re-reads the licence texts with the programs: each text's URL names its version or commit, so its sha256 and size change too\./);
+    assert.match(manifest.note, /A version bump re-reads the licence texts with the programs: each text's URL names its version or commit, so a bump reads each text again at its new URL and checks its sha256 and size again; they change only when the text does\./);
     const { builtByNote } = toolsOf(manifest, 'win32-x64').ffmpeg;
     assert.match(builtByNote, /Its two licence texts are FFmpeg's, at the commit its sourceUrl names, because the zip's own licence file is not known here\./);
   });
