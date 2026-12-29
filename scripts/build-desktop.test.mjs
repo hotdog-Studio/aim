@@ -1222,6 +1222,13 @@ describe('the Linux build', () => {
     assert.equal(steps.includes('appimage'), false);
   });
 
+  it('never makes an AppImage of an app whose set has a copyright file that points to a common text the set lacks: the build fails naming the set, the package and the text', async () => {
+    const [kept] = shippedTools('linux-x64').perl.parts.map((part) => part.name);
+    const { input, calls } = linuxWorld({ break: (appDir) => put(path.join(appDir, 'resources', 'aim', 'tools', 'linux-x64', 'perl', 'usr', 'share', 'doc', kept, 'copyright'), 'see /usr/share/common-licenses/Artistic') });
+    await assert.rejects(buildDesktop({ ...input, options: optionsFor('x64') }), new RegExp(`the build is wrong \\(1 problem\\(s\\)\\):\\n {2}perl: ${kept}'s copyright file points to /usr/share/common-licenses/Artistic, which the set does not carry`));
+    assert.equal(calls.filter((c) => c.argv.includes('--prepackaged')).length, 0);
+  });
+
   it('fails on a wrong layout, saying each problem, and makes no AppImage', async () => {
     const { input, calls } = linuxWorld({ break: (appDir) => rmSync(path.join(appDir, 'resources', 'aim', 'tools', 'linux-x64', 'shipped-programs.txt')) });
     await assert.rejects(buildDesktop({ ...input, options: optionsFor('x64') }), /the build is wrong \(1 problem\(s\)\):\n {2}resources\/aim\/tools\/linux-x64\/shipped-programs\.txt is missing/);
