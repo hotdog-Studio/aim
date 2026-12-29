@@ -1,7 +1,8 @@
 import { requireCsrf, requireSession } from '../../../../../server/auth.ts';
 import { getDb } from '../../../../../server/db.ts';
 import { handle, json, readJson } from '../../../../../server/http.ts';
-import { SETTINGS_FILE_MAX_BYTES, SettingsFileReadBodySchema, readToList } from '../../../../../server/settings-file.ts';
+import { readToList } from '../../../../../server/settings-file-list.ts';
+import { SETTINGS_FILE_MAX_BYTES, SettingsFileReadBodySchema } from '../../../../../server/settings-file.ts';
 
 export const runtime = 'nodejs';
 
