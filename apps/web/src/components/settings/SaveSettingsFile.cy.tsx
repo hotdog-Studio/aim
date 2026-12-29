@@ -144,11 +144,8 @@ describe('<SaveSettingsFile>', () => {
   });
 
   it('cannot be closed while the file is being made: Cancel is off, Escape does nothing, and the file is still downloaded once, with the window still there', () => {
-    let release: () => void = () => undefined;
-    const gate = new Promise<void>((resolve) => {
-      release = resolve;
-    });
-    cy.intercept(POST, (req) => gate.then(() => req.reply({ body: { name: NAME, file: FILE, left_out: [], left_out_fields: [] } }))).as('save');
+    // The answer comes after a delay, long enough to try the window in the meantime and short enough to stay inside a command's time.
+    cy.intercept(POST, { delay: 2500, body: { name: NAME, file: FILE, left_out: [], left_out_fields: [] } }).as('save');
     stubDownload();
     mountWindow();
     cy.contains('button', 'Save').click();
@@ -157,7 +154,6 @@ describe('<SaveSettingsFile>', () => {
     pressEscape();
     cy.get('dialog[open]').should('be.visible');
     cy.get('@close').should('not.have.been.called');
-    cy.then(() => release());
     cy.wait('@save');
     cy.contains(`Saved as ${NAME}`).should('be.visible');
     cy.get('@create').should('have.been.calledOnce');

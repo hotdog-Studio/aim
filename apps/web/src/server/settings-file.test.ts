@@ -326,12 +326,13 @@ describe('saving to a file', () => {
   it('without keys: an item id that is a property name of every object is left out under its own key', async () => {
     await startStub();
     const odd = exporter('constructor', 'immich', 'Odd', 7, { url: 'http://odd.lan', api_key: SECRET });
-    const proto = exporter('__proto__', 'webhook', 'Proto', 8, { url: hookAddress });
+    const proto = exporter('__proto__', 'immich', 'Proto', 8, { url: 'http://proto.lan', api_key: SECRET });
     useDoc(docOf({ exporters: [immichHome, odd, proto] }));
     const left = ((await savedFile()).file as { body: { left_out: Record<string, string[]> } }).body.left_out;
     expect(Object.keys(left)).toEqual(['immich-home', 'constructor', '__proto__', 'hook']);
     expect(Object.hasOwn(left, '__proto__')).toBe(true);
     expect(left['constructor']).toEqual(['api_key']);
+    expect(Object.getOwnPropertyDescriptor(left, '__proto__')?.value).toEqual(['api_key']);
   });
 
   it('names the version dev when the build carries none, and the desktop packaging when the web runs in the desktop app', async () => {
