@@ -2009,12 +2009,13 @@ components:
         ticked: {type: boolean, description: Whether the box starts ticked.}
     SettingsFileCard:
       type: object
-      required: [id, mark, label, nickname, notes, tickable, ticked]
+      required: [id, mark, label, nickname, rules, notes, tickable, ticked]
       properties:
         id: {type: string}
         mark: {type: string, enum: [new, replaces, same, cannot_come_in]}
         label: {type: [string, 'null']}
         nickname: {type: [string, 'null']}
+        rules: {type: [object, 'null'], description: 'The rules of the card as the file has them, whole; the page trims them again as the ticks change.'}
         notes: {type: array, items: {type: string}, description: 'The names taken out of its rules and what follows, or why it cannot come in.'}
         tickable: {type: boolean}
         ticked: {type: boolean}

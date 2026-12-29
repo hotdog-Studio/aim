@@ -194,6 +194,7 @@ interface ListCard {
   mark: string;
   label: string | null;
   nickname: string | null;
+  rules: unknown;
   notes: string[];
   tickable: boolean;
   ticked: boolean;
@@ -503,7 +504,7 @@ describe('reading a file into a list', () => {
       ['OLD', 'replaces', true, false],
       ['SAME', 'same', false, false],
     ]);
-    expect(cards[1]).toMatchObject({ label: 'EOS', nickname: 'Body 1', notes: [] });
+    expect(cards[1]).toMatchObject({ label: 'EOS', nickname: 'Body 1', notes: [], rules: null });
     expect(cards[0]?.notes).toEqual(['cannot come in: rules refused']);
   });
 
@@ -518,6 +519,8 @@ describe('reading a file into a list', () => {
     s.calls.length = 0;
     const card = (await listOf(file, password)).cards[0];
     expect(card?.notes).toEqual(['"Old one" and "ghost" are taken out of its rules', 'it copies nothing here until a destination is set']);
+    // The card's rules as the file has them, whole, so the browser can trim them again as the ticks change.
+    expect(card?.rules).toEqual(rules);
     const trial = s.calls.find((call) => call.path === '/volumes/import')?.body as { cards: Array<{ rules: unknown }>; trial: boolean };
     expect(trial.trial).toBe(true);
     expect(trial.cards[0]?.rules).toEqual({ exporters: [], transforms: [] });

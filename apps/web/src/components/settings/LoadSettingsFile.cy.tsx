@@ -1,0 +1,415 @@
+import type { CardView, FileList, ItemView } from '../../server/settings-file-list.ts';
+import type { ApplyAnswer } from '../../server/settings-file-apply.ts';
+import { LoadSettingsFile } from './LoadSettingsFile.tsx';
+
+const READ = { method: 'POST', pathname: '/api/settings/file/read' };
+const APPLY = { method: 'POST', pathname: '/api/settings/file/apply' };
+
+/** What the person picks: the server reads it, so the spec only needs it to come back in the apply as it was. */
+const FILE = { head: { kind: 'aim-settings', format: 1, secrets: false }, body: { settings: {}, left_out: {}, cards: [] } };
+const LOCKED = { head: { kind: 'aim-settings', format: 1, secrets: true }, locked: { kdf: 'scrypt' } };
+
+const HERE = { exporters: ['old-here'], transforms: [] };
+
+function item(over: Partial<ItemView> & Pick<ItemView, 'list' | 'id' | 'name'>): ItemView {
+  return {
+    key: `${over.list}:${over.id}`,
+    type: 'folder',
+    mark: 'new',
+    sameName: false,
+    idTaken: false,
+    notes: [],
+    keys: [],
+    values: {},
+    tickable: true,
+    ticked: true,
+    ...over,
+  };
+}
+
+function card(over: Partial<CardView> & Pick<CardView, 'id'>): CardView {
+  return { mark: 'new', label: null, nickname: null, rules: null, notes: [], tickable: true, ticked: true, ...over };
+}
+
+const IMMICH = item({
+  list: 'exporters',
+  id: 'immich-home',
+  name: 'Immich (home)',
+  type: 'immich',
+  ticked: false,
+  keys: [{ path: 'api_key', label: 'API key', required: true }],
+  values: { url: 'http://immich.lan', concurrency: 4 },
+});
+const NAS = item({ list: 'exporters', id: 'nas', name: 'NAS folder', notes: ['comes in switched off: root is not on this machine'], values: { root: 'D:\\Photos' } });
+const RESTIC = item({ list: 'exporters', id: 'restic', name: 'Backup (restic)' });
+const OLD = item({ list: 'exporters', id: 'old-here', name: 'Old destination', mark: 'replaces', ticked: false });
+const PROXY = item({ list: 'transforms', id: 'proxy', name: 'Proxy copies', mark: 'same', tickable: false, ticked: false });
+const HEIC = item({ list: 'transforms', id: 'heic', name: 'HEIC to JPEG', notes: ['another one here has the same name'] });
+const NTFY = item({ list: 'notifiers', id: 'ntfy', name: 'Phone (ntfy)' });
+const BAD = item({ list: 'notifiers', id: 'bad', name: 'Broken notifier', mark: 'cannot_come_in', tickable: false, ticked: false, notes: ['cannot come in: Topic is empty'] });
+const READER = item({ list: 'sources', id: 'reader', name: 'Card reader', mark: 'not_on_system', tickable: false, ticked: false });
+const WIFI = item({ list: 'sources', id: 'wifi', name: 'Camera over Wi-Fi' });
+
+const A7 = card({ id: 'A7', label: 'SONY_A7', rules: { exporters: ['restic'] } });
+const A6 = card({ id: 'A6', nickname: 'SONY_A6', rules: { exporters: ['restic', 'old-here'] } });
+const B1 = card({ id: 'B1', nickname: 'Body 1' });
+const R6 = card({ id: 'R6', nickname: 'EOS_R6', mark: 'replaces', ticked: false });
+
+const LIST: FileList = {
+  head: { aim_version: '1.20.9', platform: 'win32', packaging: 'desktop', saved_at: '2026-12-28T10:30:00.000Z', secrets: false },
+  revision: 7,
+  items: [IMMICH, NAS, RESTIC, OLD, PROXY, HEIC, NTFY, BAD, READER, WIFI],
+  general: { mark: 'replaces', changes: ['unmount_when_done', 'thumb_size'] },
+  cards: [A7, A6, B1, R6],
+  errors: [],
+};
+
+/** The list of a locked file once opened: it holds the keys already, so no box asks for one. */
+const OPENED: FileList = { ...LIST, head: { ...LIST.head, secrets: true }, items: LIST.items.map((one) => ({ ...one, keys: [] })) };
+
+const APPLIED: ApplyAnswer = {
+  ok: true,
+  revision: 8,
+  reloaded: true,
+  came_in: ['exporters:nas', 'exporters:restic', 'general'],
+  switched_off: [{ key: 'exporters:nas', why: 'root is not on this machine' }],
+  left_out: [
+    { key: 'sources:reader', why: 'not on this system' },
+    { key: 'cards:A7', why: '"Backup (restic)" is taken out of its rules' },
+  ],
+  cards: { written: true, count: 3 },
+};
+
+function mountWindow(): void {
+  cy.mount(<LoadSettingsFile open onClose={cy.stub().as('close')} tz="UTC" here={HERE} onLoaded={cy.stub().as('loaded')} />);
+}
+
+function chooseFile(file: unknown = FILE): void {
+  cy.get('input[type=file]').selectFile({ contents: Cypress.Buffer.from(JSON.stringify(file)), fileName: 'aim-settings.json', mimeType: 'application/json' }, { force: true });
+}
+
+/** The window with `list` read from the chosen file. */
+function mountList(list: FileList = LIST): void {
+  cy.intercept(READ, { body: list }).as('read');
+  mountWindow();
+  chooseFile();
+  cy.wait('@read');
+  cy.get('dialog h4').should('exist');
+}
+
+const row = (name: string): string => `li[aria-label="${name}"]`;
+const tick = (name: string) => cy.get(row(name)).find('input[type=checkbox]').first();
+const loadButton = (label: string) => cy.contains('dialog button', label);
+
+describe('<LoadSettingsFile> picking the file', () => {
+  it('starts with a button that opens a hidden file input for json, and reads the file it is given', () => {
+    cy.intercept(READ, { body: LIST }).as('read');
+    mountWindow();
+    cy.contains('h3', 'Load settings from a file').should('be.visible');
+    cy.contains('button', 'Choose a file…').should('be.visible');
+    cy.get('input[type=file]').should('have.attr', 'accept', '.json,application/json').and('have.attr', 'aria-label', 'Settings file').and('not.be.visible');
+    chooseFile();
+    cy.wait('@read').its('request.body').should('deep.equal', { file: FILE });
+    cy.contains('h4', 'Destinations').should('be.visible');
+  });
+
+  it('sends a text that is not JSON as it is, so the server says what is wrong, and shows its words', () => {
+    cy.intercept(READ, { statusCode: 400, body: { error: 'file', message: 'This is not an AIM settings file' } }).as('read');
+    mountWindow();
+    cy.get('input[type=file]').selectFile({ contents: Cypress.Buffer.from('not json at all'), fileName: 'x.json' }, { force: true });
+    cy.wait('@read').its('request.body').should('deep.equal', { file: 'not json at all' });
+    cy.get('[role=alert]').should('contain.text', 'This is not an AIM settings file');
+    cy.contains('button', 'Choose a file…').should('be.visible');
+  });
+
+  it('asks a locked file for its password, says so when it is wrong, and reads it with the right one', () => {
+    cy.intercept(READ, (req) => {
+      const body = req.body as { password?: string };
+      if (body.password === undefined) req.reply({ statusCode: 400, body: { error: 'password' } });
+      else if (body.password === 'right one') req.reply({ body: OPENED });
+      else req.reply({ statusCode: 400, body: { error: 'locked', message: 'Wrong password, or the file is damaged' } });
+    }).as('read');
+    mountWindow();
+    chooseFile(LOCKED);
+    cy.contains('label', 'Password').find('input').should('have.attr', 'type', 'password').and('have.attr', 'autocomplete', 'off');
+    cy.contains('This file is locked').should('be.visible');
+    cy.contains('label', 'Password').find('input').type('wrong one');
+    cy.contains('button', 'Read the file').click();
+    cy.get('[role=alert]').should('contain.text', 'Wrong password, or the file is damaged');
+    cy.contains('h4', 'Destinations').should('not.exist');
+    cy.contains('label', 'Password').find('input').clear().type('right one');
+    cy.contains('button', 'Read the file').click();
+    cy.contains('h4', 'Destinations').should('be.visible');
+    cy.contains('with passwords and keys').should('be.visible');
+    cy.get('@read.all').then((calls) => {
+      const sent = (calls as unknown as Array<{ request: { body: { password?: string } } }>).map((call) => call.request.body.password);
+      expect(sent).to.deep.equal([undefined, 'wrong one', 'right one']);
+    });
+    cy.get('input[type=password]').should('not.exist');
+  });
+});
+
+describe('<LoadSettingsFile> the list', () => {
+  it('says where the file came from and warns to load only a file made or trusted', () => {
+    mountList();
+    cy.contains('From: AIM 1.20.9 on Windows, 2026-12-28, without passwords and keys').should('be.visible');
+    cy.contains('Only load a file you made or trust: a destination in it sends your photos where it says.').should('be.visible');
+  });
+
+  it('groups the items under their names, then the general settings, then the cards', () => {
+    mountList();
+    cy.get('dialog h4')
+      .then((h) => [...h].map((e) => e.textContent))
+      .should('deep.equal', ['Destinations', 'Transforms', 'Notifiers', 'Sources', 'General', 'Cards']);
+  });
+
+  it('gives every item its mark and its notes', () => {
+    mountList();
+    cy.get(row('Immich (home)')).should('contain.text', 'new').and('contain.text', 'API key is needed to load this');
+    cy.get(row('NAS folder')).should('contain.text', 'new').and('contain.text', 'comes in switched off: root is not on this machine');
+    cy.get(row('Old destination')).should('contain.text', 'replaces the one here');
+    cy.get(row('Proxy copies')).should('contain.text', 'already the same');
+    cy.get(row('HEIC to JPEG')).should('contain.text', 'another one here has the same name');
+    cy.get(row('Broken notifier')).should('contain.text', 'cannot come in: Topic is empty');
+    cy.get(row('Card reader')).should('contain.text', 'not on this system');
+  });
+
+  it('starts the tick boxes as the answer says, and gives none to what cannot come in', () => {
+    mountList();
+    for (const name of ['NAS folder', 'Backup (restic)', 'HEIC to JPEG', 'Phone (ntfy)', 'Camera over Wi-Fi']) tick(name).should('be.checked');
+    // The destination that needs a key cannot be ticked until the key is typed.
+    tick('Immich (home)').should('not.be.checked').and('be.disabled');
+    tick('Old destination').should('not.be.checked').and('be.enabled');
+    for (const name of ['Proxy copies', 'Broken notifier', 'Card reader']) cy.get(row(name)).find('input[type=checkbox]').should('not.exist');
+    cy.contains('li', 'General settings').find('input[type=checkbox]').should('not.be.checked');
+    loadButton('Load 5 items and 3 cards').should('be.enabled');
+  });
+
+  it('names the values the general settings would change, as the Settings page names them', () => {
+    mountList();
+
+    cy.contains('li', 'General settings').should('contain.text', 'changes 2 values: Unmount when done, Thumbnail size (px)');
+    cy.contains('li', 'General settings').find('input[type=checkbox]').check();
+    loadButton('Load 6 items and 3 cards').should('be.enabled');
+  });
+
+  it('leaves out the general settings when they are the same', () => {
+    mountList({ ...LIST, general: null });
+    cy.contains('h4', 'General').should('not.exist');
+  });
+
+  it('opens each item to its values, with no secret in them', () => {
+    mountList();
+    cy.get(row('Immich (home)')).contains('summary', 'See details').click();
+    cy.get(row('Immich (home)')).should('contain.text', 'url').and('contain.text', 'http://immich.lan').and('contain.text', 'concurrency');
+    cy.get(row('Immich (home)')).should('not.contain.text', 'api_key');
+  });
+
+  it('shows a key box for what needs one, which can be ticked only once it is filled', () => {
+    mountList();
+    tick('Immich (home)').should('be.disabled');
+    loadButton('Load 5 items and 3 cards').should('be.enabled');
+    cy.get(row('Immich (home)')).contains('label', 'API key').find('input').should('have.attr', 'type', 'password').and('have.attr', 'autocomplete', 'off');
+    cy.get(row('Immich (home)')).contains('label', 'API key').find('input').type('the key');
+    tick('Immich (home)').should('be.enabled').check();
+    loadButton('Load 6 items and 3 cards').should('be.enabled');
+    cy.get(row('Immich (home)')).contains('label', 'API key').find('input').clear();
+    tick('Immich (home)').should('be.disabled').and('not.be.checked');
+    loadButton('Load 5 items and 3 cards').should('be.enabled');
+  });
+
+  it('may leave a key box the item does not need empty', () => {
+    const optional = item({ list: 'notifiers', id: 'hook', name: 'Webhook', keys: [{ path: 'token', label: 'Token', required: false }] });
+    mountList({ ...LIST, items: [optional], cards: [] });
+    tick('Webhook').should('be.checked').and('be.enabled');
+    cy.get(row('Webhook')).contains('label', 'Token').find('input').should('have.value', '');
+    loadButton('Load 1 item and 0 cards').should('be.enabled');
+  });
+
+  it('folds the new cards into one line that opens to one tick box per card', () => {
+    mountList();
+    cy.contains('li', '3 new cards').scrollIntoView().should('be.visible');
+    cy.get(row('SONY_A7')).should('not.be.visible');
+    cy.contains('summary', 'See the cards').click();
+    for (const name of ['SONY_A7', 'SONY_A6', 'Body 1']) tick(name).should('be.checked');
+    cy.get(row('EOS_R6')).should('contain.text', 'replaces what is set here');
+    tick('EOS_R6').should('not.be.checked');
+    tick('Body 1').uncheck();
+    loadButton('Load 5 items and 2 cards').should('be.enabled');
+    cy.contains('li', '3 new cards').find('input[type=checkbox]').first().check();
+    loadButton('Load 5 items and 3 cards').should('be.enabled');
+    cy.contains('li', '3 new cards').find('input[type=checkbox]').first().uncheck();
+    loadButton('Load 5 items and 0 cards').should('be.enabled');
+  });
+
+  it('follows the ticks in a card’s note: a destination left out is taken out of its rules, and the card copies nothing until set', () => {
+    mountList();
+    cy.contains('summary', 'See the cards').click();
+    cy.get(row('SONY_A7')).should('not.contain.text', 'is taken out of its rules');
+    tick('Backup (restic)').uncheck();
+    cy.get(row('SONY_A7')).should('contain.text', '"Backup (restic)" is taken out of its rules').and('contain.text', 'copies nothing here until set');
+    cy.get(row('SONY_A6')).should('contain.text', '"Backup (restic)" is taken out of its rules').and('not.contain.text', 'copies nothing here until set');
+    cy.get(row('Body 1')).should('not.contain.text', 'is taken out');
+    cy.contains('li', '3 new cards').should('contain.text', '2 with names taken out of their rules');
+    tick('Backup (restic)').check();
+    cy.get(row('SONY_A7')).should('not.contain.text', 'is taken out of its rules');
+    cy.contains('li', '3 new cards').should('not.contain.text', 'taken out of their rules');
+  });
+
+  it('counts a destination that is here already, so a card’s name for it stays', () => {
+    mountList();
+    cy.contains('summary', 'See the cards').click();
+    tick('Backup (restic)').uncheck();
+    cy.get(row('SONY_A6')).should('contain.text', '"Backup (restic)" is taken out of its rules').and('not.contain.text', 'old-here');
+  });
+
+  it('shows the list’s own words on a card that cannot come in', () => {
+    const bad = card({ id: 'BAD', nickname: 'Bad card', mark: 'cannot_come_in', tickable: false, ticked: false, notes: ['cannot come in: rules refused'] });
+    mountList({ ...LIST, cards: [A7, bad] });
+    cy.get(row('Bad card')).should('contain.text', 'cannot come in: rules refused');
+    cy.get(row('Bad card')).find('input[type=checkbox]').should('not.exist');
+  });
+
+  it('puts what the checks found on no item above the items, and will not load while any is there', () => {
+    mountList({ ...LIST, errors: ['Poll interval must be at least 1'] });
+    cy.contains("This machine's settings do not pass their checks; fix them on the Settings page, then load the file again:").should('be.visible');
+    cy.contains('li', 'Poll interval must be at least 1').should('be.visible');
+    loadButton('Load 5 items and 3 cards').should('be.disabled');
+  });
+});
+
+describe('<LoadSettingsFile> loading', () => {
+  it('posts the file, the revision, exactly the ticked keys and the typed keys, then shows what came in, what came in switched off and what was left out', () => {
+    cy.intercept(APPLY, { body: APPLIED }).as('apply');
+    mountList();
+    cy.get(row('Immich (home)')).contains('label', 'API key').find('input').type('the key');
+    tick('Immich (home)').check();
+    tick('Backup (restic)').uncheck();
+    cy.contains('li', 'General settings').find('input[type=checkbox]').check();
+    cy.contains('summary', 'See the cards').click();
+    tick('Body 1').uncheck();
+    loadButton('Load 6 items and 2 cards').click();
+    cy.wait('@apply').its('request.body').should('deep.equal', {
+      file: FILE,
+      revision: 7,
+      ticked: {
+        items: ['exporters:immich-home', 'exporters:nas', 'transforms:heic', 'notifiers:ntfy', 'sources:wifi'],
+        general: true,
+        cards: ['A7', 'A6'],
+      },
+      keys: { 'exporters:immich-home': { api_key: 'the key' } },
+    });
+    cy.contains('h4', 'Came in').should('be.visible');
+    cy.contains('h4', 'Came in switched off').should('be.visible');
+    cy.contains('h4', 'Left out').should('be.visible');
+    cy.contains('li', 'Backup (restic)').should('exist');
+    cy.contains('li', 'General').should('exist');
+    cy.contains('li', '3 cards').should('exist');
+    cy.contains('li', 'NAS folder: root is not on this machine').should('be.visible');
+    cy.contains('li', 'Card reader: not on this system').should('be.visible');
+    cy.contains('li', 'SONY_A7: "Backup (restic)" is taken out of its rules').should('be.visible');
+    cy.get('@loaded').should('have.been.calledOnce');
+    cy.contains('h4', 'Destinations').should('not.exist');
+    cy.contains('dialog button', 'Close').click();
+    cy.get('@close').should('have.been.calledOnce');
+  });
+
+  it('sends the password of a locked file with the apply, and holds no password box once it has moved on', () => {
+    cy.intercept(READ, (req) => {
+      if ((req.body as { password?: string }).password === 'right one') req.reply({ body: OPENED });
+      else req.reply({ statusCode: 400, body: { error: 'password' } });
+    }).as('read');
+    cy.intercept(APPLY, { body: APPLIED }).as('apply');
+    mountWindow();
+    chooseFile(LOCKED);
+    cy.contains('label', 'Password').find('input').type('right one');
+    cy.contains('button', 'Read the file').click();
+    cy.contains('h4', 'Destinations').should('be.visible');
+    loadButton('Load 5 items and 3 cards').click();
+    cy.wait('@apply').its('request.body.password').should('equal', 'right one');
+    cy.contains('h4', 'Came in').should('be.visible');
+    cy.get('input[type=password]').should('not.exist');
+  });
+
+  it('says what the cards came to when they were not written, with the server’s message', () => {
+    const message = 'The settings came in; the cards did not. Load the file again for the cards.';
+    cy.intercept(APPLY, { body: { ...APPLIED, cards: { written: false, count: 3 }, message } }).as('apply');
+    mountList();
+    loadButton('Load 5 items and 3 cards').click();
+    cy.get('[role=alert]').should('contain.text', message);
+    cy.contains('li', '3 cards').should('not.exist');
+  });
+
+  it('shows the new list, with the line that says the settings changed, when the answer is stale, and keeps the ticks it still has', () => {
+    const fresh: FileList = { ...LIST, revision: 9, items: LIST.items.filter((one) => one.id !== 'restic') };
+    cy.intercept(APPLY, { statusCode: 409, body: { error: 'stale', list: fresh } }).as('apply');
+    mountList();
+    tick('Old destination').check();
+    tick('NAS folder').uncheck();
+    loadButton('Load 5 items and 3 cards').click();
+    cy.wait('@apply');
+    cy.contains('The settings changed meanwhile; here is the list again').scrollIntoView().should('be.visible');
+    cy.get(row('Backup (restic)')).should('not.exist');
+    tick('Old destination').should('be.checked');
+    tick('NAS folder').should('not.be.checked');
+    tick('HEIC to JPEG').should('be.checked');
+    cy.get('@loaded').should('not.have.been.called');
+    cy.intercept(APPLY, { body: APPLIED }).as('again');
+    loadButton('Load 4 items and 3 cards').click();
+    cy.wait('@again').its('request.body.revision').should('equal', 9);
+  });
+
+  it('shows each reason the checks gave on its row as "cannot come in", and the rest above the items, with nothing loaded', () => {
+    cy.intercept(APPLY, {
+      statusCode: 400,
+      body: {
+        error: 'validation',
+        items: [{ key: 'exporters:nas', errors: ['Root is not a folder', 'Root is empty'] }],
+        cards: [{ id: 'A7', errors: ['rules refused'] }],
+        errors: [{ path: 'general.thumb_size', message: 'Thumbnail size is too small' }],
+      },
+    }).as('apply');
+    mountList();
+    cy.contains('summary', 'See the cards').click();
+    loadButton('Load 5 items and 3 cards').click();
+    cy.wait('@apply');
+    cy.get(row('NAS folder')).should('contain.text', 'cannot come in: Root is not a folder').and('contain.text', 'cannot come in: Root is empty');
+    cy.get(row('SONY_A7')).should('contain.text', 'cannot come in: rules refused');
+    cy.contains("This machine's settings do not pass their checks; fix them on the Settings page, then load the file again:").scrollIntoView().should('be.visible');
+    cy.contains('li', 'Thumbnail size is too small').should('be.visible');
+    cy.contains('Nothing was loaded').scrollIntoView().should('be.visible');
+    cy.get('@loaded').should('not.have.been.called');
+    cy.contains('h4', 'Came in').should('not.exist');
+  });
+
+  it('shows why a load could not be made when the service did not answer, and keeps the list', () => {
+    cy.intercept(APPLY, { statusCode: 503, body: { error: 'Import service restarting' } }).as('apply');
+    mountList();
+    loadButton('Load 5 items and 3 cards').click();
+    cy.get('[role=alert]').should('contain.text', 'Import service restarting');
+    cy.get(row('NAS folder')).scrollIntoView().should('be.visible');
+    loadButton('Load 5 items and 3 cards').should('be.enabled');
+  });
+
+  it('closes on Cancel without sending anything', () => {
+    cy.intercept(APPLY, { body: APPLIED }).as('apply');
+    mountList();
+    cy.contains('dialog button', 'Cancel').click();
+    cy.get('@close').should('have.been.calledOnce');
+    cy.get('@apply.all').should('have.length', 0);
+  });
+
+  for (const scheme of ['light', 'dark'] as const) {
+    it(`passes axe with the list, and with what came in, ${scheme}`, () => {
+      cy.emulateColorScheme(scheme);
+      cy.intercept(APPLY, { body: APPLIED }).as('apply');
+      mountList();
+      cy.contains('summary', 'See the cards').click();
+      cy.get(row('Immich (home)')).contains('summary', 'See details').click();
+      cy.checkA11y();
+      loadButton('Load 5 items and 3 cards').click();
+      cy.contains('h4', 'Came in').should('be.visible');
+      cy.checkA11y();
+    });
+  }
+});

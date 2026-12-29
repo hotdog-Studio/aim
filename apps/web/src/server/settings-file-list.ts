@@ -2,6 +2,7 @@ import type { z } from 'zod';
 import type { Db } from '@aim/core/db';
 import { HttpError } from '@aim/core/events';
 import type { ToolView } from '@aim/core/events';
+import type { CardRules } from '@aim/core/rules';
 import { stripSecrets } from '@aim/core/secrets';
 import type { JsonSchema } from '@aim/core/secrets';
 import type { AppSettings } from '@aim/core/settings';
@@ -33,6 +34,8 @@ export interface CardView extends Omit<CardMark, 'mark'> {
   mark: CardMark['mark'] | 'cannot_come_in';
   label: string | null;
   nickname: string | null;
+  /** The rules as the file has them, whole: the browser trims them again as the ticks change. */
+  rules: CardRules | null;
   notes: string[];
   tickable: boolean;
   ticked: boolean;
@@ -121,6 +124,7 @@ function cardViews(ctx: Context, marks: readonly CardMark[], written: readonly C
       mark: problem === undefined ? mark.mark : 'cannot_come_in',
       label: card?.label ?? null,
       nickname: card?.nickname ?? null,
+      rules: card?.rules ?? null,
       notes: [...(card === undefined || mine === undefined ? [] : trimNotes(ctx, card, mine)), ...(problem === undefined ? [] : [`cannot come in: ${problem}`])],
       tickable,
       ticked: tickable && mark.mark === 'new',

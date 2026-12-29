@@ -92,18 +92,70 @@ describe('<SettingsPage>', () => {
       });
   });
 
-  it('shows the six sections in order, says when changes apply, and starts with nothing to save', () => {
+  it('shows the seven sections in order, says when changes apply, and starts with nothing to save', () => {
     mount();
     cy.contains('h1', 'Settings');
     cy.contains('Changes apply to the next job.').should('be.visible');
     cy.get('h2')
       .then((h) => [...h].map((e) => e.textContent))
-      .should('deep.equal', ['Import behaviour', 'Sources', 'Pipeline', 'Notifications', 'Tools', 'Account and storage']);
+      .should('deep.equal', ['Import behaviour', 'Sources', 'Pipeline', 'Notifications', 'Settings file', 'Tools', 'Account and storage']);
     for (const title of ['Import behaviour', 'Sources', 'Pipeline', 'Notifications']) {
       cy.get(section(title)).contains('button', 'Save').should('be.disabled');
     }
     cy.get(section('Notifications')).should('contain.text', 'No notifiers yet.');
     cy.get(section('Pipeline')).find('li[aria-label="Old"]').should('contain.text', 'Unknown exporter type "gone"');
+  });
+
+  it('holds the settings file buttons back while a section has unsaved changes, and gives them back once it is saved', () => {
+    cy.intercept(PUT, { body: { ok: true, reloaded: true, revision: REVISION + 1 } }).as('put');
+    mount();
+    cy.get(section('Settings file')).contains('button', 'Save to a file…').should('be.enabled');
+    cy.get(section('Settings file')).contains('button', 'Load from a file…').should('be.enabled');
+    cy.get(section('Import behaviour')).contains('label', 'Poll interval').find('input').clear().type('7');
+    cy.get(section('Settings file')).contains('button', 'Save to a file…').should('be.disabled');
+    cy.get(section('Settings file')).contains('button', 'Load from a file…').should('be.disabled');
+    cy.get(section('Settings file')).should('contain.text', 'Save or undo the changes above first');
+    cy.get(section('Import behaviour')).contains('button', 'Save').click();
+    cy.wait('@put');
+    cy.get(section('Settings file')).contains('button', 'Save to a file…').should('be.enabled');
+    cy.get(section('Settings file')).should('not.contain.text', 'Save or undo the changes above first');
+  });
+
+  it('reads the document again after a load, so the sections show what came in', () => {
+    const loaded: AppSettings = AppSettingsSchema.parse({
+      exporters: [
+        { id: 'nas', type: 'folder', name: 'NAS', order: 0, config: { root: '/mnt/nas' } },
+        { id: 'new-one', type: 'folder', name: 'Loaded destination', order: 1, config: { root: '/mnt/loaded' } },
+      ],
+    });
+    cy.intercept('POST', '/api/settings/file/read', {
+      body: {
+        head: { aim_version: '1.20.9', platform: 'linux', packaging: 'server', saved_at: '2026-12-28T10:00:00.000Z', secrets: false },
+        revision: REVISION,
+        items: [
+          {
+            key: 'exporters:new-one', list: 'exporters', id: 'new-one', type: 'folder', name: 'Loaded destination', mark: 'new', sameName: false, idTaken: false,
+            notes: [], keys: [], values: {}, tickable: true, ticked: true,
+          },
+        ],
+        general: null,
+        cards: [],
+        errors: [],
+      },
+    });
+    cy.intercept('POST', '/api/settings/file/apply', {
+      body: { ok: true, revision: REVISION + 1, reloaded: true, came_in: ['exporters:new-one'], switched_off: [], left_out: [], cards: { written: true, count: 0 } },
+    }).as('apply');
+    stored(loaded);
+    mount();
+    cy.get(section('Pipeline')).find('li[aria-label="Loaded destination"]').should('not.exist');
+    cy.get(section('Settings file')).contains('button', 'Load from a file…').click();
+    cy.get('input[type=file]').selectFile({ contents: Cypress.Buffer.from('{}'), fileName: 'aim-settings.json' }, { force: true });
+    cy.contains('dialog button', 'Load 1 item and 0 cards').click();
+    cy.wait('@apply');
+    cy.wait('@get');
+    cy.contains('dialog h4', 'Came in').should('be.visible');
+    cy.get(section('Pipeline')).find('li[aria-label="Loaded destination"]').should('exist');
   });
 
   it('lists what the worker repaired in the stored settings above the sections', () => {

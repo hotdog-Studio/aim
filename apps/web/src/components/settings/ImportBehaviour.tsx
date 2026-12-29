@@ -94,3 +94,11 @@ export function ImportBehaviour({
     </div>
   );
 }
+
+/** The settings the page names that this form does not show, by the words a line about them uses. */
+const OTHER_LABELS: Readonly<Record<string, string>> = { extensions: 'Extensions', inbox_events: 'Notification events' };
+
+/** What the Settings page calls a general setting, for a line that names the ones a load would change; the key itself when it has no name. */
+export function generalLabel(key: string): string {
+  return [...FLAGS, ...NUMBERS].find((field) => field.key === key)?.label ?? OTHER_LABELS[key] ?? key;
+}

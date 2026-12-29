@@ -43,6 +43,7 @@ import { NotifierInstanceForm } from './NotifierInstanceForm.tsx';
 import { DesktopAppSection } from './DesktopAppSection.tsx';
 import { PipelineList } from './PipelineList.tsx';
 import { RootPicker } from './RootPicker.tsx';
+import { SettingsFileSection } from './SettingsFileSection.tsx';
 import type { Widgets } from './SchemaForm.tsx';
 import { SourceList } from './SourceList.tsx';
 import { ToolsSection } from './ToolsSection.tsx';
@@ -77,14 +78,19 @@ const WORKER_DOWN = 'Not saved: the worker is unreachable. Try again.';
 /** Nothing is sent when the stored document cannot be read first. */
 const NOT_READ = 'Not saved: could not read the current settings. Try again.';
 
-/** The stored document as `GET /api/settings` answers it now, in pipeline order; undefined when it cannot be read. */
-async function currentSettings(): Promise<AppSettings | undefined> {
+/** The stored document and its revision as `GET /api/settings` answers them now, the document in pipeline order; undefined when they cannot be read. */
+async function storedDocument(): Promise<{ settings: AppSettings; revision: number } | undefined> {
   try {
-    const { settings } = await api<MaskedSettings>('/api/settings');
-    return inPipelineOrder(settings);
+    const { settings, revision } = await api<MaskedSettings>('/api/settings');
+    return { settings: inPipelineOrder(settings), revision };
   } catch {
     return undefined;
   }
+}
+
+/** The stored document as `GET /api/settings` answers it now, in pipeline order; undefined when it cannot be read. */
+async function currentSettings(): Promise<AppSettings | undefined> {
+  return (await storedDocument())?.settings;
 }
 
 /** The 409 a PUT answers when its revision is behind: `{ error: 'stale', settings, revision }`, as the result; undefined for any other error. */
@@ -262,7 +268,7 @@ const NO_TOOLS: readonly ToolView[] = [];
 
 /**
  * Settings (`/settings`): Import behaviour, the sources, the pipeline, notifications, each saved on its own,
- * and the account. A section's Save PUTs the whole document: the stored one, read just before,
+ * the settings file (save the set-up to a file, load one) and the account. A section's Save PUTs the whole document: the stored one, read just before,
  * with that section's edits, so another section's unsaved edits never go with it. The document is checked
  * against the schema first; a refusal's errors show under the section's fields and the rest,
  * with a "Not saved." line, by its Save. Saves wait for each other. A save also sends the
@@ -337,6 +343,12 @@ export function SettingsPage({
    * the request was in flight are in the drafts already, so they stay.
    */
   function reloadFrom(section: SectionName, theirs: AppSettings, newRevision: number): void {
+    takeStored(theirs, newRevision);
+    setOutcomes({ [section]: { kind: 'stale' } });
+  }
+
+  /** Every section takes `theirs` (with the user's unsaved edits kept where the server did not change the same key), and the revision. */
+  function takeStored(theirs: AppSettings, newRevision: number): void {
     const server = inPipelineOrder(theirs);
     setGeneral((now) => mergeEdits(generalFormOf(doc.general), now, generalFormOf(server.general)));
     setSources((now) => mergeEdits(doc.sources, now, server.sources));
@@ -345,7 +357,12 @@ export function SettingsPage({
     setInbox((now) => mergeEdits(doc.general.inbox_events, now, server.general.inbox_events));
     setDoc(server);
     setRevision(newRevision);
-    setOutcomes({ [section]: { kind: 'stale' } });
+  }
+
+  /** A load put items in the stored settings: the page reads the document again, so every section shows them. */
+  async function reloadAfterLoad(): Promise<void> {
+    const stored = await storedDocument();
+    if (stored !== undefined) takeStored(stored.settings, stored.revision);
   }
 
   /**
@@ -405,6 +422,12 @@ export function SettingsPage({
     const last = outcomes[section];
     return last?.kind === 'refused' ? last.errors : [];
   };
+  const unsaved = {
+    general: !sameJson(general, generalFormOf(doc.general)),
+    sources: !sameJson(sources, doc.sources),
+    pipeline: !sameJson(pipeline, pipelineOf(doc)),
+    notifiers: !sameJson(notifiers, doc.notifiers) || !sameJson(inbox, doc.general.inbox_events),
+  };
   const sectionProps = (section: SectionName, dirty: boolean) => ({
     dirty,
     busy: saving === section,
@@ -455,7 +478,7 @@ export function SettingsPage({
       <DesktopAppSection authDisabled={authDisabled} tz={tz} />
       <SettingsSection
         title="Import behaviour"
-        {...sectionProps('general', !sameJson(general, generalFormOf(doc.general)))}
+        {...sectionProps('general', unsaved.general)}
         onSave={() =>
           void save(
             'general',
@@ -472,7 +495,7 @@ export function SettingsPage({
       <SettingsSection
         title="Sources"
         showWarnings
-        {...sectionProps('sources', !sameJson(sources, doc.sources))}
+        {...sectionProps('sources', unsaved.sources)}
         onSave={() =>
           void save(
             'sources',
@@ -495,7 +518,7 @@ export function SettingsPage({
       <SettingsSection
         title="Pipeline"
         showWarnings
-        {...sectionProps('pipeline', !sameJson(pipeline, pipelineOf(doc)))}
+        {...sectionProps('pipeline', unsaved.pipeline)}
         onSave={() =>
           void save('pipeline', (stored) => ({ ...stored, ...pipeline }), pipelineClaims(pipeline, plugins, registered), (saved) =>
             setPipeline(afterSave(pipeline, pipelineOf(saved))),
@@ -514,7 +537,7 @@ export function SettingsPage({
       </SettingsSection>
       <SettingsSection
         title="Notifications"
-        {...sectionProps('notifiers', !sameJson(notifiers, doc.notifiers) || !sameJson(inbox, doc.general.inbox_events))}
+        {...sectionProps('notifiers', unsaved.notifiers)}
         onSave={() =>
           void save(
             'notifiers',
@@ -558,6 +581,12 @@ export function SettingsPage({
         )}
         <AddInstance kind="notifier" plugins={plugins} onAdd={(p) => changeNotifiers([...notifiers, newNotifier(p)])} />
       </SettingsSection>
+      <SettingsFileSection
+        unsaved={Object.values(unsaved).some(Boolean)}
+        tz={tz}
+        here={{ exporters: doc.exporters.map((one) => one.id), transforms: doc.transforms.map((one) => one.id) }}
+        onLoaded={reloadAfterLoad}
+      />
       <ToolsSection tools={tools} toolsChecked={toolsChecked} toolsError={toolsError} plugins={plugins} />
       <div id={ACCOUNT_ANCHOR}>
         <AccountSection username={username} envUser={envUser} authDisabled={authDisabled} />
