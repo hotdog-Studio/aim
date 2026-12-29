@@ -1,7 +1,7 @@
 import { z } from 'zod';
 import { CardRulesSchema, trimRules } from './rules.ts';
 import type { CardRules, PresentInstances } from './rules.ts';
-import { copySecrets, secretPaths, stripSecrets } from './secrets.ts';
+import { copyLeftOut, leftOutPaths, stripLeftOut } from './secrets.ts';
 import type { JsonSchema } from './secrets.ts';
 import { AppSettingsSchema, GeneralSettingsSchema } from './settings.ts';
 import type { AppSettings, ExporterInstance, GeneralSettings, NotifierInstance, SourceInstance, TransformInstance } from './settings.ts';
@@ -136,13 +136,13 @@ function deepEqual(a: unknown, b: unknown): boolean {
 }
 
 /**
- * What "the same" compares: every value of the item but its place (`order`), the config without its secret fields when `schema` is given
- * (a file that holds no secrets is compared with what is here without them).
+ * What "the same" compares: every value of the item but its place (`order`), the config without the fields a file without secrets leaves
+ * out (secret ones and those marked `omit_from_file`) when `schema` is given: such a file is compared with what is here without them.
  */
 function comparable(item: Item, schema: JsonSchema | undefined): Record<string, unknown> {
   const copy: Record<string, unknown> = { ...item };
   delete copy.order;
-  if (schema !== undefined) copy.config = stripSecrets(item.config, schema);
+  if (schema !== undefined) copy.config = stripLeftOut(item.config, schema);
   return copy;
 }
 
@@ -287,11 +287,11 @@ function setAt(config: Record<string, unknown>, path: readonly string[], value: 
   if (last !== undefined) node[last] = value;
 }
 
-/** `config` with each typed key set at its path, for the paths that are single secret fields of the type's schema (no list or record). */
+/** `config` with each typed key set at its path, for the paths a file without secrets leaves out that are single fields of the type's schema (no list or record). */
 function withTypedKeys(config: Record<string, unknown>, typed: Record<string, string> | undefined, schema: JsonSchema): Record<string, unknown> {
   const copy = structuredClone(config);
   if (typed === undefined) return copy;
-  for (const path of secretPaths(schema)) {
+  for (const path of leftOutPaths(schema)) {
     const dotted = path.join('.');
     const value = Object.hasOwn(typed, dotted) ? typed[dotted] : undefined;
     if (value !== undefined && value !== '' && path.length > 0 && !path.includes('*')) setAt(copy, path, value);
@@ -309,7 +309,7 @@ interface Picked<T> {
 
 function replacing<T extends Item>(list: ItemList, here: T, picked: Picked<T>, ctx: MergeContext): T {
   const { item, schema } = picked;
-  const config = ctx.file.secrets ? structuredClone(item.config) : copySecrets(here.config, item.config, schema);
+  const config = ctx.file.secrets ? structuredClone(item.config) : copyLeftOut(here.config, item.config, schema);
   const place = 'order' in here ? { order: here.order } : {};
   const enabled = ctx.opts.switchOff.has(itemKey(list, item.id)) ? false : item.enabled;
   return { ...structuredClone(item), ...place, enabled, config };
@@ -354,7 +354,8 @@ export function mergeSettings(
   choice: MergeChoice,
   opts: MergeOptions,
 ): { settings: AppSettings; ids: Record<string, string> } {
-  const ids: Record<string, string> = {};
+  // No prototype: an id from a file such as `__proto__` is a key like any other, never the object's own prototype.
+  const ids: Record<string, string> = Object.create(null) as Record<string, string>;
   const ctx: MergeContext = {
     file,
     ticked: new Set(choice.items),
@@ -409,4 +410,71 @@ export function cardsToWrite(
       const { rules, taken } = trimRules(renamed(card.rules, ids), present);
       return { card: { ...card, rules }, taken };
     });
+}
+
+// ── What a file's item does to files, and where it points ───────────────────
+
+/** What an after-import rule does that a person did not ask for by loading a file: it takes the files away from where they were imported from. */
+export type RemovingAfterImport = 'move' | 'delete';
+
+/** `value` when it is the after-import rule `move` or `delete`; `keep`, no rule and anything else are undefined. */
+export function removingAfterImport(value: unknown): RemovingAfterImport | undefined {
+  return value === 'move' || value === 'delete' ? value : undefined;
+}
+
+/**
+ * What the item of a file does to its files after an import, when it takes them away: a source's `after_import` setting (a drop folder's).
+ * Only a source has one, and a file item that is not a source has none whatever its config holds.
+ */
+export function itemRemovesFiles(list: ItemList, config: Record<string, unknown>): RemovingAfterImport | undefined {
+  return list === 'sources' ? removingAfterImport(config['after_import']) : undefined;
+}
+
+/** The segment standing for every element of a list in a path through a schema. */
+const EACH = '*';
+const BRANCHES = ['anyOf', 'oneOf', 'allOf'] as const;
+
+/** The schema's paths (segments, `*` for each element of a list) to every string it marks `widget: 'dir'` or `'file'`: a folder or a file on the machine. */
+function fileFieldPaths(node: unknown, at: string[] = []): string[][] {
+  if (!isRecord(node)) return [];
+  if (node['widget'] === 'dir' || node['widget'] === 'file') return [at];
+  const props = node['properties'];
+  const ofProps = isRecord(props) ? Object.entries(props).flatMap(([key, sub]) => fileFieldPaths(sub, [...at, key])) : [];
+  const ofBranches = BRANCHES.flatMap((branch) => {
+    const list = node[branch];
+    return Array.isArray(list) ? list.flatMap((sub) => fileFieldPaths(sub, at)) : [];
+  });
+  const ofItems = node['items'] === undefined ? [] : fileFieldPaths(node['items'], [...at, EACH]);
+  return [...ofProps, ...ofBranches, ...ofItems];
+}
+
+/** The values at `segments` in `value`, each with its dotted field (a list's elements by index). */
+function valuesAt(value: unknown, segments: readonly string[], field: readonly string[] = []): Array<{ field: string; value: unknown }> {
+  const [seg, ...rest] = segments;
+  if (seg === undefined) return [{ field: field.join('.'), value }];
+  if (seg === EACH) return Array.isArray(value) ? value.flatMap((v, i) => valuesAt(v, rest, [...field, String(i)])) : [];
+  return isRecord(value) && Object.hasOwn(value, seg) ? valuesAt(value[seg], rest, [...field, seg]) : [];
+}
+
+/** Every folder or file field of `config` (the fields `schema` marks `widget: 'dir'` or `'file'`) that is set, each with its dotted field and its value. */
+export function fileFieldValues(config: Record<string, unknown>, schema: JsonSchema): Array<{ field: string; value: unknown }> {
+  return fileFieldPaths(schema).flatMap((segments) => valuesAt(config, segments));
+}
+
+/**
+ * Whether a folder or file value names another machine's share: `\\server\share…` or `//server/share…`, and the long forms of those,
+ * `\\?\UNC\server\share…` and `\\.\UNC\…`. A drive path in the long form (`\\?\C:\…`) is on this machine. The same on every platform: on
+ * Windows looking such a path up contacts the machine, and on Linux it is not a folder of this one either. Pure string work.
+ */
+export function isNetworkPath(value: string): boolean {
+  const text = value.trim();
+  if (!/^[\\/]{2}/.test(text)) return false;
+  const rest = text.slice(2);
+  if (!/^[?.][\\/]/.test(rest)) return true;
+  return /^[?.][\\/]UNC(?:[\\/]|$)/i.test(rest);
+}
+
+/** The values of the folder and file fields of `config` that are a network folder, each as the config has it. */
+export function networkFolders(config: Record<string, unknown>, schema: JsonSchema): string[] {
+  return fileFieldValues(config, schema).flatMap(({ value }) => (typeof value === 'string' && isNetworkPath(value) ? [value] : []));
 }

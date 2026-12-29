@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { UNKNOWN_CONFIG_SCHEMA, copySecrets, isMasked, maskConfig, maskSecret, mergeMaskedConfig, secretPaths, stripSecrets } from './secrets.ts';
+import { UNKNOWN_CONFIG_SCHEMA, copyLeftOut, copySecrets, fileOnlyPaths, isMasked, leftOutPaths, maskConfig, maskSecret, mergeMaskedConfig, secretPaths, stripLeftOut, stripSecrets } from './secrets.ts';
 
 const schema = z.toJSONSchema(z.object({ url: z.string(), api_key: z.string().meta({ secret: true }) }));
 
@@ -209,5 +209,47 @@ describe('copySecrets: the secret fields of one config set in another', () => {
   it('copies every string of a type nobody describes', () => {
     const from = { url: 'u', auth: { token: 'tok' }, headers: ['h1', 'h2'] };
     expect(copySecrets(from, {}, UNKNOWN_CONFIG_SCHEMA)).toEqual(from);
+  });
+});
+
+describe('the settings file leaves out the fields marked omit_from_file as well as the secret ones', () => {
+  const marked = z.toJSONSchema(
+    z.object({
+      url: z.string().meta({ omit_from_file: true }),
+      server: z.string(),
+      token: z.string().meta({ secret: true }),
+      nested: z.object({ topic: z.string().meta({ omit_from_file: true }), level: z.number() }),
+    }),
+    { io: 'input' },
+  ) as Record<string, unknown>;
+
+  it('finds the marked fields beside the secret ones, and secretPaths still finds only the secret ones', () => {
+    expect(leftOutPaths(marked)).toEqual([['url'], ['token'], ['nested', 'topic']]);
+    expect(secretPaths(marked)).toEqual([['token']]);
+    expect(fileOnlyPaths(marked)).toEqual([['url'], ['nested', 'topic']]);
+  });
+
+  it('strips them, and stripSecrets keeps them: only the settings file reads the mark', () => {
+    const config = { url: 'https://hook.lan/h/TOKEN?token=TOKEN', server: 'https://ntfy.sh', token: 't', nested: { topic: 'my-topic', level: 2 } };
+    expect(stripLeftOut(config, marked)).toEqual({ server: 'https://ntfy.sh', nested: { level: 2 } });
+    expect(stripSecrets(config, marked)).toEqual({ url: config.url, server: config.server, nested: config.nested });
+    expect(maskConfig(config, marked)).toEqual({ ...config, token: '••••' });
+  });
+
+  it('copies them from the other config, as a secret is copied', () => {
+    const from = { url: 'https://here.lan/h/KEY', server: 'https://here', token: 'own', nested: { topic: 'here-topic', level: 1 } };
+    const to = { server: 'https://file', nested: { level: 2 } };
+    expect(copyLeftOut(from, to, marked)).toEqual({ url: from.url, server: 'https://file', token: 'own', nested: { topic: 'here-topic', level: 2 } });
+    expect(copySecrets(from, to, marked)).toEqual({ server: 'https://file', token: 'own', nested: { level: 2 } });
+  });
+
+  it('counts a mark on one branch of a union', () => {
+    const union = z.toJSONSchema(z.object({ topic: z.union([z.string().meta({ omit_from_file: true }), z.null()]) }), { io: 'input' }) as Record<string, unknown>;
+    expect(leftOutPaths(union)).toEqual([['topic']]);
+  });
+
+  it('leaves out the whole config of a type nobody describes', () => {
+    expect(leftOutPaths(UNKNOWN_CONFIG_SCHEMA)).toEqual([[]]);
+    expect(stripLeftOut({ url: 'u' }, UNKNOWN_CONFIG_SCHEMA)).toEqual({});
   });
 });

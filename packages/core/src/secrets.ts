@@ -32,26 +32,33 @@ function own(rec: unknown, key: string): unknown {
   return isRecord(rec) && Object.hasOwn(rec, key) ? rec[key] : undefined;
 }
 
-/** A node is secret when it, or any anyOf/oneOf/allOf branch of it, carries `secret: true`. */
-function isSecretNode(n: JsonSchema): boolean {
-  if (n['secret'] === true) return true;
+/**
+ * The schema mark that only the settings file reads: a field with it is left out of a file saved without passwords and keys, as a secret
+ * one is, and is asked for when such a file is loaded. Unlike `secret` it does not mask the field or change how it is stored: the
+ * Settings page shows it as it does any other.
+ */
+export const OMIT_FROM_FILE = 'omit_from_file';
+
+/** A node carries one of `marks` when it, or any anyOf/oneOf/allOf branch of it, has the mark set to `true`. */
+function isMarkedNode(n: JsonSchema, marks: readonly string[]): boolean {
+  if (marks.some((mark) => n[mark] === true)) return true;
   return BRANCHES.some((b) => {
     const list = n[b];
-    return Array.isArray(list) && list.some((x) => isRecord(x) && isSecretNode(x));
+    return Array.isArray(list) && list.some((x) => isRecord(x) && isMarkedNode(x, marks));
   });
 }
 
 /**
- * Paths (as segment arrays) to every secret node of a `z.toJSONSchema` document.
+ * Paths (as segment arrays) to every node of a `z.toJSONSchema` document that carries one of `marks`.
  * Walks `properties`, `anyOf`/`oneOf`/`allOf`, `items` and `additionalProperties`;
  * array items and record values appear as the segment `'*'`. Everything under a
- * secret node is secret, so the walk stops there.
+ * marked node is marked, so the walk stops there.
  */
-export function secretPaths(jsonSchema: JsonSchema, prefix: string[] = []): string[][] {
+function markedPaths(jsonSchema: JsonSchema, marks: readonly string[], prefix: string[]): string[][] {
   const found = new Map<string, string[]>();
   const walk = (n: unknown, path: string[]): void => {
     if (!isRecord(n)) return;
-    if (isSecretNode(n)) {
+    if (isMarkedNode(n, marks)) {
       found.set(JSON.stringify(path), path);
       return;
     }
@@ -67,6 +74,22 @@ export function secretPaths(jsonSchema: JsonSchema, prefix: string[] = []): stri
   };
   walk(jsonSchema, prefix);
   return [...found.values()];
+}
+
+/** Paths to every secret node of a `z.toJSONSchema` document (`secret: true`), as `markedPaths` walks. */
+export function secretPaths(jsonSchema: JsonSchema, prefix: string[] = []): string[][] {
+  return markedPaths(jsonSchema, ['secret'], prefix);
+}
+
+/** Paths to every field a settings file saved without passwords and keys leaves out: the secret ones and those marked `omit_from_file`. */
+export function leftOutPaths(jsonSchema: JsonSchema): string[][] {
+  return markedPaths(jsonSchema, ['secret', OMIT_FROM_FILE], []);
+}
+
+/** Paths to the fields marked `omit_from_file` that are not secret too: what the Settings page shows and stores as any other field. */
+export function fileOnlyPaths(jsonSchema: JsonSchema): string[][] {
+  const secret = new Set(secretPaths(jsonSchema).map((path) => JSON.stringify(path)));
+  return leftOutPaths(jsonSchema).filter((path) => !secret.has(JSON.stringify(path)));
 }
 
 type Leaf = (value: unknown, stored: unknown) => unknown;
@@ -131,9 +154,19 @@ export function maskConfig(config: Config, jsonSchema: JsonSchema): Config {
  * files and can be compared or hashed without a secret in it. Without a schema nothing is known, so nothing is kept: the whole config is secret.
  */
 export function stripSecrets(config: Config, jsonSchema: JsonSchema): Config {
+  return stripAt(config, secretPaths(jsonSchema));
+}
+
+/** `config` without the fields at `paths`, as a copy. */
+function stripAt(config: Config, paths: readonly string[][]): Config {
   let copy: unknown = structuredClone(config);
-  for (const path of secretPaths(jsonSchema)) copy = applyAt(copy, undefined, path, () => DROP);
+  for (const path of paths) copy = applyAt(copy, undefined, path, () => DROP);
   return (copy === DROP ? {} : copy) as Config;
+}
+
+/** `config` without the fields a settings file saved without passwords and keys leaves out (`leftOutPaths`), as a copy. */
+export function stripLeftOut(config: Config, jsonSchema: JsonSchema): Config {
+  return stripAt(config, leftOutPaths(jsonSchema));
 }
 
 /** True when both are lists or both are records: the same kind of container. */
@@ -173,9 +206,19 @@ function copyInRecord(from: unknown, record: Record<string, unknown>, keys: read
  * config is secret, so all of `from` comes across. This is what keeps a machine's keys for an item that a file without secrets replaces.
  */
 export function copySecrets(from: Config, to: Config, jsonSchema: JsonSchema): Config {
+  return copyPaths(from, to, secretPaths(jsonSchema));
+}
+
+/** `to` with the field at each of `paths` that `from` has set at the same path, as a copy of `to`. */
+function copyPaths(from: Config, to: Config, paths: readonly string[][]): Config {
   let copy: unknown = structuredClone(to);
-  for (const path of secretPaths(jsonSchema)) copy = copyAt(from, copy, path);
+  for (const path of paths) copy = copyAt(from, copy, path);
   return copy as Config;
+}
+
+/** `copySecrets` for every field a settings file saved without passwords and keys leaves out (`leftOutPaths`): what keeps this machine's own values for an item such a file replaces. */
+export function copyLeftOut(from: Config, to: Config, jsonSchema: JsonSchema): Config {
+  return copyPaths(from, to, leftOutPaths(jsonSchema));
 }
 
 export function mergeMaskedConfig(incoming: Config, existing: Config | undefined, jsonSchema: JsonSchema): Config {

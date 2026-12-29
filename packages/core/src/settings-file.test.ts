@@ -3,12 +3,17 @@ import type { AppSettings, ExporterInstance, GeneralSettings, NotifierInstance, 
 import {
   SETTINGS_FILE_FORMAT,
   cardsToWrite,
+  fileFieldValues,
+  isNetworkPath,
   itemKey,
+  itemRemovesFiles,
   markCards,
   markGeneral,
   markItems,
   mergeSettings,
+  networkFolders,
   readSettingsFile,
+  removingAfterImport,
 } from './settings-file.ts';
 import type { ItemList, MergeOptions, SettingsFile, SettingsFileCard, SettingsFileHead } from './settings-file.ts';
 
@@ -165,10 +170,13 @@ describe('the file', () => {
 
 const KEY_SCHEMA = { type: 'object', properties: { url: { type: 'string' }, api_key: { type: 'string', secret: true } } };
 const PLAIN_SCHEMA = { type: 'object', properties: { root: { type: 'string' } } };
+/** A type whose address works as a password: the file leaves it out without being a secret. */
+const HOOK_SCHEMA = { type: 'object', properties: { url: { type: 'string', omit_from_file: true }, method: { type: 'string' } } };
 
 /** A `schemaOf` that knows the types it is given, each with the one schema. */
 const knowing = (...types: string[]) => (_list: ItemList, type: string): Record<string, unknown> | undefined => {
   if (!types.includes(type)) return undefined;
+  if (type === 'hook') return HOOK_SCHEMA;
   return type === 'immich' ? KEY_SCHEMA : PLAIN_SCHEMA;
 };
 
@@ -202,6 +210,14 @@ describe('markItems', () => {
     const here = settings({ exporters: [exporter('folder-a', 'folder', { config: { root: '/a' } }), exporter('folder-b', 'folder', { config: { root: '/b' } })] });
     const file = settings({ exporters: [exporter('folder-a', 'folder', { config: { root: '/other' } }), exporter('folder-b', 'folder', { config: { root: '/b' } })] });
     expect(marksOf(file, here).map((m) => [m.id, m.mark])).toEqual([['folder-a', 'replaces'], ['folder-b', 'same']]);
+  });
+
+  it('leaves a field marked omit_from_file out of both sides when the file holds no secrets, and compares it when it does', () => {
+    const hook = (url: string | undefined) => exporter('hook-a', 'hook', { config: url === undefined ? { method: 'POST' } : { url, method: 'POST' } });
+    const here = settings({ exporters: [hook('https://here.lan/h/KEY')] });
+    const schemaOf = knowing('hook');
+    expect(markItems({ settings: settings({ exporters: [hook(undefined)] }), secrets: false }, here, schemaOf).map((m) => m.mark)).toEqual(['same']);
+    expect(markItems({ settings: settings({ exporters: [hook('https://file.lan/h/OTHER')] }), secrets: true }, here, schemaOf).map((m) => m.mark)).toEqual(['replaces']);
   });
 
   it('judges all four lists and keeps the file order list by list', () => {
@@ -403,7 +419,7 @@ describe('markCards', () => {
 });
 
 describe('mergeSettings', () => {
-  const schemaOf = knowing('immich', 'folder', 'heic', 'ntfy', 'volumes');
+  const schemaOf = knowing('immich', 'folder', 'heic', 'ntfy', 'volumes', 'hook');
   const options = (over: Partial<MergeOptions> = {}): MergeOptions => ({
     schemaOf,
     switchOff: new Set(),
@@ -433,6 +449,19 @@ describe('mergeSettings', () => {
       config: { url: 'http://new', api_key: 'secret-here' },
     });
     expect(out.ids).toEqual({});
+  });
+
+  it('keeps this machine\'s value of a field marked omit_from_file for a replacing item from a file without secrets', () => {
+    const here = settings({ exporters: [exporter('hook-a', 'hook', { config: { url: 'https://here.lan/h/KEY', method: 'POST' } })] });
+    const file = settings({ exporters: [exporter('hook-a', 'hook', { name: 'New', config: { method: 'PUT' } })] });
+    const out = merge(here, file, ['exporters:hook-a']);
+    expect(out.settings.exporters[0]?.config).toEqual({ url: 'https://here.lan/h/KEY', method: 'PUT' });
+  });
+
+  it('sets a typed value at a path marked omit_from_file on a new item from a file without secrets', () => {
+    const file = settings({ exporters: [exporter('hook-a', 'hook', { config: { method: 'POST' } })] });
+    const out = merge(settings(), file, ['exporters:hook-a'], { keys: { 'exporters:hook-a': { url: 'https://typed.lan/h/KEY' } } });
+    expect(out.settings.exporters[0]?.config).toEqual({ method: 'POST', url: 'https://typed.lan/h/KEY' });
   });
 
   it('takes the whole config of a replacing item from a file that holds secrets', () => {
@@ -492,6 +521,17 @@ describe('mergeSettings', () => {
     expect(out.ids).toEqual({ 'shared-1': 'folder-new1' });
     expect(out.settings.exporters.map((e) => [e.id, e.name, e.enabled])).toEqual([['folder-new1', 'Photos', false]]);
     expect(out.settings.notifiers.map((n) => n.id)).toEqual(['shared-1']);
+  });
+
+  it('maps an item whose id is a property name of every object, and a card\'s rules follow it', () => {
+    const here = settings({ exporters: [exporter('__proto__', 'immich')] });
+    const file = settings({ exporters: [exporter('__proto__', 'folder', { config: { root: '/r' } })] });
+    const out = merge(here, file, ['exporters:__proto__']);
+    expect(Object.hasOwn(out.ids, '__proto__')).toBe(true);
+    expect(out.ids['__proto__']).toBe('folder-new1');
+    const rules = { exporters: ['__proto__'] };
+    const written = cardsToWrite([card('card-1', { rules })], ['card-1'], { exporters: new Set(['folder-new1']), transforms: new Set() }, out.ids);
+    expect(written[0]?.card.rules).toEqual({ exporters: ['folder-new1'] });
   });
 
   it('gives a new item of another type under the same id a new id too', () => {
@@ -624,5 +664,66 @@ describe('cardsToWrite', () => {
   it('does not rename a name that is a property of every object', () => {
     const rules = { exporters: ['constructor'] };
     expect(cardsToWrite([card('card-1', { rules })], ['card-1'], present, {})[0]?.taken).toEqual(['constructor']);
+  });
+});
+
+describe('removingAfterImport and itemRemovesFiles', () => {
+  it('say move and delete, and nothing for keep, no rule or any other value', () => {
+    expect(removingAfterImport('move')).toBe('move');
+    expect(removingAfterImport('delete')).toBe('delete');
+    for (const other of ['keep', undefined, null, 'Delete', 1]) expect(removingAfterImport(other)).toBeUndefined();
+  });
+
+  it('read only a source\'s after_import setting', () => {
+    expect(itemRemovesFiles('sources', { dir: '/drop', after_import: 'delete' })).toBe('delete');
+    expect(itemRemovesFiles('sources', { dir: '/drop', after_import: 'keep' })).toBeUndefined();
+    expect(itemRemovesFiles('sources', { dir: '/drop' })).toBeUndefined();
+    expect(itemRemovesFiles('exporters', { after_import: 'delete' })).toBeUndefined();
+    expect(itemRemovesFiles('notifiers', { after_import: 'move' })).toBeUndefined();
+  });
+});
+
+describe('isNetworkPath', () => {
+  it.each(['\\\\nas\\photos', '\\\\nas\\photos\\2026', '//nas/photos', '//nas/photos/2026', '\\\\?\\UNC\\nas\\photos', '\\\\.\\UNC\\nas\\photos', '//?/unc/nas/photos', '  \\\\nas\\photos  ', '\\\\nas', '//'])(
+    'is true for %j',
+    (value) => {
+      expect(isNetworkPath(value)).toBe(true);
+    },
+  );
+
+  it.each(['\\\\?\\C:\\photos', '\\\\.\\C:\\photos', '//?/C:/photos', 'C:\\photos', 'D:/photos', '/mnt/nas/photos', '/photos', 'photos/2026', '', 's3:bucket/path', '\\photos'])(
+    'is false for %j',
+    (value) => {
+      expect(isNetworkPath(value)).toBe(false);
+    },
+  );
+});
+
+describe('fileFieldValues and networkFolders', () => {
+  const schema = {
+    type: 'object',
+    properties: {
+      root: { type: 'string', widget: 'dir' },
+      note: { type: 'string' },
+      outputs: { type: 'array', items: { type: 'object', properties: { dir: { type: 'string', widget: 'dir' } } } },
+      key_file: { anyOf: [{ type: 'string', widget: 'file' }, { type: 'null' }] },
+    },
+  };
+
+  it('finds each folder and file field that is set, by its dotted field, in lists and unions too', () => {
+    const config = { root: '/a', note: '/not-a-field', outputs: [{ dir: '/b' }, { dir: '/c' }], key_file: '/k' };
+    expect(fileFieldValues(config, schema)).toEqual([
+      { field: 'root', value: '/a' },
+      { field: 'outputs.0.dir', value: '/b' },
+      { field: 'outputs.1.dir', value: '/c' },
+      { field: 'key_file', value: '/k' },
+    ]);
+    expect(fileFieldValues({}, schema)).toEqual([]);
+  });
+
+  it('names the values of those fields that are a network folder, and no other value', () => {
+    const config = { root: '\\\\nas\\photos', note: '//nas/not-a-field', outputs: [{ dir: '/here' }, { dir: '//nas/more' }], key_file: null };
+    expect(networkFolders(config, schema)).toEqual(['\\\\nas\\photos', '//nas/more']);
+    expect(networkFolders({ root: '\\\\?\\C:\\photos' }, schema)).toEqual([]);
   });
 });
