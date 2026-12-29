@@ -29,7 +29,7 @@ function goodReport() {
       version: '1.19.0', packaged: true, platform: 'linux', execPath: `${APP}/aim`, resourcesPath: `${APP}/resources`,
       paths: { userData: `${data}/window`, sessionData: `${data}/window`, logs: `${data}/window/logs`, crashDumps: `${data}/window/Crashpad`, temp: `${ROOT}/tmp`, appData: `${ROOT}/.config` },
     },
-    loads: ['file:///x/app.asar/static/starting.html?heading=Starting', `${ORIGIN}/`],
+    loads: ['file:///x/app.asar/static/starting.html?heading=Starting', `${ORIGIN}/`, `${ORIGIN}/settings`],
     shellPages: [{ url: 'file:///x/starting.html', bridge: 'undefined', shown: 'Starting AIM…\nThe first start takes a little longer' }],
     page: {
       url: `${ORIGIN}/`, title: 'Dashboard', stateStatus: 200, serviceOk: true, hasRequire: false, hasProcess: false,

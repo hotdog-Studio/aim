@@ -244,7 +244,7 @@ function shellFile(run, over = {}) {
       version: '1.19.0', electron: '45', chrome: '1', node: '24', platform: 'win32', arch: 'x64', packaged: true, execPath: run.exe, resourcesPath: path.join(run.appDir, 'resources'), appPath: 'x',
       paths: { userData: data, sessionData: data, logs: data, crashDumps: data, temp: run.temp, appData: run.roaming, home: 'C:\\Users\\real', pictures: 'C:\\Users\\real\\Pictures' },
     },
-    loads: ['file:///C:/x/starting.html', `${run.origin}/`],
+    loads: ['file:///C:/x/starting.html', `${run.origin}/`, `${run.origin}/settings`],
     shellPages: [{ url: 'file:///C:/x/starting.html', bridge: 'undefined', shown: 'Starting AIM…' }],
     page: {
       url: `${run.origin}/`, title: 'AIM', stateStatus: 200, serviceOk: true, hasRequire: false, hasProcess: false, bridge: { keys: [...BRIDGE_KEYS], version: '1.19.0', platform: 'win32', importFolderNote: null }, settings: { revision: 1 }, frameBridge: 'undefined',

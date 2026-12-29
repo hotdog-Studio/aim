@@ -184,7 +184,7 @@ function shellFile(run, mode, { pageOver = {}, ...over } = {}) {
       version: '1.20.0', electron: '45', chrome: '1', node: '24', platform: 'linux', arch: 'x64', packaged: true, execPath: `${run.appDir}/aim`, resourcesPath: `${run.appDir}/resources`, appPath: 'x',
       paths: { userData: data, sessionData: data, logs: `${data}/logs`, crashDumps: `${data}/Crashpad`, temp: run.temp, appData: `${run.profile}/.config`, home: run.profile, pictures: `${run.profile}/Pictures` },
     },
-    loads: ['file:///x/starting.html', `${run.origin}/`],
+    loads: ['file:///x/starting.html', `${run.origin}/`, `${run.origin}/settings`],
     shellPages: [{ url: 'file:///x/starting.html', bridge: 'undefined', shown: 'Starting AIM…' }],
     page: {
       url: `${run.origin}/`, title: 'AIM', stateStatus: 200, serviceOk: true, hasRequire: false, hasProcess: false,

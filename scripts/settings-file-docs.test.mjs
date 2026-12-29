@@ -110,6 +110,17 @@ describe('the other pages', () => {
     assert.ok(existsSync(path.join(ROOT, 'apps/web/cypress/e2e/20-settings-file.cy.ts')));
   });
 
+  it('the end-to-end paragraph names the task that takes the saved file, the wrong password and the nothing stored, as the spec and the tasks do', () => {
+    const testing = read('docs/testing.md').replaceAll(/\s+/g, ' ');
+    assert.ok(testing.includes("`cy.task('takeDownload')`"));
+    assert.ok(read('apps/web/cypress/tasks.ts').includes('takeDownload('));
+    assert.ok(read('apps/web/cypress/e2e/20-settings-file.cy.ts').includes("'takeDownload'"));
+    assert.ok(testing.includes('nothing is stored while the window only lists them'));
+    assert.ok(testing.includes('a wrong one leaves the window on its question with its message and stores'));
+    assert.ok(read('apps/web/cypress/e2e/20-settings-file.cy.ts').includes('Wrong password, or the file is damaged'));
+    assert.ok(!testing.includes("'readTree', Cypress.config('downloadsFolder')"));
+  });
+
   it('docs/testing.md names the smoke\'s field and docs/deploy.md the Save dialog, as the code does', () => {
     assert.ok(read('docs/testing.md').includes('`savedSettingsFile`'));
     assert.ok(read('apps/desktop/src/smoke.ts').includes('savedSettingsFile'));

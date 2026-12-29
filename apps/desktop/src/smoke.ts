@@ -34,7 +34,7 @@ export function smokeIsOn(env: NodeJS.ProcessEnv): boolean {
 /** The folder of the smoke file, when smoke mode is on: where the window saves the one file the page downloads (`guardDownloads` of window.ts, in its folder place). */
 export function smokeFolder(env: NodeJS.ProcessEnv): string | undefined {
   const file = env[SMOKE_VARIABLE];
-  return file !== undefined && smokeIsOn(env) ? path.dirname(file) : undefined;
+  return file !== undefined && smokeIsOn(env) ? path.resolve(path.dirname(file)) : undefined;
 }
 
 /** The file's format number: the script refuses a file it does not know. */
@@ -684,7 +684,9 @@ export function startSmoke(deps: SmokeDeps): Smoke | undefined {
     report.inputs = await sendKeys(contents);
     // The right-click comes after the keys, so what the keys did is not mixed with a menu's.
     report.contextMenu = await rightClick(contents);
-    // The Settings page saves a file through the window last: it leaves the page the other checks looked at.
+    // The Settings page saves a file through the window last: it leaves the page the other checks looked at, and the smoke's own navigation to it (a main-frame
+    // navigation like any other, told to the window's events and then a load) is not the shell's to be judged: what is judged is the list as it stands here.
+    report.navigation.events = navigationEvents.slice();
     report.savedSettingsFile = await saveSettingsFile(contents);
     report.stage = 'checked';
     flush();

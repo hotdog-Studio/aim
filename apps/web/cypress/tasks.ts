@@ -1,8 +1,8 @@
 // The e2e suite's node side: the `cy.task` handlers cypress.config.ts registers. A path a
 // spec passes is relative to the REPO root, where the e2e stack's binds live (`e2e/import/<root>`
 // is the container's `/import/<root>`), and must stay under `e2e/`. There is no rm or chmod: on
-// Jenkins what the stack wrote is root-owned, out of the agent user's reach. The one exception is
-// `e2e/drop`, the stack's `/drop` (flow 9; the stack has mounted it read-write, though production's
+// Jenkins what the stack wrote is root-owned, out of the agent user's reach. The exceptions are the browser's own downloads folder (`takeDownload` reads a file the
+// browser saved there and removes it) and `e2e/drop`, the stack's `/drop` (flow 9; the stack has mounted it read-write, though production's
 // default is `:ro`): these tasks write there as the runner's user (the runner makes the folder before
 // `up`), so they may empty it too; the stack's after-import step can write there as root (a done
 // folder), which `dropClear` removes through the stack. Waiting for
@@ -54,6 +54,19 @@ export interface Polling {
   session: StackSession;
   intervalMs: number;
   timeoutMs: number;
+}
+
+/** A bounded wait for a file the browser saves into its downloads folder `dir`. */
+export interface DownloadPoll {
+  dir: string;
+  intervalMs: number;
+  timeoutMs: number;
+}
+
+/** A file `takeDownload` took: the name the browser saved it under and what it holds. */
+export interface TakenDownload {
+  name: string;
+  text: string;
 }
 
 /** What `immichBootstrap` answers: the secret of a new API key with every permission. */
@@ -149,6 +162,11 @@ export interface CameraPoll {
 export type E2eTasks = {
   /** Every file under `dir`, as sorted POSIX paths relative to it; none when `dir` does not exist. */
   readTree(dir: string): Promise<string[]>;
+  /**
+   * The first `.json` file in the browser's downloads folder `dir` (an absolute path under apps/web/cypress/) once there is one, its name and its text, the file removed: the
+   * next download is found by itself, whatever name the browser gave it. Past `timeoutMs` an error with the names the folder held.
+   */
+  takeDownload(poll: DownloadPoll): Promise<TakenDownload>;
   /** Whether anything (file or directory) is at `p`. */
   exists(p: string): Promise<boolean>;
   /**
@@ -494,6 +512,25 @@ export function e2eTasks(
         if (isNotFound(e)) return [];
         throw e;
       }
+    },
+    async takeDownload({ dir, intervalMs, timeoutMs }) {
+      const root = path.resolve(dir);
+      if (leaves(path.relative(path.join(repoRoot, 'apps', 'web', 'cypress'), root))) {
+        throw new Error(`cy.task download folders stay under apps/web/cypress/: ${dir}`);
+      }
+      const look: Look<TakenDownload> = async () => {
+        const names = await readdir(root).catch((e: unknown) => {
+          if (isNotFound(e)) return [];
+          throw e;
+        });
+        const name = names.filter((n) => n.endsWith('.json')).toSorted(byCodePoint)[0];
+        if (name === undefined) return { seen: JSON.stringify(names) };
+        const text = await readFile(path.join(root, name), 'utf8');
+        await rm(path.join(root, name), RM);
+        return { value: { name, text }, seen: name };
+      };
+      const failure = (seen: string) => `No .json file in the downloads folder within ${timeoutMs} ms; it holds ${seen}`;
+      return pollUntil(look, intervalMs, Date.now() + timeoutMs, failure);
     },
     exists: (p) => existsAt(resolve(p)),
     async stackSql({ sql, params = [] }) {

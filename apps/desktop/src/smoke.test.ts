@@ -1,5 +1,6 @@
 import net from 'node:net';
 import path from 'node:path';
+import { pathToFileURL } from 'node:url';
 import { runInNewContext } from 'node:vm';
 import { describe, expect, it, vi } from 'vitest';
 import { KEY_LISTENER, MAX_FOREIGN, MAX_HITS, MENU_ATTEMPTS, PAGE_EVENTS_MAX, MENU_POINT, MENU_PROBE_SCRIPT, MENU_PROBE_WAIT_MS, MENU_WAIT_MS, NAV_ACTIONS, NAV_SETTLE_MS, OPEN_SETTINGS_SCRIPT, PAGE_SCRIPT, SAVE_SETTINGS_FUNCTION, SAVE_SETTINGS_SCRIPT, SETTINGS_DOWNLOAD_WAIT_MS, SETTINGS_PAGE_WAIT_MS, PROBE_KINDS, STATE_SCRIPT, STATE_WAIT_MS, SHELL_PAGE_SCRIPT, PROBE_LIMIT_MS, SETTINGS_PUSH_PROBE, SMOKE_FORMAT, SMOKE_VARIABLE, atomicWrite, chooseOpener, pathFacts, smokeFolder, probeProblems, smokeIsOn, writeSmokeLine, runHeaderProbes, startSmoke } from './smoke.ts';
@@ -83,7 +84,13 @@ function fakeContents(answers: { states?: unknown[]; page?: unknown; bridge?: un
   /** What the page does when the smoke asks it to open the Settings page and to save a file through it. */
   const settingsStep = (code: string): unknown => {
     if (code === OPEN_SETTINGS_SCRIPT) {
-      if (answers.settingsPage !== 'never') url = `${APP_URL}settings`;
+      if (answers.settingsPage !== 'never') {
+        // A page that assigns its own location is told to the window as Electron does for a main-frame navigation, and finishes loading.
+        url = `${APP_URL}settings`;
+        emit('will-navigate', url);
+        emit('will-frame-navigate', url);
+        for (const handler of listeners.get('did-finish-load') ?? []) handler({ url });
+      }
       return undefined;
     }
     if (answers.download !== 'none') downloads(answers.download);
@@ -503,7 +510,8 @@ describe('what the shell records', () => {
     await page.load('http://localhost:8123/');
     await page.load('https://example.com/');
     expect(page.asked).toEqual([PAGE_SCRIPT, ...NAV_ACTIONS.map((a) => a.code), KEY_LISTENER, 'window.__aimSmokeKeys', MENU_PROBE_SCRIPT, MENU_PROBE_SCRIPT, OPEN_SETTINGS_SCRIPT, SAVE_SETTINGS_SCRIPT]);
-    expect(h.last().loads).toEqual([APP_URL, `${APP_URL}jobs`, 'http://localhost:8123/', 'https://example.com/']);
+    // The Settings page is the smoke's own load, between the app page and the loads this test makes.
+    expect(h.last().loads).toEqual([APP_URL, `${APP_URL}settings`, `${APP_URL}jobs`, 'http://localhost:8123/', 'https://example.com/']);
   });
 
   it('a question the page cannot answer is an error in the file, and the stage is not reached', async () => {
@@ -547,6 +555,37 @@ describe('the settings file saved from the window (the desktop shell has to be a
     expect(page.asked.slice(-2)).toEqual([OPEN_SETTINGS_SCRIPT, SAVE_SETTINGS_SCRIPT]);
     expect(page.gestures.get(SAVE_SETTINGS_SCRIPT)).toBe(true);
     expect(report.errors).toEqual([]);
+  });
+
+  it("keeps the smoke's own navigation to the Settings page out of the events the navigation check judges, though the page is among the loads", async () => {
+    const h = harness();
+    const smoke = startSmoke(h.deps);
+    const page = fakeContents({
+      onScript: (code, emit) => {
+        if (code === PAGE_SCRIPT) return;
+        if (code.includes('location.href')) {
+          emit('will-frame-navigate', 'https://example.com/aim-smoke-location');
+          smoke?.openExternal('https://example.com/aim-smoke-location');
+        } else if (code.includes('window.open')) {
+          smoke?.openExternal('https://example.com/aim-smoke-open');
+        } else if (code.includes('form.submit')) {
+          emit('will-frame-navigate', 'https://example.com/aim-smoke-post');
+          smoke?.openExternal('https://example.com/aim-smoke-post');
+        } else if (code.includes('iframe')) {
+          emit('will-frame-navigate', 'https://example.com/aim-smoke-frame');
+        }
+      },
+    });
+    smoke?.watch(page.contents, WINDOW);
+    await page.load(APP_URL);
+    await eventually(() => expect(h.last().stage).toBe('checked'));
+    const report = h.last();
+    const settings = `${APP_URL}settings`;
+    expect(report.loads).toContain(settings);
+    expect(report.navigation?.events.map((event) => event.url)).not.toContain(settings);
+    // The check of scripts/app-checks.mjs that judges the file of a packaged run, as the preflight runs it.
+    const { navigationProblems } = (await import(/* @vite-ignore */ pathToFileURL(path.resolve(import.meta.dirname, '../../../scripts/app-checks.mjs')).href)) as { navigationProblems: (report: unknown) => string[] };
+    expect(navigationProblems(report)).toEqual([]);
   });
 
   it('records the name and the size only: nothing of what the file holds', async () => {
@@ -643,7 +682,14 @@ describe('smokeFolder (where the smoke run saves what the page downloads)', () =
   const file = path.join(path.sep, 'smoke', 'José Müller', 'smoke.json');
 
   it('is the folder of the smoke file', () => {
-    expect(smokeFolder({ [SMOKE_VARIABLE]: file })).toBe(path.dirname(file));
+    expect(smokeFolder({ [SMOKE_VARIABLE]: file })).toBe(path.resolve(path.dirname(file)));
+  });
+
+  it('is an absolute path, also for a smoke file given as a relative one (a save path must be absolute)', () => {
+    const folder = smokeFolder({ [SMOKE_VARIABLE]: path.join('runs', 'smoke.json') });
+    expect(folder).toBe(path.resolve('runs'));
+    expect(path.isAbsolute(folder ?? '')).toBe(true);
+    expect(path.isAbsolute(smokeFolder({ [SMOKE_VARIABLE]: 'smoke.json' }) ?? '')).toBe(true);
   });
 
   it.each([undefined, '', '   '])('is nothing when smoke mode is off (%j)', (value) => {
@@ -965,7 +1011,8 @@ describe('the order and times of the window\'s page events', () => {
     h.tick(599);
     await page.load(APP_URL);
     await eventually(() => expect(h.last().stage).toBe('checked'));
-    expect(h.last().pageEvents).toEqual([
+    // The Settings page the smoke opens at the end adds a finish of its own after these.
+    expect(h.last().pageEvents.slice(0, 4)).toEqual([
       { ms: 5, event: 'start', url: STARTING },
       { ms: 900, event: 'start', url: APP_URL },
       { ms: 901, event: 'fail', url: STARTING, code: -3, description: 'ERR_ABORTED' },

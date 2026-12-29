@@ -2,7 +2,7 @@
 // against the repo root and must stay under e2e/. Vitest runs this file in the web project
 // (vitest.config.ts does not exclude cypress/ for the web project); the Cypress specs are *.cy.ts.
 import { execFile } from 'node:child_process';
-import { chmod, mkdir, mkdtemp, readFile, readdir, rm, stat, utimes, writeFile } from 'node:fs/promises';
+import { chmod, mkdir, mkdtemp, readFile, readdir, rename, rm, stat, utimes, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { promisify } from 'node:util';
@@ -300,5 +300,48 @@ describe('the fake camera', () => {
       await tasks.cameraUnplug();
       expect(await readdir(camera)).toEqual([]);
     }, 30_000);
+  });
+});
+
+describe('takeDownload (the file the browser saved into its downloads folder, read once and removed)', () => {
+  let downloads: string;
+  const FAST = { intervalMs: 5, timeoutMs: 2000 };
+
+  beforeEach(async () => {
+    downloads = path.join(repoRoot, 'apps', 'web', 'cypress', 'downloads');
+    await mkdir(downloads, { recursive: true });
+  });
+
+  it('answers the name and the text of the first .json file and removes it, so the next one is found by its own, whatever the browser called it', async () => {
+    const tasks = e2eTasks(repoRoot, '');
+    await writeFile(path.join(downloads, 'aim-settings-2026-12-29.json'), '{"a":1}');
+    await expect(tasks.takeDownload({ dir: downloads, ...FAST })).resolves.toEqual({ name: 'aim-settings-2026-12-29.json', text: '{"a":1}' });
+    expect(await readdir(downloads)).toEqual([]);
+    // The same name again (a browser that overwrites) and a name it made unique are both found the same way.
+    await writeFile(path.join(downloads, 'aim-settings-2026-12-29.json'), '{"a":2}');
+    await expect(tasks.takeDownload({ dir: downloads, ...FAST })).resolves.toMatchObject({ text: '{"a":2}' });
+    await writeFile(path.join(downloads, 'aim-settings-2026-12-29 (1).json'), '{"a":3}');
+    await expect(tasks.takeDownload({ dir: downloads, ...FAST })).resolves.toEqual({ name: 'aim-settings-2026-12-29 (1).json', text: '{"a":3}' });
+  });
+
+  it('does not take the browser\'s temporary file, and waits for the one that is finished', async () => {
+    const tasks = e2eTasks(repoRoot, '');
+    await writeFile(path.join(downloads, 'aim-settings-2026-12-29.json.crdownload'), '{"a');
+    const taken = tasks.takeDownload({ dir: downloads, intervalMs: 5, timeoutMs: 5000 });
+    setTimeout(() => {
+      void rename(path.join(downloads, 'aim-settings-2026-12-29.json.crdownload'), path.join(downloads, 'aim-settings-2026-12-29.json'));
+    }, 50);
+    await expect(taken).resolves.toMatchObject({ name: 'aim-settings-2026-12-29.json' });
+  });
+
+  it('waits for a folder that is not there yet, and fails past its bound with the names it saw', async () => {
+    const tasks = e2eTasks(repoRoot, '');
+    await writeFile(path.join(downloads, 'notes.txt'), '');
+    await expect(tasks.takeDownload({ dir: downloads, intervalMs: 5, timeoutMs: 50 })).rejects.toThrow('No .json file in the downloads folder within 50 ms; it holds ["notes.txt"]');
+    await expect(tasks.takeDownload({ dir: path.join(downloads, 'nowhere'), intervalMs: 5, timeoutMs: 20 })).rejects.toThrow('it holds []');
+  });
+
+  it.each([['..', 'x'], ['apps', 'web', 'src'], ['e2e', 'import']])('refuses the folder %s, which is not under apps/web/cypress/', async (...parts) => {
+    await expect(e2eTasks(repoRoot, '').takeDownload({ dir: path.join(repoRoot, ...parts), ...FAST })).rejects.toThrow('cy.task download folders stay under apps/web/cypress/');
   });
 });

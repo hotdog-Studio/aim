@@ -305,6 +305,9 @@ describe('guardDownloads (a download from the app\'s own address is saved where 
     ['a name with a path in it', '/etc/cron.d/evil', 'evil'],
     ['a name that is a dot', '..', 'download'],
     ['an empty name', '', 'download'],
+    ['a name with a colon (a stream of a Windows file)', 'aim-settings.json:stream', 'aim-settings.json-stream'],
+    ['a name with each character a Windows file name cannot hold', 'a<b>c:d"e|f?g*h.json', 'a-b-c-d-e-f-g-h.json'],
+    ['a name with control characters', 'a\u0000b\u001fc\u007fd.json', 'a-b-c-d.json'],
   ])('keeps %s inside the folder it is given', (_name, filename, saved) => {
     const work = path.join(path.sep, 'work', 'smoke');
     expect(guarded({ kind: 'folder', folder: work }).download(`${ORIGIN}/x`, filename)).toEqual([`savePath ${path.join(work, saved)}`]);

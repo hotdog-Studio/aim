@@ -237,14 +237,17 @@ export interface DownloadItemLike {
  */
 export type DownloadPlace = { kind: 'dialog'; folder: string } | { kind: 'folder'; folder: string };
 
-/** The last part of a file name the page offered, so a name with a path in it cannot reach outside the folder; a name with nothing left is `download`. */
+/**
+ * The last part of a file name the page offered, so a name with a path in it cannot reach outside the folder, with each character a Windows file name cannot hold (`< > : " | ? *`
+ * and the control characters; a colon is also how Windows names a stream of a file) made a `-`; a name with nothing left is `download`.
+ */
 function savedName(offered: string): string {
-  const last = offered.split(/[\\/]/).at(-1)?.trim() ?? '';
+  const last = (offered.split(/[\\/]/).at(-1) ?? '').replaceAll(/[<>:"|?*\p{Cc}]/gu, '-').trim();
   return last === '' || last === '.' || last === '..' ? 'download' : last;
 }
 
 /**
- * The downloads of the window. With no handler Electron saves every download, from any address, into the Downloads folder without asking. A download from the app's own address
+ * The downloads of the window. With no handler any address could start a download in the window. A download from the app's own address
  * (a route of it, or a `blob:` address its page made, which `new URL` gives the origin of the page) is saved as `place` says, under the file's own name; one from anywhere else is
  * cancelled, as a navigation there is, and so is every download once `trust` is thrown.
  */

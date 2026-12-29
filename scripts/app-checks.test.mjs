@@ -59,7 +59,7 @@ function goodReport() {
       execPath: `${APP}\\AIM.exe`, resourcesPath: `${APP}\\resources`, appPath: `${APP}\\resources\\app.asar`,
       paths: { userData: local, sessionData: local, logs: `${local}\\logs`, crashDumps: `${local}\\Crashpad`, temp: `${ROOT}\\Temp`, appData: `${ROOT}\\AppData\\Roaming`, home: String.raw`C:\Users\someone` },
     },
-    loads: ['file:///C:/x/app.asar/static/starting.html?heading=Starting', `${ORIGIN}/`],
+    loads: ['file:///C:/x/app.asar/static/starting.html?heading=Starting', `${ORIGIN}/`, `${ORIGIN}/settings`],
     shellPages: [{ url: 'file:///C:/x/starting.html', bridge: 'undefined', shown: 'Starting AIM…\nThe first start takes a little longer' }],
     page: {
       url: `${ORIGIN}/`, title: 'Dashboard', stateStatus: 200, serviceOk: true, hasRequire: false, hasProcess: false,
@@ -197,6 +197,14 @@ describe('reportProblems', () => {
   it('has nothing to say about the file of a right run, and nothing about its attempts to leave the origin', () => {
     assert.deepEqual(reportProblems(goodReport(), EX), []);
     assert.deepEqual(navigationProblems(goodReport()), []);
+  });
+
+  it('accepts the Settings page the smoke opens itself among the loads of the app\'s origin, with no navigation event judged for it', () => {
+    const report = goodReport();
+    assert.ok(report.loads.includes(`${ORIGIN}/settings`));
+    assert.ok(!report.navigation.events.some((event) => event.url === `${ORIGIN}/settings`));
+    assert.deepEqual(navigationProblems(report), []);
+    assert.deepEqual(loadedAppProblems(report, EX), []);
   });
 
   it('keeps the right-click menu out of the file\'s own judgement, and judges it apart', () => {
@@ -338,6 +346,7 @@ describe('reportProblems', () => {
     ['an attempt that was not made', (r) => { r.navigation.actions.pop(); }, /the attempts to leave the origin: expected 4/],
     ['no attempts at all', (r) => { delete r.navigation; }, /the page's attempts to leave its origin: expected a result, observed none/],
     ['a page with no address', (r) => { delete r.page.url; }, /the page's address: expected one, observed none/],
+    ['a navigation event for the Settings page load', (r) => { r.navigation.events.push({ event: 'will-frame-navigate', url: `${ORIGIN}/settings` }); }, /navigation events fired for the shell's own loads: expected none/],
     ['a navigation event for the shell\'s own load', (r) => { r.navigation.events.push({ event: 'will-navigate', url: r.loads[1] }); }, /navigation events fired for the shell's own loads: expected none/],
     ['a settings answer with no sequence number', (r) => { delete r.page.settings.revision; }, /getSettings\(\) called from the app page: expected the settings with a sequence number/],
     ['no result of the settings push', (r) => { delete r.page.settingsPush; }, /the settings push: expected the page's probe to have run/],
@@ -374,7 +383,7 @@ describe('reportProblems', () => {
     ['an item that is not one of the ten', (r) => { r.contextMenu.popups = [['Back', 'Inspect', 'Save image as…']]; }, /items in the right-click menu: expected only Undo, Cut, Copy, Paste, Select all, Copy link, Open in browser, Back, Forward, Reload, observed Inspect, Save image as…/],
   ];
   /** The attempts of the page to leave its origin are judged apart from the rest of the file: a red there does not stop the run. */
-  const NAVIGATION = /^(a link nobody asked for|a link that was not asked to open|a frame that asked to open a link|a window that left its origin|an attempt that was not made|a main-frame attempt that fired no will-frame-navigate|no attempts at all|a page with no address|a navigation event for the shell's own load)$/;
+  const NAVIGATION = /^(a link nobody asked for|a link that was not asked to open|a frame that asked to open a link|a window that left its origin|an attempt that was not made|a main-frame attempt that fired no will-frame-navigate|no attempts at all|a page with no address|a navigation event for the shell's own load|a navigation event for the Settings page load)$/;
   /** The right-click menu is judged apart too: its premise (a synthetic right-click makes Chromium raise the menu) is a guess about a real run. */
   const CONTEXT_MENU = /^(no result of the right-click|an item that is not one of the ten)$/;
   /** The judge a named case is run through: the navigation and menu ones are judged apart from the file. */
