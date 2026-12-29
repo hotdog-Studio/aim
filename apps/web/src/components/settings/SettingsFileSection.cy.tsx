@@ -27,7 +27,7 @@ const LIST = {
   items: [
     {
       key: 'exporters:immich', list: 'exporters', id: 'immich', type: 'immich', name: 'Immich (home)', mark: 'new', sameName: false, idTaken: false, notes: [],
-      keys: [{ path: 'api_key', label: 'API key', required: true }], values: {}, tickable: true, ticked: false,
+      keys: [{ path: 'api_key', label: 'API key', required: true, masked: true }], values: {}, tickable: true, ticked: false,
     },
   ],
   general: null,

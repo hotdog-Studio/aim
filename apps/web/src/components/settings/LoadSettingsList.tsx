@@ -132,7 +132,7 @@ function ItemRow({
         <div key={box.path} className="ml-5 max-w-sm">
           <Field label={box.label}>
             <input
-              type="password"
+              type={box.masked ? 'password' : 'text'}
               autoComplete="off"
               className="w-full"
               aria-label={`${box.label} for ${item.name}`}

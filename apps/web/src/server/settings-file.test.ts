@@ -471,10 +471,10 @@ describe('reading a file into a list', () => {
     const { file } = await scenario(docOf({ exporters: [immichHome, immichPc, resticNew] }), docOf({ exporters: [immichHome] }));
     const list = await listOf(file);
     const needed = itemOf(list, 'exporters:immich-pc');
-    expect(needed.keys).toEqual([{ path: 'api_key', label: expect.any(String), required: true }]);
+    expect(needed.keys).toEqual([{ path: 'api_key', label: expect.any(String), required: true, masked: true }]);
     expect([needed.tickable, needed.ticked, needed.mark]).toEqual([true, false, 'new']);
     const optional = itemOf(list, 'exporters:restic-c');
-    expect(optional.keys).toEqual([{ path: 'password', label: expect.any(String), required: false }]);
+    expect(optional.keys).toEqual([{ path: 'password', label: expect.any(String), required: false, masked: true }]);
     expect([optional.tickable, optional.ticked]).toEqual([true, true]);
   });
 
@@ -484,11 +484,11 @@ describe('reading a file into a list', () => {
     expect(JSON.stringify(file)).not.toContain(TOKEN);
     const list = await listOf(file);
     const link = itemOf(list, 'exporters:webhook-hook');
-    expect(link.keys).toEqual([{ path: 'url', label: 'URL', required: true }]);
+    expect(link.keys).toEqual([{ path: 'url', label: 'URL', required: true, masked: false }]);
     expect([link.mark, link.tickable, link.ticked, link.notes]).toEqual(['new', true, false, []]);
     expect(link.values).toEqual({});
     const topic = itemOf(list, 'notifiers:ntfy-phone');
-    expect(topic.keys).toEqual([{ path: 'topic', label: 'Topic', required: true }]);
+    expect(topic.keys).toEqual([{ path: 'topic', label: 'Topic', required: true, masked: false }]);
     expect([topic.mark, topic.tickable, topic.ticked]).toEqual(['new', true, false]);
     expect(JSON.stringify(list)).not.toContain(TOKEN);
     expect(JSON.stringify(list)).not.toContain(TOPIC);
@@ -499,7 +499,7 @@ describe('reading a file into a list', () => {
     const odd = exporter('constructor', 'immich', 'Odd', 7, { url: 'http://odd.lan', api_key: SECRET });
     const { file } = await scenario(docOf({ exporters: [immichHome, resticB, nas, odd] }), docOf());
     const item = itemOf(await listOf(file), 'exporters:constructor');
-    expect(item.keys).toEqual([{ path: 'api_key', label: expect.any(String), required: true }]);
+    expect(item.keys).toEqual([{ path: 'api_key', label: expect.any(String), required: true, masked: true }]);
   });
 
   it('gives no box and keeps the link whole for an item from a locked file', async () => {

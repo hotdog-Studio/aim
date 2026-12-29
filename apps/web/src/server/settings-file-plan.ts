@@ -2,7 +2,7 @@ import type { Db } from '@aim/core/db';
 import { HttpError } from '@aim/core/events';
 import type { PluginDescription, PluginKind } from '@aim/core/plugins';
 import type { PresentInstances } from '@aim/core/rules';
-import { leftOutPaths } from '@aim/core/secrets';
+import { leftOutPaths, secretPaths } from '@aim/core/secrets';
 import type { JsonSchema } from '@aim/core/secrets';
 import { instanceId } from '@aim/core/settings';
 import type { AppSettings } from '@aim/core/settings';
@@ -128,6 +128,8 @@ export function labelOf(schema: JsonSchema, path: readonly string[]): string {
 export interface KeyBox {
   path: string;
   label: string;
+  /** The field is a password or key, so the box hides what is typed; a link or a name that only the file leaves out is shown, as the Settings page shows it. */
+  masked: boolean;
 }
 
 /**
@@ -142,12 +144,13 @@ export function keysOf(ctx: Context, mark: ItemMark): { boxes: KeyBox[]; unboxed
   const { left_out: all } = ctx.opened.body;
   const leftOut = Object.hasOwn(all, mark.id) ? (all[mark.id] ?? []) : [];
   const offered = new Map(leftOutPaths(schema).map((path) => [path.join('.'), path]));
+  const secret = new Set(secretPaths(schema).map((path) => path.join('.')));
   const boxes: KeyBox[] = [];
   const unboxed: string[] = [];
   for (const dotted of leftOut) {
     const path = offered.get(dotted);
     if (path === undefined) continue;
-    if (path.length > 0 && !path.includes('*') && isText(nodeAt(schema, path))) boxes.push({ path: dotted, label: labelOf(schema, path) });
+    if (path.length > 0 && !path.includes('*') && isText(nodeAt(schema, path))) boxes.push({ path: dotted, label: labelOf(schema, path), masked: secret.has(dotted) });
     else unboxed.push(dotted);
   }
   return { boxes, unboxed };

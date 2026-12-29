@@ -24,7 +24,7 @@ type ViewMark = ItemMark['mark'] | 'cannot_come_in';
 export interface ItemView extends Omit<ItemMark, 'mark'> {
   mark: ViewMark;
   notes: string[];
-  keys: Array<{ path: string; label: string; required: boolean }>;
+  keys: Array<{ path: string; label: string; required: boolean; masked: boolean }>;
   /** The item's config without its secrets. */
   values: Config;
   tickable: boolean;

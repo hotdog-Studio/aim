@@ -30,7 +30,7 @@ function listOf(over: Partial<FileList> = {}): FileList {
 
 const NAS = item({ list: 'exporters', id: 'nas', name: 'NAS folder' });
 const RESTIC = item({ list: 'exporters', id: 'restic', name: 'Backup (restic)' });
-const IMMICH = item({ list: 'exporters', id: 'immich', name: 'Immich (home)', ticked: false, keys: [{ path: 'api_key', label: 'API key', required: true }] });
+const IMMICH = item({ list: 'exporters', id: 'immich', name: 'Immich (home)', ticked: false, keys: [{ path: 'api_key', label: 'API key', required: true, masked: true }] });
 const HEIC = item({ list: 'transforms', id: 'heic', name: 'HEIC to JPEG' });
 const SAME = item({ list: 'exporters', id: 'proxy', name: 'Proxy copies', mark: 'same', tickable: false, ticked: false });
 
@@ -125,7 +125,7 @@ describe('an item with a key box', () => {
   });
 
   it('may leave a box it does not need empty, and is never ticked when the list says it cannot come in', () => {
-    const optional = item({ list: 'notifiers', id: 'n', name: 'Phone', keys: [{ path: 'token', label: 'Token', required: false }] });
+    const optional = item({ list: 'notifiers', id: 'n', name: 'Phone', keys: [{ path: 'token', label: 'Token', required: false, masked: true }] });
     expect(canTick(optional, {})).toBe(true);
     expect(canTick(SAME, {})).toBe(false);
   });
@@ -293,7 +293,7 @@ describe('typing in a key box', () => {
   it('takes the tick off an item whose needed box is emptied, and not off one whose box is not needed', () => {
     const emptied = afterTyping(ticks, { 'exporters:immich': { api_key: 'k' } }, IMMICH, 'api_key', '');
     expect([...emptied.ticks.items]).toEqual(['exporters:nas']);
-    const optional = item({ list: 'exporters', id: 'nas', name: 'NAS folder', keys: [{ path: 'token', label: 'Token', required: false }] });
+    const optional = item({ list: 'exporters', id: 'nas', name: 'NAS folder', keys: [{ path: 'token', label: 'Token', required: false, masked: true }] });
     expect([...afterTyping(ticks, {}, optional, 'token', '').ticks.items]).toEqual(['exporters:immich', 'exporters:nas']);
   });
 });

@@ -38,7 +38,7 @@ const IMMICH = item({
   name: 'Immich (home)',
   type: 'immich',
   ticked: false,
-  keys: [{ path: 'api_key', label: 'API key', required: true }],
+  keys: [{ path: 'api_key', label: 'API key', required: true, masked: true }],
   values: { url: 'http://immich.lan', concurrency: 4 },
 });
 const NAS = item({ list: 'exporters', id: 'nas', name: 'NAS folder', notes: ['comes in switched off: root is not on this machine'], values: { root: 'D:\\Photos' } });
@@ -270,8 +270,28 @@ describe('<LoadSettingsFile> the list', () => {
     loadButton('Load 5 items and 3 cards').should('be.enabled');
   });
 
+  it('masks the box of a real key and shows the box of a field that only the file leaves out, side by side', () => {
+    const both = item({
+      list: 'exporters',
+      id: 'hook',
+      name: 'Home hook',
+      type: 'webhook',
+      keys: [
+        { path: 'token', label: 'Token', required: true, masked: true },
+        { path: 'url', label: 'URL', required: true, masked: false },
+      ],
+    });
+    mountList({ ...LIST, items: [both], cards: [] });
+    cy.get(row('Home hook')).contains('label', 'Token').find('input').should('have.attr', 'type', 'password');
+    cy.get(row('Home hook')).contains('label', 'URL').find('input').should('not.have.attr', 'type', 'password').and('have.attr', 'autocomplete', 'off');
+    cy.get(row('Home hook')).contains('label', 'URL').find('input').type('https://hooks.invalid/in').should('have.value', 'https://hooks.invalid/in');
+    tick('Home hook').should('be.disabled');
+    cy.get(row('Home hook')).contains('label', 'Token').find('input').type('the token');
+    tick('Home hook').should('be.enabled');
+  });
+
   it('may leave a key box the item does not need empty', () => {
-    const optional = item({ list: 'notifiers', id: 'hook', name: 'Webhook', keys: [{ path: 'token', label: 'Token', required: false }] });
+    const optional = item({ list: 'notifiers', id: 'hook', name: 'Webhook', keys: [{ path: 'token', label: 'Token', required: false, masked: true }] });
     mountList({ ...LIST, items: [optional], cards: [] });
     tick('Webhook').should('be.checked').and('be.enabled');
     cy.get(row('Webhook')).contains('label', 'Token').find('input').should('have.value', '');

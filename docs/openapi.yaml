@@ -2000,11 +2000,12 @@ components:
           type: array
           items:
             type: object
-            required: [path, label, required]
+            required: [path, label, required, masked]
             properties:
-              path: {type: string, description: The dotted path of the secret field; send the typed key under it.}
+              path: {type: string, description: The dotted path of the field a file left out; send the typed value under it.}
               label: {type: string}
               required: {type: boolean, description: The type cannot be saved without it.}
+              masked: {type: boolean, description: 'The field is a password or key, so the box hides what is typed; false for a link or a name that only the file leaves out.'}
         values: {type: object, description: The item's config without its secrets.}
         tickable: {type: boolean}
         ticked: {type: boolean, description: Whether the box starts ticked.}
