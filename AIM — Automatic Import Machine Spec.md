@@ -238,7 +238,7 @@ export interface SourceSession {
 
 ## Import pipeline
 
-Each job runs scan, then diff, then dates, then export, then record, then unmount. A file is marked imported only after every enabled output has succeeded for it. An upload job scans its manifest, then spends a `receiving` phase while the browser sends the new files, and the rest follows.
+Each job runs scan, then diff, then dates, then thumbnails (section 6 below, which runs before any copy), then export, then record, then unmount. A file is marked imported only after every enabled output has succeeded for it. An upload job scans its manifest, then spends a `receiving` phase while the browser sends the new files, and the rest follows.
 
 **1. Scan**
 
@@ -870,6 +870,9 @@ The API is JSON under `/api`. All routes require a session unless marked public.
 | POST | `/api/notifications/read` | Body `{ids: [n]}` or `{up_to: n}`. Marks those entries read; returns `{unread}` |
 | GET | `/api/settings` | General settings plus exporter and notifier instances, secrets masked |
 | PUT | `/api/settings` | Validate and save; returns errors per field |
+| POST | `/api/settings/file` | Build a settings file of the set-up and the cards: locked with a password, or without passwords and keys (the links and topics that work as a password are left out too) |
+| POST | `/api/settings/file/read` | Read a settings file into the list of what would come in; writes nothing |
+| POST | `/api/settings/file/apply` | Bring in the ticked items and cards of a settings file |
 | GET | `/api/plugins` | Exporter, transform, notifier and source types (a source's with its capabilities), with config JSON Schema for the UI forms and load errors |
 | POST | `/api/exporters/test` | Body `{type, config}`. Runs that exporter's `test()` |
 | POST | `/api/notifiers/test` | Body `{type, config}`. Sends a test message |

@@ -49,6 +49,10 @@ describe('the manual\'s section "Copying a set-up to another AIM"', () => {
     ['the mark of an item the checks refuse', 'cannot come in', 'apps/web/src/lib/settings-file-notes.ts'],
     ['the line of a key that is needed', 'is needed to load this', 'apps/web/src/components/settings/LoadSettingsList.tsx'],
     ['the note of a folder that is not here', 'comes in switched off:', 'apps/web/src/lib/settings-file-notes.ts'],
+    ['the note of a network folder', 'is a network folder, which AIM did not look for; switch it on in Settings', 'apps/web/src/lib/settings-file-notes.ts'],
+    ['the note of a row that moves its files', 'moves its files to the done folder after import', 'apps/web/src/lib/settings-file-notes.ts'],
+    ['the note of a row that deletes its files', 'deletes its files from the drop folder after import', 'apps/web/src/lib/settings-file-notes.ts'],
+    ['the line of the Save window about links and topics', 'These were left out of the file, because a link or a name can work as a password. Loading the file asks for them:', 'apps/web/src/components/settings/SaveSettingsFile.tsx'],
     ['the note of a name taken out of the rules', 'taken out of its rules', 'apps/web/src/lib/settings-file-notes.ts'],
     ['the note of a card left with no destination', 'copies nothing here until set', 'apps/web/src/lib/settings-file-notes.ts'],
     ['the note of a name that is already used', 'another one here has the same name', 'apps/web/src/server/settings-file-list.ts'],
@@ -74,6 +78,27 @@ describe('the manual\'s section "Copying a set-up to another AIM"', () => {
     for (const words of ['import history', 'the login', '`desktop.json`', 'aim-settings-<date>.json', 'scrypt', 'AES-256-GCM', 'a lost password cannot be recovered']) {
       assert.ok(section.includes(words), `the section does not say "${words}"`);
     }
+  });
+
+  it('quotes the note of a folder that is not here with the placeholder the code fills, and says the same of the network folder\'s', () => {
+    const notes = read('apps/web/src/lib/settings-file-notes.ts');
+    assert.ok(notes.includes('`${path} is not on this machine`'), 'the code no longer words the reason as <path> is not on this machine');
+    assert.ok(notes.includes('`${path} is a network folder'), 'the code no longer words the reason as <path> is a network folder');
+    const section = operationsSection();
+    assert.ok(section.includes('`comes in switched off: <path> is not on this machine`'), 'the section does not give the note with <path>');
+    assert.ok(section.includes('comes in switched off: <path> is a network folder, which AIM did not look for; switch it on in Settings'));
+    assert.ok(!section.includes('<field> is not on this machine'), 'the section still names the placeholder <field>');
+  });
+
+  it('says that a file without keys leaves out the links and topics the schemas mark, and which fields carry the mark', () => {
+    const section = operationsSection();
+    for (const words of ['Webhook destination\'s URL', 'Webhook notifier\'s URL', 'ntfy topic', 'Loading the file asks for them']) {
+      assert.ok(section.includes(words), `the section does not say "${words}"`);
+    }
+    for (const file of ['apps/worker/src/exporters/webhook.ts', 'apps/worker/src/notifiers/webhook.ts', 'apps/worker/src/notifiers/ntfy.ts']) {
+      assert.ok(read(file).includes('omit_from_file: true'), `${file} no longer marks its field omit_from_file`);
+    }
+    assert.ok(read('docs/plugins.md').includes('.meta({ omit_from_file: true })'), 'docs/plugins.md does not name the mark');
   });
 
   it('names the cipher the code uses', () => {

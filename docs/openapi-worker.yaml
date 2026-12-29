@@ -183,13 +183,16 @@ paths:
       tags: [Settings]
       summary: Which folders and files a settings document names that are not on this machine
       description: |
-        Called by the web when it reads a settings file. Looks, for every instance in the document (switched on or off), at each field its
-        type marks as a folder or a file (a Folder exporter's `root`, the Metadata transform's GPX folder, the Video transform's LUT file, a
-        drop folder's `dir`, a Restic repository, a Manifest's folder) and at the Script exporter's `script`, which is looked for in the
-        scripts folder as the exporter finds it when it runs. Only a non-empty local path that does not exist is named; a remote value
-        (`s3:`, `b2:`, `rest:`, `rclone:`, `sftp:`, `<scheme>://`) never is. The answer is yes or no for each field and nothing else about
-        the path. All paths are asked at once, and one that does not answer within 5 seconds (a share that is down) counts as missing. The body may be up
-        to 8 MiB.
+        Called by the web when it reads a settings file. Looks, for every instance in the document (switched on or off), or for the
+        instances `only` names, at each field its type marks as a folder or a file (a Folder exporter's `root`, the Metadata transform's
+        GPX folder, the Video transform's LUT file, a drop folder's `dir`, a Restic repository, a Manifest's folder) and at the Script
+        exporter's `script`, which is looked for in the scripts folder as the exporter finds it when it runs. Only a non-empty local path
+        that does not exist is named. A remote value (`s3:`, `b2:`, `rest:`, `rclone:`, `sftp:`, `<scheme>://`) and a network folder (a
+        value that starts with two separators, `\\host\share` or `//host/share` or any mix, or with the device prefix `\??\`, except a
+        drive path in the long form such as `\\?\C:\photos`) are never looked up and never named: looking up a network folder makes
+        Windows contact that machine. The answer is yes or no for each field and nothing else about the path. The paths are asked at once and
+        each distinct path once, whatever number of fields name it; one that does not answer within 5 seconds (a share that is down) counts
+        as missing, and so does one whose earlier look-up is still open (it is not asked again). The body may be up to 8 MiB.
       requestBody:
         required: true
         content:
@@ -199,6 +202,15 @@ paths:
               required: [settings]
               properties:
                 settings: { $ref: 'openapi.yaml#/components/schemas/AppSettings' }
+                only:
+                  type: array
+                  description: 'The instances to look at, and no others (a document''s other instances, this machine''s own among them, are left alone). Absent: every instance. An entry that does not parse is a 400.'
+                  items:
+                    type: object
+                    required: [list, id]
+                    properties:
+                      list: { type: string, enum: [exporters, transforms, notifiers, sources] }
+                      id: { type: string, description: The instance's id. }
       responses:
         '200':
           description: The fields whose path is not here, in list order (exporters, transforms, notifiers, sources); empty when none.

@@ -803,8 +803,11 @@ paths:
         nickname, the ignored flag or rules, never a card's import history, the login or the desktop app's own switches. Nothing is
         written on the server: the answer carries the file, which the browser saves as `name`.
 
-        With `secrets: false` the file holds no password or key: each is taken out by its type's schema, and the file lists which fields
-        it left out (names, never values). An instance whose type this AIM cannot describe is left out whole and named in `left_out`.
+        With `secrets: false` the file holds no password or key: each is taken out by its type's schema, and so is each link or name a
+        type marks as working like a password (a webhook's link, an ntfy topic: `omit_from_file`), and the file lists which fields it left
+        out (names, never values; `left_out_fields` names the links and topics). The file still holds the servers' addresses and the folders,
+        none of which works as a key, so it is safe to hand to someone; loading it asks for what it left out. An instance whose type this AIM
+        cannot describe is left out whole and named in `left_out`.
         With `secrets: true` the file's content is locked with `password` (at least 8 characters; scrypt for the key, AES-256-GCM for the
         data) and only the head stays readable; the head is covered by the lock, so a changed head value fails the open.
       security: [{session: [], csrf: []}]
@@ -835,9 +838,12 @@ paths:
         Opens a settings file (a locked one with its `password`) and works out, for each item, the general settings and each card in it,
         whether it is new here, replaces one that is here, is already the same, is of a type this AIM does not have, or cannot come in
         (the checks refuse it: its `notes` carry `cannot come in:` and the check's words). It writes nothing. Each `ItemView` carries its
-        values without secrets, and for a new item from a file without keys one `keys` box per left-out secret field that is one text
-        value (`required` where the type cannot be saved without it). A new item starts ticked, except one that needs a key; an item
-        that replaces one here, the general settings and a card that replaces one start unticked. `general` is null when the file's
+        values without secrets, and for a new item from a file without keys one `keys` box per left-out field (a secret, or a link or a
+        name the file left out) that is one text value (`required` where the type cannot be saved without it). A new item starts ticked,
+        except one that still needs a key, and a new item or card whose after-import rule moves or deletes its files, which carries a note saying so (removing the originals takes a tick given on purpose);
+        an item that replaces one here, the general settings and a card that replaces one start unticked. The worker is asked about the
+        folders of the items in the file only, never this machine's own, and never about a network folder: an item that names a folder
+        that is not here, or a network folder, carries the note `comes in switched off:` and the reason. `general` is null when the file's
         general settings are the same as here. `errors` holds what the checks found on no item of the file; the apply refuses on it. The body may be up to 8 MiB.
 
         A locked file with no password is 400 `{error: password}`; a wrong password or a damaged file 400 `{error: locked, message}`; a
@@ -876,8 +882,8 @@ paths:
         (one compare-and-swap on `revision`, then the worker reloads it); then the cards, in one call. A `revision` other than the stored
         one is 409 `{error: stale, list}` with a new list and nothing saved. A worker that is down before the document is written is 503
         and nothing is saved. A worker lost after it is 200 with `cards.written: false` and `message`: the settings came in and the
-        cards did not, and loading the same file again is harmless. A new item whose folder or file is not on this machine comes in
-        switched off, and so does a replacing one. When no item and not the general settings are ticked, the document is not written: the answer carries the stored `revision` and `reloaded: true`, and the cards, if any are ticked, are still written. The body may be up to 8 MiB.
+        cards did not, and loading the same file again is harmless. A new item whose folder or file is not on this machine, or that names
+        a network folder (never looked up), comes in switched off, and so does a replacing one; `switched_off` says why for each. When no item and not the general settings are ticked, the document is not written: the answer carries the stored `revision` and `reloaded: true`, and the cards, if any are ticked, are still written. The body may be up to 8 MiB.
       security: [{session: [], csrf: []}]
       requestBody:
         required: true
@@ -1849,7 +1855,7 @@ components:
         mtime: {type: [integer, 'null'], description: Epoch milliseconds.}
         taken_at: {type: [string, 'null'], description: The EXIF capture wall clock, with no zone.}
         camera: {type: [string, 'null']}
-        thumb: {type: [integer, 'null'], description: '0 when the file has no thumbnail, else the side in pixels of the one filed in the store by its checksum (64 to 512), or 1 for a per-job file an earlier version made.'}
+        thumb: {type: [integer, 'null'], description: '1 when the file has a thumbnail of its own (one in the store, or a per-job file an earlier version made), 0 or null when it has none. The API says only whether there is one, never its size.'}
         checksum: {type: [string, 'null'], description: XXH128 as 32 lower-case hex.}
         status: {oneOf: [{$ref: '#/components/schemas/FileStatus'}, {type: 'null'}]}
         reason: {oneOf: [{$ref: '#/components/schemas/FileReason'}, {type: 'null'}]}
