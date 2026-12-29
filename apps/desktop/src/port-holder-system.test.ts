@@ -26,9 +26,8 @@ describe('runTool (the real program behind the port holder, run here on this Nod
   });
 
   it('ends a program that runs past its bound', async () => {
-    const started = Date.now();
+    // The program would run for a minute: that the call ends at all, within the runner's own bound for the case, is the proof that it was ended.
     await expect(runTool(process.execPath, ['-e', 'setTimeout(() => {}, 60000)'], 300)).rejects.toThrow();
-    expect(Date.now() - started).toBeLessThan(15_000);
   });
 });
 

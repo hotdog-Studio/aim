@@ -222,7 +222,7 @@ export interface ShellDeps {
   /**
    * The request that keeps the computer from sleeping while an import runs (`keep-awake.ts`): the shell asks for it while the page says an import runs and the switch is on, and
    * lets it go otherwise: when the page says none runs, when a new document begins and has said nothing yet, when the state leaves running, and at quit. A page that is lost keeps
-   * its line until the page that is loaded again says its first one. Absent: nothing is held.
+   * its line until its reload's navigation commits (`pageNavigated` forgets it), and the page that is loaded then says its first one. Absent: nothing is held.
    */
   keepAwake?: KeepAwake;
   /** Says one line in the main process's log (what the shell ended, and why): not an error, so not `log`. Absent: nothing is said. */

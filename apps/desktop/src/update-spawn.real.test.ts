@@ -1,4 +1,4 @@
-import { spawn } from 'node:child_process';
+import { spawn, type ChildProcess } from 'node:child_process';
 import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
@@ -62,12 +62,15 @@ function limitProblem(limits: string): string | undefined {
   return `the soft limit of open files is ${limit}, and the real cases need more than ${needed - 1}: the start copies a descriptor at ${needed - 1} when the child holds one at ${needed - 2}`;
 }
 
-/** How long the test waits for the grandchild's file; each case's own bound is longer. */
+/** How long the test waits for the grandchild's file; each case's own bound is longer. The child's end has no wait of its own: the case's bound ends a child that hangs. */
 const WAIT_MS = 10_000;
 const CASE_MS = 20_000;
 
 const folders: string[] = [];
+const children: ChildProcess[] = [];
 afterEach(() => {
+  // A child that hangs (the case's bound ended the case) does not outlive it; a child that has ended is not signalled.
+  for (const child of children.splice(0)) child.kill('SIGKILL');
   for (const folder of folders.splice(0)) rmSync(folder, { recursive: true, force: true });
 });
 
@@ -82,6 +85,7 @@ async function run(mode: 'plain' | 'clean'): Promise<{ own: Record<string, strin
   stdio[2] = 'pipe';
   for (const fd of HELD) stdio[fd] = 'pipe';
   const child = spawn(process.execPath, ['--input-type=module', '-e', CHILD, mode, out], { stdio });
+  children.push(child);
   let own = '';
   let said = '';
   child.stdout?.on('data', (chunk: Buffer) => {
@@ -90,17 +94,7 @@ async function run(mode: 'plain' | 'clean'): Promise<{ own: Record<string, strin
   child.stderr?.on('data', (chunk: Buffer) => {
     said += chunk.toString('utf8');
   });
-  // The wait for the child's end has a bound of its own: a child that hangs is killed and named, and does not outlive the case.
-  let timer: ReturnType<typeof setTimeout> | undefined;
-  const hung = new Promise<'hung'>((resolve) => {
-    timer = setTimeout(() => resolve('hung'), WAIT_MS);
-  });
-  const code = await Promise.race([new Promise<number | null>((resolve) => child.on('close', resolve)), hung]);
-  clearTimeout(timer);
-  if (code === 'hung') {
-    child.kill('SIGKILL');
-    throw new Error(`the child did not end within ${WAIT_MS} ms: ${said}`);
-  }
+  const code = await new Promise<number | null>((resolve) => child.on('close', resolve));
   expect(code, said).toBe(0);
   const until = Date.now() + WAIT_MS;
   while (!existsSync(out) && Date.now() < until) await new Promise((resolve) => setTimeout(resolve, 50));

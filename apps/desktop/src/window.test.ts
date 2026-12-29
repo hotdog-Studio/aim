@@ -266,12 +266,12 @@ describe('guardDownloads (a download from the app\'s own address is saved where 
 
   it('opens the system\'s Save dialog on the file\'s own name in the Downloads folder for a download from the app\'s own address', () => {
     const calls = guarded().download(`${ORIGIN}/api/export.json`, 'aim-settings-2026-12-29.json');
-    expect(calls).toEqual([`dialog ${JSON.stringify({ defaultPath: path.join(FOLDER, 'aim-settings-2026-12-29.json') })}`]);
+    expect(calls).toEqual([`dialog ${JSON.stringify({ defaultPath: path.join(FOLDER, 'aim-settings-2026-12-29.json'), properties: ['showOverwriteConfirmation'] })}`]);
   });
 
   it('does the same for a blob: address made by the app\'s own page (what the Settings page\'s link makes)', () => {
     const calls = guarded().download(`blob:${ORIGIN}/0b6c1f1e-3a52-4c0e-9d1c-5a2f4a7d9a10`);
-    expect(calls).toEqual([`dialog ${JSON.stringify({ defaultPath: path.join(FOLDER, 'aim-settings-2026-12-29.json') })}`]);
+    expect(calls).toEqual([`dialog ${JSON.stringify({ defaultPath: path.join(FOLDER, 'aim-settings-2026-12-29.json'), properties: ['showOverwriteConfirmation'] })}`]);
   });
 
   it.each([
@@ -954,7 +954,7 @@ describe('createShellWindow', () => {
     const w = shellWindow();
     expect(w.session.registeredDownload()).toBe(false);
     w.shell.secure(ORIGIN, SECRET);
-    expect(w.session.download(`blob:${ORIGIN}/x`)).toEqual([`dialog ${JSON.stringify({ defaultPath: path.join(path.sep, 'people', 'Downloads', 'aim-settings-2026-12-29.json') })}`]);
+    expect(w.session.download(`blob:${ORIGIN}/x`)).toEqual([`dialog ${JSON.stringify({ defaultPath: path.join(path.sep, 'people', 'Downloads', 'aim-settings-2026-12-29.json'), properties: ['showOverwriteConfirmation'] })}`]);
     expect(w.session.download('https://example.com/x.json')).toEqual(['cancel']);
     w.shell.distrust();
     expect(w.session.download(`${ORIGIN}/x.json`)).toEqual(['cancel']);

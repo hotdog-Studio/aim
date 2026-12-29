@@ -227,7 +227,7 @@ export interface DownloadItemLike {
   /** Saves to this path with no dialog. */
   setSavePath: (path: string) => void;
   /** Makes Electron show the system's Save dialog with these options. */
-  setSaveDialogOptions: (options: { defaultPath: string }) => void;
+  setSaveDialogOptions: (options: { defaultPath: string; properties: ['showOverwriteConfirmation'] }) => void;
   cancel: () => void;
 }
 
@@ -259,7 +259,8 @@ export function guardDownloads(session: Pick<SessionLike, 'on'>, origin: string,
     }
     const file = path.join(place.folder, savedName(item.getFilename()));
     if (place.kind === 'folder') item.setSavePath(file);
-    else item.setSaveDialogOptions({ defaultPath: file });
+    // `showOverwriteConfirmation` is Electron's Linux-only switch for the question before an existing file is replaced; Windows' own dialog asks anyway.
+    else item.setSaveDialogOptions({ defaultPath: file, properties: ['showOverwriteConfirmation'] });
   });
 }
 

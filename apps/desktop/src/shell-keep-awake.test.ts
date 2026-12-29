@@ -1,7 +1,7 @@
 // The computer stays awake while an import runs: the shell holds one request to the system while the page says an import runs and the switch is on, and lets it go when the page
 // says none runs, when the switch is turned off, when a new document begins in the window and has said nothing yet, when the state leaves running, and at quit. A page that is lost
-// keeps its line until the page that is loaded again says its first one. The shell, its server and window are the fakes of shell-harness.ts; the power service is a recorder that
-// counts the requests held.
+// keeps its line until its reload's navigation commits (that is a new document, which forgets it), and the page that is loaded then says its first one. The shell, its server and
+// window are the fakes of shell-harness.ts; the power service is a recorder that counts the requests held.
 import { describe, expect, it } from 'vitest';
 import { PAGE_RELOAD_MAX } from './page-loss.ts';
 import { DEFAULT_SETTINGS } from './settings.ts';
@@ -69,7 +69,7 @@ describe('the computer stays awake while an import runs', () => {
     expect(h.awake.start).not.toHaveBeenCalled();
   });
 
-  it('keeps the hold, the tray line and the unread picture when the page is lost during an import: the import goes on, and the page that is loaded again says what is true', async () => {
+  it('keeps the hold, the tray line and the unread picture when the page is lost during an import: the import goes on, and the line stays until the reload\'s navigation commits', async () => {
     const h = await running({ tray: true });
     h.handlers().page.setUnread(3);
     h.shell.setActivity('Importing 1 of 5');
@@ -96,7 +96,7 @@ describe('the computer stays awake while an import runs', () => {
     expect(h.awake.held()).toBe(1);
   });
 
-  it('holds on through a page that is lost and loaded again, and renews at its first line when an import still runs', async () => {
+  it('holds on through the loss of a page, up to the navigation of its reload, and renews at the first line of the page that is loaded when an import still runs', async () => {
     const h = await running();
     h.shell.setActivity('Importing 1 of 5');
     h.handlers().pageLost();
@@ -104,6 +104,19 @@ describe('the computer stays awake while an import runs', () => {
     h.shell.setActivity('Importing 2 of 5');
     expect(h.awake.held()).toBe(1);
     expect(h.awake.start).toHaveBeenCalledTimes(1);
+  });
+
+  it('plays the real order of a loss: the lost page keeps the hold, the reload\'s navigation lets it go, and the first line of the page that is loaded holds again', async () => {
+    const h = await running({ tray: true });
+    h.shell.setActivity('Importing 1 of 5');
+    h.handlers().pageLost();
+    await flush();
+    expect(h.awake.held()).toBe(1);
+    h.handlers().pageNavigated();
+    expect(h.awake.held()).toBe(0);
+    h.shell.setActivity('Importing 2 of 5');
+    expect(h.awake.held()).toBe(1);
+    expect(h.awake.start).toHaveBeenCalledTimes(2);
   });
 
   it('lets go when the shell gives up on a page that cannot be brought back: the state is failed and forgets the activity', async () => {
