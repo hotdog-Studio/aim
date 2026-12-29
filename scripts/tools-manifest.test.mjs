@@ -807,6 +807,35 @@ describe('the licence text of every shipped program (licenceFiles)', () => {
       assert.equal(after('win32-x64', (tools) => (tools.hugin.licenceFiles = [{ ...TEXTS.md, to: 'vcruntime140.dll' }])), '', 'the file is placed in bin, not at the top');
     });
 
+    it('a text is no folder above or inside a file the tool places: a kept file, the program a bz2 tool unpacks, a runtime file', () => {
+      const FOLDER = "is a folder above or inside \"[^\"]+\" \\(another entry\\): a file cannot also be a folder";
+      const folder = (name, rest) => new RegExp(`licenceFiles\\[0\\]\\.to "${name}" ${rest}`);
+      assert.match(after('win32-x64', (tools) => (tools.hugin.licenceFiles = [{ ...TEXTS.md, to: 'bin' }])), folder('bin', FOLDER));
+      assert.match(after('win32-x64', (tools) => (tools.hugin.licenceFiles = [{ ...TEXTS.md, to: 'BIN/vcruntime140.dll/x' }])), folder('BIN/vcruntime140\\.dll/x', FOLDER));
+      assert.match(after('win32-x64', (tools) => (tools.ffmpeg.licenceFiles = [{ ...TEXTS.md, to: 'bin' }])), folder('bin', FOLDER), 'above a kept file');
+      assert.match(after('win32-x64', (tools) => (tools.rclone.licenceFiles = [{ ...TEXTS.rclone, to: 'rclone.exe/COPYING' }])), folder('rclone\\.exe/COPYING', FOLDER), 'inside a kept file');
+      assert.match(after('linux-x64', (tools) => (tools.restic.licenceFiles = [{ ...TEXTS.restic, to: 'restic/LICENSE' }])), folder('restic/LICENSE', FOLDER), 'inside the program a bz2 tool unpacks');
+      assert.match(after('win32-x64', (tools) => (tools.dnglab.licenceFiles = [{ ...TEXTS.dnglab, to: 'vcruntime140.dll/LICENSE' }])), folder('vcruntime140\\.dll/LICENSE', FOLDER), 'inside a runtime file at the folder top');
+      assert.equal(after('win32-x64', (tools) => (tools.rclone.licenceFiles = [{ ...TEXTS.rclone, to: 'rclone.exe.txt' }])), '', 'a name that only starts like a kept file');
+      assert.equal(after('win32-x64', (tools) => (tools.hugin.licenceFiles = [{ ...TEXTS.md, to: 'binary/COPYING' }])), '', 'a name that only starts like a runtime folder');
+    });
+
+    it('gives sentences and never throws when a files entry has no string to (the kept-file lists the licence checks read)', () => {
+      for (const bad of [undefined, 5, null, ['COPYING'], {}]) {
+        let problems;
+        assert.doesNotThrow(() => (problems = after('win32-x64', (tools) => {
+          if (bad === undefined) delete tools.rclone.files[0].to;
+          else tools.rclone.files[0].to = bad;
+        })), String(bad));
+        assert.match(problems, /rclone\.files\[0\]: to .* is not a safe relative path/, String(bad));
+        assert.doesNotThrow(() => after('win32-x64', (tools) => {
+          tools.rclone.files[0].to = bad;
+          tools.rclone.licenceFiles = [{ kept: 'rclone.exe' }];
+        }), `a kept path, ${String(bad)}`);
+      }
+      assert.doesNotThrow(() => after('win32-x64', (tools) => (tools.rclone.runtime = { into: 5, files: [7, null, 'x.dll'] })));
+    });
+
     it('a text with the same URL in two tools is no problem: each tool says its own', () => {
       assert.equal(after('win32-x64', (tools) => (tools.restic.licenceFiles = [{ ...TEXTS.rclone, to: 'LICENSE' }])), '');
     });

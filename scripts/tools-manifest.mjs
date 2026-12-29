@@ -431,9 +431,12 @@ function licenceSizeProblems(at, size) {
 /** Paths compare as Windows compares them: the tool folder can be on NTFS, where `LICENSE` and `license` are the same file. */
 const folded = (p) => p.toLowerCase();
 
+/** The `to` of each entry of a tool's `files` that has one as a string (a malformed entry has its own sentence from `fileEntryProblems`; the licence checks only skip it). */
+const keptFilePaths = (tool) => (Array.isArray(tool.files) ? tool.files : []).filter((file) => isObject(file) && typeof file.to === 'string').map((file) => file.to);
+
 /** The paths a tool's own download puts in its folder, each with what it is: the kept files, a bz2 tool's program and the files `runtime` places (`runtime.into` joined with each of `runtime.files`, `.` being the folder's top). */
 function placedPaths(tool) {
-  const places = (Array.isArray(tool.files) ? tool.files : []).map((file) => ({ path: file.to, is: 'the path of a file the tool keeps (files[].to)' }));
+  const places = keptFilePaths(tool).map((path) => ({ path, is: 'the path of a file the tool keeps (files[].to)' }));
   if (typeof tool.output === 'string') places.push({ path: tool.output, is: 'the program the tool unpacks (output)' });
   const { runtime } = tool;
   if (isObject(runtime) && typeof runtime.into === 'string' && Array.isArray(runtime.files)) {
@@ -460,9 +463,10 @@ function licenceClash(at, field, path, taken, same) {
 function licenceToProblems(at, to, tool, taken) {
   if (!safeRelative(to)) return [`${at}.to ${JSON.stringify(to)} is not a safe relative path`];
   if (isMarkerName(to)) return [markerNamed(`${at}.to`)];
-  const owner = placedPaths(tool).find((place) => folded(place.path) === folded(to));
+  const placed = placedPaths(tool);
+  const owner = placed.find((place) => folded(place.path) === folded(to));
   const aside = owner?.path === to ? '' : ', letter case aside (on Windows LICENSE and license are one file)';
-  const problem = owner === undefined ? licenceClash(at, 'to', to, taken, 'is the path of another entry') : `${at}.to ${JSON.stringify(to)} is ${owner.is}${aside}`;
+  const problem = owner === undefined ? licenceClash(at, 'to', to, [...taken, ...placed.map((place) => place.path)], 'is the path of another entry') : `${at}.to ${JSON.stringify(to)} is ${owner.is}${aside}`;
   taken.add(to);
   return problem === undefined ? [] : [problem];
 }
@@ -487,7 +491,7 @@ function licenceKeptProblems(at, kept, tool, taken) {
   if (clash !== undefined) return [clash];
   if (tool.kind === 'bz2') return [`${named}: a bz2 tool unpacks one program and keeps no other file`];
   if (tool.kind === 'msi-admin') return [];
-  const keptFiles = Array.isArray(tool.files) ? tool.files.map((file) => file.to) : [];
+  const keptFiles = keptFilePaths(tool);
   if (keptFiles.length === 0) return [`${named}: the tool keeps no files`];
   return keptFiles.includes(kept) ? [] : [`${named} is none of the files the tool keeps (${keptFiles.join(', ')})`];
 }
@@ -505,7 +509,7 @@ function setLicenceProblems(label, tool) {
   const problems = [];
   if (tool.licenceFiles !== undefined) problems.push(`${label}: a deb set takes no licenceFiles (its texts are its packages' copyright files and the common licence texts one part keeps)`);
   const parts = Array.isArray(tool.parts) ? tool.parts : [];
-  const keepsCommon = tool.keepCopyright === true && parts.some((part) => Array.isArray(part.keep) && part.keep.includes(COMMON_LICENCES));
+  const keepsCommon = tool.keepCopyright === true && parts.some((part) => isObject(part) && Array.isArray(part.keep) && part.keep.includes(COMMON_LICENCES));
   if (tool.ships === true && !keepsCommon) problems.push(`${label} ships with no common licence texts: it keeps its copyright files and one part keeps ${COMMON_LICENCES}`);
   return problems;
 }
