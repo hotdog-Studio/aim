@@ -316,6 +316,10 @@ describe('trimRules', () => {
     expect(out.rules).toEqual({ exporters: [] });
   });
 
+  it('keeps overrides that were empty to begin with, since nothing was taken from them', () => {
+    expect(trimRules({ exporter_overrides: {} }, present)).toEqual({ rules: { exporter_overrides: {} }, taken: [] });
+  });
+
   it('does not change the rules it is given', () => {
     const rules = { exporters: ['gone-a'], exporter_overrides: { 'gone-a': { path: 'x' } } };
     trimRules(rules, present);

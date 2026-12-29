@@ -155,6 +155,9 @@ describe('copySecrets: the secret fields of one config set in another', () => {
     { io: 'input' },
   ) as Record<string, unknown>;
 
+  const listSchema = z.toJSONSchema(z.object({ path: z.string().optional(), peers: z.array(z.string().meta({ secret: true })) }), { io: 'input' }) as Record<string, unknown>;
+  const recordSchema = z.toJSONSchema(z.object({ headers: z.record(z.string(), z.string().meta({ secret: true })) }), { io: 'input' }) as Record<string, unknown>;
+
   it('copies a secret at any depth to the same path and keeps the rest of the target', () => {
     const from = { path: '/here', token: 't', nested: { level: 1, password: 'p' }, peers: [{ name: 'a', key: 'k1' }, { name: 'b', key: 'k2' }] };
     const to = { path: '/file', nested: { level: 2 }, peers: [{ name: 'a' }, { name: 'b' }] };
@@ -188,6 +191,19 @@ describe('copySecrets: the secret fields of one config set in another', () => {
 
   it('does not make a branch for a secret that is not there to set into', () => {
     expect(copySecrets({ nested: { password: 'p' } }, { path: '/file' }, schema)).toEqual({ path: '/file' });
+  });
+
+  it('keeps this machine\'s list of secret strings where the target\'s list is empty', () => {
+    expect(copySecrets({ peers: ['k1', 'k2'] }, { path: '/file', peers: [] }, listSchema)).toEqual({ path: '/file', peers: ['k1', 'k2'] });
+  });
+
+  it('keeps this machine\'s record of secret values where the target\'s record is empty', () => {
+    expect(copySecrets({ headers: { a: 'v1', b: 'v2' } }, { headers: {} }, recordSchema)).toEqual({ headers: { a: 'v1', b: 'v2' } });
+  });
+
+  it('keeps the target\'s own container when the source holds another kind', () => {
+    expect(copySecrets({ peers: { a: 'v' } }, { peers: [] }, listSchema)).toEqual({ peers: [] });
+    expect(copySecrets({ headers: ['v'] }, { headers: {} }, recordSchema)).toEqual({ headers: {} });
   });
 
   it('copies every string of a type nobody describes', () => {

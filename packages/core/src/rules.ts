@@ -155,18 +155,18 @@ export interface PresentInstances {
  * one: an absent list means every instance, an empty one means none. Overrides left with no key are dropped, as the rules form does.
  */
 export function trimRules(rules: CardRules, present: PresentInstances): { rules: CardRules; taken: string[] } {
-  const taken: string[] = [];
-  const isHere = (id: string, here: ReadonlySet<string>): boolean => {
-    if (!here.has(id) && !taken.includes(id)) taken.push(id);
-    return here.has(id);
-  };
+  const named = [
+    ...(rules.exporters ?? []).filter((id) => !present.exporters.has(id)),
+    ...(rules.transforms ?? []).filter((id) => !present.transforms.has(id)),
+    ...Object.keys(rules.exporter_overrides ?? {}).filter((id) => !present.exporters.has(id)),
+  ];
+  const taken = [...new Set(named)];
   const out: CardRules = { ...rules };
-  if (rules.exporters !== undefined) out.exporters = rules.exporters.filter((id) => isHere(id, present.exporters));
-  if (rules.transforms !== undefined) out.transforms = rules.transforms.filter((id) => isHere(id, present.transforms));
+  if (rules.exporters !== undefined) out.exporters = rules.exporters.filter((id) => present.exporters.has(id));
+  if (rules.transforms !== undefined) out.transforms = rules.transforms.filter((id) => present.transforms.has(id));
   if (rules.exporter_overrides !== undefined) {
-    const kept = Object.entries(rules.exporter_overrides).filter(([id]) => isHere(id, present.exporters));
-    const cut = kept.length < Object.keys(rules.exporter_overrides).length;
-    if (kept.length === 0 && cut) delete out.exporter_overrides;
+    const kept = Object.entries(rules.exporter_overrides).filter(([id]) => present.exporters.has(id));
+    if (kept.length === 0 && kept.length < Object.keys(rules.exporter_overrides).length) delete out.exporter_overrides;
     else out.exporter_overrides = Object.fromEntries(kept);
   }
   return { rules: out, taken };

@@ -136,22 +136,32 @@ export function stripSecrets(config: Config, jsonSchema: JsonSchema): Config {
   return (copy === DROP ? {} : copy) as Config;
 }
 
+/** True when both are lists or both are records: the same kind of container. */
+const sameContainer = (a: unknown, b: unknown): boolean => (Array.isArray(a) && Array.isArray(b)) || (isRecord(a) && isRecord(b));
+
 /**
- * `value` with the leaf at `path` taken from `from`, pairing the two by position as `applyAt` does. Where `from` has no value the target
- * keeps its own; a branch the target lacks is not made, as a secret with no parent to sit in has no meaning.
+ * `value` with the leaf at `path` taken from `from`, pairing the two by position as `applyAt` does (so a list of objects with a secret
+ * in each pairs entry by entry, by index). Where `from` has no value the target keeps its own; a branch the target lacks is not made, as a
+ * secret with no parent to sit in has no meaning. A path that ends in `*` makes each element or value itself the secret: the whole list
+ * or record of `from` is copied, when `from` holds the same kind of container, since the target's has been stripped to empty.
  */
 function copyAt(from: unknown, value: unknown, path: readonly string[]): unknown {
   if (path.length === 0) return from === undefined ? value : structuredClone(from);
   const [seg, ...rest] = path as [string, ...string[]];
+  if (seg === ANY && rest.length === 0) return sameContainer(from, value) ? structuredClone(from) : value;
   if (seg === ANY && Array.isArray(value)) {
     const fromList: unknown[] = Array.isArray(from) ? from : [];
     return value.map((v, i) => copyAt(fromList[i], v, rest));
   }
   if (!isRecord(value)) return value;
-  const keys = seg === ANY ? Object.keys(value) : [seg];
-  const out: Record<string, unknown> = { ...value };
+  return copyInRecord(from, value, seg === ANY ? Object.keys(value) : [seg], rest);
+}
+
+/** `record` with the leaf at `rest` under each of `keys` copied from the same key of `from`. */
+function copyInRecord(from: unknown, record: Record<string, unknown>, keys: readonly string[], rest: readonly string[]): Record<string, unknown> {
+  const out: Record<string, unknown> = { ...record };
   for (const key of keys) {
-    const next = copyAt(own(from, key), own(value, key), rest);
+    const next = copyAt(own(from, key), own(record, key), rest);
     if (next !== undefined) out[key] = next;
   }
   return out;
