@@ -839,8 +839,15 @@ describe('thumbsForJob', () => {
       const { db, jobId } = memoryDb();
       const files = [photoOf(db, jobId, 'A.JPG', sumOf(1)), photoOf(db, jobId, 'B.JPG', sumOf(2))];
       const outs: string[] = [];
+      // The two renders run at once and may reach the maker in either order: the first waits for the second, so this run has them reversed.
+      let secondSeen: () => void = () => undefined;
+      const second = new Promise<void>((resolve) => {
+        secondSeen = resolve;
+      });
       const recording: typeof makeThumb = async (input, out, size, warn) => {
+        if (input.path === files[0]!.path) await second;
         outs.push(out);
+        if (input.path === files[1]!.path) secondSeen();
         return writing()(input, out, size, warn);
       };
 
@@ -848,7 +855,8 @@ describe('thumbsForJob', () => {
 
       expect(thumbTempDir(dir)).toBe(path.join(dir, 'thumbs', 'tmp'));
       expect(outs.map((out) => path.dirname(out))).toEqual([thumbTempDir(dir), thumbTempDir(dir)]);
-      expect(outs.map((out) => path.basename(out).replace(/-\d+\.webp$/, ''))).toEqual([`${sumOf(1)}-${process.pid}`, `${sumOf(2)}-${process.pid}`]);
+      // As a set: which of the two is rendered first does not matter, each name is of its own checksum and this process.
+      expect(new Set(outs.map((out) => path.basename(out).replace(/-\d+\.webp$/, '')))).toEqual(new Set([`${sumOf(1)}-${process.pid}`, `${sumOf(2)}-${process.pid}`]));
       expect(new Set(outs).size).toBe(2);
       expect(await filesUnder(path.join(dir, 'thumbs'))).toEqual([`by-checksum/160/ab/${sumOf(1)}.webp`, `by-checksum/160/ab/${sumOf(2)}.webp`]);
     });
