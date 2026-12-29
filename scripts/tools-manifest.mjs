@@ -399,7 +399,7 @@ function borrowProblems(label, runtime, tools) {
   const at = `${label}.runtime.fromTool`;
   if (lender === undefined || !Object.hasOwn(tools, runtime.fromTool)) return [`${at} ${JSON.stringify(runtime.fromTool)} is no tool of ${label.split('/')[0]}`];
   if (label.endsWith(`/${runtime.fromTool}`)) return [`${at} is another tool, not ${runtime.fromTool} itself`];
-  if (!isObject(lender)) return [`${at} names ${runtime.fromTool}, which is not an object`];
+  if (!isObject(lender)) return [`${at} names ${JSON.stringify(runtime.fromTool)}, which is not an object`];
   if (!isObject(lender.runtime)) return [`${at} ${JSON.stringify(runtime.fromTool)} carries no runtime of its own`];
   if (lender.runtime.fromTool !== undefined) return [`${at} ${JSON.stringify(runtime.fromTool)} borrows itself: a chain`];
   if (lender.kind !== 'msi-admin' || !Array.isArray(lender.runtime.files)) return [`${at} ${JSON.stringify(runtime.fromTool)} carries no runtime of its own (its installer form lists the files)`];

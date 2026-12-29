@@ -971,7 +971,7 @@ describe('the check gives sentences and never throws, whatever one value of the 
       const after = outcome((m) => {
         m.platforms['win32-x64'].tools.hugin = bad;
       });
-      assert.deepEqual(after, ['win32-x64/dnglab.runtime.fromTool names hugin, which is not an object', 'win32-x64.tools.hugin is not an object'], shown);
+      assert.deepEqual(after, ['win32-x64/dnglab.runtime.fromTool names "hugin", which is not an object', 'win32-x64.tools.hugin is not an object'], shown);
     }
   });
 
