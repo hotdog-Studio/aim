@@ -221,11 +221,11 @@ describe('the run\'s shared values are script fields: a function sees and assign
 });
 
 describe('the controller\'s own amd64 release is untouched', () => {
-  it('builds the image with the same docker.build line, no platform flag and no new build argument', () => {
+  it('builds the image with the same docker.build line, no platform flag and no new build argument (the one new label names the licence)', () => {
     const line = code.split('\n').find((l) => l.includes('docker.build(env.APP_IMAGE'));
     assert.equal(
       line?.trim(),
-      'app = docker.build(env.APP_IMAGE, "--build-arg APP_VERSION=${version} --build-arg NEXT_PUBLIC_APP_VERSION=${version} --label org.opencontainers.image.revision=${scmVars?.GIT_COMMIT ?: \'unknown\'} --label org.opencontainers.image.version=${version} --label org.opencontainers.image.source=https://github.com/hotdog-Studio/aim .")',
+      'app = docker.build(env.APP_IMAGE, "--build-arg APP_VERSION=${version} --build-arg NEXT_PUBLIC_APP_VERSION=${version} --label org.opencontainers.image.revision=${scmVars?.GIT_COMMIT ?: \'unknown\'} --label org.opencontainers.image.version=${version} --label org.opencontainers.image.source=https://github.com/hotdog-Studio/aim --label org.opencontainers.image.licenses=MIT .")',
     );
     assert.equal(code.split('docker.build(').length - 1, 1, 'one docker.build, the controller\'s');
   });

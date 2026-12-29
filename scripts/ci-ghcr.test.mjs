@@ -117,7 +117,7 @@ describe('the commands, as argument arrays', () => {
     assert.deepEqual(c.pushArm64, ['push', `${IMAGE}:${VERSION}-arm64`]);
   });
 
-  it('the index: both tags from the two per-arch images, with the source, description and version annotations on the index', () => {
+  it('the index: both tags from the two per-arch images, with the source, description, version and licence annotations on the index', () => {
     assert.deepEqual(c.create, [
       'buildx', 'imagetools', 'create',
       '-t', `${IMAGE}:${VERSION}`,
@@ -125,6 +125,7 @@ describe('the commands, as argument arrays', () => {
       '--annotation', `index:org.opencontainers.image.source=${SOURCE_URL}`,
       '--annotation', `index:org.opencontainers.image.description=${DESCRIPTION}`,
       '--annotation', `index:org.opencontainers.image.version=${VERSION}`,
+      '--annotation', 'index:org.opencontainers.image.licenses=MIT',
       `${IMAGE}:${VERSION}-amd64`,
       `${IMAGE}:${VERSION}-arm64`,
     ]);

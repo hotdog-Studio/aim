@@ -32,6 +32,7 @@ import { promisify } from 'node:util';
 import { byCodePoint } from '../apps/web/cypress/support/code-point.ts';
 import { SMOKE_BOUNDS, boundError, execBounded, timedOutRequest, until } from './bounds.mjs';
 import { CHILD_TIMEOUT_MS, proveHeifChild } from './heif-child-proof.mjs';
+import { IMAGE_LICENCE_FILES, proveImageLicences } from './image-licences.mjs';
 import { HEAD_SCRIPT } from '../apps/web/src/lib/theme.ts';
 import { helperProblem, missingToolsMessage, NATIVE_TOOLS, shownPath, smokeOptions, toolFound } from './smoke-options.mjs';
 import { themeScriptProblem } from './theme-script.mjs';
@@ -194,6 +195,21 @@ async function checkHeifChild() {
     throw new Error(`the image ${IMAGE}: ${problem}`);
   }
   ok('image: the HEIC decoder child decodes a picture to a JPEG');
+}
+
+/**
+ * The image carries the licence files its programs need (scripts/image-licences.mjs): AIM's licence and the notices, the texts of the programs it downloads, the common licence texts and each
+ * Debian program's copyright file. One container runs `ls` on all of them; a missing file is named, every one in one failure. No stack needed.
+ */
+async function checkImageLicences() {
+  const run = ([cmd, ...args]) =>
+    execBounded('docker', ['run', '--rm', '--pull', 'never', '--entrypoint', cmd, IMAGE, ...args], TOOL_TIMEOUT_MS, `docker run ${IMAGE} ${cmd} did not finish`);
+  const problem = await proveImageLicences({ run, image: IMAGE });
+  if (problem !== undefined) {
+    last = `docker run ${IMAGE} ls <the licence files> -> ${problem}`;
+    throw new Error(problem);
+  }
+  ok(`image: ${IMAGE_LICENCE_FILES.length} licence files are in place`);
 }
 
 /** A Next HTML page (a 404) runs to kilobytes of markup; its head says enough. */
@@ -551,6 +567,7 @@ async function clipVideoRow(job) {
 try {
   if (!OPTIONS.native) await checkTools();
   if (!OPTIONS.native) await checkHeifChild();
+  if (!OPTIONS.native) await checkImageLicences();
   await waitForHealth();
   if (GIVEN_USER) ok(`setup: skipped, signing in as the user "${USER.username}" the AIM under test has`);
   else await setUp();

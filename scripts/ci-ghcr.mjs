@@ -35,6 +35,8 @@ import { pathToFileURL } from 'node:url';
 export const IMAGE = 'ghcr.io/hotdog-studio/aim';
 export const SOURCE_URL = 'https://github.com/hotdog-Studio/aim';
 export const DESCRIPTION = 'AIM imports photos and videos from cards, cameras and phones and sends them where you choose';
+// AIM's own licence, as an SPDX identifier; the image's THIRD-PARTY-NOTICES.md names the programs it carries and their licences.
+const LICENCE = 'MIT';
 export const EXIT_PUBLISHED = 0;
 export const EXIT_FAILED = 1;
 export const EXIT_USAGE = 2;
@@ -72,6 +74,7 @@ export function commandsFor({ version, target }) {
       '--annotation', `index:org.opencontainers.image.source=${SOURCE_URL}`,
       '--annotation', `index:org.opencontainers.image.description=${DESCRIPTION}`,
       '--annotation', `index:org.opencontainers.image.version=${version}`,
+      '--annotation', `index:org.opencontainers.image.licenses=${LICENCE}`,
       tags.amd64,
       tags.arm64,
     ],

@@ -239,12 +239,14 @@ describe('the Linux archive kinds of the tools manifest', () => {
 
   describe('the pins of the .deb and the .bz2 of Linux against the Dockerfile', () => {
     const arch = { 'linux-x64': 'AMD64', 'linux-arm64': 'ARM64' };
+    // The texts are compared in the next describe; here each tool carries the one its Dockerfile ARG names, so only the hashes of the files are under test.
+    const textOf = (prefix) => ({ url: 'https://example.org/LICENSE', sha256: dockerfilePin(dockerfile, `${prefix}_LICENCE_SHA256`), size: 1, to: 'LICENSE', readOn: '2026-12-29' });
     const linux = (key) => ({
       platforms: {
         [key]: {
           tools: {
-            dnglab: { version: dockerfilePin(dockerfile, 'DNGLAB_VERSION'), sha256: dockerfilePin(dockerfile, `DNGLAB_SHA256_${arch[key]}`) },
-            restic: { version: dockerfilePin(dockerfile, 'RESTIC_VERSION'), sha256: dockerfilePin(dockerfile, `RESTIC_SHA256_${arch[key]}`) },
+            dnglab: { version: dockerfilePin(dockerfile, 'DNGLAB_VERSION'), sha256: dockerfilePin(dockerfile, `DNGLAB_SHA256_${arch[key]}`), licenceFiles: [textOf('DNGLAB')] },
+            restic: { version: dockerfilePin(dockerfile, 'RESTIC_VERSION'), sha256: dockerfilePin(dockerfile, `RESTIC_SHA256_${arch[key]}`), licenceFiles: [textOf('RESTIC')] },
           },
         },
       },
@@ -261,6 +263,71 @@ describe('the Linux archive kinds of the tools manifest', () => {
 
     it('leaves Windows alone (its tools are other files than the ones the Dockerfile fetches)', () => {
       assert.deepEqual(pinProblems(loadManifest(), dockerfile, requirements), []);
+    });
+  });
+
+  describe('the licence texts of rclone, restic and dnglab against the Dockerfile (the image downloads the very files the fetch does)', () => {
+    const TEXTS = { rclone: ['RCLONE_LICENCE_SHA256', 'COPYING'], restic: ['RESTIC_LICENCE_SHA256', 'LICENSE'], dnglab: ['DNGLAB_LICENCE_SHA256', 'LICENSE'] };
+    const textOf = (tool) => tool.licenceFiles.find((entry) => entry.url !== undefined);
+    const archSuffix = { 'linux-x64': 'AMD64', 'linux-arm64': 'ARM64' };
+    // The versions and the hashes of the programs agree with the Dockerfile (the pins above are under test elsewhere), so what these cases change is only a text.
+    const linux = (key) => ({
+      platforms: {
+        [key]: {
+          tools: Object.fromEntries(
+            Object.entries(TEXTS).map(([name, [arg, file]]) => {
+              const prefix = name.toUpperCase();
+              const programHash = name === 'rclone' ? undefined : dockerfilePin(dockerfile, `${prefix}_SHA256_${archSuffix[key]}`);
+              const text = { url: `https://example.org/${file}`, sha256: dockerfilePin(dockerfile, arg), size: 1, to: file, readOn: '2026-12-29' };
+              return [name, { version: dockerfilePin(dockerfile, `${prefix}_VERSION`), sha256: programHash, licenceFiles: [text] }];
+            }),
+          ),
+        },
+      },
+    });
+    const problems = (manifest, text = dockerfile) => pinProblems(manifest, text, requirements).join('\n');
+
+    it('finds the real pins in agreement, on both architectures', () => {
+      assert.deepEqual(pinProblems(linux('linux-x64'), dockerfile, requirements), []);
+      assert.deepEqual(pinProblems(linux('linux-arm64'), dockerfile, requirements), []);
+      const real = loadManifest();
+      for (const key of ['linux-x64', 'linux-arm64']) {
+        for (const [name, [arg]] of Object.entries(TEXTS)) assert.equal(textOf(real.platforms[key].tools[name]).sha256, dockerfilePin(dockerfile, arg), `${key}/${name}`);
+      }
+    });
+
+    it('says which text differs when the Linux entry of either architecture has another hash', () => {
+      for (const key of ['linux-x64', 'linux-arm64']) {
+        const wrong = linux(key);
+        textOf(wrong.platforms[key].tools.restic).sha256 = 'f'.repeat(64);
+        assert.match(problems(wrong), new RegExp(`restic: ${key}'s licence text LICENSE has SHA-256 ffffffffffff but the Dockerfile's RESTIC_LICENCE_SHA256 is ${dockerfilePin(dockerfile, 'RESTIC_LICENCE_SHA256').slice(0, 12)}`));
+      }
+    });
+
+    it("says which ARG differs when the Dockerfile's hash is changed", () => {
+      const changed = dockerfile.replace(/^ARG RCLONE_LICENCE_SHA256=.*$/m, `ARG RCLONE_LICENCE_SHA256=${'0'.repeat(64)}`);
+      const said = problems(linux('linux-x64'), changed);
+      assert.match(said, /rclone: linux-x64's licence text COPYING has SHA-256 [0-9a-f]{12} but the Dockerfile's RCLONE_LICENCE_SHA256 is 000000000000/);
+      assert.ok(!/restic|dnglab/.test(said), 'only the changed one is named');
+    });
+
+    it('says there is no ARG when the Dockerfile has none', () => {
+      assert.match(problems(linux('linux-arm64'), dockerfile.replace(/^ARG DNGLAB_LICENCE_SHA256=.*$/m, '')), /dnglab: the Dockerfile has no ARG DNGLAB_LICENCE_SHA256 to compare linux-arm64's licence text's hash with/);
+    });
+
+    it('says so when a Linux entry downloads no text but the Dockerfile pins one', () => {
+      const none = linux('linux-x64');
+      none.platforms['linux-x64'].tools.dnglab.licenceFiles = [{ kept: 'LICENSE' }];
+      assert.match(problems(none), /dnglab: linux-x64 downloads no licence text to compare with the Dockerfile's DNGLAB_LICENCE_SHA256/);
+      delete none.platforms['linux-x64'].tools.dnglab.licenceFiles;
+      assert.match(problems(none), /dnglab: linux-x64 downloads no licence text/);
+    });
+
+    it('leaves a tool the platform does not list, and the Windows keys, alone', () => {
+      const partial = linux('linux-x64');
+      delete partial.platforms['linux-x64'].tools.rclone;
+      assert.deepEqual(pinProblems(partial, dockerfile, requirements), []);
+      assert.deepEqual(pinProblems({ platforms: { 'win32-x64': linux('linux-x64').platforms['linux-x64'] } }, dockerfile, requirements), []);
     });
   });
 });

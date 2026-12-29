@@ -34,6 +34,8 @@ import { decide } from './ci-release.mjs';
 const ROOT = path.join(import.meta.dirname, '..');
 const { AbortSignal, fetch } = globalThis;
 const SOURCE_URL = 'https://github.com/hotdog-Studio/aim';
+// AIM's own licence, as an SPDX identifier; the image's THIRD-PARTY-NOTICES.md names the programs it carries and their licences.
+const LICENCE = 'MIT';
 
 /**
  * The platform image: the tag suffix, the engine it needs, the local name, what the start check runs and how long it waits. The table has one entry (the arm64 image);
@@ -70,6 +72,7 @@ const labels = ({ version, commit }) => [
   '--label', `org.opencontainers.image.revision=${commit}`,
   '--label', `org.opencontainers.image.version=${version}`,
   '--label', `org.opencontainers.image.source=${SOURCE_URL}`,
+  '--label', `org.opencontainers.image.licenses=${LICENCE}`,
 ];
 
 /**

@@ -155,6 +155,7 @@ describe('the build arguments', () => {
     assert.ok(args.includes(`org.opencontainers.image.revision=${COMMIT}`));
     assert.ok(args.includes('org.opencontainers.image.version=1.18.1'));
     assert.ok(args.includes('org.opencontainers.image.source=https://github.com/hotdog-Studio/aim'));
+    assert.equal(args[args.indexOf('org.opencontainers.image.licenses=MIT') - 1], '--label', "the image names AIM's own licence; the notices name the rest");
     assert.equal(args[args.indexOf('-t') + 1], `aim-ci-arm64:${SHA}`);
     assert.ok(!args.some((a) => a.startsWith('BASE=')), 'no base argument');
   });

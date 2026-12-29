@@ -842,7 +842,7 @@ def controllerStages() {
     stage('Build image') {
         // APP_VERSION reaches the worker (plain env), NEXT_PUBLIC_APP_VERSION the web bundle
         // (footer, /api/health) — both build args, see docs/versioning.md
-        app = docker.build(env.APP_IMAGE, "--build-arg APP_VERSION=${version} --build-arg NEXT_PUBLIC_APP_VERSION=${version} --label org.opencontainers.image.revision=${scmVars?.GIT_COMMIT ?: 'unknown'} --label org.opencontainers.image.version=${version} --label org.opencontainers.image.source=https://github.com/hotdog-Studio/aim .")
+        app = docker.build(env.APP_IMAGE, "--build-arg APP_VERSION=${version} --build-arg NEXT_PUBLIC_APP_VERSION=${version} --label org.opencontainers.image.revision=${scmVars?.GIT_COMMIT ?: 'unknown'} --label org.opencontainers.image.version=${version} --label org.opencontainers.image.source=https://github.com/hotdog-Studio/aim --label org.opencontainers.image.licenses=MIT .")
     }
 
     stage('Run Component Tests') {

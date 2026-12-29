@@ -716,10 +716,32 @@ function hashPinProblems(key, platform, dockerfile) {
   return problems;
 }
 
+/** The Dockerfile ARG that holds the SHA-256 of the licence text the image downloads for a program: one text, the same on both architectures. */
+const LICENCE_HASH_PINS = { rclone: 'RCLONE_LICENCE_SHA256', restic: 'RESTIC_LICENCE_SHA256', dnglab: 'DNGLAB_LICENCE_SHA256' };
+
+/** The text of a Linux entry that the fetch downloads (the entry with a `url`; one that is kept in the program's own file has none), or undefined. */
+const downloadedText = (tool) => (Array.isArray(tool.licenceFiles) ? tool.licenceFiles.find((entry) => isObject(entry) && entry.url !== undefined) : undefined);
+
+/** Where a Linux entry's licence text (the very file the image downloads beside the program) has another hash than the Dockerfile's ARG. */
+function licencePinProblems(key, platform, dockerfile) {
+  if (!key.startsWith('linux-')) return [];
+  const problems = [];
+  for (const [name, arg] of Object.entries(LICENCE_HASH_PINS)) {
+    const tool = platform.tools?.[name];
+    if (tool === undefined) continue;
+    const pin = dockerfilePin(dockerfile, arg);
+    const text = downloadedText(tool);
+    if (pin === undefined) problems.push(`${name}: the Dockerfile has no ARG ${arg} to compare ${key}'s licence text's hash with`);
+    else if (text === undefined) problems.push(`${name}: ${key} downloads no licence text to compare with the Dockerfile's ${arg} (${pin.slice(0, 12)})`);
+    else if (text.sha256 !== pin) problems.push(`${name}: ${key}'s licence text ${text.to} has SHA-256 ${String(text.sha256).slice(0, 12)} but the Dockerfile's ${arg} is ${pin.slice(0, 12)}`);
+  }
+  return problems;
+}
+
 /**
  * Where the manifest's versions disagree with their one source of truth: rclone, restic and dnglab with the Dockerfile's ARG lines, ascmhl
  * with the `ascmhl==` pin of its requirements file. Only the platform keys that list the tool are checked. The Linux keys' dnglab and restic
- * hashes are compared too: they are the files the image and the lane download.
+ * hashes are compared too: they are the files the image and the lane download, and so are the hashes of the licence texts the image downloads beside rclone, restic and dnglab.
  */
 export function pinProblems(manifest, dockerfile, requirements) {
   const pins = {
@@ -736,7 +758,7 @@ export function pinProblems(manifest, dockerfile, requirements) {
       if (pin === undefined) problems.push(`${name}: the repo has no pin to compare ${key}'s ${tool.version} with`);
       else if (tool.version !== pin) problems.push(`${name}: ${key} says ${tool.version} but the pin is ${pin} (the Dockerfile, or scripts/ascmhl-requirements.txt for ascmhl)`);
     }
-    problems.push(...hashPinProblems(key, platform, dockerfile));
+    problems.push(...hashPinProblems(key, platform, dockerfile), ...licencePinProblems(key, platform, dockerfile));
   }
   return problems;
 }
