@@ -793,6 +793,124 @@ paths:
         '415': {$ref: '#/components/responses/UnsupportedMedia'}
         '502': {$ref: '#/components/responses/BadGateway'}
         '503': {$ref: '#/components/responses/WorkerDown'}
+  /api/settings/file:
+    post:
+      operationId: saveSettingsFile
+      tags: [Settings]
+      summary: Save the settings and each card's own settings to a file
+      description: |
+        Builds the file the owner copies a set-up to another AIM with. It holds the stored settings document and every card that has a
+        nickname, the ignored flag or rules, never a card's import history, the login or the desktop app's own switches. Nothing is
+        written on the server: the answer carries the file, which the browser saves as `name`.
+
+        With `secrets: false` the file holds no password or key: each is taken out by its type's schema, and the file lists which fields
+        it left out (names, never values). An instance whose type this AIM cannot describe is left out whole and named in `left_out`.
+        With `secrets: true` the file's content is locked with `password` (at least 8 characters; scrypt for the key, AES-256-GCM for the
+        data) and only the head stays readable; the head is covered by the lock, so a changed head value fails the open.
+      security: [{session: [], csrf: []}]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/SettingsFileSaveBody'}
+      responses:
+        '200':
+          description: The file.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/SettingsFileSaveReply'}
+        '400': {$ref: '#/components/responses/BadRequest'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '413': {$ref: '#/components/responses/TooLarge'}
+        '415': {$ref: '#/components/responses/UnsupportedMedia'}
+        '502': {$ref: '#/components/responses/BadGateway'}
+        '503': {$ref: '#/components/responses/WorkerDown'}
+  /api/settings/file/read:
+    post:
+      operationId: readSettingsFile
+      tags: [Settings]
+      summary: Read a settings file into the list of what would come in
+      description: |
+        Opens a settings file (a locked one with its `password`) and works out, for each item, the general settings and each card in it,
+        whether it is new here, replaces one that is here, is already the same, is of a type this AIM does not have, or cannot come in
+        (the checks refuse it: its `notes` carry `cannot come in:` and the check's words). It writes nothing. Each `ItemView` carries its
+        values without secrets, and for a new item from a file without keys one `keys` box per left-out secret field that is one text
+        value (`required` where the type cannot be saved without it). A new item starts ticked, except one that needs a key; an item
+        that replaces one here, the general settings and a card that replaces one start unticked. `general` is null when the file's
+        general settings are the same as here. The body may be up to 8 MiB.
+
+        A locked file with no password is 400 `{error: password}`; a wrong password or a damaged file 400 `{error: locked, message}`; a
+        file that is not a settings file, or was made by a newer AIM, 400 `{error: file, message}`.
+      security: [{session: [], csrf: []}]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/SettingsFileReadBody'}
+      responses:
+        '200':
+          description: The list.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/SettingsFileList'}
+        '400': {$ref: '#/components/responses/BadRequest'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '413': {$ref: '#/components/responses/TooLarge'}
+        '415': {$ref: '#/components/responses/UnsupportedMedia'}
+        '502': {$ref: '#/components/responses/BadGateway'}
+        '503': {$ref: '#/components/responses/WorkerDown'}
+  /api/settings/file/apply:
+    post:
+      operationId: applySettingsFile
+      tags: [Settings]
+      summary: Bring in the ticked items of a settings file
+      description: |
+        Opens the file again (the server holds nothing between the calls) and brings in what is ticked, through the checks a save on the
+        Settings page runs. Everything not ticked stays as it is. `keys` holds, per item key, a key typed for each box the list offered;
+        a key for any other path is ignored.
+
+        In order: the whole of what is ticked is checked (the document by the worker's validate, the cards by its trial), and a refusal
+        is 400 `{error: validation, items, cards, errors}` with each error on its item and nothing saved; then the document is written
+        (one compare-and-swap on `revision`, then the worker reloads it); then the cards, in one call. A `revision` other than the stored
+        one is 409 `{error: stale, list}` with a new list and nothing saved. A worker that is down before the document is written is 503
+        and nothing is saved. A worker lost after it is 200 with `cards.written: false` and `message`: the settings came in and the
+        cards did not, and loading the same file again is harmless. A new item whose folder or file is not on this machine comes in
+        switched off, and so does a replacing one. The body may be up to 8 MiB.
+      security: [{session: [], csrf: []}]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/SettingsFileApplyBody'}
+      responses:
+        '200':
+          description: What came in.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/SettingsFileApplyReply'}
+        '400':
+          description: 'The check refused something (`error: validation`), or the file could not be opened (`error` is `password`, `locked` or `file`).'
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/SettingsFileRefusal'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '409':
+          description: The stored document changed since `revision`; nothing was saved.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [error, list]
+                properties:
+                  error: {type: string, enum: [stale]}
+                  list: {$ref: '#/components/schemas/SettingsFileList'}
+        '413': {$ref: '#/components/responses/TooLarge'}
+        '415': {$ref: '#/components/responses/UnsupportedMedia'}
+        '502': {$ref: '#/components/responses/BadGateway'}
+        '503': {$ref: '#/components/responses/WorkerDown'}
   /api/plugins:
     get:
       operationId: listPlugins
@@ -1857,6 +1975,112 @@ components:
         plugins: {type: array, items: {$ref: '#/components/schemas/PluginDescription'}}
         plugin_errors: {type: array, items: {$ref: '#/components/schemas/PluginLoadError'}}
         revision: {type: integer, description: The stored document's revision; send it back with a save.}
+    SettingsFileSaveReply:
+      type: object
+      required: [name, file, left_out]
+      properties:
+        name: {type: string, description: 'The name to save the file as, `aim-settings-<YYYY-MM-DD>.json`.'}
+        file: {type: object, description: 'The file. `head` is always readable (`kind`, `format`, `aim_version`, `platform`, `packaging`, `saved_at`, `secrets`); the content is `body` (no secrets) or `locked` (ciphertext).'}
+        left_out: {type: array, items: {type: string}, description: 'Instances a file without keys left out because this AIM cannot describe their type, as `<name> (<type>)`.'}
+    SettingsFileItem:
+      type: object
+      required: [key, list, id, type, name, mark, sameName, idTaken, notes, keys, values, tickable, ticked]
+      properties:
+        key: {type: string, description: 'The item as the apply names it: `<list>:<id>` of the file''s id.'}
+        list: {type: string, enum: [exporters, transforms, notifiers, sources]}
+        id: {type: string}
+        type: {type: string}
+        name: {type: string}
+        mark: {type: string, enum: [new, replaces, same, not_on_system, cannot_come_in]}
+        sameName: {type: boolean, description: Another item of the list here has this name under another id.}
+        idTaken: {type: boolean, description: 'A new item whose id is used here by another: it comes in under a new id.'}
+        notes: {type: array, items: {type: string}}
+        keys:
+          type: array
+          items:
+            type: object
+            required: [path, label, required]
+            properties:
+              path: {type: string, description: The dotted path of the secret field; send the typed key under it.}
+              label: {type: string}
+              required: {type: boolean, description: The type cannot be saved without it.}
+        values: {type: object, description: The item's config without its secrets.}
+        tickable: {type: boolean}
+        ticked: {type: boolean, description: Whether the box starts ticked.}
+    SettingsFileCard:
+      type: object
+      required: [id, mark, label, nickname, notes, tickable, ticked]
+      properties:
+        id: {type: string}
+        mark: {type: string, enum: [new, replaces, same, cannot_come_in]}
+        label: {type: [string, 'null']}
+        nickname: {type: [string, 'null']}
+        notes: {type: array, items: {type: string}, description: 'The names taken out of its rules and what follows, or why it cannot come in.'}
+        tickable: {type: boolean}
+        ticked: {type: boolean}
+    SettingsFileList:
+      type: object
+      required: [head, revision, items, general, cards]
+      properties:
+        head:
+          type: object
+          required: [aim_version, platform, packaging, saved_at, secrets]
+          properties:
+            aim_version: {type: string}
+            platform: {type: string, enum: [win32, linux, darwin]}
+            packaging: {type: string, enum: [desktop, server]}
+            saved_at: {type: string, format: date-time}
+            secrets: {type: boolean}
+        revision: {type: integer, description: The stored document's revision; send it back with the apply.}
+        items: {type: array, items: {$ref: '#/components/schemas/SettingsFileItem'}}
+        general:
+          description: The general settings as one item that would change values; null when they are the same.
+          oneOf:
+            - type: 'null'
+            - type: object
+              required: [mark, changes]
+              properties:
+                mark: {type: string, enum: [replaces]}
+                changes: {type: array, items: {type: string}, description: The settings whose values would change.}
+        cards: {type: array, items: {$ref: '#/components/schemas/SettingsFileCard'}}
+    SettingsFileApplyReply:
+      type: object
+      required: [ok, revision, reloaded, came_in, switched_off, left_out, cards]
+      properties:
+        ok: {type: boolean, enum: [true]}
+        revision: {type: integer, description: The new revision.}
+        reloaded: {type: boolean, description: 'Whether the worker reloaded the document (false: it picks it up at its next start).'}
+        came_in: {type: array, items: {type: string}, description: The item keys that came in.}
+        switched_off:
+          type: array
+          items:
+            type: object
+            required: [key, why]
+            properties: {key: {type: string}, why: {type: string}}
+        left_out:
+          type: array
+          items:
+            type: object
+            required: [key, why]
+            properties:
+              key: {type: string, description: 'An item key, or `cards:<id>` for a card.'}
+              why: {type: string}
+        cards:
+          type: object
+          required: [written, count]
+          properties:
+            written: {type: boolean}
+            count: {type: integer}
+        message: {type: string, description: 'Only when the settings came in and the cards did not: `The settings came in; the cards did not. Load the file again for the cards.`'}
+    SettingsFileRefusal:
+      type: object
+      required: [error]
+      properties:
+        error: {type: string, enum: [validation, password, locked, file]}
+        message: {type: string, description: With `locked` and `file`.}
+        items: {type: array, items: {type: object, required: [key, errors], properties: {key: {type: string}, errors: {type: array, items: {type: string}}}}}
+        cards: {type: array, items: {type: object, required: [id, errors], properties: {id: {type: string}, errors: {type: array, items: {type: string}}}}}
+        errors: {type: array, items: {$ref: '#/components/schemas/FieldError'}, description: What the check found that is on no item.}
     PluginDescription:
       type: object
       required: [kind, typeId, displayName, schema, producesLocalCopy, supportsTest, builtin]
@@ -2598,3 +2822,72 @@ components:
                     - delete
               additionalProperties: false
             - type: "null"
+    SettingsFileApplyBody:
+      type: object
+      properties:
+        file: {}
+        password:
+          type: string
+        revision:
+          type: integer
+          minimum: 0
+          maximum: 9007199254740991
+        ticked:
+          type: object
+          properties:
+            items:
+              type: array
+              items:
+                type: string
+            general:
+              type: boolean
+            cards:
+              type: array
+              items:
+                type: string
+          required:
+            - items
+            - general
+            - cards
+        keys:
+          type: object
+          propertyNames:
+            type: string
+          additionalProperties:
+            type: object
+            propertyNames:
+              type: string
+            additionalProperties:
+              type: string
+      required:
+        - file
+        - revision
+        - ticked
+        - keys
+    SettingsFileReadBody:
+      type: object
+      properties:
+        file: {}
+        password:
+          type: string
+      required:
+        - file
+    SettingsFileSaveBody:
+      oneOf:
+        - type: object
+          properties:
+            secrets:
+              type: boolean
+              const: false
+          required:
+            - secrets
+        - type: object
+          properties:
+            secrets:
+              type: boolean
+              const: true
+            password:
+              type: string
+          required:
+            - secrets
+            - password

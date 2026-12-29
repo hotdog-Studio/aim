@@ -17,6 +17,7 @@ import { VolumePatchSchema } from '@aim/core/rules';
 import { AppSettingsSchema } from '@aim/core/settings';
 import { UploadManifestSchema } from '@aim/core/upload';
 import { PluginTestRouteBodySchema } from './server/plugin-test.ts';
+import { SettingsFileApplyBodySchema, SettingsFileReadBodySchema, SettingsFileSaveBodySchema } from './server/settings-file.ts';
 import { TestCardBodySchema } from './server/test-hooks.ts';
 
 /**
@@ -39,6 +40,9 @@ export const ZOD_SCHEMAS: Readonly<Record<string, z.ZodType>> = {
   NotificationsQuery: NotificationsQuerySchema,
   PluginTestBody: PluginTestBodySchema,
   PluginTestRouteBody: PluginTestRouteBodySchema,
+  SettingsFileApplyBody: SettingsFileApplyBodySchema,
+  SettingsFileReadBody: SettingsFileReadBodySchema,
+  SettingsFileSaveBody: SettingsFileSaveBodySchema,
   TestCardBody: TestCardBodySchema,
   UploadManifest: UploadManifestSchema,
   VolumePatch: VolumePatchSchema,

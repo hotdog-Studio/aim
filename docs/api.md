@@ -230,6 +230,9 @@ The settings document, the plugin catalogue and the test calls for destinations.
 | --- | --- | --- |
 | `GET /api/settings` | session | The settings document |
 | `PUT /api/settings` | session + CSRF | Save the settings document |
+| `POST /api/settings/file` | session + CSRF | Build a settings file, locked with a password or without keys |
+| `POST /api/settings/file/read` | session + CSRF | Read a settings file into the list of what would come in |
+| `POST /api/settings/file/apply` | session + CSRF | Bring in the ticked items of a settings file |
 | `GET /api/plugins` | session | The plugin catalogue |
 | `POST /api/exporters/test` | session + CSRF | Test an exporter's settings |
 | `POST /api/notifiers/test` | session + CSRF | Send a test notification |

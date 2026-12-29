@@ -47,7 +47,7 @@ function schemaOf(plugins: PluginDescription[], kind: PluginKind, type: string):
  * false, which maskConfig walks). Array items follow `items`. A node that lists no properties
  * (UNKNOWN_CONFIG_SCHEMA among them) keeps its value whole.
  */
-function declaredOnly(value: unknown, schema: JsonSchema): unknown {
+export function declaredOnly(value: unknown, schema: JsonSchema): unknown {
   if (Array.isArray(value)) {
     const items = schema['items'];
     return isRecord(items) ? value.map((v) => declaredOnly(v, items)) : value;
@@ -237,21 +237,36 @@ export async function saveSettings(db: Db, incoming: unknown): Promise<SaveResul
   const stored = readStoredSettingsRow(db);
   if (expected !== undefined && expected !== stored.revision) return staleAnswer(db, plugins);
   const merged = restoreSecrets(parsed.data, stored.settings, plugins);
-  const { errors } = await workerJson<{ errors: FieldError[] }>('/settings/validate', {
-    method: 'POST',
-    body: JSON.stringify(merged),
-  });
+  const errors = await validateDocument(merged);
   if (errors.length > 0) return { ok: false, errors };
-  const revision = writeSettings(db, merged, expected);
-  if (revision === undefined) return staleAnswer(db, plugins);
+  const written = await persistSettings(db, merged, expected);
+  if (written === undefined) return staleAnswer(db, plugins);
+  if (!written.reloaded) return { ok: true, reloaded: false, revision: written.revision };
+  const warnings = await toolWarnings(merged);
+  return { ok: true, reloaded: true, revision: written.revision, ...(warnings.length > 0 ? { warnings } : {}) };
+}
+
+/** The worker's check of a whole document, plugin configs included: the field errors it finds (none: the document can be saved). */
+export async function validateDocument(doc: AppSettings): Promise<FieldError[]> {
+  const { errors } = await workerJson<{ errors: FieldError[] }>('/settings/validate', { method: 'POST', body: JSON.stringify(doc) });
+  return errors;
+}
+
+/**
+ * Writes a validated document (a compare-and-swap on `expected` when given) and has the worker reload it: the new revision, and whether
+ * the worker reloaded. Undefined when the row moved on, and then nothing is written. A reload that fails does not unwrite the row:
+ * `reloaded: false`, logged unless the worker was simply down.
+ */
+export async function persistSettings(db: Db, doc: AppSettings, expected: number | undefined): Promise<{ revision: number; reloaded: boolean } | undefined> {
+  const revision = writeSettings(db, doc, expected);
+  if (revision === undefined) return undefined;
   try {
     await workerJson<undefined>('/settings/reload', { method: 'POST' });
   } catch (e) {
     if (!(e instanceof WorkerDownError)) console.error('Settings saved, but the worker could not reload them:', e);
-    return { ok: true, reloaded: false, revision };
+    return { revision, reloaded: false };
   }
-  const warnings = await toolWarnings(merged);
-  return { ok: true, reloaded: true, revision, ...(warnings.length > 0 ? { warnings } : {}) };
+  return { revision, reloaded: true };
 }
 
 /** What the worker says about the tools the saved document's enabled instances need; nothing when it cannot say (the save stands). */
