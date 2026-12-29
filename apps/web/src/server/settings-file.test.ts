@@ -914,6 +914,42 @@ describe('the reply schemas of docs/openapi.yaml', () => {
     const refusal = (await (await apply(applyBody(refused.file, { items: ['exporters:broken'] }, { password: refused.password }))).json()) as object;
     expectShape('SettingsFileRefusal', refusal, ['message'], undefined, ['error']);
   });
+
+  it('name the keys an item’s key box, a switched-off entry, a left-out entry and the 409 answer carry', async () => {
+    const immichPc = exporter('immich-pc', 'immich', 'Immich (pc)', 3, { url: 'http://pc.lan', api_key: SECRET });
+    const nasD = exporter('nas-d', 'folder', 'NAS folder', 4, { root: 'D:\\Photos' });
+    const hookTwo = { id: 'hook-2', type: 'webhook', name: 'Second phone', enabled: true, config: { url: 'http://two.lan', headers: { authorization: SECRET } } };
+    await startStub();
+
+    // A file without keys offers a box for the key of a new destination.
+    const open = await scenario(docOf({ exporters: [immichHome, resticB, nas, immichPc], notifiers: [hook, hookTwo] }), docOf());
+    const box = itemOf(await listOf(open.file), 'exporters:immich-pc').keys[0];
+    expect(box, 'a key box on the item').toBeDefined();
+    const items = (schemas()['SettingsFileItem']?.properties?.['keys'] as { items: Schema }).items;
+    expectShape('key box of an item', box ?? {}, [], items);
+
+    // The same file applied with no key typed leaves the notifier's headers out.
+    const typed = (await (await apply(applyBody(open.file, { items: ['notifiers:hook-2'] }))).json()) as { left_out: object[] };
+    expect(typed.left_out).toHaveLength(1);
+    const applyReply = schemas()['SettingsFileApplyReply']?.properties ?? {};
+    expectShape('left-out entry of the apply answer', typed.left_out[0] ?? {}, [], (applyReply['left_out'] as { items: Schema }).items);
+
+    // A folder that is not on this machine comes in switched off.
+    useDoc(docOf());
+    const folder = await scenario(docOf({ exporters: [immichHome, resticB, nas, nasD] }), docOf(), { secrets: true });
+    const off = (await (await apply(applyBody(folder.file, { items: ['exporters:nas-d'] }, { password: folder.password }))).json()) as { switched_off: object[] };
+    expect(off.switched_off).toHaveLength(1);
+    expectShape('switched-off entry of the apply answer', off.switched_off[0] ?? {}, [], (applyReply['switched_off'] as { items: Schema }).items);
+
+    // A revision that has moved answers 409 with the error and a new list.
+    const stale = applyBody(folder.file, { items: ['exporters:nas-d'] }, { password: folder.password });
+    useDoc(docOf({ exporters: [immichHome] }));
+    const res = await apply(stale);
+    expect(res.status).toBe(409);
+    const conflict = (await res.json()) as object;
+    const applyPath = (loadYaml(WEB_DOC) as { paths: Record<string, { post: { responses: Record<string, { content: { 'application/json': { schema: Schema } } }> } }> }).paths['/api/settings/file/apply'];
+    expectShape('the 409 answer of the apply', conflict, [], applyPath?.post.responses['409']?.content['application/json'].schema);
+  });
 });
 
 describe('who may call', () => {
