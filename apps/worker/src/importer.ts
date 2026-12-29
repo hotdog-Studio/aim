@@ -607,7 +607,7 @@ async function* receivedFiles(st: JobState, session: UploadSession, files: Sourc
  */
 function materializeAll(st: JobState, session: SourceSession, files: SourceFile[]): AsyncIterable<Materialized> {
   if (session instanceof UploadSession) return receivedFiles(st, session, files);
-  return session.materializeMany?.(files, st.workDir, st.token.signal) ?? oneByOne(session, files, st.workDir);
+  return session.materializeMany?.(files, st.workDir, st.token.signal, (line) => st.log('info', line)) ?? oneByOne(session, files, st.workDir);
 }
 
 /**

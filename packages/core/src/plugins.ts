@@ -389,7 +389,8 @@ export type Materialized = { file: SourceFile; path: string } | { file: SourceFi
  * `materializeMany`, when a session has it, takes every file at once so a camera can download them
  * in batches; results may come in any order, and the next batch starts only when the consumer asks
  * for more, so one that stops iterating (a cancel) stops between batches. `signal`, the job's cancel, also ends the batch that is
- * running (a session that downloads through a child process passes it on); a session may ignore it.
+ * running (a session that downloads through a child process passes it on); a session may ignore it. `note`: a line a session may
+ * ask the job log to show while it works (a camera that answers busy says so once); a session may ignore it.
  *
  * `hasCameraFolders`: true when the card holds a known camera folder (a RED `.RDM` folder or a Blackmagic `.braw`
  * file at the top level too); asked only of a source whose type has `cameraFolders`.
@@ -399,7 +400,7 @@ export type Materialized = { file: SourceFile; path: string } | { file: SourceFi
  * `kind`: set by the sources that are neither a mount nor a camera (they have no `cameraFolders`, so the scan
  * walks their whole volume), and the download phase is labelled `receiving` for an upload.
  */
-export interface SourceSession { volumeId: string; root?: string; kind?: 'drop' | 'upload'; hasCameraFolders(): Promise<boolean>; cameraRootsPresent?(): Promise<boolean>; list(signal?: AbortSignal): AsyncIterable<SourceFile>; materialize(f: SourceFile, workDir: string): Promise<string>; materializeMany?(files: SourceFile[], workDir: string, signal?: AbortSignal): AsyncIterable<Materialized>; close(): Promise<void> }
+export interface SourceSession { volumeId: string; root?: string; kind?: 'drop' | 'upload'; hasCameraFolders(): Promise<boolean>; cameraRootsPresent?(): Promise<boolean>; list(signal?: AbortSignal): AsyncIterable<SourceFile>; materialize(f: SourceFile, workDir: string): Promise<string>; materializeMany?(files: SourceFile[], workDir: string, signal?: AbortSignal, note?: (line: string) => void): AsyncIterable<Materialized>; close(): Promise<void> }
 /** What a card shows when the OS refused to eject it because another program has it open (`Source.eject`'s `in_use`; also a thrown `eject`). */
 export const EJECT_IN_USE_MESSAGE = 'Windows could not eject this card: another program is using it';
 /** The same on a Linux worker, in words that name no system (the `block` source of a Linux server ejects through the same manager). */

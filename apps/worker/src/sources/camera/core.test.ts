@@ -631,7 +631,7 @@ describe('CameraSession.materializeMany: a camera that answers busy partway thro
   const named = (names: string[]): CameraFile[] => names.map((n) => file(DCIM, n));
   const landing = (files: CameraFile[], workDir: string): Materialized[] => files.map((f) => ({ file: f, path: cameraLocalPath(workDir, f) }));
   /** The pauses a session asked for, the log it wrote, and a clock the pauses move; `abortOnWait` aborts at the first pause. */
-  function rig(transport: FakeTransport, abortOnWait?: AbortController) {
+  function rig(transport: FakeTransport, abortOnWait?: AbortController, batchSize?: number) {
     const clock = { now: 0 };
     const waits: number[] = [];
     const lines: string[] = [];
@@ -639,6 +639,7 @@ describe('CameraSession.materializeMany: a camera that answers busy partway thro
       volumeId: CAMERA.id,
       port: USB,
       transport,
+      ...(batchSize === undefined ? {} : { batchSize }),
       now: () => clock.now,
       log: (line) => lines.push(line),
       wait: (ms) => {
@@ -709,6 +710,92 @@ describe('CameraSession.materializeMany: a camera that answers busy partway thro
 
     expect(waits).toEqual([1000, 1000]);
     expect(results.every((r) => 'path' in r)).toBe(true);
+  });
+
+  it('a camera that stays busy for 6 files in batches of 2: one 2 minutes for the whole call, the later batches fail at once', async () => {
+    const transport = new FakeTransport();
+    const files = named(['1', '2', '3', '4', '5', '6']);
+    transport.fetching = () => new BusyError();
+    const { session, waits, lines, clock } = rig(transport, undefined, 2);
+
+    const results = await collect(session.materializeMany(files, WORK));
+
+    // One ladder, as for one batch; the two batches left are never asked for.
+    expect(waits).toEqual([1000, 2000, 4000, 8000, 16000, 30000, 30000, 30000]);
+    expect(transport.fetched).toEqual(Array.from({ length: 9 }, () => ['1', '2']));
+    expect(clock.now).toBe(121_000);
+    expect(results).toEqual(files.map((f) => ({ file: f, error: STAYED_BUSY })));
+    expect(lines.at(-1)).toBe(`camera ${CAMERA.id}: still busy after 2 minutes; 2 files not downloaded`);
+  });
+
+  it('a file that lands in a later batch restarts the 2 minutes for the files after it', async () => {
+    const transport = new FakeTransport();
+    const files = named(['1', '2', '3', '4']);
+    let busyAnswers = 0;
+    transport.fetching = (asked, workDir) => {
+      // Batch one lands; batch two is busy three times, then lands; the clock only moves with the pauses.
+      if (asked[0].name === '3' && busyAnswers < 3) {
+        busyAnswers++;
+        return new BusyError();
+      }
+      return landing(asked, workDir);
+    };
+    const { session, waits } = rig(transport, undefined, 2);
+
+    const results = await collect(session.materializeMany(files, WORK));
+
+    expect(waits).toEqual([1000, 2000, 4000]);
+    expect(results.every((r) => 'path' in r)).toBe(true);
+  });
+
+  it('the busy streak is the call\'s: a second call on the session starts its own 2 minutes', async () => {
+    const transport = new FakeTransport();
+    const files = named(['1', '2']);
+    transport.fetching = () => new BusyError();
+    const { session, waits } = rig(transport, undefined, 1);
+
+    await collect(session.materializeMany(files, WORK));
+    const again = await collect(session.materializeMany(files, WORK));
+
+    expect(waits).toHaveLength(16);
+    expect(again.every((r) => 'error' in r && r.error.includes('stayed busy'))).toBe(true);
+  });
+
+  it('a file in flight when the camera goes busy is fetched again, and both files land', async () => {
+    const transport = new FakeTransport();
+    const files = named(['A', 'B']);
+    let calls = 0;
+    transport.fetching = (asked, workDir) => {
+      calls++;
+      // The transport yields A, then answers busy with B in flight (B is not answered for); the second call lands B.
+      return calls === 1 ? { yielded: landing(asked.slice(0, 1), workDir), then: new BusyError() } : landing(asked, workDir);
+    };
+    const { session, waits } = rig(transport);
+
+    const results = await collect(session.materializeMany(files, WORK));
+
+    expect(results).toEqual(landing(files, WORK));
+    expect(waits).toEqual([1000]);
+    expect(transport.fetched).toEqual([['A', 'B'], ['B']]);
+  });
+
+  it('writes one line for the job at the first busy answer of a streak, and none for the answers after it', async () => {
+    const transport = new FakeTransport();
+    const files = named(['1', '2']);
+    let calls = 0;
+    transport.fetching = (asked, workDir) => {
+      calls++;
+      if (calls <= 3) return new BusyError();
+      if (calls === 4) return { yielded: landing(asked.slice(0, 1), workDir), then: new BusyError() };
+      return landing(asked, workDir);
+    };
+    const { session } = rig(transport);
+    const notes: string[] = [];
+
+    await collect(session.materializeMany(files, WORK, undefined, (line) => notes.push(line)));
+
+    // Three busy answers, one note; the landing at call 4 ends that streak, and its own busy answer begins another.
+    expect(notes).toEqual(['The camera is busy; AIM tries again for up to 2 minutes', 'The camera is busy; AIM tries again for up to 2 minutes']);
   });
 
   it('a landing ends the wait, and the next busy answer begins a new one: the 2 minutes and the pauses start over', async () => {

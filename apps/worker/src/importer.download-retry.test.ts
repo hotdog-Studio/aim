@@ -3,7 +3,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { eq } from 'drizzle-orm';
 import { z } from 'zod';
-import { exportResults, importedFileExporters, importedFiles, jobFiles, jobs, settings } from '@aim/core/db';
+import { exportResults, importedFileExporters, importedFiles, jobFiles, jobLog, jobs, settings } from '@aim/core/db';
 import type { JobRow } from '@aim/core/db';
 import type { ExporterType, Materialized, MediaFile, Source, SourceFile, SourceSession } from '@aim/core/plugins';
 import { writeTinyJpeg } from '../../../test/helpers/media.ts';
@@ -32,6 +32,8 @@ class Camera implements Source {
   /** The signals the importer handed to `materializeMany`, and whether the one of the running batch was seen to abort. */
   readonly signals: Array<AbortSignal | undefined> = [];
   sawAbort = false;
+  /** A line the camera asks the job log to show while a download runs (a busy camera says so); none when unset. */
+  note: string | undefined;
   private readonly dir: string;
 
   constructor(dir: string) {
@@ -53,7 +55,10 @@ class Camera implements Source {
       materialize: async () => {
         throw new Error('downloads go through materializeMany');
       },
-      materializeMany: (files: SourceFile[], workDir: string, signal?: AbortSignal) => this.batch(files, workDir, signal),
+      materializeMany: (files: SourceFile[], workDir: string, signal?: AbortSignal, note?: (line: string) => void) => {
+        if (this.note !== undefined) note?.(this.note);
+        return this.batch(files, workDir, signal);
+      },
       close: async () => {},
     };
   }
@@ -150,6 +155,7 @@ describe('a camera download that fails for a file that landed elsewhere', { time
     cam.hold = false;
     cam.signals.length = 0;
     cam.sawAbort = false;
+    cam.note = undefined;
     // A fresh card for each case: no job, no dedupe row, no per-instance record.
     for (const table of [importedFileExporters, importedFiles, exportResults, jobFiles, jobs]) worker.db.delete(table).run();
   });
@@ -214,6 +220,16 @@ describe('a camera download that fails for a file that landed elsewhere', { time
     expect(first.status).toBe('failed');
     expect(rowOf(first.id)).toMatchObject({ status: 'failed', reason: 'read_error', error: DOWNLOAD_ERROR });
     expect(failuresOf(first.id)).toEqual([]);
+  });
+
+  it('shows the job a line the camera session asks the job log for while it downloads', async () => {
+    configure(['a']);
+    cam.note = 'The camera is busy; AIM tries again for up to 2 minutes';
+
+    const job = await importCard();
+
+    const lines = worker.db.select().from(jobLog).where(eq(jobLog.job_id, job.id)).all().map((r) => `${r.level}: ${r.line}`);
+    expect(lines).toContain('info: The camera is busy; AIM tries again for up to 2 minutes');
   });
 
   it('the job’s cancel reaches the camera session: a running download ends at once, and the job and its rows end cancelled with no result', async () => {

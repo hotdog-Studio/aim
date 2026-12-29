@@ -146,11 +146,21 @@ export const CAMERA_CAPABILITIES: SourceCapabilities = { mounts: false, camera: 
 /** `1 file`, `3 files`. */
 const filesOf = (n: number): string => `${n} ${n === 1 ? 'file' : 'files'}`;
 
-/** How a download's busy answers stand: how many came with no file landing in between, and when the first of them did (undefined: none yet). */
+/**
+ * How the busy answers of one `materializeMany` call stand, over every batch of it: how many came with no file landing in between, when the first of
+ * them did (undefined: none yet), and, once the 2 minutes ran out, the failure the files still waiting get at once. `note` writes a line for the job.
+ */
 interface BusyStreak {
   answers: number;
   since: number | undefined;
+  gaveUp: string | undefined;
+  note: ((line: string) => void) | undefined;
 }
+
+const newStreak = (note?: (line: string) => void): BusyStreak => ({ answers: 0, since: undefined, gaveUp: undefined, note });
+
+/** What the job log says at the first busy answer of a streak. */
+const BUSY_NOTE = 'The camera is busy; AIM tries again for up to 2 minutes';
 
 /** What `identify` said about the camera on a port. */
 interface Probe {
@@ -788,9 +798,11 @@ export class CameraSession implements SourceSession {
    * interleave (two mirrored stores do under a relpath sort). A failed call still returns the files
    * that landed; the others come back as errors. The next call starts only when the consumer asks
    * for more, and not at all once `signal` (the job's cancel) has aborted; the running call is ended by it (the child and what it
-   * started, `sys.ts`), so a cancel never waits out a batch.
+   * started, `sys.ts`), so a cancel never waits out a batch. A camera that answers busy has one 2 minutes for the whole call, not one for each
+   * batch: once they have run out, the files of the batches left fail at once, without the camera being asked. `note` is given the line the job
+   * log says at the first busy answer of a streak.
    */
-  async *materializeMany(files: SourceFile[], workDir: string, signal?: AbortSignal): AsyncIterable<Materialized> {
+  async *materializeMany(files: SourceFile[], workDir: string, signal?: AbortSignal, note?: (line: string) => void): AsyncIterable<Materialized> {
     const byFolder = new Map<string, Batch['items']>();
     const landing = new Set<string>();
     for (const file of files) {
@@ -807,14 +819,14 @@ export class CameraSession implements SourceSession {
       byFolder.set(camera.folder, items);
     }
     const batches = [...byFolder.values()].flatMap((items) => chunks(items, this.batchSize).map((batch): Batch => ({ items: batch })));
-    yield* this.downloads(batches, workDir, signal);
+    yield* this.downloads(batches, workDir, newStreak(note), signal);
   }
 
-  /** Each batch's results; a download starts only once the one before was consumed. */
-  private async *downloads(batches: Batch[], workDir: string, signal?: AbortSignal): AsyncGenerator<Materialized> {
+  /** Each batch's results; a download starts only once the one before was consumed. The batches share one busy streak. */
+  private async *downloads(batches: Batch[], workDir: string, streak: BusyStreak, signal?: AbortSignal): AsyncGenerator<Materialized> {
     for (const batch of batches) {
       if (signal?.aborted === true) return;
-      yield* this.download(batch, workDir, signal);
+      yield* this.download(batch, workDir, streak, signal);
     }
   }
 
@@ -823,7 +835,7 @@ export class CameraSession implements SourceSession {
     const camera = this.downloadable(f, workDir);
     if (typeof camera === 'string') throw new Error(camera);
     const results: Materialized[] = [];
-    for await (const result of this.download({ items: [{ file: f, camera }] }, workDir)) results.push(result);
+    for await (const result of this.download({ items: [{ file: f, camera }] }, workDir, newStreak())) results.push(result);
     const [result] = results;
     if ('error' in result) throw new Error(result.error);
     return result.path;
@@ -834,14 +846,14 @@ export class CameraSession implements SourceSession {
    * dir is an error, never a path (the transport is asked to write under it, and is not trusted to); a transport that throws, or yields
    * fewer results than it was given, fails the files it did not answer for. A camera that answers busy in the middle of the call
    * (`BusyError`) keeps what landed, is given the pause the ladder says (`BUSY_DOWNLOAD_PAUSES_MS`) and is asked again for the files left, until
-   * `BUSY_DOWNLOAD_GIVE_UP_MS` have passed with no file landing; a cancel ends the pause at once.
+   * `BUSY_DOWNLOAD_GIVE_UP_MS` have passed with no file landing (`streak`, which the batches of one call share); a cancel ends the pause at once.
+   * When the streak has already given up, the files fail with its words and the camera is not asked.
    */
-  private async *download({ items }: Batch, workDir: string, signal?: AbortSignal): AsyncGenerator<Materialized> {
+  private async *download({ items }: Batch, workDir: string, streak: BusyStreak, signal?: AbortSignal): AsyncGenerator<Materialized> {
     const originals = new Map(items.map(({ file, camera }) => [camera, file]));
     const answered = new Set<CameraFile>();
-    const streak: BusyStreak = { answers: 0, since: undefined };
-    let failure: string | undefined;
-    for (;;) {
+    let failure: string | undefined = streak.gaveUp;
+    while (failure === undefined) {
       const left = items.map(({ camera }) => camera).filter((camera) => !answered.has(camera));
       const ended = yield* this.fetchLeft(left, { originals, answered, streak }, workDir, signal);
       if (!(ended instanceof BusyError)) {
@@ -851,7 +863,6 @@ export class CameraSession implements SourceSession {
       // Every file was answered before the busy answer: nothing is left to ask for.
       if (answered.size === items.length) break;
       failure = await this.pauseWhileBusy(ended, items.length - answered.size, streak, signal); // NOSONAR S9382: one pause after another
-      if (failure !== undefined) break;
     }
     for (const { file, camera } of items) {
       if (!answered.has(camera)) yield { file, error: failure ?? NOT_DELIVERED };
@@ -904,8 +915,10 @@ export class CameraSession implements SourceSession {
     streak.since ??= now;
     if (now - streak.since >= BUSY_DOWNLOAD_GIVE_UP_MS) {
       this.log(`camera ${this.label}: still busy after 2 minutes; ${filesOf(left)} not downloaded`);
-      return `Download failed: the camera stayed busy for 2 minutes: ${detailOf(busy)}`;
+      streak.gaveUp = `Download failed: the camera stayed busy for 2 minutes: ${detailOf(busy)}`;
+      return streak.gaveUp;
     }
+    if (streak.answers === 0) streak.note?.(BUSY_NOTE);
     const ms = busyPauseMs(streak.answers);
     streak.answers += 1;
     this.log(`camera ${this.label}: busy while downloading; trying the ${filesOf(left)} left again in ${ms / 1000} s`);
