@@ -586,6 +586,49 @@ describe('fetch', () => {
     expect(got).toHaveLength(1);
   });
 
+  it('does not answer for the file in flight when the device turns busy: the file fails in its own event, but the core must fetch it again', async () => {
+    const port = await camera();
+    const [a, b] = two();
+    const got: Materialized[] = [];
+    const error = (async () => {
+      try {
+        for await (const r of transport.fetch(port, [a!, b!], work)) got.push(r);
+      } catch (e) {
+        return e;
+      }
+      return undefined;
+    })();
+    await helper.whenCopies(1);
+    await land(helper.copies[0]!, a!);
+    // The helper's event for the file the camera went busy under, then the batch's BUSY reply.
+    helper.copies[0]!.event({ handle: b!.handle, error: 'the camera is busy' });
+    helper.copies[0]!.fail('BUSY', 'locked');
+
+    expect(await error).toBeInstanceOf(BusyError);
+    expect(got).toEqual([{ file: a, path: cameraLocalPath(work, a!) }]);
+  });
+
+  it('still yields a failed file the helper reported before the one the device went busy under', async () => {
+    const port = await camera();
+    const [a, b] = two();
+    const got: Materialized[] = [];
+    const error = (async () => {
+      try {
+        for await (const r of transport.fetch(port, [a!, b!], work)) got.push(r);
+      } catch (e) {
+        return e;
+      }
+      return undefined;
+    })();
+    await helper.whenCopies(1);
+    helper.copies[0]!.event({ handle: a!.handle, error: 'unsafe name: a name is a reserved device name' });
+    helper.copies[0]!.event({ handle: b!.handle, error: 'the camera is busy' });
+    helper.copies[0]!.fail('BUSY', 'locked');
+
+    expect(await error).toBeInstanceOf(BusyError);
+    expect(got).toEqual([{ file: a, error: 'Download failed: unsafe name: a name is a reserved device name' }]);
+  });
+
   it('fails the batch as a helper failure when the helper dies mid-copy, and the next copy after it restarts is not refused', async () => {
     const port = await camera();
     const [a, b] = two();

@@ -260,6 +260,15 @@ function failureOf(e: unknown): Error {
 /** How a copy request ended: its ok reply, an error, or the transport gave up waiting for a cancelled copy. */
 type Ended = { ok: Json } | { error: unknown } | { gaveUp: true };
 
+/** Whether the helper ended the copy because the device is busy (locked, or in use by another program). */
+const isBusyEnd = (end: Ended): boolean => 'error' in end && end.error instanceof HelperError && end.error.code === 'BUSY';
+
+/** How a copy's events ended: the reply, and the last failed file, whose result was not yielded yet. */
+interface Over {
+  end: Ended;
+  held: Materialized | undefined;
+}
+
 type Step = { kind: 'event'; event: Json } | { kind: 'end'; end: Ended };
 
 /** The events of one `wpd.copy` as they arrive, then how it ended: a queue the generator reads one step at a time. */
@@ -769,22 +778,18 @@ export class WpdTransport implements CameraTransport {
     const answered = new Set<string>();
     const onAbort = (): void => run.cancel();
     signal?.addEventListener('abort', onAbort, { once: true });
-    let end: Ended;
+    let over: Over;
     try {
       if (signal?.aborted === true) run.cancel();
-      for (;;) {
-        const step = await run.pump.next(); // NOSONAR S9382: the events of one copy are read in the order they arrive
-        if (step.kind === 'end') {
-          end = step.end;
-          break;
-        }
-        const result = await this.resultOf(step.event, byHandle, answered, workDir); // NOSONAR S9382: one file is checked at a time, in order
-        if (result !== undefined) yield result;
-      }
+      over = yield* this.events(run, byHandle, answered, workDir);
     } finally {
       signal?.removeEventListener('abort', onAbort);
       await run.close();
     }
+    // A copy the device turned busy under: the helper failed the file in flight (its last event) and ended the copy. That file is the camera's busy
+    // moment, not its own failure, so it is not yielded: the core sees it unanswered, and fetches it again with the files after it.
+    const { end, held } = over;
+    if (held !== undefined && !isBusyEnd(end)) yield held;
     // Files the helper reported are valid whatever the reply says. A reply that is ok without an event for a file says nothing of it: the
     // core marks it not handed over.
     if ('ok' in end) return;
@@ -804,6 +809,24 @@ export class WpdTransport implements CameraTransport {
       throw new Error(CAMERA_GONE_MESSAGE);
     }
     throw failureOf(end.error);
+  }
+
+  /**
+   * Yields each file's result as its event arrives, and resolves to how the copy ended. The last failed file is held back, not yielded: when the
+   * helper ends the copy BUSY, the file it failed under is the last event, and `copy` leaves it unanswered.
+   */
+  private async *events(run: Run, byHandle: ReadonlyMap<string, CameraFile>, answered: Set<string>, workDir: string): AsyncGenerator<Materialized, Over> {
+    let held: Materialized | undefined;
+    for (;;) {
+      const step = await run.pump.next(); // NOSONAR S9382: the events of one copy are read in the order they arrive
+      if (step.kind === 'end') return { end: step.end, held };
+      const result = await this.resultOf(step.event, byHandle, answered, workDir); // NOSONAR S9382: one file is checked at a time, in order
+      if (result === undefined) continue;
+      if (held !== undefined) yield held;
+      held = undefined;
+      if ('error' in result) held = result;
+      else yield result;
+    }
   }
 
   /** The result of one event of the copy: undefined for an event that names no file of the batch or one already answered. */
