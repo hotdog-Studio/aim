@@ -73,6 +73,18 @@ describe('the ticks', () => {
     expect([...kept.cards]).toEqual(['C']);
   });
 
+  it('keep the person’s tick only while the mark is the same: an item that now replaces something takes the new list’s own tick', () => {
+    const before = listOf({ items: [NAS, RESTIC], cards: [card({ id: 'A' }), card({ id: 'B' })] });
+    const mine = { items: new Set(['exporters:nas', 'exporters:restic']), general: false, cards: new Set(['A', 'B']) };
+    const after = listOf({
+      items: [{ ...NAS, mark: 'replaces', ticked: false }, RESTIC],
+      cards: [card({ id: 'A', mark: 'replaces', ticked: false }), card({ id: 'B' })],
+    });
+    const kept = keepTicks(before, mine, after);
+    expect([...kept.items]).toEqual(['exporters:restic']);
+    expect([...kept.cards]).toEqual(['B']);
+  });
+
   it('drop an item that is no longer in the new list, and the general settings once they are the same', () => {
     const before = listOf({ items: [NAS, RESTIC], general: { mark: 'replaces', changes: ['thumbnails'], errors: [] } });
     const mine = { items: new Set(['exporters:nas', 'exporters:restic']), general: true, cards: new Set<string>() };
@@ -205,6 +217,27 @@ describe('the notes on a card, as the ticks stand', () => {
       '"HEIC to JPEG" is taken out of its rules',
       'copies nothing here until set',
     ]);
+  });
+
+  it('take out a name that is an unticked file item whose id an item here has, and keep it once that item is ticked', () => {
+    const clash = item({ list: 'exporters', id: 'old', name: 'A folder', idTaken: true });
+    const list = listOf({ items: [clash] });
+    const rules = { exporters: ['old'] };
+    expect(cardNotes(list, card({ id: 'A', rules }), ticksOf(), here)).toEqual(['"A folder" is taken out of its rules', 'copies nothing here until set']);
+    expect(cardNotes(list, card({ id: 'A', rules }), ticksOf('exporters:old'), here)).toEqual([]);
+  });
+
+  it('say after the trimming that a card whose rules move or delete after import does so, as the list does, and nothing for keep', () => {
+    const list = listOf({ items: [RESTIC] });
+    const lines = (rules: CardView['rules']) => cardNotes(list, card({ id: 'A', rules }), ticksOf('exporters:restic'), here);
+    expect(lines({ after_import: 'delete' })).toEqual(['deletes its files from the drop folder after import']);
+    expect(lines({ exporters: ['restic'], after_import: 'move' })).toEqual(['moves its files to the done folder after import']);
+    expect(lines({ after_import: 'keep' })).toEqual([]);
+    expect(cardNotes(list, card({ id: 'A', rules: { exporters: ['restic', 'ghost'], after_import: 'delete' } }), ticksOf('exporters:restic'), here)).toEqual([
+      '"ghost" is taken out of its rules',
+      'deletes its files from the drop folder after import',
+    ]);
+    expect(cardNotes(list, card({ id: 'A', mark: 'same', rules: { after_import: 'delete' } }), ticksOf(), here)).toEqual([]);
   });
 
   it('keep the list’s own words on why a card cannot come in, and say nothing of a card with no rules or one already the same', () => {

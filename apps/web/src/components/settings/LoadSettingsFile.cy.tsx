@@ -308,6 +308,64 @@ describe('<LoadSettingsFile> the list', () => {
     cy.contains('li', '3 new cards').should('not.contain.text', 'taken out of their rules');
   });
 
+  it('says on a card that moves or deletes after import what happens to its files, starts it unticked, and counts such cards in the folded line', () => {
+    const ftp = card({ id: 'drop-ftp', nickname: 'Camera FTP', rules: { after_import: 'delete' }, ticked: false });
+    const done = card({ id: 'drop-done', nickname: 'Phone drop', rules: { exporters: ['restic'], after_import: 'move' }, ticked: false });
+    mountList({ ...LIST, cards: [A7, ftp, done] });
+    cy.contains('li', '3 new cards').should('contain.text', '2 move or delete their files after import');
+    cy.contains('li', '3 new cards').find('input[type=checkbox]').first().should('have.prop', 'indeterminate', true);
+    cy.contains('summary', 'See the cards').click();
+    cy.get(row('Camera FTP')).should('contain.text', 'deletes its files from the drop folder after import');
+    cy.get(row('Phone drop')).should('contain.text', 'moves its files to the done folder after import');
+    cy.get(row('SONY_A7')).should('not.contain.text', 'after import');
+    tick('Camera FTP').should('not.be.checked');
+    tick('SONY_A7').should('be.checked');
+    loadButton('Load 5 items and 1 card').should('be.enabled');
+    tick('Camera FTP').check();
+    loadButton('Load 5 items and 2 cards').should('be.enabled');
+    cy.get(row('Camera FTP')).should('contain.text', 'deletes its files from the drop folder after import');
+  });
+
+  it('says the folded line’s count in the singular, and keeps the count of the names taken out apart', () => {
+    const ftp = card({ id: 'drop-ftp', nickname: 'Camera FTP', rules: { after_import: 'delete' }, ticked: false });
+    mountList({ ...LIST, cards: [A7, ftp] });
+    cy.contains('li', '2 new cards').should('contain.text', '1 moves or deletes its files after import').and('not.contain.text', 'taken out of their rules');
+    cy.contains('summary', 'See the cards').click();
+    tick('Backup (restic)').uncheck();
+    cy.contains('li', '2 new cards').should('contain.text', '1 with names taken out of their rules').and('contain.text', '1 moves or deletes its files after import');
+  });
+
+  it('says on a source that deletes after import what happens to its files, and does not tick it', () => {
+    const drop = item({
+      list: 'sources',
+      id: 'drop-ftp',
+      name: 'Camera FTP',
+      type: 'drop',
+      ticked: false,
+      notes: ['deletes its files from the drop folder after import'],
+      values: { dir: '/srv/ftp', after_import: 'delete' },
+    });
+    mountList({ ...LIST, items: [drop], cards: [] });
+    cy.get(row('Camera FTP')).should('contain.text', 'deletes its files from the drop folder after import');
+    tick('Camera FTP').should('not.be.checked').and('be.enabled');
+    loadButton('Load 0 items and 0 cards').should('be.disabled');
+    tick('Camera FTP').check();
+    loadButton('Load 1 item and 0 cards').should('be.enabled');
+  });
+
+  it('says that an item whose network folder was not looked for comes in switched off', () => {
+    const share = item({
+      list: 'exporters',
+      id: 'share',
+      name: 'Photo share',
+      notes: ['comes in switched off: \\\\nas\\photos is a network folder, which AIM did not look for; switch it on in Settings'],
+      values: { root: '\\\\nas\\photos' },
+    });
+    mountList({ ...LIST, items: [share], cards: [] });
+    cy.get(row('Photo share')).should('contain.text', 'is a network folder, which AIM did not look for; switch it on in Settings');
+    tick('Photo share').should('be.checked');
+  });
+
   it('counts a destination that is here already, so a card’s name for it stays', () => {
     mountList();
     cy.contains('summary', 'See the cards').click();

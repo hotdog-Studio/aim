@@ -40,10 +40,12 @@ describe('session', () => {
       const cookie = String(response?.headers['set-cookie']);
       expect(cookie, 'the slid cookie').to.match(/^aim_session=[^;]+; Path=\/; HttpOnly/);
     });
+    // The bound is worked out each time the cookie is checked, so a slow step before it cannot move it out of reach.
     cy.getCookie('aim_session')
       .its('expiry')
-      .should('be.greaterThan', (Date.now() + SESSION_MS) / 1000 - 120)
-      .and('be.lessThan', (Date.now() + SESSION_MS) / 1000 + 120);
+      .should((expiry) => {
+        expect(expiry, 'the slid cookie ends a session length from now').to.be.closeTo((Date.now() + SESSION_MS) / 1000, 120);
+      });
     // The presented session moved too; the setup's own session (never presented) did not.
     cy.task<StackSqlResult>('stackSql', { sql: 'select expires_at from sessions order by expires_at' })
       .its('rows')

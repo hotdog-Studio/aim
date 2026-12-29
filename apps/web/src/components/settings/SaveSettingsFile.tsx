@@ -15,15 +15,32 @@ import { SettingsDialog } from './SettingsDialog.tsx';
 interface SavedFile {
   name: string;
   file: unknown;
+  /** Instances left out because this AIM cannot describe their type. */
   left_out: string[];
+  /** Links and names left out because they can work as a password, as "name (type): field". */
+  left_out_fields: string[];
 }
 
-function SaveBody({ onClose }: Readonly<{ onClose(): void }>): ReactElement {
+/** A list of what the file left out, under the reason; nothing when nothing was. */
+function LeftOut({ lines, why }: Readonly<{ lines: readonly string[]; why: string }>): ReactElement | null {
+  if (lines.length === 0) return null;
+  return (
+    <div>
+      <p>{why}</p>
+      <ul className="list-disc pl-5">
+        {lines.map((line) => (
+          <li key={line}>{line}</li>
+        ))}
+      </ul>
+    </div>
+  );
+}
+
+function SaveBody({ onClose, busy, onBusy }: Readonly<{ onClose(): void; busy: boolean; onBusy(busy: boolean): void }>): ReactElement {
   const [locked, setLocked] = useState(false);
   const [password, setPassword] = useState('');
   const [again, setAgain] = useState('');
   const [problems, setProblems] = useState<ReturnType<typeof passwordProblems>>({});
-  const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string>();
   const [saved, setSaved] = useState<SavedFile>();
   const plainHelp = useId();
@@ -34,7 +51,7 @@ function SaveBody({ onClose }: Readonly<{ onClose(): void }>): ReactElement {
     const found = locked ? passwordProblems({ current: '', next: password, confirm: again }, false) : {};
     setProblems(found);
     if (Object.keys(found).length > 0) return;
-    setBusy(true);
+    onBusy(true);
     try {
       const answer = await api<SavedFile>('/api/settings/file', { method: 'POST', json: locked ? { secrets: true, password } : { secrets: false } });
       downloadJson(answer.name, answer.file);
@@ -44,7 +61,7 @@ function SaveBody({ onClose }: Readonly<{ onClose(): void }>): ReactElement {
     } catch (err) {
       setError(errorMessages(err).join(' '));
     } finally {
-      setBusy(false);
+      onBusy(false);
     }
   }
 
@@ -52,16 +69,8 @@ function SaveBody({ onClose }: Readonly<{ onClose(): void }>): ReactElement {
     return (
       <div className="space-y-3">
         <FocusedStatus>{`Saved as ${saved.name}`}</FocusedStatus>
-        {saved.left_out.length > 0 && (
-          <div>
-            <p>These were left out of the file, because this AIM cannot describe their type:</p>
-            <ul className="list-disc pl-5">
-              {saved.left_out.map((name) => (
-                <li key={name}>{name}</li>
-              ))}
-            </ul>
-          </div>
-        )}
+        <LeftOut lines={saved.left_out_fields} why="These were left out of the file, because a link or a name can work as a password. Loading the file asks for them:" />
+        <LeftOut lines={saved.left_out} why="These were left out of the file, because this AIM cannot describe their type:" />
         <div className="flex justify-end">
           <Button variant="primary" onClick={onClose}>
             Close
@@ -106,7 +115,9 @@ function SaveBody({ onClose }: Readonly<{ onClose(): void }>): ReactElement {
         </FocusedLine>
       )}
       <div className="flex justify-end gap-2">
-        <Button onClick={onClose}>Cancel</Button>
+        <Button onClick={onClose} disabled={busy}>
+          Cancel
+        </Button>
         <Button type="submit" variant="primary" loading={busy}>
           Save
         </Button>
@@ -115,11 +126,15 @@ function SaveBody({ onClose }: Readonly<{ onClose(): void }>): ReactElement {
   );
 }
 
-/** The "Save settings to a file" window: with or without passwords and keys; the file is downloaded as soon as it is made. */
+/**
+ * The "Save settings to a file" window: with or without passwords and keys; the file is downloaded as soon as it is made. It cannot be closed
+ * while the file is being made, so a person who closed it never gets a file they did not wait for.
+ */
 export function SaveSettingsFile({ open, onClose }: Readonly<{ open: boolean; onClose(): void }>): ReactElement {
+  const [busy, setBusy] = useState(false);
   return (
-    <SettingsDialog title="Save settings to a file" open={open} onClose={onClose}>
-      <SaveBody onClose={onClose} />
+    <SettingsDialog title="Save settings to a file" open={open} onClose={onClose} locked={busy}>
+      <SaveBody onClose={onClose} busy={busy} onBusy={setBusy} />
     </SettingsDialog>
   );
 }

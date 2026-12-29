@@ -2,6 +2,8 @@
 // cannot come in, and the key the general settings go by. The server says them in its list and in what it reports after a load; the page
 // says them as the ticks change. One place, so a note never changes its words on the first tick.
 
+import type { RemovingAfterImport } from '@aim/core/settings-file';
+
 /** The key the general settings go by among the file's items: in the refusal of an apply, and in the page's reading of it. */
 export const GENERAL_KEY = 'general';
 
@@ -25,3 +27,32 @@ export function trimmedLines(names: readonly string[], emptied: boolean): string
   if (names.length === 0) return [];
   return [`${listed(names)} ${names.length === 1 ? 'is' : 'are'} taken out of its rules`, ...(emptied ? [NOTHING_UNTIL_SET] : [])];
 }
+
+/**
+ * What a row says of an item or a card whose after-import rule takes its files away: a load never brings such a rule in without it being
+ * seen, and the row starts unticked, so removing the originals takes a tick given on purpose.
+ */
+export const AFTER_IMPORT_NOTE: Readonly<Record<RemovingAfterImport, string>> = {
+  move: 'moves its files to the done folder after import',
+  delete: 'deletes its files from the drop folder after import',
+};
+
+/** The row's line for an after-import rule that is `move` or `delete`; no line for any other value. */
+export function afterImportLine(policy: RemovingAfterImport | undefined): string[] {
+  return policy === undefined ? [] : [AFTER_IMPORT_NOTE[policy]];
+}
+
+/** Whether `line` is one of the two lines that say a row moves or deletes its files. */
+export const isAfterImportLine = (line: string): boolean => line === AFTER_IMPORT_NOTE.move || line === AFTER_IMPORT_NOTE.delete;
+
+/** The folded line of new cards says how many of them move or delete their files after import: "2 move or delete their files after import". */
+export const movingCardsLine = (count: number): string => (count === 1 ? '1 moves or deletes its files after import' : `${count} move or delete their files after import`);
+
+/** Why a folder or file that is not on this machine switches an item off. */
+export const missingReason = (path: string): string => `${path} is not on this machine`;
+
+/** Why a network folder switches an item off: AIM never looks for one a file names, since looking for it contacts that machine. */
+export const networkReason = (path: string): string => `${path} is a network folder, which AIM did not look for; switch it on in Settings`;
+
+/** The note on a row for a reason it comes in switched off. */
+export const switchedOffNote = (reason: string): string => `comes in switched off: ${reason}`;

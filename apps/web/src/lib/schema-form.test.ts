@@ -100,6 +100,12 @@ describe('widgetOf', () => {
     expect([testOptionsKey({ options: 'test:libraries' }), testOptionsKey({ options: 'rclone/remotes' }), testOptionsKey({})]).toEqual(['libraries', undefined, undefined]);
   });
 
+  it('shows a field marked omit_from_file as the plain input its type has: the mark is the settings file\'s alone', () => {
+    expect(widgetOf({ type: 'string', omit_from_file: true })).toBe('text');
+    expect(widgetOf({ type: 'string', omit_from_file: true, widget: 'dir' }, ['dir'])).toBe('widget');
+    expect(widgetOf({ type: 'string', omit_from_file: true, secret: true })).toBe('secret');
+  });
+
   it('uses a registered widget, but never over a secret', () => {
     expect(widgetOf(prop('root'), ['dir'])).toBe('widget');
     expect(widgetOf({ type: 'string', secret: true, widget: 'dir' }, ['dir'])).toBe('secret');

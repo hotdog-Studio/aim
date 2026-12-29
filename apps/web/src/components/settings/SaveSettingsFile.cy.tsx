@@ -1,3 +1,4 @@
+import { pressEscape } from '../../../cypress/support/escape.ts';
 import { downloadJson } from '../../lib/download.ts';
 import { SaveSettingsFile } from './SaveSettingsFile.tsx';
 
@@ -27,7 +28,7 @@ function typePasswords(first: string, second: string): void {
 
 describe('<SaveSettingsFile>', () => {
   beforeEach(() => {
-    cy.intercept(POST, { body: { name: NAME, file: FILE, left_out: [] } }).as('save');
+    cy.intercept(POST, { body: { name: NAME, file: FILE, left_out: [], left_out_fields: [] } }).as('save');
   });
 
   it('offers the two ways to save, the first chosen, and asks for no password until the second is', () => {
@@ -119,7 +120,7 @@ describe('<SaveSettingsFile>', () => {
   });
 
   it('lists what the file left out, because this AIM could not describe it', () => {
-    cy.intercept(POST, { body: { name: NAME, file: FILE, left_out: ['Old one (gone)', 'Other (missing)'] } }).as('save');
+    cy.intercept(POST, { body: { name: NAME, file: FILE, left_out: ['Old one (gone)', 'Other (missing)'], left_out_fields: [] } }).as('save');
     stubDownload();
     mountWindow();
     cy.contains('button', 'Save').click();
@@ -127,6 +128,42 @@ describe('<SaveSettingsFile>', () => {
     cy.contains('li', 'Old one (gone)').should('be.visible');
     cy.contains('li', 'Other (missing)').should('be.visible');
     cy.contains('left out of the file').should('be.visible');
+  });
+
+  it('lists the links and names it left out because they can work as a password, apart from the types it could not describe', () => {
+    cy.intercept(POST, { body: { name: NAME, file: FILE, left_out: ['Old one (gone)'], left_out_fields: ['Home hook (webhook): URL', 'Phone alerts (ntfy): Topic'] } }).as('save');
+    stubDownload();
+    mountWindow();
+    cy.contains('button', 'Save').click();
+    cy.contains(`Saved as ${NAME}`).should('be.visible');
+    cy.contains('a link or a name can work as a password. Loading the file asks for them:').should('be.visible');
+    cy.contains('li', 'Home hook (webhook): URL').should('be.visible');
+    cy.contains('li', 'Phone alerts (ntfy): Topic').should('be.visible');
+    cy.contains('because this AIM cannot describe their type:').should('be.visible');
+    cy.contains('li', 'Old one (gone)').should('be.visible');
+  });
+
+  it('cannot be closed while the file is being made: Cancel is off, Escape does nothing, and the file is still downloaded once, with the window still there', () => {
+    let release: () => void = () => undefined;
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    cy.intercept(POST, (req) => gate.then(() => req.reply({ body: { name: NAME, file: FILE, left_out: [], left_out_fields: [] } }))).as('save');
+    stubDownload();
+    mountWindow();
+    cy.contains('button', 'Save').click();
+    cy.contains('dialog button', 'Cancel').should('be.disabled');
+    pressEscape();
+    pressEscape();
+    cy.get('dialog[open]').should('be.visible');
+    cy.get('@close').should('not.have.been.called');
+    cy.then(() => release());
+    cy.wait('@save');
+    cy.contains(`Saved as ${NAME}`).should('be.visible');
+    cy.get('@create').should('have.been.calledOnce');
+    cy.get('dialog[open]').should('be.visible');
+    pressEscape();
+    cy.get('@close').should('have.been.calledOnce');
   });
 
   it('says nothing is left out when nothing was', () => {
@@ -178,7 +215,7 @@ describe('<SaveSettingsFile>', () => {
 
     it(`passes axe with the password fields and with the left-out list, ${scheme}`, () => {
       cy.emulateColorScheme(scheme);
-      cy.intercept(POST, { body: { name: NAME, file: FILE, left_out: ['Old one (gone)'] } }).as('save');
+      cy.intercept(POST, { body: { name: NAME, file: FILE, left_out: ['Old one (gone)'], left_out_fields: [] } }).as('save');
       stubDownload();
       mountWindow();
       cy.contains('label', WITH_KEYS).find('input').check();

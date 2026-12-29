@@ -2,10 +2,11 @@
 // notes on a card that follow the ticks. Pure: the window holds the state and the calls.
 
 import type { ItemList } from '@aim/core/settings-file';
+import { removingAfterImport } from '@aim/core/settings-file';
 import { trimRules } from '@aim/core/rules';
 import type { CardView, FileList, ItemView } from '../server/settings-file-list.ts';
 import { formatTimestamp } from './format.ts';
-import { PROBLEM, trimmedLines } from './settings-file-notes.ts';
+import { PROBLEM, afterImportLine, trimmedLines } from './settings-file-notes.ts';
 
 /** The keys typed in the list: item key, then the secret field's dotted path, then the text. */
 export type Typed = Record<string, Record<string, string>>;
@@ -79,14 +80,17 @@ export function initialTicks(list: FileList): Ticks {
   };
 }
 
-/** The ticks across a new list: what was in the old list keeps its tick (if it can still be ticked), what is new takes the new list's word. */
+/**
+ * The ticks across a new list: what was in the old list with the same mark keeps its tick (if it can still be ticked), what is new, or
+ * what the new list marks otherwise (a new item that now replaces one), takes the new list's word.
+ */
 export function keepTicks(before: FileList, mine: Ticks, after: FileList): Ticks {
-  const knownItems = new Set(before.items.map((item) => item.key));
-  const knownCards = new Set(before.cards.map((card) => card.id));
+  const itemMarks = new Map(before.items.map((item) => [item.key, item.mark]));
+  const cardMarks = new Map(before.cards.map((card) => [card.id, card.mark]));
   return {
-    items: new Set(after.items.filter((item) => (knownItems.has(item.key) ? mine.items.has(item.key) && item.tickable : item.ticked)).map((item) => item.key)),
+    items: new Set(after.items.filter((item) => (itemMarks.get(item.key) === item.mark ? mine.items.has(item.key) && item.tickable : item.ticked)).map((item) => item.key)),
     general: generalTickable(after) && mine.general,
-    cards: new Set(after.cards.filter((card) => (knownCards.has(card.id) ? mine.cards.has(card.id) && card.tickable : card.ticked)).map((card) => card.id)),
+    cards: new Set(after.cards.filter((card) => (cardMarks.get(card.id) === card.mark ? mine.cards.has(card.id) && card.tickable : card.ticked)).map((card) => card.id)),
   };
 }
 
@@ -166,28 +170,35 @@ export function applyBody(file: unknown, password: string | undefined, list: Fil
 
 // ── The notes on a card ──────────────────────────────────────────────────────
 
-/** The ids of the destinations and transforms that will be here once what is ticked has come in. */
+/**
+ * The ids of the destinations and transforms that will be here once what is ticked has come in. An id of this machine's that a file item
+ * has too, and that is not ticked, is left out: a card that names it meant the file's item, not this machine's.
+ */
 function presentAfter(list: FileList, ticks: Ticks, here: HereIds): { exporters: ReadonlySet<string>; transforms: ReadonlySet<string> } {
   const comingIn = (which: ItemList): string[] => list.items.filter((item) => item.list === which && ticks.items.has(item.key)).map((item) => item.id);
+  const meantByFile = (which: ItemList): ReadonlySet<string> => new Set(list.items.filter((item) => item.list === which && item.idTaken && !ticks.items.has(item.key)).map((item) => item.id));
+  const kept = (which: 'exporters' | 'transforms'): string[] => here[which].filter((id) => !meantByFile(which).has(id));
   return {
-    exporters: new Set([...here.exporters, ...comingIn('exporters')]),
-    transforms: new Set([...here.transforms, ...comingIn('transforms')]),
+    exporters: new Set([...kept('exporters'), ...comingIn('exporters')]),
+    transforms: new Set([...kept('transforms'), ...comingIn('transforms')]),
   };
 }
 
 /**
  * What a card's rules lose as the ticks stand: each name of a destination or transform that will not be here is taken out, and when that
- * leaves no destination the card copies nothing until one is set. A card that cannot come in keeps the list's words on why; a card with
- * no rules, or one already the same, has none. `ticks` are the ticks in effect.
+ * leaves no destination the card copies nothing until one is set; after those lines, one says when its rules move or delete the files after
+ * import. A card that cannot come in keeps the list's words on why; a card with no rules, or one already the same, has none. `ticks` are the
+ * ticks in effect.
  */
 export function cardNotes(list: FileList, card: CardView, ticks: Ticks, here: HereIds): string[] {
   if (card.mark === 'cannot_come_in') return card.notes.filter((note) => note.startsWith(PROBLEM));
   if (card.mark === 'same' || card.rules === null) return [];
+  const removes = afterImportLine(removingAfterImport(card.rules.after_import));
   const { rules, taken } = trimRules(card.rules, presentAfter(list, ticks, here));
-  if (taken.length === 0) return [];
+  if (taken.length === 0) return removes;
   const nameOf = (id: string): string => list.items.find((item) => item.id === id && (item.list === 'exporters' || item.list === 'transforms'))?.name ?? id;
   const emptied = (card.rules.exporters ?? []).length > 0 && (rules.exporters ?? []).length === 0;
-  return trimmedLines(taken.map((id) => nameOf(id)), emptied);
+  return [...trimmedLines(taken.map((id) => nameOf(id)), emptied), ...removes];
 }
 
 /** A row's mark and notes for the page: a row that cannot come in says why in its mark, and keeps its other notes. */

@@ -3,13 +3,16 @@ import { taskTimeout } from '../support/stack.ts';
 
 // Flow 20: a set-up copied to another AIM through a settings file, in the browser against the real worker. The stack is one machine, so
 // "another AIM" is the same stack after cy.resetAim() (no destinations, no card rows, no users). A Folder destination, a webhook
-// destination with a bearer token and a card with a nickname and rules are saved to a file without keys and to a locked one, both
-// taken from Cypress's downloads folder; after a reset the plain file brings them in (the token typed into the box the list
-// offers, and nothing stored while the window only lists) and, after another reset, the locked file does: a wrong password gets
-// nothing and the right one the set-up, the token coming out of the file.
+// destination with a hook address and a bearer token and a card with a nickname and rules are saved to a file without keys and to a
+// locked one, both taken from Cypress's downloads folder; after a reset the plain file brings them in (the address and the token typed
+// into the boxes the list offers, and nothing stored while the window only lists) and, after another reset, the locked file does: a wrong
+// password gets nothing and the right one the set-up, the address and the token coming out of the file.
 
-/** A made-up bearer token: the one value that must never be in the plain file, and must come back from the locked one. */
+/** A made-up bearer token: a value that must never be in the plain file, and must come back from the locked one. */
 const TOKEN = 'e2e-token-7d41c9ab52';
+/** The hook's address, with a token of its own in the path and the query: it works as a password, so the plain file leaves it out too. */
+const HOOK_TOKEN = 'e2e-hook-3b9e60f1a8';
+const HOOK_URL = `http://127.0.0.1:9/hook/${HOOK_TOKEN}?key=${HOOK_TOKEN}`;
 /** The mask the API shows for it: four bullets and the last four characters. */
 const MASKED = `••••${TOKEN.slice(-4)}`;
 const FILE_PASSWORD = 'a long password for the file';
@@ -37,7 +40,7 @@ interface CardRow {
 function setUp(): void {
   cy.setupAndLogin();
   cy.addFolderExporter('nas', FOLDER_ROOT);
-  cy.addExporter('webhook', 'hook', { url: 'http://127.0.0.1:9/hook', token: TOKEN });
+  cy.addExporter('webhook', 'hook', { url: HOOK_URL, token: TOKEN });
   // A card the stack has never plugged in: the seed writes its row, the rules go through the same call the Cards page uses.
   cy.apiRequest('POST', '/api/test/seed', { at: new Date().toISOString(), volumes: [{ id: CARD, label: 'WEDDING_SD', nickname: NICKNAME }] })
     .its('status')
@@ -110,19 +113,20 @@ function expectNothingStored(): void {
   });
 }
 
-/** Presses the Load button of the window (it counts what is ticked: the cards are the one this spec set up) and waits for the result. */
+/** Presses the Load button of the window (it counts what is ticked: the two destinations and the one card this spec set up) and waits for the result. */
 function loadWhatIsTicked(): void {
-  dialog().contains('button', /^Load \d+ items? and 1 card$/).click();
+  dialog().contains('button', /^Load 2 items and 1 card$/).click();
   dialog().contains('Settings loaded.').should('be.visible');
   dialog().contains('h4', 'Came in').should('be.visible');
 }
 
-/** What the stack now holds of this spec's set-up: the destinations by id with the masked token, and the card with its rules. */
+/** What the stack now holds of this spec's set-up: the destinations by id with the hook's address and the masked token, and the card with its rules. */
 function expectSetUpHere(): void {
   cy.readSettings().then((settings) => {
     expect(settings.exporters.map((one) => one.id)).to.deep.equal(['nas', 'hook']);
     const hook = settings.exporters.find((one) => one.id === 'hook');
     expect(hook?.config['token'], 'the stored token as the masked read shows it').to.equal(MASKED);
+    expect(hook?.config['url'], 'the hook address, as typed or as the locked file had it').to.equal(HOOK_URL);
   });
   cy.request<CardRow[]>('/api/volumes').then((res) => {
     const card = res.body.find((row) => row.id === CARD);
@@ -146,7 +150,8 @@ describe('the settings file', () => {
       const plain = fileOf(taken);
       expect(plain.head).to.include({ kind: 'aim-settings', secrets: false });
       expect(taken.text, 'a file without keys holds no token').not.to.contain(TOKEN);
-      expect(plain.body?.left_out, 'the file says which field it left out, by name').to.deep.include({ hook: ['token'] });
+      expect(taken.text, 'a file without keys holds no hook address, which carries its own token').not.to.contain(HOOK_TOKEN);
+      expect(plain.body?.left_out, 'the file says which fields it left out, by name').to.deep.include({ hook: ['url', 'token'] });
       expect(plain.body?.cards.map((card) => card.id)).to.deep.equal([CARD]);
     });
     cy.get<TakenDownload>('@locked').then((taken) => {
@@ -156,6 +161,7 @@ describe('the settings file', () => {
       expect(Object.keys(locked.locked ?? {}).sort(), 'a locked file has its content sealed in its own parts').to.deep.equal(['data', 'iv', 'kdf', 'salt', 'tag']);
       expect(locked.locked?.['kdf']).to.equal('scrypt');
       expect(taken.text, 'a locked file holds no token in the clear').not.to.contain(TOKEN);
+      expect(taken.text, 'a locked file holds no hook address in the clear').not.to.contain(HOOK_TOKEN);
     });
 
     // 2. Another AIM: nothing set up. The plain file brings the destinations and the card in; the token is typed into its box.
@@ -166,7 +172,11 @@ describe('the settings file', () => {
     dialog().contains('without passwords and keys').should('be.visible');
     dialog().contains('li', 'nas').contains('new').should('be.visible');
     dialog().contains('li', 'hook').contains('new').should('be.visible');
+    // The hook cannot come in without its address: the box asks for it, and the item is ticked once it holds something.
+    dialog().contains('li', 'hook').find('input[type=checkbox]').should('not.be.checked');
+    dialog().find('input[aria-label^="URL"]').type(HOOK_URL, { log: false });
     dialog().find('input[aria-label^="Bearer token"]').type(TOKEN, { log: false });
+    dialog().contains('li', 'hook').find('input[type=checkbox]').check();
     // The window only lists what comes in: nothing is written before the Load button is pressed.
     expectNothingStored();
     loadWhatIsTicked();
@@ -189,6 +199,7 @@ describe('the settings file', () => {
     dialog().contains('button', 'Read the file').click();
     dialog().contains('with passwords and keys').should('be.visible');
     dialog().find('input[aria-label^="Bearer token"]').should('not.exist');
+    dialog().find('input[aria-label^="URL"]').should('not.exist');
     expectNothingStored();
     loadWhatIsTicked();
     expectSetUpHere();

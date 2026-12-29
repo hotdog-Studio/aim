@@ -48,7 +48,7 @@ describe('the manual\'s section "Copying a set-up to another AIM"', () => {
     ['the mark of an item this AIM has no type for', 'not on this system', 'apps/web/src/lib/settings-file-client.ts'],
     ['the mark of an item the checks refuse', 'cannot come in', 'apps/web/src/lib/settings-file-notes.ts'],
     ['the line of a key that is needed', 'is needed to load this', 'apps/web/src/components/settings/LoadSettingsList.tsx'],
-    ['the note of a folder that is not here', 'comes in switched off:', 'apps/web/src/server/settings-file-list.ts'],
+    ['the note of a folder that is not here', 'comes in switched off:', 'apps/web/src/lib/settings-file-notes.ts'],
     ['the note of a name taken out of the rules', 'taken out of its rules', 'apps/web/src/lib/settings-file-notes.ts'],
     ['the note of a card left with no destination', 'copies nothing here until set', 'apps/web/src/lib/settings-file-notes.ts'],
     ['the note of a name that is already used', 'another one here has the same name', 'apps/web/src/server/settings-file-list.ts'],

@@ -117,6 +117,13 @@ function mount(
 
 
 describe('<SchemaForm>', () => {
+  it('shows a field the settings file leaves out (omit_from_file) as a plain input, not a password one, holding its value, and saves it as typed', () => {
+    const hook = { type: 'object', properties: { url: { type: 'string', omit_from_file: true }, token: { type: 'string', secret: true } } };
+    mount(hook, { url: 'https://hook.lan/h/TOKEN?token=TOKEN', token: '••••1a2b' });
+    cy.contains('label', 'Url').find('input').should('not.have.attr', 'type', 'password').and('have.value', 'https://hook.lan/h/TOKEN?token=TOKEN').clear().type('https://other.lan/h/KEY');
+    cy.get('@change').its('lastCall.args.0').should('deep.equal', { url: 'https://other.lan/h/KEY', token: '••••1a2b' });
+  });
+
   it('shows a secret as a password input holding its mask; untouched, the mask travels on', () => {
     mount(immich, { url: 'http://immich.lan', api_key: '••••1a2b' });
     cy.contains('label', 'Api key').find('input')
