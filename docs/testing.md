@@ -454,13 +454,12 @@ and the next job (`second-camera`) uses the saved settings only.
 
 `20-settings-file.cy.ts` copies a set-up from one AIM to another through a settings file. The stack is one machine, so "another AIM" is the same
 stack after `cy.resetAim()`. The spec sets up a Folder destination, a webhook destination with a bearer token and a card (seeded, with a nickname and
-rules that name both destinations), then saves two files from the Settings page, one without keys and one locked with a password, and takes each from
+rules that name both destinations); the hook's address carries a token of its own in its path and query, so it works as a password. The spec then saves two files from the Settings page, one without keys and one locked with a password, and takes each from
 Cypress's downloads folder (`cy.task('takeDownload')` waits for a `.json` file there that parses (one still being written is waited for), answers its name and text, and removes it, so a second download of the same
-day is found whatever name the browser gives it). The plain file holds no token and names the field it left out; the locked one has only its head in the clear and its
+day is found whatever name the browser gives it). The plain file holds neither the token nor the hook's address, and names the fields it left out (`left_out` is `hook: ['url', 'token']`); the locked one has only its head in the clear and its
 sealed parts. After a reset the plain file is chosen in the Load window (`selectFile` on its hidden input): both destinations and the card come in as `new`, nothing
-is stored while the window only lists them, the token is typed into the box the list offers, and the stored token reads back masked (`••••` and its last four characters)
-with the card's nickname and rules. After another reset the locked file asks for its password; a wrong one leaves the window on its question with its message and stores
-nothing, and the right one shows no key box and brings the same token back from the file. The desktop window's own half of the save (the Save dialog)
+is stored while the window only lists them, the hook's address and the token are typed into the two boxes the list offers (the item is ticked once they hold something), and the stored token reads back masked (`••••` and its last four characters) with the address as typed and the card's nickname and rules. After another reset the locked file asks for its password; a wrong one leaves the window on its question with its message and stores
+nothing, and the right one shows no key box, neither for the token nor for the address, and brings both back from the file. The desktop window's own half of the save (the Save dialog)
 is not a browser's, so it has its own tests: see [the desktop app](#the-desktop-app).
 
 ### Running them

@@ -166,6 +166,9 @@ interface SourceSession {
   hasCameraFolders(): Promise<boolean>;  // asked only when `capabilities.cameraFolders`
   list(signal?: AbortSignal): AsyncIterable<SourceFile>;  // { relpath, size, mtime }, '/'-separated, relative to the card; the signal is the job's cancel, which a source may ignore (a camera's listing honours it)
   materialize(f: SourceFile, workDir: string): Promise<string>;  // a local path to read it from
+  // Optional: every file at once, for a source that downloads in batches (a camera). Results may come in any order, and the next batch starts only when the caller asks for more.
+  // `signal` is the job's cancel and also ends the batch that is running; `note` is a line the session may ask the job log to show while it works (a camera that answers busy says so once). A session may ignore both.
+  materializeMany?(files: SourceFile[], workDir: string, signal?: AbortSignal, note?: (line: string) => void): AsyncIterable<Materialized>;
   close(): Promise<void>;
 }
 

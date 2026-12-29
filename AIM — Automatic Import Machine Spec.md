@@ -180,7 +180,7 @@ export interface SourceSession {
   hasCameraFolders(): Promise<boolean>;          // asked only of a source whose type has `cameraFolders`; the scan keeps only those folders' files for such a source
   list(): AsyncIterable<SourceFile>;             // relpath, size, mtime
   materialize(f: SourceFile, workDir: string): Promise<string>; // local path to read from
-  materializeMany?(files: SourceFile[], workDir: string): AsyncIterable<Materialized>; // a camera's batches
+  materializeMany?(files: SourceFile[], workDir: string, signal?: AbortSignal, note?: (line: string) => void): AsyncIterable<Materialized>; // a camera's batches; `signal` is the job's cancel, `note` a line for the job log
   close(): Promise<void>;                        // umount / release camera
 }
 ```
