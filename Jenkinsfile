@@ -118,6 +118,7 @@ import groovy.transform.Field
 @Field def appImagesStashed = []          // the architectures (x64, arm64) whose AppImage lane recorded its AppImage, stashed it and finished its last check: x64 after the desktop check, arm64 after its stash
 @Field def appImagesDone = []             // the architectures whose AppImage the controller unstashed and checked against its lane's record, before the tag: what the Release gate reads
 @Field def hostTurn = null                // who has the turn on the shared host now, in words (null when nobody has it): set by onHostTurn when its stage takes the turn, and cleared by the same call when its stage ends; read by onHostTurn alone
+@Field def hostNext = null                // who has waited longest for the turn on the shared host while it was taken, in words (null when nobody waits): set by onHostTurn when it starts to wait and nobody waits before it, cleared by the same call when it takes the turn or stops waiting; read by onHostTurn alone
 @Field def archiveFailure = null          // the error of the desktop apps' archive after the tag: kept so the arm64 push still runs, thrown by the Release verdict stage
 @Field def pushFailure = null             // the error of the arm64 image's push after the tag, kept the same way
 @Field def ghcrImage = ''                // ghcr.io/hotdog-studio/aim:<version> once the stage GitHub images published it: the release notes name the image only then
@@ -235,30 +236,38 @@ def stageTimeout(String name, int minutes, Closure body) {
 }
 
 // A turn on the shared host: the Linux desktop agent and the Windows desktop agent are two VMs on one small PC, so what one of them does with the disk or the memory the other feels. The Linux desktop check and the Windows
-// lane's app smoke and install check ask for the host's turn and run one at a time. `who` says in words who asks, `waitMinutes` is the longest the stage waits for the turn (the longest turn of the other side and a minute), and
+// lane's app smoke, app build and install check ask for the host's turn and run one at a time. `who` says in words who asks, `waitMinutes` is the longest the stage waits for the turn (the longest turn of the other side and a minute), and
 // `body` is the work, whose own bound (stageTimeout) sits INSIDE it, so that bound measures the work alone and the wait counts against the lane's. A wait polls against a DEADLINE it computes itself, with no `timeout` around
-// the wait, as onAgentSoon's answer branch does: only a real expiry says "did not get its turn", and an abort stays an abort. The turn is taken INSIDE the closure waitUntil polls, which calls no step:
-// CPS runs every branch of a `parallel` on one thread and switches between them only at a step, so the look at `hostTurn` and the take of it cannot be split, and two askers cannot both see it free. A stage that waited says so once it has the turn, with who
-// ran meanwhile. The turn is given back in a finally, and only when this stage still holds it. A wait meets one turn at most (a turn ends before another begins): build:desktop, which takes no turn, lies between the Windows lane's
-// two turns.
+// the wait, as onAgentSoon's answer branch does: only a real expiry says "did not get its turn", and an abort stays an abort. The one that has waited longest goes next: the first to find the turn taken puts itself in the slot
+// `hostNext`, and nobody else takes the turn while the slot holds another, so a stage that asks the moment the turn is free does not get ahead of one that has been waiting. That is why the Linux desktop check, which waits through the
+// Windows lane's app smoke, runs before the app build while the Windows agent waits. The turn is taken (and the slot emptied) INSIDE the closure waitUntil polls, which calls no step:
+// CPS runs every branch of a `parallel` on one thread and switches between them only at a step, so the look at `hostTurn` and `hostNext` and the take of the turn cannot be split, and two askers cannot both see it free. A stage that
+// waited says so once it has the turn, with who ran meanwhile. One try covers the wait, the failure, that line and the body, and its finally gives back the turn, and the slot, only when this call still holds them, so an abort
+// anywhere leaves neither held. A wait meets one turn at most: the one that is running when it starts to wait.
 def onHostTurn(String who, int waitMinutes, Closure body) {
     def started = System.currentTimeMillis()
     def deadline = started + waitMinutes * 60 * 1000L
     def took = false
     def holder = null
-    waitUntil(quiet: true) {
-        if (hostTurn == null) {
-            hostTurn = who
-            took = true
-        } else {
-            holder = hostTurn
-        }
-        took || System.currentTimeMillis() > deadline
-    }
-    if (!took) {
-        error "${who} did not get its turn on the shared host within ${waitMinutes} minutes: ${holder} still had it"
-    }
     try {
+        waitUntil(quiet: true) {
+            if (hostTurn == null && (hostNext == null || hostNext == who)) {
+                hostTurn = who
+                hostNext = null
+                took = true
+            } else {
+                if (hostTurn != null) {
+                    holder = hostTurn
+                }
+                if (hostNext == null) {
+                    hostNext = who
+                }
+            }
+            took || System.currentTimeMillis() > deadline
+        }
+        if (!took) {
+            error "${who} did not get its turn on the shared host within ${waitMinutes} minutes: ${holder} still had it"
+        }
         if (holder != null) {
             def waitedSeconds = ((System.currentTimeMillis() - started) / 1000).intValue()
             echo "the shared host: ${who} waited ${(waitedSeconds / 60).intValue()} min ${waitedSeconds % 60} s while ${holder} ran"
@@ -267,6 +276,9 @@ def onHostTurn(String who, int waitMinutes, Closure body) {
     } finally {
         if (hostTurn == who) {
             hostTurn = null
+        }
+        if (hostNext == who) {
+            hostNext = null
         }
     }
 }
@@ -449,7 +461,7 @@ def versionStage() {
 // 'AppImage desktop: x64' starts the stashed AppImage the way a person does, on the Linux desktop agent (label linux-desktop: a real signed-in desktop with a panel's tray, a notification service and no Docker), and checks
 // what a person sees there (scripts/desktop-check-linux.mjs: sixteen steps, each with its own bound, printing one line each: the last five prove that the AppImage updates itself). It asks for the agent through onAgentSoon: ten minutes to start there, 224 in all: 10 + 5 + 15 + 170 + 19 + 5 = 224 (the wait for the agent counts against the bound, so a full ten-minute
 // wait still leaves the three bounds below, the wait for the turn on the shared host and the clean-up: the outer timeout never cuts the check before the check's own bound speaks). It deletes the workspace, checks out the commit that was built (and fails when the checkout is another), runs the ONE install on that
-// agent with no scripts (the check needs the installed tree for the app's own helpers; nothing is compiled or fetched), unstashes the AppImage and runs the check, which takes its turn on the shared host first (onHostTurn: this agent and the Windows desktop agent are two VMs on one small PC, so the check and the Windows lane's app smoke and install check take turns, because the Windows lane's copy of the app beside this check's quit loaded the shared disk and kept the web from ending in its kill delay). It waits at most 170 minutes for the turn: the Windows lane's longest turn, the install check's 169, and a minute; a wait meets one turn at most, as build:desktop, which takes no turn, lies between the Windows lane's two. The check's own bound sits inside the turn, so it measures the work alone, and the checkout, the install and the clean-up take no turn. The stage's own bounds are the checkout's 5 minutes, the
+// agent with no scripts (the check needs the installed tree for the app's own helpers; nothing is compiled or fetched), unstashes the AppImage and runs the check, which takes its turn on the shared host first (onHostTurn: this agent and the Windows desktop agent are two VMs on one small PC, so the check and the Windows lane's app smoke and install check take turns, because the Windows lane's copy of the app beside this check's quit loaded the shared disk and kept the web from ending in its kill delay). It waits at most 170 minutes for the turn: the Windows lane's longest turn, the install check's 169, and a minute; a wait meets one turn at most: the one that is running when it starts to wait, because the one that has waited longest goes next: this check, which waits through the Windows lane's app smoke, runs before its app build, and a stage that asks the moment the turn is free does not get ahead of one that has been waiting. The check's own bound sits inside the turn, so it measures the work alone, and the checkout, the install and the clean-up take no turn. The stage's own bounds are the checkout's 5 minutes, the
 // install's 15 and the check's 19 (the minutes the script's own table of bounds needs, CHECK_MINUTES in scripts/desktop-check-linux.mjs, the worst case of its sixteen steps and a minute); the clean-up sits outside them. The stage's finally runs the script's --clean-up with its status read: the desktop is shared state, so a process or a mount left after a PASSING check fails the stage,
 // and one left after a failed check is only said, never hiding the first failure. The check keeps its record of what it started in the SESSION's runtime folder, not in the workspace: when a build's agent dies mid-check, the next build's workspace delete
 // does not hide it. That build's first step fails naming the leftovers (ending none), its clean-up ends them from the record, and the build after that starts clean. The stage runs after the flag below is cleared: the analysis never waits for another machine. A branch build measured the checkout at 0.24 minutes, the install at 1.2 (the agent's store was warm: a cold one downloads about 760 packages, so both bounds stay) and the check at 33 seconds for its first eleven steps, the whole stage at about 2 minutes. The five update steps have bounds that two platform builds measured (each plus a third, with a floor of thirty seconds and room for the waits inside the step; the table is in scripts/desktop-check-linux.mjs).
@@ -557,16 +569,16 @@ def appImageStages() {
 
 // The Windows app lane, run BESIDE the controller's stages and the arm64 image when this build makes platform work (platformsNow) and by no other. ONE node block
 // on `windows-desktop` (the smoke needs the real desktop; one executor, 2 cores, 8 GB, so nothing else runs beside it there): the workspace and what `tools:fetch` put in it serve every step. It is
-// asked for through onAgentSoon, ten minutes to START there, then 619 for the work (the wait for the node, the waits for a turn on the shared host and the gaps between the stages count against it): the steps' own bounds add up to 564, and with two waits of 20 minutes for a turn (below), the ten minutes to wait for the node and five for the gaps, 564 + 2 x 20 + 10 + 5 = 619, the lane's total (an install, the tools' downloads, the Windows tests, the app's
+// asked for through onAgentSoon, ten minutes to START there, then 639 for the work (the wait for the node, the waits for a turn on the shared host and the gaps between the stages count against it): the steps' own bounds add up to 564, and with three waits of 20 minutes for a turn (below), the ten minutes to wait for the node and five for the gaps, 564 + 3 x 20 + 10 + 5 = 639, the lane's total (an install, the tools' downloads, the Windows tests, the app's
 // smoke and the packager's build are each given what 2 cores need and no more), so a hung step is the one that is reported. Every step is its own stage and a step that fails
 // stops the lane: the stages after it never start, so the stage view does not show them at all. The app stages (the stamp, the smoke, the build, the collect of the installer, the zip and their update file) run first, right after tools:fetch, so the smoke is reached in minutes; the stamp is UNDONE (unstamp: the manifests go back to
 // what the checkout holds, byte for byte) before the four test stages, because scripts/workspace-packages.test.mjs requires every manifest to carry the root's 1.N.0: no test runs on a stamped
 // tree. The lane counts as done (desktopStashed) only after its LAST stage (the hand-over: the stash, made only when everything before it passed) and the clean-up, so a failure anywhere leaves the build exactly as any failed lane does:
 // the stash is read by one stage only (Windows app ready), which asks for desktopStashed.
 //
-// The lane's app smoke (preflight:app) and its install check each take a turn on the shared host (onHostTurn): this agent and the Linux desktop agent are two VMs on one small PC, so the Windows lane's copy of the app beside the Linux
-// desktop check's quit loaded the shared disk and kept the web from ending in its kill delay, and the two take turns now. Each waits at most 20 minutes for the Linux check's turn (its bound, 19, and a minute), and a wait of the lane's meets one
-// turn at most: build:desktop, which takes no turn, lies between the lane's two. The stage's own bound sits inside its turn, so it measures the work alone. The two waits are in the lane's 619 above.
+// The lane's app smoke (preflight:app), its app build (build:desktop) and its install check each take a turn on the shared host (onHostTurn): this agent and the Linux desktop agent are two VMs on one small PC, so the Windows lane's copy of
+// the app beside the Linux desktop check's quit loaded the shared disk and kept the web from ending in its kill delay, and the two take turns now. Each waits at most 20 minutes for the Linux check's turn (its bound, 19, and a minute), and a wait of the lane's
+// meets one turn at most: the one that is running when it starts to wait. The one that has waited longest goes next, so the Linux check, which waits through the app smoke, runs before the app build (whose first minute loads the disk as much as the copy did): a stage that asks the moment the turn is free does not get ahead of one that has been waiting. The stage's own bound sits inside its turn, so it measures the work alone. The three waits are in the lane's 639 above.
 //
 // The lane ends normally with its failure kept in `desktopFailure` (thrown after the join, as the arm64 lane's is: a controller stage that fails stops it through failFast, and its own
 // failure does not stop the controller's tests). The LAST thing it does, whatever happened, is the clean-up of the shared desktop (scripts/ci-desktop.mjs clean): what is still running from this
@@ -576,7 +588,7 @@ def appImageStages() {
 def desktopStages() {
     try {
         def commit = scmVars.GIT_COMMIT
-        onAgentSoon('windows-desktop', 10, 619) {
+        onAgentSoon('windows-desktop', 10, 639) {
             def leftover = null
             // what the agent's pnpm needs to run unattended; VERSION and the rest of imageEnv are given only to the steps that make the artifacts, never to the tests
             def laneEnv = ['COREPACK_ENABLE_DOWNLOAD_PROMPT=0', 'CI=true', 'CYPRESS_INSTALL_BINARY=0']
@@ -649,8 +661,11 @@ def desktopStages() {
                         }
                         stage('Windows app: build:desktop') {
                             // 60: a 7z payload at -mx=9 and a zip at -mx=7 of about 1.1 GB in 11,000 files take about 6 minutes on the development PC; this agent has two slower cores and a virus scanner that reads every file, and the stage took about 37 minutes on it (2026-11-27), with the installer
-                            stageTimeout('Windows app: build:desktop', 60) {
-                                bat 'corepack pnpm build:desktop --fetch'
+                            // The app build takes its turn on the shared host too (onHostTurn), and waits at most 20 minutes for it: the Linux desktop check's bound (19) and a minute. Its first minutes (the 7z payload) load the shared disk as much as the smoke's copy did, so the Linux check, which has waited through the smoke, goes before it
+                            onHostTurn("the Windows app lane's build:desktop", 20) {
+                                stageTimeout('Windows app: build:desktop', 60) {
+                                    bat 'corepack pnpm build:desktop --fetch'
+                                }
                             }
                         }
                         stage('Windows app: install check') {
