@@ -556,7 +556,10 @@ function fakeWorld(fail = {}) {
         const firstKill = calls.filter((c) => c.startsWith('kill ')).length === 1;
         if (firstKill) endShell(shell);
         else remove(shell);
-        const rest = family.filter((p) => !shell.includes(p));
+        // `workerEnded`: the old worker of the quit right after a kill has released the lock and ended; the rest of the old server still stops.
+        const ended = !firstKill && fail.workerEnded === true ? [pid + 3] : [];
+        remove(ended);
+        const rest = family.filter((p) => !shell.includes(p) && !ended.includes(p));
         stopping = rest.length === 0 ? undefined : { pids: rest, at: clock + (fail.oldStopMs ?? OLD_STOP_MS) };
       }
       if (exiting === undefined || exiting.proc !== live.proc) live.proc.result = { code: 1, signal: null };
@@ -1615,10 +1618,16 @@ describe('runApp', () => {
     assert.match(logLines.find((l) => l.includes('FAILED at')), /quit right after a kill: expected part of the killed app's \d+ processes to be still running when --quit had begun .*observed none: the old run ended before the quit could meet it/);
   });
 
-  it('is red when --quit answers 0 while the old server of the killed app still runs', async () => {
+  it('is red when --quit answers 0 while the old server of the killed app still runs and its worker still holds the config folder\'s lock, naming the worker by its role', async () => {
     const { world, logLines } = fakeWorld({ quitEarly: true });
     assert.equal(await runApp(world), 1);
-    assert.match(logLines.find((l) => l.includes('FAILED at')), /quit right after a kill: expected nothing of the killed app's \d+ processes to run when --quit answered 0 \(its server still held the config folder\), observed node\.exe\(\d+\)/);
+    assert.match(logLines.find((l) => l.includes('FAILED at')), /quit right after a kill: expected the config folder's lock to be free when --quit answered 0, observed it held by the worker \(pid \d+\), which is still running$/);
+  });
+
+  it('is red at once when --quit answers 0 with the lock free but the old supervisor and web still listed: nothing of the server is set apart on Windows, and each is named by its role', async () => {
+    const { world, logLines } = fakeWorld({ quitEarly: true, workerEnded: true });
+    assert.equal(await runApp(world), 1);
+    assert.match(logLines.find((l) => l.includes('FAILED at')), /quit right after a kill: expected nothing of the killed app's \d+ processes to run when --quit answered 0 \(its server still held the config folder\), observed the supervisor \(pid \d+\), the web \(pid \d+\), ffmpeg\.exe\(\d+\)$/);
   });
 
   it('gives the quit of the impostor run the early bound, the bare quit time of the same run plus an allowance, and the other quits their own', async () => {

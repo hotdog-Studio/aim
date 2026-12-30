@@ -403,6 +403,31 @@ const chromiumTyped = (report) => (list) =>
     })
     .join(', ');
 
+/**
+ * Names the processes of `list` by the role `roles` (`appRoles`' answer) gives their pid, as `the supervisor (pid 1534)`: the three Node processes of the app have one name on Linux (`MainThread`) and say little by it.
+ * A process with no role is named as every message names one, `name(pid)`.
+ * @returns {(list: { pid: number, name: string }[]) => string} the names of a list, joined by commas
+ */
+const byRole = (roles) => (list) =>
+  list
+    .map((p) => {
+      const role = roles.find((r) => r.pid === p.pid);
+      return role === undefined ? describeAll([p]) : `${role.role} (pid ${role.pid})`;
+    })
+    .join(', ');
+
+/**
+ * The words of what the quit right after a kill sets apart (it may end within a bound after the answer): its kinds, as the failure names them, and its parts, as the success line does.
+ * `servers` and `orphans` are the processes set apart, `named` names a list of server processes and `typed` a list of Chromium children.
+ */
+function setApartWords({ servers, orphans, named, typed }) {
+  const children = orphans.length === 1 ? '1 Chromium child' : `${orphans.length} Chromium children`;
+  return {
+    kinds: [servers.length > 0 && "server's own Node processes", orphans.length > 0 && 'Chromium children of the killed shell'].filter(Boolean).join(' and the '),
+    parts: [servers.length > 0 && `${servers.length} of its server's own Node processes, ${named(servers)}`, orphans.length > 0 && `${children} of the killed shell, ${typed(orphans)}`].filter(Boolean).join('; '),
+  };
+}
+
 /** Whether this machine is one the app is built for (Windows and Linux): the one line the stage prints elsewhere is `NOT_BUILT_LINE`. */
 export const appSupported = (platform) => platform === 'win32' || platform === 'linux';
 export const NOT_BUILT_LINE = (platform) => `preflight:app: the desktop app is built for Windows and Linux only: nothing to do on ${platform}`;
@@ -1089,9 +1114,11 @@ export async function runApp(deps) {
   }
 
   /**
-   * The app of the start right after the kill takes the long card again (it is plugged in the folder that app watches), and is killed in its turn while it encodes; `AIM.exe --quit` is launched at once. The single-instance
-   * lock is free once Windows has ended the shell (for a few seconds after a kill it may still be refused, and the quit then asks for it again every half second within its 90 s), but the old server still holds the config folder's lock, and its files: the quit must answer 0 only once nothing of the killed app
-   * is left, so a listing taken the moment it answers finds no process of the killed tree. Its time is in the log with how long the quit took, which says how long it waited.
+   * The app of the start right after the kill takes the long card again (it is plugged in the folder that app watches), and is killed in its turn while it encodes; `--quit` is launched at once. The single-instance
+   * lock is free once the system has ended the shell (for a few seconds after a kill it may still be refused, and the quit then asks for it again every half second within its 90 s), but the old server still holds
+   * the config folder's lock, and its files. Windows: `AIM.exe --quit` waits for every program of the install folder, so a listing taken the moment it answers finds no process of the killed tree. Linux: `--quit` answers
+   * once the config folder's lock is free, and nothing waits for the supervisor after a kill: the worker releases that lock a moment before it ends (it has ended its tools before), and the supervisor ends after the worker. So
+   * on both systems the lock must be free at the answer, and on Linux the server's own Node processes, like the killed shell's Chromium children, are given a moment after it. Its time is in the log with how long the quit took.
    */
   async function quitRightAfterKill(run, proc) {
     // The old server must have something to stop for a few seconds, or it would be gone before the quit began and the check would prove nothing: the long card is plugged in the folder this app watches.
@@ -1099,6 +1126,10 @@ export async function runApp(deps) {
     const found = await longEncodeOf(proc);
     check(found !== undefined, `quit right after a kill: expected an ffmpeg to be encoding the long clip within ${seconds(LIMITS.encodeMs)} of plugging its card in the restarted app, observed none`);
     const tree = await snapshot(proc);
+    // The roles are read before the kill, while the lock names the worker and the supervisor is the shell's child: afterwards a listing shows three Node processes of one name.
+    const supervisor = os.supervisorOf(run, proc, tree);
+    const roles = appRoles({ tree, supervisorPid: supervisor?.pid, lockPid: await d.lockPid(run) });
+    const named = byRole(roles);
     const killedAt = d.now();
     const shellPid = killTargetOf(proc, tree);
     await d.kill(shellPid);
@@ -1110,22 +1141,31 @@ export async function runApp(deps) {
     check(aliveWhileQuitting.length > 0, `quit right after a kill: expected part of the killed app's ${tree.length} processes to be still running when --quit had begun (the check proves a wait only then), observed none: the old run ended before the quit could meet it`);
     check(exitedZero(quit), `quit right after a kill: ${words.shell} --quit: expected exit 0 within ${seconds(LIMITS.quitAfterKillMs)}, observed ${endOf(quit)}${printedOf(quit)}`);
     const answeredAt = d.now();
+    // The config folder's lock is what the quit waits for on both systems: its holder must have ended (or it was never there) when the quit answers.
+    const holder = await d.lockPid(run);
+    const holds = roles.find((r) => r.pid === holder);
+    const heldBy = holds === undefined ? `pid ${holder}` : `${holds.role} (pid ${holder})`;
+    check(holder === undefined || !d.pidAlive(holder), `quit right after a kill: expected the config folder's lock to be free when --quit answered 0, observed it held by ${heldBy}, which is still running`);
     const left = survivors(tree, await listed());
-    // Linux: the killed shell's own Chromium children end by themselves once they find it gone, which can come after the server's stop that --quit waits for; they are given LIMITS.goneMs after the answer.
-    // Nothing of the server (its Node processes and every tool they started) may outlive the answer. Windows ends the children with the killed program: none is set apart there.
+    // Linux: the killed shell's own Chromium children end by themselves once they find it gone, which can come after the server's stop that --quit waits for; the server's own Node processes end a moment after the
+    // worker released the lock, which is what --quit waits for; they are all given LIMITS.goneMs after the answer, together. Everything else of the server (the tools the worker ended before it released the lock) may not outlive the answer.
+    // Windows ends the children with the killed program and waits for the server: none is set apart there.
     const orphans = os.chromiumOrphans({ left, tree, shellPid });
-    const rest = left.filter((p) => !orphans.includes(p));
-    check(rest.length === 0, `quit right after a kill: expected nothing of the killed app's ${tree.length} processes to run when --quit answered 0 (its server still held the config folder), observed ${describeAll(rest)}`);
+    const servers = os.serverNodes({ left, node: run.node });
+    const apart = new Set([...orphans, ...servers].map((p) => p.pid));
+    const rest = left.filter((p) => !apart.has(p.pid));
+    check(rest.length === 0, `quit right after a kill: expected nothing of the killed app's ${tree.length} processes to run when --quit answered 0 (its server still held the config folder${words.leftOut}), observed ${named(rest)}`);
     const answered = `${words.shell} --quit answered 0 ${answeredAt - killedAt} ms later (it ran for ${quit.ms} ms), ${aliveWhileQuitting.length} of the killed app's ${tree.length} processes were still running while it waited`;
-    if (orphans.length === 0) {
+    if (apart.size === 0) {
       d.log(`preflight:app: quit right after a kill: the app was killed, ${answered}, and none was left when it answered`);
       return;
     }
-    const typed = chromiumTyped(await d.report(run));
-    const still = await goneWithin(orphans, LIMITS.goneMs);
-    check(still.length === 0, `quit right after a kill: expected the Chromium children of the killed shell still listed when --quit answered 0 (${typed(orphans)}) to end within ${seconds(LIMITS.goneMs)} of the answer, observed ${typed(still)} still running`);
-    const children = orphans.length === 1 ? '1 Chromium child of the killed shell was' : `${orphans.length} Chromium children of the killed shell were`;
-    d.log(`preflight:app: quit right after a kill: the app was killed, ${answered}, and none of its server was left when it answered; ${children} still listed then, ${typed(orphans)}, and ended within ${d.now() - answeredAt} ms of the answer`);
+    const typed = chromiumTyped(orphans.length === 0 ? undefined : await d.report(run));
+    const apartWords = setApartWords({ servers, orphans, named, typed });
+    const still = await goneWithin([...servers, ...orphans], LIMITS.goneMs);
+    const nameOf = (list) => list.map((p) => (orphans.includes(p) ? typed([p]) : named([p]))).join(', ');
+    check(still.length === 0, `quit right after a kill: expected the ${apartWords.kinds} still listed when --quit answered 0 (${nameOf([...servers, ...orphans])}) to end within ${seconds(LIMITS.goneMs)} of the answer, observed ${nameOf(still)} still running`);
+    d.log(`preflight:app: quit right after a kill: the app was killed, ${answered}, and nothing else of it was left when it answered; still listed then: ${apartWords.parts}; all ended within ${d.now() - answeredAt} ms of the answer`);
   }
 
   /**

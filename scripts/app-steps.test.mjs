@@ -102,6 +102,12 @@ describe('the Linux steps find the app by the real path of its programs, never b
     assert.deepEqual(LIN.chromiumOrphans({ left: [TREE[3], TREE[5]], tree: TREE, shellPid: 11 }), []);
     assert.deepEqual(LIN.chromiumOrphans({ left: TREE, tree: TREE.filter((p) => p.pid !== 11), shellPid: 11 }), [], 'a shell the tree does not hold names no program');
   });
+
+  it('takes for the server\'s own Node processes what of a killed tree runs the run\'s Node, and never the shell, a Chromium child, the runtime or a tool, nor anything while the run does not know its Node', () => {
+    assert.deepEqual(LIN.serverNodes({ left: TREE, node: NODE }).map((p) => p.pid), [13, 14]);
+    assert.deepEqual(LIN.serverNodes({ left: [RUNTIME, SHELL, TREE[2], TREE[5]], node: NODE }), []);
+    assert.deepEqual(LIN.serverNodes({ left: TREE, node: undefined }), []);
+  });
 });
 
 describe('the launch made while AIM stops, by system', () => {
@@ -211,6 +217,12 @@ describe('the Windows steps are what the run always did', () => {
   it('allows no Chromium child of a killed shell to outlive the quit\'s answer: Windows ends them with the killed program', () => {
     const tree = [{ pid: 5, ppid: 1, name: 'AIM.exe' }, { pid: 6, ppid: 5, name: 'node.exe' }, { pid: 7, ppid: 5, name: 'AIM.exe' }];
     assert.deepEqual(WIN.chromiumOrphans({ left: tree.slice(1), tree, shellPid: 5 }), []);
+  });
+
+  it('allows no process of the server to outlive the quit\'s answer: `AIM.exe --quit` waits for every program of the install folder', () => {
+    const tree = [{ pid: 5, ppid: 1, name: 'AIM.exe' }, { pid: 6, ppid: 5, name: 'node.exe' }, { pid: 7, ppid: 6, name: 'node.exe' }];
+    assert.deepEqual(WIN.serverNodes({ left: tree.slice(1), node: undefined }), []);
+    assert.deepEqual(WIN.serverNodes({ left: tree.slice(1), node: 'C:\\app\\node.exe' }), []);
   });
 
   it('says AIM.exe in its words and has nothing to add after a first start, a quit or the end of a run', async () => {

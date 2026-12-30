@@ -12,6 +12,8 @@ import { describeAll } from './preflight-native.mjs';
 const json = (value) => JSON.stringify(value);
 
 const isWindowsNode = (p) => /^node(\.exe)?$/i.test(p.name);
+/** Whether `p` runs the app's own Node, `node` (the real path of that file; none while the run does not know it): the server's own Node processes on Linux. */
+const isLinuxServerNode = (p, node) => node !== undefined && p.exe === node;
 
 /** Windows: the launch made while AIM stops is the run's program, as every launch is; nothing is read before it, and nothing is added to the words. */
 const WINDOWS_WHILE_STOPPING = {
@@ -22,7 +24,7 @@ const WINDOWS_WHILE_STOPPING = {
 
 /** The steps on Windows: what the smoke always did. */
 const WINDOWS_STEPS = {
-  words: { shell: PROGRAM_NAME.win32, proc: PROGRAM_NAME.win32, nodeProgram: 'a node.exe', nodes: 'node.exe', copy: 'unpacked app', fuses: "the fuses are as the packager's configuration says, and ", cause: " (Windows had not ended it in that time; a new start cannot take the profile's single-instance lock before its exit)" },
+  words: { shell: PROGRAM_NAME.win32, proc: PROGRAM_NAME.win32, nodeProgram: 'a node.exe', nodes: 'node.exe', copy: 'unpacked app', fuses: "the fuses are as the packager's configuration says, and ", cause: " (Windows had not ended it in that time; a new start cannot take the profile's single-instance lock before its exit)", leftOut: '' },
   learn: () => Promise.resolve([]),
   whileStopping: WINDOWS_WHILE_STOPPING,
   knowsApp: () => true,
@@ -50,6 +52,10 @@ const WINDOWS_STEPS = {
   atEnd: () => Promise.resolve(),
   /** None: Windows ends a killed program's Chromium children with it, so nothing of a killed tree may outlive the quit's answer. */
   chromiumOrphans: () => [],
+  /**
+   * None: `AIM.exe --quit` waits for every program of the install folder, which the server's Node processes are, so nothing of the server may be left when it answers (the config folder's lock must be free then too).
+   */
+  serverNodes: () => [],
 };
 
 /** The lines that say what the run's profile made of Chromium's sandbox: the three signs, and the proof from outside when it is on. */
@@ -116,7 +122,7 @@ const LINUX_WHILE_STOPPING = {
 
 /** The steps on Linux. */
 const LINUX_STEPS = {
-  words: { shell: PROGRAM_NAME.linux, proc: 'AppImage runtime', nodeProgram: "a program that is the app's own Node", nodes: 'Node', copy: 'AppImage', fuses: '', cause: '' },
+  words: { shell: PROGRAM_NAME.linux, proc: 'AppImage runtime', nodeProgram: "a program that is the app's own Node", nodes: 'Node', copy: 'AppImage', fuses: '', cause: '', leftOut: "; its server's own Node processes and the shell's Chromium children are given a moment after the answer" },
   /**
    * The app's folder, read from the shell's own program (the runtime extracts under the run's temp folder, into a folder named by the file's content, so it is never guessed and each start is read again); its Node and its
    * tools follow from the layout. Returns the problems with the folder: it must be one the runtime made in the run's own temp folder.
@@ -137,7 +143,7 @@ const LINUX_STEPS = {
     const shell = shellOf(proc.pid, tree);
     return shell === undefined || run.node === undefined ? undefined : tree.find((p) => p.ppid === shell.pid && p.exe === run.node);
   },
-  isServerNode: (p, node) => node !== undefined && p.exe === node,
+  isServerNode: isLinuxServerNode,
   /** The servers of a tree of the app: everything that runs from the app's resources folder (the supervisor, the worker, the web and their tools). */
   serversOf: (tree) => tree.filter((p) => /\/resources\/aim\//.test(p.exe ?? '')),
   nodeSeen: (tree) => new Map(tree.map((p) => [p.pid, p.exe ?? ''])),
@@ -153,6 +159,12 @@ const LINUX_STEPS = {
     const program = tree.find((p) => p.pid === shellPid)?.exe;
     return program === undefined ? [] : left.filter((p) => p.pid !== shellPid && p.exe === program);
   },
+  /**
+   * The server's own Node processes among `left` (the supervisor, the worker and the web: what runs `node`, the app's own Node, none while the run does not know it). The Linux `--quit` answers once the shell's lock and
+   * the config folder's lock are free, and nothing waits for the supervisor after a kill: the worker releases that lock a moment before it ends, and the supervisor ends after the worker. So these may end after the answer;
+   * everything else of the server (the tools the worker ends before it releases the lock) and the runtime may not.
+   */
+  serverNodes: ({ left, node }) => left.filter((p) => isLinuxServerNode(p, node)),
   /**
    * The fixture cards the smoke plugs (`test/fixtures/cards` is generated and not in the checkout's archive) are made first, as the Windows run does when it builds, unless the run only starts the app once.
    * They are test data written with the machine's own Perl (the build image's `perl-base`, with ExifTool's own modules): the app never reads them through its Perl.

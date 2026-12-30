@@ -263,19 +263,18 @@ function fakeLinuxWorld(mode = { expectSandbox: 'on', firstStartOnly: false }, f
   const remove = (pids) => { for (const pid of pids) { const at = procs.findIndex((p) => p.pid === pid); if (at !== -1) procs.splice(at, 1); } };
   /**
    * What of the tree killed in the quit right after a kill stays listed after the quit answered, and until when: `fail.orphan` keeps the killed shell's renderer (a Chromium child: the shell's own
-   * program) `lingerMs` after the old server's stop; `fail.serverLingers` keeps the old server's ffmpeg a minute after it.
+   * program) `lingerMs` after the old server's stop; `fail.supervisorLingers` keeps the old supervisor (it ends after the worker) `lingerMs` after it, and `fail.workerHoldsLock` keeps the old worker, which
+   * still holds the config folder's lock, a minute; `fail.serverLingers` keeps the old server's ffmpeg a minute after it.
    */
-  let lingering;
+  let lingering = [];
   const settle = () => {
     if (stopping !== undefined && clock >= stopping.at) {
       remove(stopping.pids);
       if (stopping.ends !== undefined) stopping.ends.result = { code: 0, signal: null };
       stopping = undefined;
     }
-    if (lingering !== undefined && clock >= lingering.at) {
-      remove(lingering.pids);
-      lingering = undefined;
-    }
+    for (const stay of lingering.filter((one) => clock >= one.at)) remove(stay.pids);
+    lingering = lingering.filter((one) => clock < one.at);
   };
   const reachWeb = () => (webUp ? Promise.resolve() : Promise.reject(Object.assign(new TypeError('fetch failed'), { cause: Object.assign(new Error('connect ECONNREFUSED 127.0.0.1:8123'), { code: 'ECONNREFUSED' }) })));
   const launched = (run, proc) => {
@@ -396,10 +395,16 @@ function fakeLinuxWorld(mode = { expectSandbox: 'on', firstStartOnly: false }, f
       const shell = [pid - 1, pid, pid + 1];
       // The second kill is the quit right after a kill's.
       const second = calls.filter((c) => c.startsWith('kill ')).length === 2;
-      const stays = [...(second && fail.orphan !== undefined ? [pid + 1] : []), ...(second && fail.serverLingers === true ? [pid + 5] : [])];
-      remove(shell.filter((p) => !stays.includes(p)));
-      stopping = { pids: family.filter((p) => !shell.includes(p) && !stays.includes(p)), at: clock + (fail.oldStopMs ?? OLD_STOP_MS) };
-      if (stays.length > 0) lingering = { pids: stays, at: stopping.at + (fail.orphan?.lingerMs ?? 60_000) };
+      const stays = [
+        { pids: [pid + 1], lingerMs: fail.orphan?.lingerMs, wanted: fail.orphan !== undefined },
+        { pids: [pid + 2], lingerMs: fail.supervisorLingers?.lingerMs, wanted: fail.supervisorLingers !== undefined },
+        { pids: [pid + 3], lingerMs: undefined, wanted: fail.workerHoldsLock === true },
+        { pids: [pid + 5], lingerMs: undefined, wanted: fail.serverLingers === true },
+      ].filter((one) => second && one.wanted);
+      const staying = stays.flatMap((one) => one.pids);
+      remove(shell.filter((p) => !staying.includes(p)));
+      stopping = { pids: family.filter((p) => !shell.includes(p) && !staying.includes(p)), at: clock + (fail.oldStopMs ?? OLD_STOP_MS) };
+      lingering = stays.map((one) => ({ pids: one.pids, at: stopping.at + (one.lingerMs ?? 60_000) }));
       if (fail.runtimeStays !== true) live.proc.result = { code: 137, signal: null };
       return Promise.resolve();
     },
@@ -682,13 +687,39 @@ describe('runApp on Linux: the whole smoke with the sandbox on', () => {
     const { world, logLines } = fakeLinuxWorld(undefined, { orphan: { lingerMs: 1500 } });
     assert.equal(await runApp(world), 0, logLines.join('\n'));
     const line = logLines.find((l) => l.startsWith('preflight:app: quit right after a kill:'));
-    assert.match(line, /none of its server was left when it answered; 1 Chromium child of the killed shell was still listed then, aim\(142, Utility "Network Service"\), and ended within \d+ ms of the answer$/);
+    assert.match(line, /and nothing else of it was left when it answered; still listed then: 1 Chromium child of the killed shell, aim\(142, Utility "Network Service"\); all ended within \d+ ms of the answer$/);
+  });
+
+  it('passes the quit right after a kill when the old supervisor is still listed when --quit answers (the config folder\'s lock is free) and ends a little later, naming it by its role and how long it took', async () => {
+    const { world, logLines } = fakeLinuxWorld(undefined, { supervisorLingers: { lingerMs: 1500 } });
+    assert.equal(await runApp(world), 0, logLines.join('\n'));
+    const line = logLines.find((l) => l.startsWith('preflight:app: quit right after a kill:'));
+    assert.match(line, /and nothing else of it was left when it answered; still listed then: 1 of its server's own Node processes, the supervisor \(pid 143\); all ended within \d+ ms of the answer$/);
+  });
+
+  it('passes the quit right after a kill when the old supervisor and a Chromium child are both still listed when --quit answers and end a little later, naming both', async () => {
+    const { world, logLines } = fakeLinuxWorld(undefined, { supervisorLingers: { lingerMs: 1500 }, orphan: { lingerMs: 1500 } });
+    assert.equal(await runApp(world), 0, logLines.join('\n'));
+    const line = logLines.find((l) => l.startsWith('preflight:app: quit right after a kill:'));
+    assert.match(line, /still listed then: 1 of its server's own Node processes, the supervisor \(pid 143\); 1 Chromium child of the killed shell, aim\(142, Utility "Network Service"\); all ended within \d+ ms of the answer$/);
+  });
+
+  it('is red at the quit right after a kill when the old supervisor is still listed at the bound after the answer, naming it by its role', async () => {
+    const { world, logLines } = fakeLinuxWorld(undefined, { supervisorLingers: { lingerMs: LIMITS.goneMs + 5000 } });
+    assert.equal(await runApp(world), 1);
+    assert.match(failed(logLines), new RegExp(`^preflight:app: FAILED at quit right after a kill: expected the server's own Node processes still listed when --quit answered 0 \\(the supervisor \\(pid 143\\)\\) to end within ${LIMITS.goneMs / 1000} s of the answer, observed the supervisor \\(pid 143\\) still running`, 'm'));
+  });
+
+  it('is red at the quit right after a kill, at once, when --quit answers while the live old worker still holds the config folder\'s lock, naming it by its role', async () => {
+    const { world, logLines } = fakeLinuxWorld(undefined, { workerHoldsLock: true });
+    assert.equal(await runApp(world), 1);
+    assert.match(failed(logLines), /^preflight:app: FAILED at quit right after a kill: expected the config folder's lock to be free when --quit answered 0, observed it held by the worker \(pid 144\), which is still running$/m);
   });
 
   it('is red at the quit right after a kill when a process of the old server (its ffmpeg) is still listed when --quit answers, with the words of the step', async () => {
     const { world, logLines } = fakeLinuxWorld(undefined, { serverLingers: true });
     assert.equal(await runApp(world), 1);
-    assert.match(failed(logLines), /^preflight:app: FAILED at quit right after a kill: expected nothing of the killed app's 7 processes to run when --quit answered 0 \(its server still held the config folder\), observed ffmpeg\(146\)$/m);
+    assert.match(failed(logLines), /^preflight:app: FAILED at quit right after a kill: expected nothing of the killed app's 7 processes to run when --quit answered 0 \(its server still held the config folder; its server's own Node processes and the shell's Chromium children are given a moment after the answer\), observed ffmpeg\(146\)$/m);
   });
 
   it('is red at the quit right after a kill when a Chromium child of the killed shell is still listed at the bound after the answer, naming it with its type', async () => {
