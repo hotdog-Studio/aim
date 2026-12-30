@@ -428,6 +428,21 @@ function setApartWords({ servers, orphans, named, typed }) {
   };
 }
 
+/**
+ * What the config folder's lock file says, from `read()` (its text, or a throw): `{}` when there is no file (ENOENT: no lock), `{ pid }` for the holder it names, and `{ problem }` for a file that is there but cannot
+ * be read or names no pid, which is no proof that the lock is free.
+ */
+export function lockReading(read) {
+  let text;
+  try {
+    text = read();
+  } catch (e) {
+    return e?.code === 'ENOENT' ? {} : { problem: `could not be read (${e?.code ?? 'an error with no code'})` };
+  }
+  const pid = lockPidOf(text);
+  return pid === undefined ? { problem: 'held no pid' } : { pid };
+}
+
 /** Whether this machine is one the app is built for (Windows and Linux): the one line the stage prints elsewhere is `NOT_BUILT_LINE`. */
 export const appSupported = (platform) => platform === 'win32' || platform === 'linux';
 export const NOT_BUILT_LINE = (platform) => `preflight:app: the desktop app is built for Windows and Linux only: nothing to do on ${platform}`;
@@ -477,7 +492,7 @@ const KILL_GONE_MS = { win32: LIMITS.killGoneMs, linux: LIMITS.killGoneLinuxMs }
  *   platform, log(line), now() ms, sleep(ms), interrupted() -> true once the run was told to stop, ownPid,
  *   build() -> the build's output text, prepare() (the copy of the app and the folders), setup(name) -> run (the paths, ports and expectations of one run),
  *   start(run) -> { pid, result } (result is undefined until the process ended; { code, signal } or { startFailure } when it could not be started), report(run) -> the shell's file or undefined, removeReport(run), exists(file) -> whether a file is there (a launch's own shell file: the relaunch made while AIM stops is made once more only when the first one wrote none),
- *   list() -> processes, lockPid(run), pidAlive(pid), inspect(pids, supervisor), commandLine(pid), kill(pid),
+ *   list() -> processes, lockPid(run), lockHolder(run), pidAlive(pid), inspect(pids, supervisor), commandLine(pid), kill(pid),
  *   startQuit(run) -> { pid, result } (`AIM.exe --quit` started and not waited for: the running AIM is asked to stop in order, and the launch goes on asking until it is ended),
  *   launch(run, args, limitMs, extraEnv) -> { code, ms, output, smokeLines, timedOut, startFailure, reportFile } (startFailure, when the program could not be started: { code, message, syscall, afterMs }; reportFile, the
  *   shell file the launch was told, its own and never the run's, which only the run's app writes: `startQuit` and `launch` are told one each, `runEnvironments`), runSmoke(run) -> exit code,
@@ -1117,7 +1132,7 @@ export async function runApp(deps) {
    * The app of the start right after the kill takes the long card again (it is plugged in the folder that app watches), and is killed in its turn while it encodes; `--quit` is launched at once. The single-instance
    * lock is free once the system has ended the shell (for a few seconds after a kill it may still be refused, and the quit then asks for it again every half second within its 90 s), but the old server still holds
    * the config folder's lock, and its files. Windows: `AIM.exe --quit` waits for every program of the install folder, so a listing taken the moment it answers finds no process of the killed tree. Linux: `--quit` answers
-   * once the config folder's lock is free, and nothing waits for the supervisor after a kill: the worker releases that lock a moment before it ends (it has ended its tools before), and the supervisor ends after the worker. So
+   * once the config folder's lock is free, and nothing waits for the supervisor after a kill: the worker releases that lock a moment before it ends (it has ended its daemon and ExifTool's Perl before; a job's ffmpeg is only cancelled when the stop is forced, so one still listed at the answer is red at once, by design), and the supervisor ends after the worker. So
    * on both systems the lock must be free at the answer, and on Linux the server's own Node processes, like the killed shell's Chromium children, are given a moment after it. Its time is in the log with how long the quit took.
    */
   async function quitRightAfterKill(run, proc) {
@@ -1142,7 +1157,10 @@ export async function runApp(deps) {
     check(exitedZero(quit), `quit right after a kill: ${words.shell} --quit: expected exit 0 within ${seconds(LIMITS.quitAfterKillMs)}, observed ${endOf(quit)}${printedOf(quit)}`);
     const answeredAt = d.now();
     // The config folder's lock is what the quit waits for on both systems: its holder must have ended (or it was never there) when the quit answers.
-    const holder = await d.lockPid(run);
+    // `lockHolder` tells a missing lock file (free) from one that cannot be read or names no pid (not free): the shell's own reader counts those as held.
+    const holding = await d.lockHolder(run);
+    check(holding.problem === undefined, `quit right after a kill: expected the config folder's lock to be free when --quit answered 0, observed aim.lock ${holding.problem}`);
+    const holder = holding.pid;
     const holds = roles.find((r) => r.pid === holder);
     const heldBy = holds === undefined ? `pid ${holder}` : `${holds.role} (pid ${holder})`;
     check(holder === undefined || !d.pidAlive(holder), `quit right after a kill: expected the config folder's lock to be free when --quit answered 0, observed it held by ${heldBy}, which is still running`);
@@ -1966,6 +1984,7 @@ export async function createWorld({ argv, options = {}, env = process.env, platf
         return undefined;
       }
     },
+    lockHolder: (run) => lockReading(() => readFileSync(path.join(run.configDir, 'aim.lock'), 'utf8')),
     pidAlive,
     inspect: (pids, supervisor) => inspectProcesses({ env, pids: [...new Set(pids)], supervisor }),
     commandLine: (pid) => commandLineOf(platform, env, processIo, pid),

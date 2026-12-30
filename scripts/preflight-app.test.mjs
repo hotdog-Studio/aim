@@ -22,7 +22,7 @@ import { ENCODE_LIMIT_MS } from './preflight-native.mjs';
 import { REMOVAL_BOUND_MS } from './remove-waiting.mjs';
 import {
   APP_FOLDER, LIMITS, foldersLine, NOT_BUILT_LINE, RUN_AS_NODE_LINE, SMOKE_DIR, USER_FOLDER, appEnv, appPath, appSupported, buildArgs, earlyQuitLimitMs, endOf, hasRunAsNode, impostorServer, keptLogFiles, launchApp, launchOne, main, manifestOf, printedOf,
-  resultOf, runApp, runEnvironments, runPaths, singletonWordsOf, stageOf, standinProcess, startApp, startFailureOf, stepFailure, stuckLaunchHook, TREE_BOUND_MS,
+  lockReading, resultOf, runApp, runEnvironments, runPaths, singletonWordsOf, stageOf, standinProcess, startApp, startFailureOf, stepFailure, stuckLaunchHook, TREE_BOUND_MS,
 } from './preflight-app.mjs';
 
 const { AbortController, fetch } = globalThis;
@@ -538,6 +538,7 @@ function fakeWorld(fail = {}) {
       return Promise.resolve(procs.map((p) => ({ ...p })));
     },
     lockPid: () => Promise.resolve(live.base + 3),
+    lockHolder: () => Promise.resolve(procs.some((p) => p.pid === live.base + 3) ? { pid: live.base + 3 } : {}),
     pidAlive: (pid) => procs.some((p) => p.pid === pid),
     inspect: () => {
       calls.push('inspect');
@@ -1616,6 +1617,16 @@ describe('runApp', () => {
     const { world, logLines } = fakeWorld({ fastStop: true });
     assert.equal(await runApp(world), 1);
     assert.match(logLines.find((l) => l.includes('FAILED at')), /quit right after a kill: expected part of the killed app's \d+ processes to be still running when --quit had begun .*observed none: the old run ended before the quit could meet it/);
+  });
+
+  it('reads the config folder\'s lock file as no lock only when the file is not there, and says what it found otherwise', () => {
+    const failing = (code) => () => { throw Object.assign(new Error('x'), { code }); };
+    assert.deepEqual(lockReading(failing('ENOENT')), {});
+    assert.deepEqual(lockReading(failing('EACCES')), { problem: 'could not be read (EACCES)' });
+    assert.deepEqual(lockReading(() => { throw new Error('no code'); }), { problem: 'could not be read (an error with no code)' });
+    assert.deepEqual(lockReading(() => '{"pid":42,"host":"x"}'), { pid: 42 });
+    assert.deepEqual(lockReading(() => ''), { problem: 'held no pid' });
+    assert.deepEqual(lockReading(() => '{"pid":0}'), { problem: 'held no pid' });
   });
 
   it('is red when --quit answers 0 while the old server of the killed app still runs and its worker still holds the config folder\'s lock, naming the worker by its role', async () => {

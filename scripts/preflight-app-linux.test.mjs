@@ -264,9 +264,11 @@ function fakeLinuxWorld(mode = { expectSandbox: 'on', firstStartOnly: false }, f
   /**
    * What of the tree killed in the quit right after a kill stays listed after the quit answered, and until when: `fail.orphan` keeps the killed shell's renderer (a Chromium child: the shell's own
    * program) `lingerMs` after the old server's stop; `fail.supervisorLingers` keeps the old supervisor (it ends after the worker) `lingerMs` after it, and `fail.workerHoldsLock` keeps the old worker, which
-   * still holds the config folder's lock, a minute; `fail.serverLingers` keeps the old server's ffmpeg a minute after it.
+   * still holds the config folder's lock, a minute; `fail.workerLingers` keeps the old worker `lingerMs` after the stop, with the lock already released; `fail.serverLingers` keeps the old server's ffmpeg a minute after it.
    */
   let lingering = [];
+  /** The config folder's lock file follows its holder, as the real one does: it names the worker only while that process runs, and `lockReleased` is the worker that has released it a moment before it ends. */
+  let lockReleased = false;
   const settle = () => {
     if (stopping !== undefined && clock >= stopping.at) {
       remove(stopping.pids);
@@ -292,6 +294,7 @@ function fakeLinuxWorld(mode = { expectSandbox: 'on', firstStartOnly: false }, f
       record(5, base + 3, 'next-server (v1', node),
     );
     live = { proc, run, base, appDir };
+    lockReleased = false;
   };
   const start = (run) => {
     settle();
@@ -358,6 +361,7 @@ function fakeLinuxWorld(mode = { expectSandbox: 'on', firstStartOnly: false }, f
       return { code: 0, ms: 12, output: '', smokeLines: says, engineLines: [], timedOut: false, reportFile };
     });
   };
+  const lockNow = () => (lockReleased || !procs.some((p) => p.pid === live.base + 4) ? undefined : live.base + 4);
   const world = {
     platform: 'linux',
     arch: 'x64',
@@ -385,7 +389,9 @@ function fakeLinuxWorld(mode = { expectSandbox: 'on', firstStartOnly: false }, f
     },
     removeReport: () => {},
     list: () => { settle(); return Promise.resolve(procs.map((p) => ({ ...p }))); },
-    lockPid: () => Promise.resolve(live.base + 4),
+    lockPid: () => Promise.resolve(lockNow()),
+    // What the quit's answer finds in the lock file: the holder the file names unless the case says otherwise (`fail.lockAtAnswer`: no file `{}`, a holder `{ pid }`, or a file that cannot be read `{ problem }`).
+    lockHolder: () => Promise.resolve(fail.lockAtAnswer ?? (lockNow() === undefined ? {} : { pid: lockNow() })),
     pidAlive: (pid) => procs.some((p) => p.pid === pid),
     inspect: () => { calls.push('inspect'); return Promise.resolve({ ...inspection(), ...fail.inspection }); },
     commandLine: (pid) => Promise.resolve(inspection().processes.find((p) => p.pid === pid)?.commandLine ?? procs.find((p) => p.pid === pid)?.line ?? ''),
@@ -398,12 +404,13 @@ function fakeLinuxWorld(mode = { expectSandbox: 'on', firstStartOnly: false }, f
       const stays = [
         { pids: [pid + 1], lingerMs: fail.orphan?.lingerMs, wanted: fail.orphan !== undefined },
         { pids: [pid + 2], lingerMs: fail.supervisorLingers?.lingerMs, wanted: fail.supervisorLingers !== undefined },
-        { pids: [pid + 3], lingerMs: undefined, wanted: fail.workerHoldsLock === true },
+        { pids: [pid + 3], lingerMs: fail.workerLingers?.lingerMs, wanted: fail.workerHoldsLock === true || fail.workerLingers !== undefined },
         { pids: [pid + 5], lingerMs: undefined, wanted: fail.serverLingers === true },
       ].filter((one) => second && one.wanted);
       const staying = stays.flatMap((one) => one.pids);
       remove(shell.filter((p) => !staying.includes(p)));
       stopping = { pids: family.filter((p) => !shell.includes(p) && !staying.includes(p)), at: clock + (fail.oldStopMs ?? OLD_STOP_MS) };
+      if (second) lockReleased = fail.workerLingers !== undefined;
       lingering = stays.map((one) => ({ pids: one.pids, at: stopping.at + (one.lingerMs ?? 60_000) }));
       if (fail.runtimeStays !== true) live.proc.result = { code: 137, signal: null };
       return Promise.resolve();
@@ -710,6 +717,31 @@ describe('runApp on Linux: the whole smoke with the sandbox on', () => {
     assert.match(failed(logLines), new RegExp(`^preflight:app: FAILED at quit right after a kill: expected the server's own Node processes still listed when --quit answered 0 \\(the supervisor \\(pid 143\\)\\) to end within ${LIMITS.goneMs / 1000} s of the answer, observed the supervisor \\(pid 143\\) still running`, 'm'));
   });
 
+  it('names the old worker by its role in the quit right after a kill when it is still listed after the lock was released: the roles are read before the kill, while the lock still names it', async () => {
+    const { world, logLines } = fakeLinuxWorld(undefined, { workerLingers: { lingerMs: 1500 } });
+    assert.equal(await runApp(world), 0, logLines.join('\n'));
+    const line = logLines.find((l) => l.startsWith('preflight:app: quit right after a kill:'));
+    assert.match(line, /still listed then: 1 of its server's own Node processes, the worker \(pid 144\); all ended within \d+ ms of the answer$/);
+  });
+
+  it('passes the quit right after a kill when the config folder has no lock file at the answer, the server\'s Node set apart as usual', async () => {
+    const { world, logLines } = fakeLinuxWorld(undefined, { supervisorLingers: { lingerMs: 1500 }, lockAtAnswer: {} });
+    assert.equal(await runApp(world), 0, logLines.join('\n'));
+    assert.match(logLines.find((l) => l.startsWith('preflight:app: quit right after a kill:')), /still listed then: 1 of its server's own Node processes, the supervisor \(pid 143\); all ended/);
+  });
+
+  it('is red at the quit right after a kill when the lock names a live process outside the killed tree, naming its pid', async () => {
+    const { world, logLines } = fakeLinuxWorld(undefined, { lockAtAnswer: { pid: OWN } });
+    assert.equal(await runApp(world), 1);
+    assert.match(failed(logLines), new RegExp(`^preflight:app: FAILED at quit right after a kill: expected the config folder's lock to be free when --quit answered 0, observed it held by pid ${OWN}, which is still running$`, 'm'));
+  });
+
+  it('is red at the quit right after a kill when the lock file is there and cannot be read, naming what was found', async () => {
+    const { world, logLines } = fakeLinuxWorld(undefined, { lockAtAnswer: { problem: 'could not be read (EACCES)' } });
+    assert.equal(await runApp(world), 1);
+    assert.match(failed(logLines), /^preflight:app: FAILED at quit right after a kill: expected the config folder's lock to be free when --quit answered 0, observed aim\.lock could not be read \(EACCES\)$/m);
+  });
+
   it('is red at the quit right after a kill, at once, when --quit answers while the live old worker still holds the config folder\'s lock, naming it by its role', async () => {
     const { world, logLines } = fakeLinuxWorld(undefined, { workerHoldsLock: true });
     assert.equal(await runApp(world), 1);
@@ -719,7 +751,7 @@ describe('runApp on Linux: the whole smoke with the sandbox on', () => {
   it('is red at the quit right after a kill when a process of the old server (its ffmpeg) is still listed when --quit answers, with the words of the step', async () => {
     const { world, logLines } = fakeLinuxWorld(undefined, { serverLingers: true });
     assert.equal(await runApp(world), 1);
-    assert.match(failed(logLines), /^preflight:app: FAILED at quit right after a kill: expected nothing of the killed app's 7 processes to run when --quit answered 0 \(its server still held the config folder; its server's own Node processes and the shell's Chromium children are given a moment after the answer\), observed ffmpeg\(146\)$/m);
+    assert.match(failed(logLines), /^preflight:app: FAILED at quit right after a kill: expected nothing of the killed app's 7 processes to run when --quit answered 0 \(its server still held the config folder; its server's own Node processes and the shell's Chromium children are given a moment after the answer: the worker releases the lock a moment before it ends, and the supervisor ends after it\), observed ffmpeg\(146\)$/m);
   });
 
   it('is red at the quit right after a kill when a Chromium child of the killed shell is still listed at the bound after the answer, naming it with its type', async () => {

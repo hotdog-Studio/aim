@@ -122,7 +122,7 @@ const LINUX_WHILE_STOPPING = {
 
 /** The steps on Linux. */
 const LINUX_STEPS = {
-  words: { shell: PROGRAM_NAME.linux, proc: 'AppImage runtime', nodeProgram: "a program that is the app's own Node", nodes: 'Node', copy: 'AppImage', fuses: '', cause: '', leftOut: "; its server's own Node processes and the shell's Chromium children are given a moment after the answer" },
+  words: { shell: PROGRAM_NAME.linux, proc: 'AppImage runtime', nodeProgram: "a program that is the app's own Node", nodes: 'Node', copy: 'AppImage', fuses: '', cause: '', leftOut: "; its server's own Node processes and the shell's Chromium children are given a moment after the answer: the worker releases the lock a moment before it ends, and the supervisor ends after it" },
   /**
    * The app's folder, read from the shell's own program (the runtime extracts under the run's temp folder, into a folder named by the file's content, so it is never guessed and each start is read again); its Node and its
    * tools follow from the layout. Returns the problems with the folder: it must be one the runtime made in the run's own temp folder.
@@ -162,7 +162,8 @@ const LINUX_STEPS = {
   /**
    * The server's own Node processes among `left` (the supervisor, the worker and the web: what runs `node`, the app's own Node, none while the run does not know it). The Linux `--quit` answers once the shell's lock and
    * the config folder's lock are free, and nothing waits for the supervisor after a kill: the worker releases that lock a moment before it ends, and the supervisor ends after the worker. So these may end after the answer;
-   * everything else of the server (the tools the worker ends before it releases the lock) and the runtime may not.
+   * everything else of the server and the runtime may not. The worker ends its daemon and ExifTool's Perl, and waits for them, before it releases the lock; a job's ffmpeg is only cancelled when the stop is forced, so one
+   * still listed at the answer is red at once, by design.
    */
   serverNodes: ({ left, node }) => left.filter((p) => isLinuxServerNode(p, node)),
   /**
