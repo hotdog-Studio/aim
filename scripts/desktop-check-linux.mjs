@@ -1890,6 +1890,57 @@ async function printTails(ctx, log) {
   }
 }
 
+/** A number as /proc writes it: digits, and a decimal part when it has one. */
+const DECIMAL = /^\d+(?:\.\d+)?$/;
+const unread = (file) => `${file} could not be read`;
+
+/** The three averages of the `kind` line (`some` or `full`) of a pressure file's text, as the file gives them and joined by `/`, or undefined when the line is missing or does not read. */
+function pressureAverages(text, kind) {
+  const line = typeof text === 'string' ? text.split('\n').find((one) => one.startsWith(`${kind} `)) : undefined;
+  const words = line?.split(' ') ?? [];
+  const averages = ['avg10', 'avg60', 'avg300'].map((key) => words.find((word) => word.startsWith(`${key}=`))?.slice(key.length + 1));
+  return averages.every((value) => value !== undefined && DECIMAL.test(value)) ? averages.join('/') : undefined;
+}
+
+/** `cpu 1.00/2.00/3.00%`, or the name of the pressure file when its `kind` line is not there. */
+function pressurePart(file, text, kind) {
+  const averages = pressureAverages(text, kind);
+  return averages === undefined ? unread(`/proc/pressure/${file}`) : `${file} ${averages}%`;
+}
+
+/** The number of kilobytes `key` has in the text of /proc/meminfo, or undefined. */
+function kilobytesOf(text, key) {
+  const words = (typeof text === 'string' ? text.split('\n').find((one) => one.startsWith(`${key}:`)) : undefined)?.split(/\s+/) ?? [];
+  return /^\d+$/.test(words[1] ?? '') ? Number(words[1]) : undefined;
+}
+
+/** The memory available and the swap in use, in whole megabytes (rounded down) from /proc/meminfo's text; the file's name when a number it needs is not there. */
+function memoryPart(meminfo) {
+  const [available, total, free] = ['MemAvailable', 'SwapTotal', 'SwapFree'].map((key) => kilobytesOf(meminfo, key));
+  if (available === undefined || total === undefined || free === undefined || free > total) return unread('/proc/meminfo');
+  return `${Math.floor(available / 1024)} MB of memory available, ${Math.floor((total - free) / 1024)} MB of swap in use`;
+}
+
+/**
+ * The one line a failed run prints about how busy its machine was, from the texts of /proc/loadavg, /proc/meminfo and the three /proc/pressure files (each a string, or undefined when it could not be read): the
+ * load, the share of time some task waited on the cpu, on io and on memory, the share of time every task waited on io and memory (the pressure files' own `avg10`, `avg60` and `avg300`, as they give them), the memory
+ * available and the swap in use. Each part whose file is missing or does not read says so in its place, and the line is still made. Never throws.
+ */
+export function machineLine({ loadavg, meminfo, pressure }) {
+  const loads = (typeof loadavg === 'string' ? loadavg.trim().split(/\s+/) : []).slice(0, 3);
+  const load = loads.length === 3 && loads.every((one) => DECIMAL.test(one)) ? `load ${loads.join(' ')}` : unread('/proc/loadavg');
+  const some = ['cpu', 'io', 'memory'].map((file) => pressurePart(file, pressure?.[file], 'some'));
+  const every = ['io', 'memory'].map((file) => pressurePart(file, pressure?.[file], 'full'));
+  return `${NAME}: the machine at the failure: ${load}; time some task waited (10 s/1 min/5 min): ${some.join(', ')}; time every task waited: ${every.join(', ')}; ${memoryPart(meminfo)}`;
+}
+
+/** Prints the machine line of a failed run, from the five files read through the world. */
+async function printMachine(world, log) {
+  const files = ['/proc/loadavg', '/proc/meminfo', '/proc/pressure/cpu', '/proc/pressure/io', '/proc/pressure/memory'];
+  const [loadavg, meminfo, cpu, io, memory] = await Promise.all(files.map((file) => world.fs.read(file)));
+  log(machineLine({ loadavg, meminfo, pressure: { cpu, io, memory } }));
+}
+
 /**
  * Removes the folders a finished run made in the workspace: the downloads folder (the two copies of the AppImage and the file the update made, about 800 MB) once nothing of the run is alive, and the check folder
  * (the app's caches and home, and its logs) only when the whole run passed: a failed run keeps its logs for the person who reads them, and the next build of the branch makes the folder fresh. A removal that fails
@@ -1911,7 +1962,10 @@ export async function runCheck({ world, appImage, expectSandbox = 'off', keepGoi
   let outcome;
   try {
     outcome = await runSteps({ steps: stepsWithRunners(), ctx, log, keepGoing });
-    if (outcome.results.some((r) => !r.ok)) await printTails(ctx, log);
+    if (outcome.results.some((r) => !r.ok)) {
+      await printMachine(world, log);
+      await printTails(ctx, log);
+    }
   } finally {
     await closeFeed(ctx).catch(() => undefined);
     if (ctx.recording) {

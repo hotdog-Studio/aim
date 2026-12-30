@@ -24,7 +24,7 @@ import {
   appEnvironment, appVariablesOf, archOfFile, keepaliveWords, partialDownloadProblems, updateEnvironment, updateInstalledProblems, updateRestartedProblems, appImageMounts, ownMountPoints, recordObject, cleanUp, cleanUpPlan, cleanUpRecorded, cleanUpReport, desktopJsonText, earlierRunProcesses, endProcesses, entryTextProblems, failedLine, hiddenWindowProblems, isAlive,
   itemBusName, librariesProblems, mainWindowsOf, mountOf, mountPointPrinted, notificationProblems, parseArguments, parseBooleanReply, parseLddMissing, parseLdconfig, parseMonitor, parseMountinfo,
   parseState, parseStringArrayReply, parseUint32Reply, parseWmClass, parseXprop, parseXwininfo, passedLine, placesOf, processKey, realEntryPaths, recordPlaceOf, realEntryProblems, revealedWindowProblems,
-  createWorld, linkFallsBack, oldAimLineProblems, parseHealth, serversRootsUnder, shellsUnder,
+  createWorld, linkFallsBack, machineLine, oldAimLineProblems, parseHealth, serversRootsUnder, shellsUnder,
   runCheck, runProcessesOf, runSteps, serversUnchangedProblems, sessionProblems, stateText, textDifferences, versionOfFile,
 } from './desktop-check-linux.mjs';
 import { pollsForFile } from './test-polls.mjs';
@@ -1641,17 +1641,105 @@ describe('the rest of what the run judges', () => {
   });
 });
 
+/** What the kernel's files of a busy machine say, as they say it (the pressure files of a kernel that gives `full` for cpu too). */
+const MACHINE = {
+  loadavg: '0.52 0.58 0.59 1/467 12345\n',
+  meminfo: 'MemTotal:        4045000 kB\nMemFree:          300000 kB\nMemAvailable:    2097151 kB\nBuffers:           10000 kB\nSwapTotal:       1048576 kB\nSwapFree:         523000 kB\n',
+  pressure: {
+    cpu: 'some avg10=1.23 avg60=2.34 avg300=3.45 total=123456\nfull avg10=9.99 avg60=9.99 avg300=9.99 total=7\n',
+    io: 'some avg10=23.41 avg60=30.00 avg300=12.50 total=1\nfull avg10=20.10 avg60=25.00 avg300=10.00 total=2\n',
+    memory: 'some avg10=0.00 avg60=0.10 avg300=0.20 total=3\nfull avg10=0.00 avg60=0.05 avg300=0.15 total=4\n',
+  },
+};
+const MACHINE_LINE = 'desktop-check: the machine at the failure: load 0.52 0.58 0.59; time some task waited (10 s/1 min/5 min): cpu 1.23/2.34/3.45%, io 23.41/30.00/12.50%, memory 0.00/0.10/0.20%; time every task waited: io 20.10/25.00/10.00%, memory 0.00/0.05/0.15%; 2047 MB of memory available, 513 MB of swap in use';
+
+describe('the machine line of a failed run', () => {
+  it('gives the load, the time some task and every task waited, the memory available and the swap in use, as the files give them, on one line', () => {
+    assert.equal(machineLine(MACHINE), MACHINE_LINE);
+    assert.ok(!machineLine(MACHINE).includes('\n'));
+  });
+
+  it('gives only the `some` line of cpu, and whole megabytes rounded down', () => {
+    const line = machineLine({ ...MACHINE, meminfo: 'MemAvailable: 1023 kB\nSwapTotal: 2048 kB\nSwapFree: 1 kB\n' });
+    assert.ok(line.endsWith('; 0 MB of memory available, 1 MB of swap in use'), line);
+    assert.ok(!line.includes('9.99'), 'the cpu line named `full` is not given');
+  });
+
+  it('names the pressure files that are missing, in the place of their numbers, and still prints the rest', () => {
+    const line = machineLine({ ...MACHINE, pressure: { cpu: undefined, io: undefined, memory: MACHINE.pressure.memory } });
+    assert.equal(
+      line,
+      'desktop-check: the machine at the failure: load 0.52 0.58 0.59; time some task waited (10 s/1 min/5 min): /proc/pressure/cpu could not be read, /proc/pressure/io could not be read, memory 0.00/0.10/0.20%; time every task waited: /proc/pressure/io could not be read, memory 0.00/0.05/0.15%; 2047 MB of memory available, 513 MB of swap in use',
+    );
+    assert.ok(machineLine({ ...MACHINE, pressure: undefined }).includes('/proc/pressure/memory could not be read'), 'no pressure at all (a kernel without it) is every file named');
+  });
+
+  it('names the pressure text that does not parse, and a file with no `full` line only in the `every task` part', () => {
+    const line = machineLine({ ...MACHINE, pressure: { ...MACHINE.pressure, cpu: 'not a pressure file\n', io: 'some avg10=1.00 avg60=2.00 avg300=3.00 total=1\n', memory: 'some avg10=x avg60=0 avg300=0 total=1\nfull avg10=0 avg60=0 avg300=0\n' } });
+    assert.ok(line.includes('time some task waited (10 s/1 min/5 min): /proc/pressure/cpu could not be read, io 1.00/2.00/3.00%, /proc/pressure/memory could not be read;'), line);
+    assert.ok(line.includes('time every task waited: /proc/pressure/io could not be read, memory 0/0/0%;'), line);
+  });
+
+  it('names the load file when it is missing or does not parse', () => {
+    for (const loadavg of [undefined, '', 'one two three 1/2 3\n', '0.5 0.6\n']) {
+      const line = machineLine({ ...MACHINE, loadavg });
+      assert.ok(line.startsWith('desktop-check: the machine at the failure: /proc/loadavg could not be read; time some task waited'), `${JSON.stringify(loadavg)}: ${line}`);
+    }
+  });
+
+  it('names the memory file when it is missing, or lacks or garbles a number it needs', () => {
+    for (const meminfo of [undefined, '', 'MemAvailable: 100 kB\n', 'MemAvailable: lots kB\nSwapTotal: 1 kB\nSwapFree: 1 kB\n', 'SwapTotal: 1 kB\nSwapFree: 1 kB\n', 'MemAvailable: 1 kB\nSwapTotal: 1 kB\nSwapFree: 2 kB\n']) {
+      const line = machineLine({ ...MACHINE, meminfo });
+      assert.ok(line.endsWith('time every task waited: io 20.10/25.00/10.00%, memory 0.00/0.05/0.15%; /proc/meminfo could not be read'), `${JSON.stringify(meminfo)}: ${line}`);
+    }
+  });
+
+  it('never throws, whatever it is given: it names every file instead', () => {
+    const line = machineLine({ loadavg: undefined, meminfo: undefined, pressure: undefined });
+    for (const file of ['/proc/loadavg', '/proc/meminfo', '/proc/pressure/cpu', '/proc/pressure/io', '/proc/pressure/memory']) assert.ok(line.includes(`${file} could not be read`), file);
+    assert.equal(typeof machineLine({ loadavg: 7, meminfo: null, pressure: { cpu: 5 } }), 'string');
+  });
+});
+
 describe('what a failed run prints besides its lines', () => {
   const run = async (flaws) => {
     const desktop = fakeDesktop({ flaws });
     const outcome = await runCheck({ world: desktop.world, appImage: GIVEN });
     return { desktop, outcome };
   };
+  const withMachine = (desktop) => {
+    desktop.files.set('/proc/loadavg', MACHINE.loadavg);
+    desktop.files.set('/proc/meminfo', MACHINE.meminfo);
+    for (const [kind, text] of Object.entries(MACHINE.pressure)) desktop.files.set(`/proc/pressure/${kind}`, text);
+  };
 
   it('prints nothing more on a pass', async () => {
-    const { desktop } = await run([]);
+    const desktop = fakeDesktop({ flaws: [] });
+    withMachine(desktop);
+    await runCheck({ world: desktop.world, appImage: GIVEN });
     assert.equal(desktop.lines.length, STEPS.length);
     assert.ok(!desktop.lines.some((line) => line.includes('the last 60 lines of')));
+    assert.ok(!desktop.lines.some((line) => line.includes('the machine at the failure')), 'a passing run prints no machine line');
+  });
+
+  it('prints the machine line from the five files, after the failed step\'s line and before the first tail header', async () => {
+    const desktop = fakeDesktop({ flaws: ['no-notification'] });
+    withMachine(desktop);
+    await runCheck({ world: desktop.world, appImage: GIVEN });
+    const failed = desktop.lines.findIndex((line) => line.startsWith('desktop-check: step 9/16') && line.includes('FAILED'));
+    const machine = desktop.lines.indexOf(MACHINE_LINE);
+    const header = desktop.lines.findIndex((line) => line.startsWith('desktop-check: the last 60 lines of'));
+    assert.ok(failed >= 0, 'the failed step\'s line');
+    assert.ok(machine > failed, 'the machine line comes after it');
+    assert.ok(header > machine, 'and before the first tail header');
+    assert.equal(desktop.lines.filter((line) => line.includes('the machine at the failure')).length, 1);
+  });
+
+  it('prints the machine line even when none of the five files can be read, naming each', async () => {
+    const { desktop } = await run(['no-notification']);
+    const line = desktop.lines.find((one) => one.includes('the machine at the failure'));
+    assert.ok(line !== undefined, 'the line is printed');
+    for (const file of ['/proc/loadavg', '/proc/meminfo', '/proc/pressure/cpu', '/proc/pressure/io', '/proc/pressure/memory']) assert.ok(line.includes(`${file} could not be read`), file);
   });
 
   it('prints, on a failure, the last 60 lines of each program\'s output and of the app\'s own log, each under a header naming the file, and the password of the run nowhere', async () => {

@@ -24,6 +24,12 @@ const raw = readFileSync(path.join(ROOT, 'Jenkinsfile'), 'utf8');
 
 const code = withoutComments(raw);
 
+/** How long a stage waits for its turn on the shared host: the longest turn of the other side, and a minute over. The Linux desktop check waits for the Windows lane's longest turn (the install check's), a Windows step for the Linux check's turn. */
+const HOST_WAIT_LINUX_MINUTES = INSTALL_CHECK_MINUTES + 1;
+const HOST_WAIT_WINDOWS_MINUTES = CHECK_MINUTES + 1;
+/** The Windows app lane's whole bound: the steps' own 564, a full wait at each of its two turns, ten minutes for the node and five for the gaps. */
+const WINDOWS_LANE_MINUTES = 619;
+
 /** The index of `needle` in the comment-free code; fails when it is missing. */
 function at(needle, from = 0) {
   const i = code.indexOf(needle, from);
@@ -127,7 +133,7 @@ describe('the Jenkinsfile stays within the size Java allows one method (each pie
     const named = compiledPieces().map((piece) => piece.name);
     assert.equal(named.length, 1 + blockOpeners(code).size, 'every line at the first column that opens a block (but the main block) is a function header this test measures, whatever its return type');
     assert.equal(new Set(named).size, named.length, 'one piece for each function');
-    for (const lane of ['appImageStages', 'desktopStages', 'controllerStages', 'platformStages']) {
+    for (const lane of ['appImageStages', 'desktopStages', 'controllerStages', 'platformStages', 'onHostTurn']) {
       assert.ok(named.includes(`def ${lane}`), `${lane} is a function of its own`);
     }
     assert.deepEqual(unmeasuredHeaders(code), [], 'every function the file starts at the first column is read whole by FUNCTION_HEADER: one it cannot read (a `)` inside its parameters, say) would escape the budget above and is named here');
@@ -350,7 +356,7 @@ describe('the platform image (on main or on request, beside the tests, pushed af
     const plain = [...code.matchAll(/onAgent\('([\w-]+)', (\d+)\)/g)].map((m) => [m[1], Number(m[2])]);
     assert.deepEqual(plain, [['linux-arm64', 30]], 'only the push uses the plain onAgent (the clean helper passes a variable label)');
     const soon = [...code.matchAll(/onAgentSoon\('([\w-]+)', (\d+), (\d+)\)/g)].map((m) => [m[1], Number(m[2]), Number(m[3])]);
-    assert.deepEqual(soon, [['linux-desktop', 10, DESKTOP_CHECK_LANE_MINUTES], ['windows-desktop', 10, 579], ['linux-arm64', 10, ARM_LANE_MINUTES], ['linux-arm64', 10, 30]], 'the x64 AppImage\'s desktop stage, the Windows app lane, the arm64 build, then the ready look: every agent stage has ten minutes to start');
+    assert.deepEqual(soon, [['linux-desktop', 10, DESKTOP_CHECK_LANE_MINUTES], ['windows-desktop', 10, WINDOWS_LANE_MINUTES], ['linux-arm64', 10, ARM_LANE_MINUTES], ['linux-arm64', 10, 30]], 'the x64 AppImage\'s desktop stage, the Windows app lane, the arm64 build, then the ready look: every agent stage has ten minutes to start');
     assert.match(code, /echo "agent '\$\{label\}'/, 'the failure line names the agent');
     assert.ok(!/agentBuilds|parallel/.test(platformText), 'one agent: nothing to run beside it');
     assert.ok(!/onAgent\(/.test(platformText), 'no plain onAgent in the build: its wait for the node counts against the long bound');
@@ -660,13 +666,15 @@ describe('the Windows app lane (on main or on request, beside the tests, in one 
     assert.match(stageText('Windows app: version back'), /bat 'node scripts\/ci-desktop\.mjs unstamp'/);
   });
 
-  it('asks for the windows-desktop agent through onAgentSoon: ten minutes to START, 579 for the work (the wait for the node and the gaps between stages count against it), and the sum of the steps\' own bounds leaves room in it', () => {
-    assert.equal(desktopText.split("onAgentSoon('windows-desktop', 10, 579)").length - 1, 1);
+  it('asks for the windows-desktop agent through onAgentSoon: ten minutes to START, 619 for the work (the wait for the node, the two waits for a turn on the shared host and the gaps between stages count against it), and the sum of the steps\' own bounds leaves room in it', () => {
+    assert.equal(desktopText.split(`onAgentSoon('windows-desktop', 10, ${WINDOWS_LANE_MINUTES})`).length - 1, 1);
     assert.equal(desktopText.split('onAgentSoon(').length - 1, 1);
     const bounds = [...desktopText.matchAll(/stageTimeout\('[^']+', (\d+)\)/g)].map((m) => Number(m[1]));
     assert.equal(sumOf(bounds), sumOf(LANE.map(([, , minutes]) => minutes)) + CLEAN_MINUTES + CHECK_CLEAN_MINUTES, 'the lane\'s steps and the two clean-ups');
     assert.equal(sumOf(bounds), 564, 'the steps\' own bounds and the clean-ups: the install check\'s 169 (the sum of its own waits, the silent update\'s and the restart update\'s included, and a clean-up that has to uninstall, 167.8, and a minute over: from its own table of bounds) and the 11 of its --clean, the test step\'s 75 minutes (no coverage, two workers), the two minutes of the version\'s undo, the five of the collect and the hand-over\'s 45 (a stash measured at 0.73 MB/s needs about 15.5 minutes for 680 MB) are part of it');
-    assert.ok(sumOf(bounds) + 10 + 5 <= 579, 'the steps (564), the ten minutes the node may take to come and some time between stages (579) fit in the lane\'s 579, so a hung step is reported as that step');
+    assert.equal(WINDOWS_LANE_MINUTES, 619, 'the steps (564), the two waits for a turn on the shared host (20 each), the ten minutes the node may take to come and five for the gaps between stages');
+    assert.equal(sumOf(bounds) + 2 * HOST_WAIT_WINDOWS_MINUTES + 10 + 5, WINDOWS_LANE_MINUTES, '564 + 2 x 20 + 10 + 5 = 619');
+    assert.ok(sumOf(bounds) + 2 * HOST_WAIT_WINDOWS_MINUTES + 10 + 5 <= WINDOWS_LANE_MINUTES, 'a full wait at each of the two turns, the ten minutes for the node and the gaps fit in the lane\'s bound, so a hung step is reported as that step');
     for (const [name, , minutes] of LANE) assert.ok(stageText(name).includes(`stageTimeout('${name}', ${minutes}) {`), `${name} has its own bound, under its own name`);
   });
 
@@ -829,8 +837,8 @@ const appImageText = code.slice(at('def appImageStages() {'), at('def desktopSta
 /** What the build stage is given: 45 minutes, and the anywhere stage 15 (the wait for the controller's install counts against it); the analysis waits for both. */
 const APPIMAGE_BUILD_MINUTES = 45;
 const APPIMAGE_ANYWHERE_MINUTES = 15;
-/** The stage on the Linux desktop agent: the wait for the agent (up to ten), the checkout's 5, the install's 15, the check's own minutes (scripts/desktop-check-linux.mjs says them from its table of bounds) and five for the gaps between the stages. */
-const DESKTOP_CHECK_LANE_MINUTES = 10 + 5 + 15 + CHECK_MINUTES + 5;
+/** The stage on the Linux desktop agent: the wait for the agent (up to ten), the checkout's 5, the install's 15, the wait for the check's turn on the shared host, the check's own minutes (scripts/desktop-check-linux.mjs says them from its table of bounds) and five for the gaps between the stages. */
+const DESKTOP_CHECK_LANE_MINUTES = 10 + 5 + 15 + HOST_WAIT_LINUX_MINUTES + CHECK_MINUTES + 5;
 const DESKTOP_CHECK_BOUNDS = [['AppImage desktop: x64 checkout', 5], ['AppImage desktop: x64 install', 15], ['AppImage desktop: x64 check', CHECK_MINUTES]];
 /** The lane's function up to the stage on the desktop agent: what runs on the node the build holds. */
 const nodeLaneText = appImageText.slice(0, appImageText.indexOf('def commit = scmVars.GIT_COMMIT'));
@@ -1022,15 +1030,16 @@ describe('the x64 AppImage lane (on main or on request, beside the tests, never 
   });
 
   it('starts the stashed AppImage on the Linux desktop agent after the flag is cleared and inside the lane\'s outer try, so its failure is the lane\'s and the join throws it', () => {
-    assert.match(linuxDesktopText, /^def commit = scmVars\.GIT_COMMIT\s+onAgentSoon\('linux-desktop', 10, 54\) \{\s+stage\('AppImage desktop: x64'\) \{/);
+    assert.match(linuxDesktopText, new RegExp(String.raw`^def commit = scmVars\.GIT_COMMIT\s+onAgentSoon\('linux-desktop', 10, ${DESKTOP_CHECK_LANE_MINUTES}\) \{\s+stage\('AppImage desktop: x64'\) \{`));
     assert.equal(CHECK_MINUTES, 19, 'the check\'s stage has the minutes of the script\'s own table of bounds: its sixteen steps and a minute');
-    assert.equal(DESKTOP_CHECK_LANE_MINUTES, 54, 'ten minutes of waiting for the agent, the three bounds (the check\'s from its own table of bounds) and five for the gaps');
+    assert.equal(HOST_WAIT_LINUX_MINUTES, 170, 'the Windows lane\'s longest turn (the install check\'s own bound) and a minute');
+    assert.equal(DESKTOP_CHECK_LANE_MINUTES, 224, 'ten minutes of waiting for the agent, the checkout\'s 5, the install\'s 15, the wait for a turn on the shared host (170), the check\'s own bound (19) and five for the gaps');
     assert.ok(appImageText.indexOf('appImageRunning = false') < appImageText.indexOf("onAgentSoon('linux-desktop'"), 'after the flag is cleared');
     assert.ok(appImageText.indexOf("onAgentSoon('linux-desktop'") < appImageText.lastIndexOf('} catch (e) {'), 'before the lane\'s catch');
     assert.equal(appImageText.split("onAgentSoon('linux-desktop'").length - 1, 1, 'the one agent stage of the lane');
     assert.equal(appImageText.split('onAgentSoon(').length - 1, 1);
     const bounds = DESKTOP_CHECK_BOUNDS.map(([, minutes]) => minutes);
-    assert.ok(10 + bounds.reduce((a, b) => a + b, 0) <= DESKTOP_CHECK_LANE_MINUTES, 'a full ten-minute wait for the agent, then the three bounds, fit inside the lane\'s: the outer timeout never cuts the check or its clean-up before the check\'s own bound speaks');
+    assert.ok(10 + HOST_WAIT_LINUX_MINUTES + bounds.reduce((a, b) => a + b, 0) <= DESKTOP_CHECK_LANE_MINUTES, 'a full ten-minute wait for the agent, a full wait for the turn on the shared host, then the three bounds, fit inside the lane\'s: the outer timeout never cuts the check or its clean-up before the check\'s own bound speaks');
   });
 
   it('on the desktop agent: deletes the workspace, checks out the commit that was built and fails on another, runs the one install with no scripts, unstashes the AppImage, then runs the check on it, each under its own named bound', () => {
@@ -1039,7 +1048,7 @@ describe('the x64 AppImage lane (on main or on request, beside the tests, never 
     assert.match(stage, /stageTimeout\('AppImage desktop: x64 checkout', 5\) \{\s+deleteDir\(\)\s+def got = checkout scm\s+if \(got\.GIT_COMMIT != commit\) \{\s+error "linux-desktop checked out \$\{got\.GIT_COMMIT\}, not the built commit \$\{commit\}"\s+\}\s+\}/);
     assert.match(stage, /stageTimeout\('AppImage desktop: x64 install', 15\) \{\s+withEnv\(\['COREPACK_ENABLE_DOWNLOAD_PROMPT=0', 'CI=true', 'CYPRESS_INSTALL_BINARY=0'\]\) \{\s+sh 'corepack pnpm install --frozen-lockfile --ignore-scripts'\s+\}\s+\}/);
     assert.equal(stage.split('corepack pnpm install').length - 1, 1, 'the one install on this agent');
-    assert.match(stage, /unstash 'aim-appimage-x64'\s+checkStarted = true\s+stageTimeout\('AppImage desktop: x64 check', 19\) \{\s+sh 'node scripts\/desktop-check-linux\.mjs --appimage aim-appimage\/\*\.AppImage'\s+\}\s+checkPassed = true/);
+    assert.match(stage, new RegExp(String.raw`unstash 'aim-appimage-x64'\s+onHostTurn\('the Linux desktop check', ${HOST_WAIT_LINUX_MINUTES}\) \{\s+checkStarted = true\s+stageTimeout\('AppImage desktop: x64 check', ${CHECK_MINUTES}\) \{\s+sh 'node scripts\/desktop-check-linux\.mjs --appimage aim-appimage\/\*\.AppImage'\s+\}\s+\}\s+checkPassed = true`));
     assert.equal(code.split("unstash 'aim-appimage-x64'").length - 1, 2, 'the stash of the anywhere stage is unstashed twice: here, to be started, and by the controller\'s AppImages ready stage, to be checked against its record');
     assert.equal(appImageText.split("unstash 'aim-appimage-x64'").length - 1, 1, 'the lane\'s own text holds the one on the desktop agent');
     assert.equal(code.split('desktop-check-linux.mjs').length - 1, 2, 'the check and its clean-up, nothing else');
@@ -1576,5 +1585,113 @@ describe('the wiki, generated from docs/: a stage after the GitHub release, main
 
   it('never puts the token in a string', () => {
     assert.ok(!/\$\{?GITHUB_TOKEN/.test(wiki));
+  });
+});
+
+describe('the shared host: the Linux desktop agent and the Windows desktop agent are two VMs on one small PC, so the desktop check and the Windows lane\'s app smoke and install check take turns', () => {
+  const turnStart = at('def onHostTurn(');
+  const turnText = code.slice(turnStart, at('\n}\n', turnStart) + 2);
+  const waitFrom = turnText.indexOf('waitUntil(quiet: true)');
+  const waited = waitFrom >= 0 ? blockFrom(turnText, waitFrom) : '';
+  const turnCalls = [...code.matchAll(/onHostTurn\((['"])(.*?)\1, (\d+)\)/g)].map((m) => [m[2], Number(m[3])]);
+
+  it('has one script field for who holds the turn, declared once with null', () => {
+    assert.equal(code.split(/^@Field def hostTurn = null\b/m).length - 1, 1, 'declared once, with the literal null');
+    assert.equal(FIELDS.filter((field) => field === 'hostTurn').length, 1);
+    assert.equal(code.split('hostTurn = who').length - 1, 1, 'the one place that takes the turn');
+    assert.equal(code.split('hostTurn = null').length - 2, 1, 'the one place that gives it back (the field\'s declaration is the other)');
+  });
+
+  it('is a top-level function of its own, measured by the budget test, with the header the three holders call', () => {
+    const piece = compiledPieces().find((found) => found.name === 'def onHostTurn');
+    assert.ok(piece, 'the budget test reads onHostTurn as a piece of its own');
+    assert.deepEqual(piece.params, ['who', 'waitMinutes', 'body']);
+    assert.match(turnText, /^def onHostTurn\(String who, int waitMinutes, Closure body\) \{/);
+    assert.ok(codeBytes(turnText) < 2000, 'a small piece');
+  });
+
+  it('waits with waitUntil(quiet: true) against a deadline it computes itself, with no timeout step and no catch around the wait (an abort stays an abort)', () => {
+    assert.match(turnText, /def deadline = started \+ waitMinutes \* 60 \* 1000L/);
+    assert.match(turnText, /def started = System\.currentTimeMillis\(\)/);
+    assert.ok(waited.includes('System.currentTimeMillis() > deadline'), 'the closure ends the wait when the deadline has passed');
+    assert.ok(!/\btimeout\(/.test(turnText), 'no timeout step: its expiry and an abort end the wait with the same exception');
+    assert.ok(!/catch/.test(turnText), 'nothing turns an abort into "did not get its turn"');
+    assert.equal(turnText.split('waitUntil(').length - 1, 1);
+  });
+
+  it('takes the turn only inside that closure and only when nobody has it, in one go with no step in the closure (CPS runs the branches on one thread and switches only at a step)', () => {
+    assert.match(waited, /if \(hostTurn == null\) \{\s+hostTurn = who\s+took = true\s+\} else \{\s+holder = hostTurn\s+\}/);
+    assert.ok(!/\b(?:echo|error|sleep|sh|bat|node|stage|stageTimeout|timeout|parallel|waitUntil|unstash|stash|retry)\b\s*[('"]/.test(waited.slice(1)), 'no step inside the closure: a step is where CPS may switch to the other branch between the check and the take');
+    assert.ok(!turnText.replace(waited, '').includes('hostTurn = who'), 'the turn is taken nowhere else');
+    assert.match(raw, /CPS runs every branch of a `parallel` on one thread and switches between them only at a step/, 'a comment says why the check and the take cannot be split');
+  });
+
+  it('fails when the deadline passes first, naming who waited, for how long, and who still had the turn', () => {
+    assert.match(turnText, /if \(!took\) \{\s+error "\$\{who\} did not get its turn on the shared host within \$\{waitMinutes\} minutes: \$\{holder\} still had it"\s+\}/);
+    assert.equal(turnText.split('error "').length - 1, 1, 'one failure, and only for a real expiry');
+  });
+
+  it('says one line, once it has the turn, when it had to wait: who waited, how long, and who ran meanwhile', () => {
+    assert.match(turnText, /if \(holder != null\) \{\s+def waitedSeconds = \(\(System\.currentTimeMillis\(\) - started\) \/ 1000\)\.intValue\(\)\s+echo "the shared host: \$\{who\} waited \$\{\(waitedSeconds \/ 60\)\.intValue\(\)\} min \$\{waitedSeconds % 60\} s while \$\{holder\} ran"\s+\}/);
+    assert.equal(turnText.split('echo ').length - 1, 1);
+  });
+
+  it('runs the body and gives the turn back in a finally only when it still holds it, so a turn is never taken from another holder', () => {
+    assert.match(turnText, /\n\s{8}body\(\)\n\s{4}\} finally \{\n\s{8}if \(hostTurn == who\) \{\n\s{12}hostTurn = null\n\s{8}\}\n\s{4}\}\n\}$/, 'the body, then the finally, and nothing after it');
+    assert.ok(turnText.indexOf('try {') < turnText.indexOf('body()'), 'the body runs inside the try');
+    assert.ok(turnText.indexOf('error "') < turnText.indexOf('try {'), 'a wait that failed never reaches the finally: it holds nothing to give back');
+    assert.ok(turnText.indexOf('hostTurn = who') < turnText.indexOf('try {'));
+  });
+
+  it('is called three times and nowhere else: the Linux desktop check (the longest turn of the Windows lane and a minute), and the Windows lane\'s preflight:app and install check (the Linux check\'s turn and a minute)', () => {
+    assert.deepEqual(turnCalls, [
+      ['the Linux desktop check', HOST_WAIT_LINUX_MINUTES],
+      ["the Windows app lane's preflight:app", HOST_WAIT_WINDOWS_MINUTES],
+      ["the Windows app lane's install check", HOST_WAIT_WINDOWS_MINUTES],
+    ]);
+    assert.equal(HOST_WAIT_LINUX_MINUTES, INSTALL_CHECK_MINUTES + 1);
+    assert.equal(HOST_WAIT_WINDOWS_MINUTES, CHECK_MINUTES + 1);
+    assert.equal(HOST_WAIT_LINUX_MINUTES, 170);
+    assert.equal(HOST_WAIT_WINDOWS_MINUTES, 20);
+    assert.equal(code.split('onHostTurn(').length - 1, 4, 'the definition and the three calls');
+  });
+
+  it('takes the Linux check\'s turn around the check\'s own stageTimeout and nothing else of the stage: not the checkout, the install, the unstash or the clean-up', () => {
+    const stage = stageText('AppImage desktop: x64');
+    const turn = blockFrom(stage, stage.indexOf('onHostTurn('));
+    assert.ok(turn.includes("stageTimeout('AppImage desktop: x64 check', "), 'the check\'s bound is inside the turn');
+    assert.ok(turn.includes('desktop-check-linux.mjs --appimage'), 'and the check');
+    for (const outside of ['checkout scm', 'corepack pnpm install', "unstash 'aim-appimage-x64'", '--clean-up', 'deleteDir()']) {
+      assert.ok(!turn.includes(outside), `${outside} is outside the turn`);
+    }
+    assert.match(turn, /^\{\s+checkStarted = true\s+stageTimeout\(/, 'the check counts as started once it has the turn, so a wait that failed runs no clean-up');
+    assert.ok(stage.indexOf("unstash 'aim-appimage-x64'") < stage.indexOf('onHostTurn('), 'the AppImage is unstashed before the wait');
+    assert.ok(stage.indexOf('onHostTurn(') < stage.indexOf('} finally {'), 'the turn is given back before the clean-up runs');
+  });
+
+  it('takes the Windows lane\'s turns around the stageTimeouts of preflight:app and of the install check (its withEnv inside), and not around build:desktop or any other stage', () => {
+    const app = blockFrom(stageText('Windows app: preflight:app'), stageText('Windows app: preflight:app').indexOf('onHostTurn('));
+    assert.match(app, /^\{\s+stageTimeout\('Windows app: preflight:app', 45\) \{\s+bat 'corepack pnpm preflight:app --fetch'\s+\}\s+\}$/);
+    const install = stageText('Windows app: install check');
+    assert.match(blockFrom(install, install.indexOf('onHostTurn(')), new RegExp(String.raw`^\{\s+stageTimeout\('Windows app: install check', ${INSTALL_CHECK_MINUTES}\) \{\s+withEnv\(\['AIM_INSTALL_CHECK=lane'\]\) \{\s+bat 'node scripts/install-check\.mjs'\s+\}\s+\}\s+\}$`));
+    for (const [name] of LANE) {
+      const expected = name === 'Windows app: preflight:app' || name === 'Windows app: install check';
+      assert.equal(stageText(name).includes('onHostTurn('), expected, `${name}${expected ? ' takes' : ' does not take'} a turn`);
+    }
+    assert.equal(desktopText.split('onHostTurn(').length - 1, 2);
+    assert.equal(appImageText.split('onHostTurn(').length - 1, 1);
+  });
+
+  it('the lanes\' comments say why the turns exist and what their bounds add', () => {
+    const comment = (from, to) => raw.slice(raw.indexOf(from), raw.indexOf(to));
+    const linux = comment('// \'AppImage desktop: x64\' starts the stashed AppImage', 'def appImageStages()');
+    const windows = comment('// The Windows app lane, run BESIDE', 'def desktopStages()');
+    for (const text of [linux, windows]) {
+      assert.match(text, /two VMs on one small PC|share one small PC/, 'the shared host is named in plain words');
+      assert.match(text, /take turns|turn on the shared host/, 'the turns are named');
+      assert.match(text, /build:desktop, which takes no turn/, 'a wait meets one turn at most: build:desktop, which takes no turn, lies between the Windows lane\'s two turns');
+    }
+    assert.ok(linux.includes('10 + 5 + 15 + 170 + 19 + 5 = 224'), 'the Linux lane\'s arithmetic');
+    assert.ok(windows.includes('564 + 2 x 20 + 10 + 5 = 619'), 'the Windows lane\'s arithmetic');
   });
 });
