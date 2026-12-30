@@ -1166,7 +1166,7 @@ export async function runApp(deps) {
     check(holder === undefined || !d.pidAlive(holder), `quit right after a kill: expected the config folder's lock to be free when --quit answered 0, observed it held by ${heldBy}, which is still running`);
     const left = survivors(tree, await listed());
     // Linux: the killed shell's own Chromium children end by themselves once they find it gone, which can come after the server's stop that --quit waits for; the server's own Node processes end a moment after the
-    // worker released the lock, which is what --quit waits for; they are all given LIMITS.goneMs after the answer, together. Everything else of the server (the tools the worker ended before it released the lock) may not outlive the answer.
+    // worker released the lock, which is what --quit waits for; they are all given LIMITS.goneMs after the answer, together. Everything else of the server may not outlive the answer: the worker ends its daemon and ExifTool's Perl before it releases the lock, and a job's ffmpeg is only cancelled when the stop is forced, so one still listed then is red at once.
     // Windows ends the children with the killed program and waits for the server: none is set apart there.
     const orphans = os.chromiumOrphans({ left, tree, shellPid });
     const servers = os.serverNodes({ left, node: run.node });
