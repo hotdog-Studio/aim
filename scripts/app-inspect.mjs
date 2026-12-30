@@ -241,6 +241,19 @@ export function parseEnviron(text) {
   });
 }
 
+/** The variables the AppImage runtime sets for the program it starts (the file, the unpacked folder, the name it was called by and the folder it was called from). */
+const RUNTIME_VARIABLES = new Set(['APPIMAGE', 'APPDIR', 'ARGV0', 'OWD']);
+
+/** The runtime's four variables of the text of `/proc/<pid>/environ`, the ones that are present; no other variable of that environment is kept (it holds the smoke user's password). */
+export function runtimeVariablesOf(text) {
+  return Object.fromEntries(parseEnviron(text).filter(([name]) => RUNTIME_VARIABLES.has(name)));
+}
+
+/** The runtime's variables of the process `pid` (`runtimeVariablesOf` its environ); rejects with what the system said when the environment cannot be read. `io` is the file system's seam. */
+export async function readRuntimeVariables({ pid, io = linuxIo }) {
+  return runtimeVariablesOf(await io.readFile(`/proc/${pid}/environ`));
+}
+
 /** What the system said (`error.code`, else the message), for a sentence. */
 const whyNot = (error) => error?.code ?? (error instanceof Error ? error.message : String(error));
 

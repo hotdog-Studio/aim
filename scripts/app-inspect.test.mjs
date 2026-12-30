@@ -10,7 +10,7 @@ import process from 'node:process';
 import { describe, it } from 'node:test';
 import { setTimeout as sleep } from 'node:timers/promises';
 import {
-  COMMAND_LINES_PROGRAM, SECRET_MASK, SECRET_VARIABLE, commandLinesApart, decodeXString, inspectLinux, inspectLinuxProcess, inspectProcesses, inspectScript, isViewable, linuxIo, linuxProcessesUnder, linuxTreeApart, linuxTreeLines, linuxTreeOf, linuxWindows, parseEnviron, parseInspection, parseProcStatus, parseUnder, parseWindowIds, parseWindowProperties, processesUnder, underScript, xProgram,
+  COMMAND_LINES_PROGRAM, SECRET_MASK, SECRET_VARIABLE, commandLinesApart, decodeXString, inspectLinux, inspectLinuxProcess, inspectProcesses, inspectScript, isViewable, linuxIo, linuxProcessesUnder, linuxTreeApart, linuxTreeLines, linuxTreeOf, linuxWindows, parseEnviron, parseInspection, parseProcStatus, parseUnder, parseWindowIds, parseWindowProperties, processesUnder, readRuntimeVariables, runtimeVariablesOf, underScript, xProgram,
 } from './app-inspect.mjs';
 
 const { AbortController, AbortSignal } = globalThis;
@@ -173,6 +173,38 @@ describe('parseProcStatus', () => {
 describe('parseEnviron', () => {
   it('splits the NUL-separated block into names and values, keeps an equals sign inside a value, and drops an entry that has no name', () => {
     assert.deepEqual(parseEnviron('A=1\0B=x=y\0=bad\0noequals\0C=\0'), [['A', '1'], ['B', 'x=y'], ['C', '']]);
+  });
+});
+
+describe('the AppImage runtime\'s variables of a process', () => {
+  const environ = ['PATH=/usr/bin', `${SECRET_VARIABLE}=hunter2`, 'APPIMAGE=/w/AIM.AppImage', 'APPDIR=/tmp/x/appimage_extracted_ab', 'ARGV0=./AIM.AppImage', 'OWD=/w/smoke', 'HOME=/home/x', 'APPDIR_NOT=1', 'MY_OWD=2', ''].join('\0');
+  const KEPT = { APPIMAGE: '/w/AIM.AppImage', APPDIR: '/tmp/x/appimage_extracted_ab', ARGV0: './AIM.AppImage', OWD: '/w/smoke' };
+
+  it('keeps the four variables the runtime sets, with their values, and nothing else of the environment', () => {
+    assert.deepEqual(runtimeVariablesOf(environ), KEPT);
+    assert.ok(!JSON.stringify(runtimeVariablesOf(environ)).includes('hunter2'));
+  });
+
+  it('keeps only the ones that are present, and an equals sign inside a value', () => {
+    assert.deepEqual(runtimeVariablesOf('APPDIR=/a=b\0X=1\0'), { APPDIR: '/a=b' });
+    assert.deepEqual(runtimeVariablesOf(''), {});
+  });
+
+  it('reads them from the environ of the process it is asked about, through the seam it is given', async () => {
+    const asked = [];
+    const io = {
+      readFile: (file) => {
+        asked.push(file);
+        return Promise.resolve(environ);
+      },
+    };
+    assert.deepEqual(await readRuntimeVariables({ pid: 4321, io }), KEPT);
+    assert.deepEqual(asked, ['/proc/4321/environ']);
+  });
+
+  it('rejects with what the system said when the environ cannot be read', async () => {
+    const io = { readFile: () => Promise.reject(Object.assign(new Error('EACCES: permission denied'), { code: 'EACCES' })) };
+    await assert.rejects(readRuntimeVariables({ pid: 4321, io }), { code: 'EACCES' });
   });
 });
 

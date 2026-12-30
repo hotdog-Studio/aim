@@ -61,7 +61,7 @@ import {
   BROWSER_PAGES, QUIT_LOG, SYSTEM_PROGRAMS, accountDeny, ackedLaunchProblems, appProblems, budgetProblems, contextMenuProblems, impostorProblems, interruptedJobProblems, isHtmlPage, killedShellProblems, leftoverProblems, loadedAppProblems, logProblems, manifestProblems, navigationProblems, pathProblems,
   readFailure, lastLinesWords, launchWaitSteps, lockTakenMsOf, menuLine, movedPortOf, pageEventsLine, previousRunDecision, previousRunProblems, printedLines, processProblems, relaunchProblems, reportProblems, sessionCookieOf, settingsPushLine, splitSmokeOutput, startLeftoverProblems, stopLaunchHow, stopLaunchProblems, stopTookOf, visitProblems, waitedMsOf, windowProblems, workerLateNote,
 } from './app-checks.mjs';
-import { inspectLinux, inspectProcesses, linuxIo, linuxProcessesUnder, linuxTreeApart, linuxTreeLines, processesUnder } from './app-inspect.mjs';
+import { inspectLinux, inspectProcesses, linuxIo, linuxProcessesUnder, linuxTreeApart, linuxTreeLines, processesUnder, readRuntimeVariables } from './app-inspect.mjs';
 import { LINUX_DROPPED, fakesProblems, lockSocketProblem, readMarkers, writeFakes } from './app-linux.mjs';
 import { stepsOf } from './app-steps.mjs';
 import { defenderLine, readDefender, reasonOf, sampleProcesses, sampleWords, startSampler } from './kill-sample.mjs';
@@ -1011,16 +1011,19 @@ export async function runApp(deps) {
    * The launch made at once while AIM stops. One that was cut at its bound and wrote no shell file never reached AIM's own code (on Linux the AppImage's runtime reads the whole file and walks its extraction folder before it
    * starts anything, and a busy disk can hold it for longer than the bound), so it is made ONCE more with the same bound, but only while the AIM that was stopping still runs: an AIM that has ended no longer holds the lock, and a
    * launch made then would start a second AIM. Returns the launch to be judged as `second`, and `again`, the words a failure adds: what the first try ended with when it was made once more, or why it was not.
+   * `stopLaunch` is what the system's step read before the card was plugged (`os.whileStopping.read`): on Linux both tries start the app the runtime unpacked, on Windows the run's program.
    */
-  async function launchedWhileStopping(run, proc, step) {
-    const first = await d.launch(run, [], LIMITS.secondLaunchMs);
+  async function launchedWhileStopping(run, proc, step, stopLaunch) {
+    const named = os.whileStopping.named(stopLaunch);
+    const launchOnce = () => os.whileStopping.launch({ d, run, unpacked: stopLaunch, limitMs: LIMITS.secondLaunchMs });
+    const first = await launchOnce();
     if (!first.timedOut) return { second: first, again: '' };
     // A launch that does not say which shell file it was told cannot be shown to have written none: it is not made again.
     if (first.reportFile === undefined) return { second: first, again: '; not made again: the launch did not say which shell file it was told, so it cannot be known that no code of AIM ran' };
     if (d.exists(first.reportFile)) return { second: first, again: `; not made again: its shell file ${path.basename(first.reportFile)} is there, so AIM's own code ran` };
     if (proc.result !== undefined) return { second: first, again: '; not made again: the AIM that was stopping had already ended, so another launch would start a second AIM' };
-    d.log(`preflight:app: ${step}: the first launch made while AIM stops never reached AIM and is made once more: ${endOf(first)}; the AIM that was stopping still ran`);
-    const second = await d.launch(run, [], LIMITS.secondLaunchMs);
+    d.log(`preflight:app: ${step}: the first launch made while AIM stops${named} never reached AIM and is made once more: ${endOf(first)}; the AIM that was stopping still ran`);
+    const second = await launchOnce();
     return { second, again: `; the launch before it, made once more because it wrote no shell file while the AIM that was stopping still ran, ended with ${endOf(first)}` };
   }
 
@@ -1041,6 +1044,8 @@ export async function runApp(deps) {
     // The price: the tree is the app as it is now, so a program the job itself starts later (the exiftool pool is made on first use, for one) is not in it and the check that nothing of it is left is narrower
     // for that. The end of the run still demands that no program of the smoke folder runs, and the clean-up ends a stray; a second listing in the window is not worth the seconds it costs.
     const tree = await snapshot(proc);
+    // Linux: the launch made while AIM stops runs the app the runtime unpacked, with the runtime's variables the running shell has; they are read here, beside the listing, and a start that cannot make that launch fails before the card is plugged.
+    const stopLaunch = await os.whileStopping.read({ d, run, proc, tree, step, check, demand });
     const logFrom = await d.logSize(run);
     await d.plugBigCard(run);
     const { part, failed } = await copyInFlight(run, known, step);
@@ -1051,10 +1056,10 @@ export async function runApp(deps) {
     // The launch made at once meets an AIM that is stopping in order and finishing a file: it is refused the lock and acknowledged (one AIM), at its first ask or, when the first report of the file came after it, at a later one,
     // and ends with exit 0 by itself. It starts no AIM. A launch that waited and was never acknowledged met an AIM that finished no file (the copy had already landed).
     const launchedAt = d.now();
-    const { second, again } = await launchedWhileStopping(run, proc, step);
+    const { second, again } = await launchedWhileStopping(run, proc, step, stopLaunch);
     const acked = stopLaunchProblems(second, 'its own output');
     const said = acked.length === 0 ? '' : `; ${acked.join('; ')}`;
-    check(exitedZero(second), `${step}: expected the launch made while AIM stops to exit 0 within ${seconds(LIMITS.secondLaunchMs)}, observed ${endOf(second)}${said}${again}`);
+    check(exitedZero(second), `${step}: expected the launch made while AIM stops${os.whileStopping.named(stopLaunch)} to exit 0 within ${seconds(LIMITS.secondLaunchMs)}, observed ${endOf(second)}${said}${again}`);
     demand(`${step}: the launch`, acked);
     // Nothing reads the old app's web from here until the app started after it has loaded: the stop ends that web within milliseconds (the job list is read at the end, from that app's, which serves the same folder).
     const ackedAt = d.now();
@@ -1079,7 +1084,7 @@ export async function runApp(deps) {
     if (ended === undefined) check(false, `${step}: expected a job of the big card besides the ${known.size} that ended, observed ${json(jobLines(jobs))}`);
     demand(`${step}: the job the stop interrupted`, interruptedJobProblems(ended, ended.id, jobLines(jobs), 'big'));
     await saysWindows(relaunch, next.proc, step);
-    d.log(`preflight:app: ${step}: ${words.shell} --quit asked the running AIM to stop while the job ${ended.id} of the big card was copying a file of ${BIG_FILE_BYTES / 2 ** 20} MiB; the supervisor's log showed the stop began, and the launch made at once, ${launchedAt - stopSeenAt} ms later, was refused the single-instance lock and acknowledged by the stopping AIM ${stopLaunchHow(second)}, and ended with exit 0 after ${second.ms} ms; the old AIM ended with exit 0 ${oldAimMs} ms after the acknowledged launch, and the app started after it loaded ${next.report.page.url} signed in; the job ${ended.id} ended ${ended.status} (${ended.message}); ${await stopTookWords(run, logFrom)}`);
+    d.log(`preflight:app: ${step}: ${words.shell} --quit asked the running AIM to stop while the job ${ended.id} of the big card was copying a file of ${BIG_FILE_BYTES / 2 ** 20} MiB; the supervisor's log showed the stop began, and the launch made at once${os.whileStopping.named(stopLaunch)}, ${launchedAt - stopSeenAt} ms later, was refused the single-instance lock and acknowledged by the stopping AIM ${stopLaunchHow(second)}, and ended with exit 0 after ${second.ms} ms; the old AIM ended with exit 0 ${oldAimMs} ms after the acknowledged launch, and the app started after it loaded ${next.report.page.url} signed in; the job ${ended.id} ended ${ended.status} (${ended.message}); ${await stopTookWords(run, logFrom)}`);
     return { run: relaunch, proc: next.proc };
   }
 
@@ -1719,12 +1724,20 @@ export function stuckLaunchHook({ reportFile, exists = existsSync, list = linuxT
 }
 
 /**
- * One launch of the run's app that is waited for (`run.exe`, the run's environment and `extraEnv`, and the shell file the launch is told, `own`): `launchApp`'s record and that file. A launch of the Linux smoke that is cut at its bound
- * is given `stuckLaunchHook`; Windows has none. `launch`, `exists` and `list` are the test seams.
+ * One launch of the run's app that is waited for (`program`, by default `run.exe`; the run's environment and `extraEnv`, and the shell file the launch is told, `own`): `launchApp`'s record and that file. A launch of the Linux smoke that is
+ * cut at its bound is given `stuckLaunchHook`; Windows has none. `launch`, `exists` and `list` are the test seams.
  */
-export async function launchOne({ run, own, args, limitMs, extraEnv = {}, cwd, platform, launch = launchApp, exists = existsSync, list = linuxTreeApart }) {
+export async function launchOne({ run, program = run.exe, own, args, limitMs, extraEnv = {}, cwd, platform, launch = launchApp, exists = existsSync, list = linuxTreeApart }) {
   const afterBound = platform === 'linux' ? stuckLaunchHook({ reportFile: own.reportFile, exists, list }) : undefined;
-  return { ...(await launch({ exe: run.exe, args, cwd, env: { ...own.env, ...extraEnv }, limitMs, platform, afterBound })), reportFile: own.reportFile };
+  return { ...(await launch({ exe: program, args, cwd, env: { ...own.env, ...extraEnv }, limitMs, platform, afterBound })), reportFile: own.reportFile };
+}
+
+/**
+ * The launch of the app the AppImage runtime unpacked (Linux): `unpacked.program`, `<folder>/AppRun`, with no argument, the smoke's folder as its working folder and the launch environment with the runtime's variables
+ * (`unpacked.variables`) added: the program the runtime itself starts in that folder, without the runtime's read of the whole AppImage file. `launchOne`'s record. `launch`, `exists` and `list` are the test seams.
+ */
+export function launchUnpacked({ run, own, unpacked, limitMs, cwd, platform, launch, exists, list }) {
+  return launchOne({ run, program: unpacked.program, own, args: [], limitMs, extraEnv: unpacked.variables, cwd, platform, launch, exists, list });
 }
 
 /**
@@ -1923,6 +1936,8 @@ export async function createWorld({ argv, options = {}, env = process.env, platf
       const own = environments.launch(run);
       return launchOne({ run, own, args, limitMs, extraEnv, cwd: SMOKE_DIR, platform });
     },
+    launchUnpacked: (run, unpacked, limitMs) => launchUnpacked({ run, own: environments.launch(run), unpacked, limitMs, cwd: SMOKE_DIR, platform }),
+    runtimeVariables: (pid) => readRuntimeVariables({ pid, io: processIo }),
     runSmoke: (run) =>
       exitCode(process.execPath, [path.join(ROOT, 'scripts', 'smoke.mjs')], {
         env: {

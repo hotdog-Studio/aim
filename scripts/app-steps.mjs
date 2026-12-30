@@ -4,7 +4,7 @@
 // Windows: the smoke starts the app's program itself, so that process is the shell, and its processes are told by name. Linux: the smoke starts the AppImage, whose runtime extracts the app and starts the shell
 // from the extracted folder, so the runtime is the process the smoke started, the shell is its child that runs the program `aim`, and every process is told by the real path of its program, which no process can
 // rename (a Node renames its own threads, and its title). The Linux functions are pure over the records `list()` gives (`pid`, `ppid`, `name`, `exe`).
-import { FAKE_PROGRAMS, appDirOfExe, appPlaces, shellOf } from './app-linux.mjs';
+import { FAKE_PROGRAMS, appDirOfExe, appPlaces, shellOf, unpackedLaunchProblems } from './app-linux.mjs';
 import { PROGRAM_NAME, appImageProblems, buildProblems, cardsProblems, extractedFolderProblems, fuseProblems, leftAfterKillProblems, manifestProblems, markerProblems, sandboxProblems, sandboxRunProblems, sandboxSummary, trayProblems } from './app-checks.mjs';
 import { describeAll } from './preflight-native.mjs';
 
@@ -12,10 +12,18 @@ const json = (value) => JSON.stringify(value);
 
 const isWindowsNode = (p) => /^node(\.exe)?$/i.test(p.name);
 
+/** Windows: the launch made while AIM stops is the run's program, as every launch is; nothing is read before it, and nothing is added to the words. */
+const WINDOWS_WHILE_STOPPING = {
+  read: () => Promise.resolve(undefined),
+  launch: ({ d, run, limitMs }) => d.launch(run, [], limitMs),
+  named: () => '',
+};
+
 /** The steps on Windows: what the smoke always did. */
 const WINDOWS_STEPS = {
   words: { shell: PROGRAM_NAME.win32, proc: PROGRAM_NAME.win32, nodeProgram: 'a node.exe', nodes: 'node.exe', copy: 'unpacked app', fuses: "the fuses are as the packager's configuration says, and ", cause: " (Windows had not ended it in that time; a new start cannot take the profile's single-instance lock before its exit)" },
   learn: () => Promise.resolve([]),
+  whileStopping: WINDOWS_WHILE_STOPPING,
   knowsApp: () => true,
   shellIn: (proc) => ({ pid: proc.pid }),
   supervisorOf: (run, proc, tree) => tree.find((p) => p.ppid === proc.pid && isWindowsNode(p)),
@@ -80,6 +88,29 @@ async function linuxAtEnd({ d, run, before, demand }) {
   d.log(`preflight:app: none of the four fake programs (${FAKE_PROGRAMS.join(', ')}) was started by the app`);
 }
 
+/**
+ * Linux: the launch made while AIM stops runs the app the runtime unpacked (`<folder>/AppRun`), not the AppImage file. In the smoke the runtime reads the whole file and walks the unpacked folder before it starts anything, and the
+ * check's 4 GiB copy keeps the disk busy at that very moment. `read` is made BEFORE the big card is plugged (nothing slow comes between the quit and the launch): the runtime's variables are the running shell's own, read from its
+ * environment, and `{ program, variables }` is what `launch` is given; a failure names what is wrong.
+ */
+const LINUX_WHILE_STOPPING = {
+  read: async ({ d, run, proc, tree, step, check, demand }) => {
+    const shell = shellOf(proc.pid, tree);
+    check(shell !== undefined, `${step}: expected the shell (the runtime's child that runs the program aim) among the app's processes, observed ${describeAll(tree)}`);
+    let variables;
+    try {
+      variables = await d.runtimeVariables(shell.pid);
+    } catch (error) {
+      demand(step, [`expected to read the AppImage runtime's variables from the environment of the shell (pid ${shell.pid}), observed ${error?.code ?? (error instanceof Error ? error.message : String(error))}`]);
+    }
+    const { problems, program } = unpackedLaunchProblems({ variables, appDir: run.appDir, pid: shell.pid });
+    demand(step, problems);
+    return { program, variables };
+  },
+  launch: ({ d, run, unpacked, limitMs }) => d.launchUnpacked(run, unpacked, limitMs),
+  named: (unpacked) => ` (it ran the program the AppImage had unpacked, ${unpacked.program})`,
+};
+
 /** The steps on Linux. */
 const LINUX_STEPS = {
   words: { shell: PROGRAM_NAME.linux, proc: 'AppImage runtime', nodeProgram: "a program that is the app's own Node", nodes: 'Node', copy: 'AppImage', fuses: '', cause: '' },
@@ -96,6 +127,7 @@ const LINUX_STEPS = {
     }
     return extractedFolderProblems({ appDir, tmpdir: run.temp });
   },
+  whileStopping: LINUX_WHILE_STOPPING,
   knowsApp: (run) => run.appDir !== undefined,
   shellIn: (proc, tree) => shellOf(proc.pid, tree),
   supervisorOf: (run, proc, tree) => {

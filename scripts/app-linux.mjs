@@ -82,6 +82,21 @@ export function appDirOfExe(link) {
   return path.posix.isAbsolute(exe) && path.posix.basename(exe) === 'aim' ? path.posix.dirname(exe) : undefined;
 }
 
+/** The program the AppImage runtime starts in the folder it unpacked the app into: every AppImage has it, and it starts the app with the runtime's variables. */
+export const unpackedProgramOf = (appDir) => path.posix.join(appDir, 'AppRun');
+
+/**
+ * What is wrong with the runtime's variables read from the shell `pid`'s environment (`variables`, the ones present of APPIMAGE, APPDIR, ARGV0 and OWD) for a launch of the unpacked app: APPIMAGE and APPDIR must be there, and APPDIR
+ * (without its trailing slashes) must be the folder the start learned, `appDir`. Returns the problems, and the program to launch (undefined while a problem is that APPDIR is missing).
+ */
+export function unpackedLaunchProblems({ variables, appDir, pid }) {
+  const problems = ['APPIMAGE', 'APPDIR'].filter((name) => !variables[name]).map((name) => `expected the environment of the shell (pid ${pid}) to hold ${name}, which the AppImage runtime sets, observed none`);
+  if (!variables.APPDIR) return { problems, program: undefined };
+  const program = unpackedProgramOf(variables.APPDIR);
+  if (path.posix.dirname(program) !== appDir) problems.push(`expected APPDIR in the environment of the shell (pid ${pid}) to be the folder the app runs from, ${appDir}, observed ${variables.APPDIR}`);
+  return { problems, program };
+}
+
 /**
  * The shell among the processes of the tree the runtime started: the child of the runtime (`runtimePid`) that runs the program `aim` of an app folder (told by its `exe` link, which no process
  * can rename; the entries of `tree` carry it as `exe`). The runtime itself, which runs the AppImage file, is never the shell; undefined when there is none yet.

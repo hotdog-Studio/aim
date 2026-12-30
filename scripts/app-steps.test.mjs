@@ -104,6 +104,78 @@ describe('the Linux steps find the app by the real path of its programs, never b
   });
 });
 
+describe('the launch made while AIM stops, by system', () => {
+  const STEP = 'relaunch during a quit';
+  const demand = (step, problems) => { if (problems.length > 0) throw new Error(`${step}:\n  - ${problems.join('\n  - ')}`); };
+  const check = (condition, message) => { if (!condition) throw new Error(message); };
+  const VARIABLES = { APPIMAGE: RUNTIME.exe, APPDIR: APP, ARGV0: 'AIM.AppImage', OWD: '/w/dist/desktop-smoke' };
+  /** The world's two seams: what the shell's environment holds (or why it cannot be read), and what a launch of each kind is told. */
+  const worldOf = (environment) => {
+    const calls = [];
+    return {
+      calls,
+      d: {
+        runtimeVariables: (pid) => { calls.push(`variables ${pid}`); return environment instanceof Error ? Promise.reject(environment) : Promise.resolve(environment); },
+        launch: (run, args, limitMs) => { calls.push(`launch ${args.length} ${limitMs}`); return Promise.resolve({ code: 0 }); },
+        launchUnpacked: (run, unpacked, limitMs) => { calls.push(`unpacked ${unpacked.program} ${limitMs}`); return Promise.resolve({ code: 0 }); },
+      },
+    };
+  };
+  const readOn = (environment, over = {}) => {
+    const { d, calls } = worldOf(environment);
+    return { calls, read: LIN.whileStopping.read({ d, run: { appDir: APP }, proc: RUNTIME, tree: TREE, step: STEP, check, demand, ...over }) };
+  };
+
+  it('Linux: reads the four variables of the shell\'s environment, and the program is AppRun in the folder the shell runs from', async () => {
+    const { calls, read } = readOn({ ...VARIABLES });
+    const unpacked = await read;
+    assert.deepEqual(calls, ['variables 11']);
+    assert.deepEqual(unpacked, { program: `${APP}/AppRun`, variables: VARIABLES });
+  });
+
+  it('Linux: takes the program from APPDIR without its trailing slashes, and accepts that folder as the one the start learned', async () => {
+    const unpacked = await readOn({ ...VARIABLES, APPDIR: `${APP}//` }).read;
+    assert.equal(unpacked.program, `${APP}/AppRun`);
+  });
+
+  it('Linux: fails, naming the variable, when APPIMAGE or APPDIR is missing', async () => {
+    const { APPIMAGE, ...noImage } = VARIABLES;
+    const { APPDIR, ...noDir } = VARIABLES;
+    assert.ok(APPIMAGE && APPDIR);
+    await assert.rejects(readOn(noImage).read, /^Error: relaunch during a quit:\n {2}- expected the environment of the shell \(pid 11\) to hold APPIMAGE, which the AppImage runtime sets, observed none$/);
+    await assert.rejects(readOn(noDir).read, /^Error: relaunch during a quit:\n {2}- expected the environment of the shell \(pid 11\) to hold APPDIR, which the AppImage runtime sets, observed none$/);
+    await assert.rejects(readOn({}).read, /to hold APPIMAGE.*\n {2}- expected .* to hold APPDIR/);
+  });
+
+  it('Linux: fails, naming both folders, when APPDIR is not the folder the start learned', async () => {
+    await assert.rejects(readOn({ ...VARIABLES, APPDIR: '/tmp/other' }).read, new RegExp(`^Error: relaunch during a quit:\\n {2}- expected APPDIR in the environment of the shell \\(pid 11\\) to be the folder the app runs from, ${APP}, observed /tmp/other$`));
+  });
+
+  it('Linux: fails, saying what the system said, when the environment cannot be read', async () => {
+    await assert.rejects(readOn(Object.assign(new Error('EACCES: permission denied'), { code: 'EACCES' })).read, /^Error: relaunch during a quit:\n {2}- expected to read the AppImage runtime's variables from the environment of the shell \(pid 11\), observed EACCES$/);
+  });
+
+  it('Linux: fails when the shell is not among the processes of the app', async () => {
+    await assert.rejects(readOn({ ...VARIABLES }, { tree: [RUNTIME] }).read, /^Error: relaunch during a quit: expected the shell \(the runtime's child that runs the program aim\) among the app's processes, observed /);
+  });
+
+  it('Linux: launches the unpacked app for every try, with the limit it is given, and names it in its words', async () => {
+    const { d, calls } = worldOf(VARIABLES);
+    const unpacked = { program: `${APP}/AppRun`, variables: VARIABLES };
+    await LIN.whileStopping.launch({ d, run: {}, unpacked, limitMs: 20_000 });
+    assert.deepEqual(calls, [`unpacked ${APP}/AppRun 20000`]);
+    assert.equal(LIN.whileStopping.named(unpacked), ` (it ran the program the AppImage had unpacked, ${APP}/AppRun)`);
+  });
+
+  it('Windows: reads nothing, launches the run\'s program as ever, and says nothing more of it', async () => {
+    const { d, calls } = worldOf(new Error('never read'));
+    assert.equal(await WIN.whileStopping.read({ d, run: {}, proc: { pid: 5 }, tree: [], step: STEP, check, demand }), undefined);
+    await WIN.whileStopping.launch({ d, run: {}, unpacked: undefined, limitMs: 20_000 });
+    assert.deepEqual(calls, ['launch 0 20000']);
+    assert.equal(WIN.whileStopping.named(undefined), '');
+  });
+});
+
 describe('the Windows steps are what the run always did', () => {
   it('takes the process the smoke started for the shell, a node.exe child of it for the supervisor, and ends that very process', () => {
     const tree = [{ pid: 5, ppid: 1, name: 'AIM.exe' }, { pid: 6, ppid: 5, name: 'node.exe' }, { pid: 7, ppid: 6, name: 'AIM.exe' }];

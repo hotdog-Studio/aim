@@ -13,7 +13,8 @@ import { SANDBOX_OFF_LINE, portTakenText } from '../apps/desktop/src/texts.ts';
 import { NO_TRAY_HOST_LINE, TRAY_HOST_ANSWERED_LINE } from '../apps/desktop/src/tray-host-linux.ts';
 import { BRIDGE_KEYS, manifestProblems } from './app-checks.mjs';
 import { FAKE_PROGRAMS, LINUX_DROPPED } from './app-linux.mjs';
-import { LIMITS, NOT_BUILT_LINE, NO_APPIMAGE_LINE, SMOKE_DIR, USAGE_LINE, appEnv, appSupported, argumentsOf, cardsCommand, main, manifestOf, processIo, runApp, runEnvironments, runPaths } from './preflight-app.mjs';
+import { LIMITS, NOT_BUILT_LINE, NO_APPIMAGE_LINE, SMOKE_DIR, USAGE_LINE, appEnv, appSupported, argumentsOf, cardsCommand, launchUnpacked, main, manifestOf, processIo, runApp, runEnvironments, runPaths } from './preflight-app.mjs';
+import { readRuntimeVariables } from './app-inspect.mjs';
 import { commandLineOf, listProcesses, programOf } from './preflight-native.mjs';
 
 const HOME = '/tmp/José Müller';
@@ -240,6 +241,8 @@ function fakeLinuxWorld(mode = { expectSandbox: 'on', firstStartOnly: false }, f
   let standins = 0;
   let quitProc;
   let launchCount = 0;
+  /** Every launch made, in order: `{ what, program, variables, reportFile }` (`variables` only on the launch of the unpacked app). */
+  const launches = [];
   /** How many launches made while AIM stops were cut at their bound (`relaunchHangs`), and the shell files that exist. */
   let hung = 0;
   const shellFiles = new Set();
@@ -321,6 +324,41 @@ function fakeLinuxWorld(mode = { expectSandbox: 'on', firstStartOnly: false }, f
   };
   /** What the shell printed: the smoke line, the tray line (and the sandbox line when the sandbox is off) of each start. */
   const shellOutput = () => [`aim smoke: AIM_DESKTOP_SMOKE is set: this run writes x and opens no link of the page in the system's browser`, fail.trayLine ?? NO_TRAY_HOST_LINE, ...(mode.expectSandbox === 'off' ? [SANDBOX_OFF_LINE] : [])].join('\n');
+  /**
+   * Every launch of the run (`how`: the program started, and for the one made while AIM stops the runtime's variables it was given), recorded in `launches`. `what` is the kind: a launch with no argument is a second one.
+   */
+  const launchBy = (run, args, limit, extraEnv, how) => {
+    const what = args.length === 0 ? 'second' : args[0].slice(2);
+    calls.push(extraEnv === undefined ? `launch ${what}` : `launch ${what} hostile`);
+    const hadApp = procs.some((p) => p.pid >= 100);
+    const waited = what === 'quit' && stopping !== undefined;
+    if (what === 'quit' && hadApp && stopping === undefined) {
+      remove(procs.filter((p) => p.pid >= 100).map((p) => p.pid));
+      live.proc.result = { code: 0, signal: null };
+    }
+    return Promise.resolve().then(() => {
+      if (waited && stopping !== undefined) {
+        clock = Math.max(clock, stopping.at);
+        settle();
+        if (live.proc.result === undefined) live.proc.result = { code: 0, signal: null };
+      }
+      const lockLines = what === 'second' ? [LOCK_REFUSED_LINE, launchWaitLine({ kind: 'acknowledged' })] : [];
+      // As the real world does, each launch is told a shell file of its own, never the run's (which only the run's app writes).
+      launchCount += 1;
+      const reportFile = path.posix.join(run.workDir, `shell-launch-${launchCount}.json`);
+      launches.push({ what, program: how.program, variables: how.variables, reportFile });
+      const says = [`aim smoke: AIM_DESKTOP_SMOKE is set: this run writes ${fail.launchToldAppFile ? run.shellFile : reportFile} and opens no link of the page in the system's browser`, ...lockLines];
+      // The relaunch made while AIM stops, cut at its bound with nothing printed (`fail.relaunchHangs` is what the world read of its tree then).
+      // `times` limits how many of them hang (the next one is a launch like any other), `wroteFile` says the shell file of each of them is there.
+      if (what === 'second' && stopping !== undefined && fail.relaunchHangs !== undefined && hung < (fail.relaunchHangs.times ?? Infinity)) {
+        hung += 1;
+        if (fail.relaunchHangs.wroteFile === true) shellFiles.add(reportFile);
+        const tree = fail.relaunchHangs.tree === undefined ? {} : { tree: fail.relaunchHangs.tree };
+        return { code: null, ms: LIMITS.secondLaunchMs, output: '', smokeLines: [], engineLines: [], timedOut: true, reportFile, ...tree };
+      }
+      return { code: 0, ms: 12, output: '', smokeLines: says, engineLines: [], timedOut: false, reportFile };
+    });
+  };
   const world = {
     platform: 'linux',
     arch: 'x64',
@@ -376,36 +414,15 @@ function fakeLinuxWorld(mode = { expectSandbox: 'on', firstStartOnly: false }, f
       return quitProc;
     },
     exists: (file) => shellFiles.has(file),
-    launch: (run, args, limit, extraEnv) => {
-      const what = args.length === 0 ? 'second' : args[0].slice(2);
-      calls.push(extraEnv === undefined ? `launch ${what}` : `launch ${what} hostile`);
-      const hadApp = procs.some((p) => p.pid >= 100);
-      const waited = what === 'quit' && stopping !== undefined;
-      if (what === 'quit' && hadApp && stopping === undefined) {
-        remove(procs.filter((p) => p.pid >= 100).map((p) => p.pid));
-        live.proc.result = { code: 0, signal: null };
-      }
-      return Promise.resolve().then(() => {
-        if (waited && stopping !== undefined) {
-          clock = Math.max(clock, stopping.at);
-          settle();
-          if (live.proc.result === undefined) live.proc.result = { code: 0, signal: null };
-        }
-        const lockLines = what === 'second' ? [LOCK_REFUSED_LINE, launchWaitLine({ kind: 'acknowledged' })] : [];
-        // As the real world does, each launch is told a shell file of its own, never the run's (which only the run's app writes).
-        launchCount += 1;
-        const reportFile = path.posix.join(run.workDir, `shell-launch-${launchCount}.json`);
-        const says = [`aim smoke: AIM_DESKTOP_SMOKE is set: this run writes ${fail.launchToldAppFile ? run.shellFile : reportFile} and opens no link of the page in the system's browser`, ...lockLines];
-        // The relaunch made while AIM stops, cut at its bound with nothing printed (`fail.relaunchHangs` is what the world read of its tree then).
-        // `times` limits how many of them hang (the next one is a launch like any other), `wroteFile` says the shell file of each of them is there.
-        if (what === 'second' && stopping !== undefined && fail.relaunchHangs !== undefined && hung < (fail.relaunchHangs.times ?? Infinity)) {
-          hung += 1;
-          if (fail.relaunchHangs.wroteFile === true) shellFiles.add(reportFile);
-          const tree = fail.relaunchHangs.tree === undefined ? {} : { tree: fail.relaunchHangs.tree };
-          return { code: null, ms: LIMITS.secondLaunchMs, output: '', smokeLines: [], engineLines: [], timedOut: true, reportFile, ...tree };
-        }
-        return { code: 0, ms: 12, output: '', smokeLines: says, engineLines: [], timedOut: false, reportFile };
-      });
+    launch: (run, args, limit, extraEnv) => launchBy(run, args, limit, extraEnv, { program: run.exe }),
+    // The launch made while AIM stops runs the app the runtime unpacked (`unpacked`: `{ program, variables }`); it is a second launch like the other, with another program and the runtime's variables.
+    launchUnpacked: (run, unpacked, limit) => launchBy(run, [], limit, undefined, unpacked),
+    // The runtime's four variables, as the running shell has them (`fail.environment`: a function over them, or the error the read ends with).
+    runtimeVariables: (pid) => {
+      calls.push(`variables ${pid}`);
+      const own = { APPIMAGE: live.run.exe, APPDIR: live.appDir, ARGV0: 'AIM.AppImage', OWD: '/w' };
+      if (fail.environment instanceof Error) return Promise.reject(fail.environment);
+      return Promise.resolve(fail.environment === undefined ? own : fail.environment(own));
     },
     runSmoke: () => { calls.push('smoke'); return Promise.resolve(0); },
     makeLongClip: () => { calls.push('clip'); },
@@ -452,7 +469,7 @@ function fakeLinuxWorld(mode = { expectSandbox: 'on', firstStartOnly: false }, f
     cleanup: () => { calls.push('cleanup'); },
     procs,
   };
-  return { world, calls, logLines };
+  return { world, calls, logLines, launches };
 }
 
 const failed = (logLines) => logLines.find((l) => l.startsWith('preflight:app: FAILED at'));
@@ -463,11 +480,11 @@ describe('runApp on Linux: the whole smoke with the sandbox on', () => {
     assert.equal(await runApp(world), 0, logLines.join('\n'));
     assert.ok(!calls.includes('build'));
     assert.ok(!calls.some((c) => c === 'read-only' || c === 'writable' || c.startsWith('start read-only')), 'no read-only run on Linux');
-    assert.deepEqual(calls.filter((c) => !c.startsWith('end ') && c !== 'inspect'), [
+    assert.deepEqual(calls.filter((c) => !c.startsWith('end ') && c !== 'inspect').map((c) => (c.startsWith('variables ') ? 'variables' : c)), [
       'cards', 'prepare',
       'launch quit', 'launch quit hostile', 'start main', 'smoke', 'launch second', 'launch quit',
       'clip', 'start main', 'plug', 'kill 111', 'start main', 'unplug',
-      'plug big', 'start quit', 'launch second', 'unplug big', 'start main', 'plug', 'kill 141', 'launch quit',
+      'variables', 'plug big', 'start quit', 'launch second', 'unplug big', 'start main', 'plug', 'kill 141', 'launch quit',
       'start impostor', 'launch quit',
       'start standin from main', 'hold standin', 'start leftover-start', 'launch quit',
       'start standin from main', 'start leftover', 'place standin', 'launch quit',
@@ -507,7 +524,7 @@ describe('runApp on Linux: the whole smoke with the sandbox on', () => {
     const { world, logLines } = fakeLinuxWorld(undefined, { relaunchHangs: { tree } });
     assert.equal(await runApp(world), 1);
     const text = failed(logLines);
-    assert.match(text, /^preflight:app: FAILED at relaunch during a quit: expected the launch made while AIM stops to exit 0 within 20 s, observed no exit; its process tree when the bound ended: /);
+    assert.match(text, /^preflight:app: FAILED at relaunch during a quit: expected the launch made while AIM stops \(it ran the program the AppImage had unpacked, \/.*\/appimage_extracted_[0-9a-f]+\/AppRun\) to exit 0 within 20 s, observed no exit; its process tree when the bound ended: /);
     for (const line of tree) assert.ok(text.includes(line), line);
   });
 
@@ -516,7 +533,7 @@ describe('runApp on Linux: the whole smoke with the sandbox on', () => {
     const { world, calls, logLines } = fakeLinuxWorld(undefined, { relaunchHangs: { tree, times: 1 } });
     assert.equal(await runApp(world), 0, logLines.join('\n'));
     assert.equal(calls.filter((c) => c === 'launch second').length, 3);
-    const said = logLines.find((l) => l.includes('the first launch made while AIM stops never reached AIM and is made once more'));
+    const said = logLines.find((l) => l.includes('never reached AIM and is made once more'));
     for (const line of tree) assert.ok(said.includes(line), line);
   });
 
@@ -531,6 +548,127 @@ describe('runApp on Linux: the whole smoke with the sandbox on', () => {
     const { world, logLines } = fakeLinuxWorld(undefined, { relaunchHangs: {} });
     assert.equal(await runApp(world), 1);
     assert.match(failed(logLines), /observed no exit(?!; its process tree)/);
+  });
+
+  // The launch made while AIM stops starts the app the runtime unpacked: in the smoke the runtime reads the whole AppImage file before it starts anything, and the check's 4 GiB copy keeps the disk busy at that very moment.
+  describe('the launch made while AIM stops starts the unpacked app', () => {
+    const APP_DIR = `${HOME}/tmp/appimage_extracted_${Buffer.from('main').toString('hex')}`;
+    const VARIABLES = { APPIMAGE: APPIMAGE, APPDIR: APP_DIR, ARGV0: 'AIM.AppImage', OWD: '/w' };
+    const without = (name) => (own) => Object.fromEntries(Object.entries(own).filter(([key]) => key !== name));
+    const unpackedOf = (launches) => launches.filter((l) => l.program !== APPIMAGE);
+
+    it('runs <folder>/AppRun with the shell\'s four variables and its own shell file, and starts the AppImage file for every other launch; the log line names the program', async () => {
+      const { world, launches, logLines, calls } = fakeLinuxWorld();
+      assert.equal(await runApp(world), 0, logLines.join('\n'));
+      const unpacked = unpackedOf(launches);
+      assert.deepEqual(unpacked.map((l) => [l.what, l.program, l.variables]), [['second', `${APP_DIR}/AppRun`, VARIABLES]]);
+      assert.match(unpacked[0].reportFile, /\/shell-launch-\d+\.json$/, 'its own shell file');
+      assert.equal(new Set(launches.map((l) => l.reportFile)).size, launches.length, 'no two launches are told one file');
+      assert.ok(launches.length > 5);
+      assert.ok(launches.filter((l) => l.program === APPIMAGE).every((l) => l.variables === undefined), 'no other launch is given the runtime\'s variables');
+      assert.deepEqual(launches.filter((l) => l.what !== 'second').map((l) => l.program), launches.filter((l) => l.what !== 'second').map(() => APPIMAGE), 'every --quit starts the file');
+      const said = logLines.find((l) => l.startsWith('preflight:app: relaunch during a quit:') && l.includes('was refused the single-instance lock'));
+      assert.ok(said.includes(`and the launch made at once (it ran the program the AppImage had unpacked, ${APP_DIR}/AppRun), `), said);
+      const at = (name) => calls.findIndex((c) => c.startsWith(name));
+      assert.ok(at('variables') > 0 && at('variables') < calls.indexOf('plug big') && calls.indexOf('plug big') < calls.indexOf('start quit'), 'the shell\'s environment is read before the big card is plugged');
+    });
+
+    it('makes the launch once more through the unpacked app too, when the first never reached the app: both tries are <folder>/AppRun, and the log line names it', async () => {
+      const { world, launches, logLines } = fakeLinuxWorld(undefined, { relaunchHangs: { times: 1, tree: ['its shell file shell-launch-5.json is not there'] } });
+      assert.equal(await runApp(world), 0, logLines.join('\n'));
+      assert.deepEqual(unpackedOf(launches).map((l) => [l.program, l.variables]), [[`${APP_DIR}/AppRun`, VARIABLES], [`${APP_DIR}/AppRun`, VARIABLES]]);
+      assert.ok(logLines.some((l) => l.startsWith(`preflight:app: relaunch during a quit: the first launch made while AIM stops (it ran the program the AppImage had unpacked, ${APP_DIR}/AppRun) never reached AIM and is made once more: no exit`)), logLines.join('\n'));
+    });
+
+    it('names the program in the failure of a launch that never ends, and of the one made once more', async () => {
+      const { world, logLines } = fakeLinuxWorld(undefined, { relaunchHangs: {} });
+      assert.equal(await runApp(world), 1);
+      assert.match(failed(logLines), new RegExp(`^preflight:app: FAILED at relaunch during a quit: expected the launch made while AIM stops \\(it ran the program the AppImage had unpacked, ${APP_DIR}/AppRun\\) to exit 0 within 20 s, observed no exit`));
+    });
+
+    it('goes on when APPDIR has trailing slashes: the folder is the same', async () => {
+      const { world, launches, logLines } = fakeLinuxWorld(undefined, { environment: (own) => ({ ...own, APPDIR: `${own.APPDIR}//` }) });
+      assert.equal(await runApp(world), 0, logLines.join('\n'));
+      assert.equal(unpackedOf(launches)[0].program, `${APP_DIR}/AppRun`);
+    });
+
+    it('keeps only the variables the shell has: a variable it lacks (ARGV0, OWD) is not made up', async () => {
+      const { world, launches, logLines } = fakeLinuxWorld(undefined, { environment: ({ APPIMAGE: image, APPDIR: dir }) => ({ APPIMAGE: image, APPDIR: dir }) });
+      assert.equal(await runApp(world), 0, logLines.join('\n'));
+      assert.deepEqual(unpackedOf(launches)[0].variables, { APPIMAGE, APPDIR: APP_DIR });
+    });
+
+    /** A run that ends red at the step before the big card is plugged: no card, no quit, and no launch made while AIM stops. */
+    const redRun = async (fail) => {
+      const { world, calls, logLines, launches } = fakeLinuxWorld(undefined, fail);
+      const code = await runApp(world);
+      return { code, calls, text: failed(logLines), seconds: launches.filter((l) => l.what === 'second').length };
+    };
+    const assertNoCard = (red) => {
+      assert.equal(red.code, 1);
+      assert.ok(!red.calls.includes('plug big'), 'the big card was not plugged');
+      assert.ok(!red.calls.includes('start quit'), 'AIM was not asked to quit');
+      assert.equal(red.seconds, 1, 'only the second launch of the earlier step was made');
+    };
+
+    it('is red when the shell\'s environment lacks APPDIR', async () => {
+      const red = await redRun({ environment: without('APPDIR') });
+      assert.match(red.text, /^preflight:app: FAILED at relaunch during a quit:\n {2}- expected the environment of the shell \(pid \d+\) to hold APPDIR, which the AppImage runtime sets, observed none$/m);
+      assertNoCard(red);
+    });
+
+    it('is red when the shell\'s environment lacks APPIMAGE', async () => {
+      const red = await redRun({ environment: without('APPIMAGE') });
+      assert.match(red.text, /^preflight:app: FAILED at relaunch during a quit:\n {2}- expected the environment of the shell \(pid \d+\) to hold APPIMAGE, which the AppImage runtime sets, observed none$/m);
+      assertNoCard(red);
+    });
+
+    it('is red, saying what the system said, when the shell\'s environment cannot be read', async () => {
+      const red = await redRun({ environment: Object.assign(new Error('EACCES: permission denied'), { code: 'EACCES' }) });
+      assert.match(red.text, /^preflight:app: FAILED at relaunch during a quit:\n {2}- expected to read the AppImage runtime's variables from the environment of the shell \(pid \d+\), observed EACCES$/m);
+      assertNoCard(red);
+    });
+
+    it('is red, naming both folders, when APPDIR is not the folder the start learned', async () => {
+      const red = await redRun({ environment: (own) => ({ ...own, APPDIR: '/tmp/another/appimage_extracted_00' }) });
+      assert.match(red.text, new RegExp(`^preflight:app: FAILED at relaunch during a quit:\\n {2}- expected APPDIR in the environment of the shell \\(pid \\d+\\) to be the folder the app runs from, ${APP_DIR}, observed /tmp/another/appimage_extracted_00$`, 'm'));
+      assertNoCard(red);
+    });
+  });
+
+  describe('the launch of the unpacked app: the world\'s glue', () => {
+    const run = { exe: APPIMAGE };
+    const own = runEnvironments({ base: CONTAINER, platform: 'linux' }).launch(paths());
+    const unpacked = { program: '/tmp/José Müller/tmp/appimage_extracted_ab/AppRun', variables: { APPIMAGE, APPDIR: '/tmp/José Müller/tmp/appimage_extracted_ab', ARGV0: 'AIM.AppImage', OWD: '/w' } };
+    const ended = { timedOut: false, code: 0, ms: 5, output: '', smokeLines: [], engineLines: [] };
+
+    it('spawns <folder>/AppRun with no argument, the smoke\'s folder as its working folder, the launch environment with its own shell file and the four variables, and the limit; the record keeps the shell file', async () => {
+      const seen = [];
+      const made = await launchUnpacked({ run, own, unpacked, limitMs: 20_000, cwd: SMOKE_DIR, platform: 'linux', launch: (options) => { seen.push(options); return Promise.resolve(ended); } });
+      assert.equal(seen.length, 1);
+      assert.equal(seen[0].exe, unpacked.program);
+      assert.deepEqual(seen[0].args, []);
+      assert.equal(seen[0].cwd, SMOKE_DIR);
+      assert.equal(seen[0].limitMs, 20_000);
+      assert.equal(seen[0].platform, 'linux');
+      assert.equal(typeof seen[0].afterBound, 'function', 'a launch cut at its bound says where it was stuck, as every Linux launch does');
+      assert.deepEqual(seen[0].env, { ...own.env, ...unpacked.variables });
+      assert.equal(seen[0].env.AIM_DESKTOP_SMOKE, own.reportFile);
+      assert.equal(seen[0].env.APPIMAGE_EXTRACT_AND_RUN, '1');
+      assert.equal(seen[0].env.NO_CLEANUP, '1');
+      assert.equal(made.reportFile, own.reportFile);
+    });
+
+    it('the launch environment of every launch holds none of the four variables: the unpacked app gets them only from the running shell', () => {
+      for (const name of ['APPIMAGE', 'APPDIR', 'ARGV0', 'OWD']) assert.ok(!(name in own.env), name);
+    });
+
+    it('reads the four variables of a NUL-separated environ and nothing else of it (the smoke user\'s password is in it)', async () => {
+      const environ = ['PATH=/usr/bin', `AIM_PASSWORD=${own.env.AIM_PASSWORD}`, 'APPIMAGE=/x/AIM.AppImage', 'APPDIR=/tmp/a b/appimage_extracted_ab', 'ARGV0=AIM.AppImage', 'OWD=/w', ''].join('\0');
+      const read = await readRuntimeVariables({ pid: 77, io: { readFile: (file) => (file === '/proc/77/environ' ? Promise.resolve(environ) : Promise.reject(new Error(file))) } });
+      assert.deepEqual(read, { APPIMAGE: '/x/AIM.AppImage', APPDIR: '/tmp/a b/appimage_extracted_ab', ARGV0: 'AIM.AppImage', OWD: '/w' });
+      assert.ok(!JSON.stringify(read).includes(own.env.AIM_PASSWORD));
+    });
   });
 
   it('is red when the --quit with no AIM running says it writes the run\'s shell file, which only the run\'s app may write, naming the launch\'s own', async () => {

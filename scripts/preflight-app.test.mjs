@@ -584,6 +584,9 @@ function fakeWorld(fail = {}) {
         return what === 'quit' && !hadApp ? { ...outcome, ...(fail.bareResults ?? [])[bareAt - 1] } : outcome;
       });
     },
+    // Windows has no runtime and no unpacked app: the launch made while AIM stops is the run's program like every launch, and nothing is read of an environment.
+    runtimeVariables: () => { throw new Error('the Windows smoke reads no runtime variables'); },
+    launchUnpacked: () => { throw new Error('the Windows smoke launches no unpacked app'); },
     startQuit: () => {
       calls.push('start quit');
       webUp = false;
@@ -1079,6 +1082,15 @@ describe('runApp', () => {
   // launch, which ends by itself with exit 0 and starts nothing (one AIM); the old AIM ends with exit 0, and an app started after it loads signed in and reads the import the stop interrupted as failed (interrupted).
   describe('the relaunch during a quit', () => {
     const STEP = 'relaunch during a quit';
+
+    it('Windows: the launch made while AIM stops is the run\'s program, as every launch is: nothing is read of an environment, no unpacked app is launched, and the log line says nothing of one', async () => {
+      const { world, calls, logLines } = fakeWorld();
+      assert.equal(await runApp(world), 0, logLines.join('\n'));
+      assert.equal(calls.filter((c) => c === 'launch second').length, 2);
+      const said = logLines.find((l) => l.startsWith(`preflight:app: ${STEP}:`) && l.includes('loaded'));
+      assert.match(said, /and the launch made at once, \d+ ms later, was refused the single-instance lock/);
+      assert.doesNotMatch(logLines.join('\n'), /the program the AppImage had unpacked/);
+    });
 
     it('quits the running AIM while it imports, launches at once, and finds the launch acknowledged and ended by itself; the old AIM ends with exit 0 and the app started after it loads signed in; the job reads failed (interrupted)', async () => {
       const { world, calls, logLines } = fakeWorld();
