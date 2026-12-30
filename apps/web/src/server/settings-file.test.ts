@@ -896,7 +896,7 @@ describe('applying the ticked items', () => {
     const answer = (await (await apply(applyBody(file, { items: ['exporters:both'] }))).json()) as Answer;
     const why = 'D:\\Photos is not on this machine; //nas/backup is a network folder, which AIM did not look for (switch it on in Settings)';
     expect(answer.switched_off).toEqual([{ key: 'exporters:both', why }]);
-    expect(why.split(';')).toHaveLength(2);
+    expect(answer.switched_off[0]?.why.split(';')).toHaveLength(2);
   });
 
   it('keeps this machine’s keys for an item a file without keys replaces, and sets a key typed for a new item', async () => {

@@ -185,9 +185,9 @@ function presentAfter(list: FileList, ticks: Ticks, here: HereIds): { exporters:
 }
 
 /**
- * What a card's rules lose as the ticks stand: each name of a destination or transform that will not be here is taken out, and when that
- * leaves no destination the card copies nothing until one is set; after those lines, one says when its rules move or delete the files after
- * import. A card that cannot come in keeps the list's words on why; a card with no rules, or one already the same, has none. `ticks` are the
+ * What a card's rules lose as the ticks stand: one line names what the card no longer uses (each destination or transform that will not be
+ * here), and when that leaves no destination a second line says the card sends its files nowhere until one is picked; after those lines, one
+ * says when its rules move or delete the files after import. A card that cannot come in keeps the list's words on why; a card with no rules, or one already the same, has none. `ticks` are the
  * ticks in effect.
  */
 export function cardNotes(list: FileList, card: CardView, ticks: Ticks, here: HereIds): string[] {
