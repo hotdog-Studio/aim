@@ -269,8 +269,7 @@ def onHostTurn(String who, int waitMinutes, Closure body) {
             error "${who} did not get its turn on the shared host within ${waitMinutes} minutes: ${holder} still had it"
         }
         if (holder != null) {
-            def waitedSeconds = ((System.currentTimeMillis() - started) / 1000).intValue()
-            echo "the shared host: ${who} waited ${(waitedSeconds / 60).intValue()} min ${waitedSeconds % 60} s while ${holder} ran"
+            echo "the shared host: ${who} waited ${System.currentTimeMillis() - started} ms while ${holder} ran"
         }
         body()
     } finally {

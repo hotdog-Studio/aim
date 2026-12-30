@@ -1638,9 +1638,14 @@ describe('the shared host: the Linux desktop agent and the Windows desktop agent
     assert.equal(turnText.split('error "').length - 1, 1, 'one failure, and only for a real expiry');
   });
 
-  it('says one line, once it has the turn, when it had to wait: who waited, how long, and who ran meanwhile', () => {
-    assert.match(turnText, /if \(holder != null\) \{\s+def waitedSeconds = \(\(System\.currentTimeMillis\(\) - started\) \/ 1000\)\.intValue\(\)\s+echo "the shared host: \$\{who\} waited \$\{\(waitedSeconds \/ 60\)\.intValue\(\)\} min \$\{waitedSeconds % 60\} s while \$\{holder\} ran"\s+\}/);
+  it('says one line, once it has the turn, when it had to wait: who waited, how long (in milliseconds, as the pipeline\'s other waits are), and who ran meanwhile', () => {
+    assert.match(turnText, /if \(holder != null\) \{\s+echo "the shared host: \$\{who\} waited \$\{System\.currentTimeMillis\(\) - started\} ms while \$\{holder\} ran"\s+\}/);
     assert.equal(turnText.split('echo ').length - 1, 1);
+  });
+
+  it('uses no division, no remainder, no intValue and no intdiv: the pipeline runs in Jenkins\'s sandbox, and the file has no run-time precedent for those (only the long subtraction, multiplication and comparisons it already uses)', () => {
+    assert.doesNotMatch(turnText, /\/|%|\.intValue\(|intdiv/);
+    assert.ok(!turnText.includes('waitedSeconds'));
   });
 
   it('runs the wait, the failure, the line and the body inside ONE try, whose finally gives back the turn and the slot only when they are still this call\'s, so an abort anywhere leaves neither held and a turn is never taken from another holder', () => {
