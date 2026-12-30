@@ -2024,7 +2024,7 @@ components:
         label: {type: [string, 'null']}
         nickname: {type: [string, 'null']}
         rules: {type: [object, 'null'], description: 'The rules of the card as the file has them, whole; the page trims them again as the ticks change.'}
-        notes: {type: array, items: {type: string}, description: 'The names taken out of its rules and what follows, or why it cannot come in.'}
+        notes: {type: array, items: {type: string}, description: 'The names its rules no longer use and what follows, or why it cannot come in.'}
         tickable: {type: boolean}
         ticked: {type: boolean}
     SettingsFileList:

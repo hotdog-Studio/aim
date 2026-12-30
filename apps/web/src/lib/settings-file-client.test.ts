@@ -196,26 +196,26 @@ describe('the notes on a card, as the ticks stand', () => {
   it('name each destination or transform that will not be here, by the name the file gives it', () => {
     const list = listOf({ items: [NAS, RESTIC, HEIC] });
     const rules = { exporters: ['nas', 'restic', 'old'], transforms: ['heic'] };
-    expect(cardNotes(list, card({ id: 'A', rules }), ticksOf('exporters:nas'), here)).toEqual(['"Backup (restic)" and "HEIC to JPEG" are taken out of its rules']);
+    expect(cardNotes(list, card({ id: 'A', rules }), ticksOf('exporters:nas'), here)).toEqual(['no longer uses "Backup (restic)" and "HEIC to JPEG"']);
   });
 
-  it('add that it copies nothing here until set when no destination is left', () => {
+  it('add that it sends its files nowhere until you pick a destination when no destination is left', () => {
     const list = listOf({ items: [RESTIC] });
     const rules = { exporters: ['restic'] };
-    expect(cardNotes(list, card({ id: 'A', rules }), ticksOf(), here)).toEqual(['"Backup (restic)" is taken out of its rules', 'copies nothing here until set']);
+    expect(cardNotes(list, card({ id: 'A', rules }), ticksOf(), here)).toEqual(['no longer uses "Backup (restic)"', 'sends its files nowhere until you pick a destination']);
     expect(cardNotes(list, card({ id: 'A', rules }), ticksOf('exporters:restic'), here)).toEqual([]);
   });
 
   it('name an id the file holds no item for by the id, and an override of a name that is gone', () => {
     const rules = { exporters: ['old'], exporter_overrides: { ghost: { root: '/x' } } };
-    expect(cardNotes(listOf(), card({ id: 'A', rules }), ticksOf(), here)).toEqual(['"ghost" is taken out of its rules']);
+    expect(cardNotes(listOf(), card({ id: 'A', rules }), ticksOf(), here)).toEqual(['no longer uses "ghost"']);
   });
 
   it('count a transform of the same id as no help to a destination', () => {
     const list = listOf({ items: [HEIC] });
     expect(cardNotes(list, card({ id: 'A', rules: { exporters: ['heic'] } }), ticksOf('transforms:heic'), here)).toEqual([
-      '"HEIC to JPEG" is taken out of its rules',
-      'copies nothing here until set',
+      'no longer uses "HEIC to JPEG"',
+      'sends its files nowhere until you pick a destination',
     ]);
   });
 
@@ -223,7 +223,7 @@ describe('the notes on a card, as the ticks stand', () => {
     const clash = item({ list: 'exporters', id: 'old', name: 'A folder', idTaken: true });
     const list = listOf({ items: [clash] });
     const rules = { exporters: ['old'] };
-    expect(cardNotes(list, card({ id: 'A', rules }), ticksOf(), here)).toEqual(['"A folder" is taken out of its rules', 'copies nothing here until set']);
+    expect(cardNotes(list, card({ id: 'A', rules }), ticksOf(), here)).toEqual(['no longer uses "A folder"', 'sends its files nowhere until you pick a destination']);
     expect(cardNotes(list, card({ id: 'A', rules }), ticksOf('exporters:old'), here)).toEqual([]);
   });
 
@@ -234,14 +234,14 @@ describe('the notes on a card, as the ticks stand', () => {
     expect(lines({ exporters: ['restic'], after_import: 'move' })).toEqual(['moves its files to the done folder after import']);
     expect(lines({ after_import: 'keep' })).toEqual([]);
     expect(cardNotes(list, card({ id: 'A', rules: { exporters: ['restic', 'ghost'], after_import: 'delete' } }), ticksOf('exporters:restic'), here)).toEqual([
-      '"ghost" is taken out of its rules',
+      'no longer uses "ghost"',
       'deletes its files from the drop folder after import',
     ]);
     expect(cardNotes(list, card({ id: 'A', mark: 'same', rules: { after_import: 'delete' } }), ticksOf(), here)).toEqual([]);
   });
 
   it('keep the list’s own words on why a card cannot come in, and say nothing of a card with no rules or one already the same', () => {
-    const blocked = card({ id: 'A', mark: 'cannot_come_in', tickable: false, ticked: false, rules: { exporters: ['gone'] }, notes: ['cannot come in: rules refused', '"gone" is taken out of its rules'] });
+    const blocked = card({ id: 'A', mark: 'cannot_come_in', tickable: false, ticked: false, rules: { exporters: ['gone'] }, notes: ['cannot come in: rules refused', 'no longer uses "gone"'] });
     expect(cardNotes(listOf(), blocked, ticksOf(), here)).toEqual(['cannot come in: rules refused']);
     expect(cardNotes(listOf(), card({ id: 'B' }), ticksOf(), here)).toEqual([]);
     expect(cardNotes(listOf(), card({ id: 'C', mark: 'same', rules: { exporters: ['gone'] } }), ticksOf(), here)).toEqual([]);

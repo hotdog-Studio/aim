@@ -186,14 +186,14 @@ describe('<SettingsPage>', () => {
     cy.get('input[type=file]').selectFile({ contents: Cypress.Buffer.from('{}'), fileName: 'aim-settings.json' }, { force: true });
     cy.contains('dialog li', 'Loaded destination').find('input[type=checkbox]').uncheck();
     // This page has not got the destination, so the card's rules lose it.
-    cy.contains('dialog li', 'Body 1').should('contain.text', '"Loaded destination" is taken out of its rules');
+    cy.contains('dialog li', 'Body 1').should('contain.text', 'no longer uses "Loaded destination"');
     cy.contains('dialog button', 'Load 0 items and 1 card').click();
     cy.wait('@apply');
     cy.wait('@get');
     cy.contains('The settings changed meanwhile; here is the list again').should('be.visible');
     // The page read the document again: the destination is here now, so the card keeps its name for it.
     cy.get(section('Pipeline')).find('li[aria-label="Loaded destination"]').should('exist');
-    cy.contains('dialog li', 'Body 1').should('not.contain.text', 'is taken out of its rules');
+    cy.contains('dialog li', 'Body 1').should('not.contain.text', 'no longer uses');
   });
 
   it('lists what the worker repaired in the stored settings above the sections', () => {

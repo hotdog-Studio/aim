@@ -2,6 +2,7 @@
 
 import { useId, useState } from 'react';
 import type { ReactElement, SubmitEvent } from 'react';
+import { useDesktop } from '../../hooks/useDesktop.ts';
 import { api, errorMessages } from '../../lib/api.ts';
 import { downloadJson } from '../../lib/download.ts';
 import { passwordProblems } from '../../lib/settings-form.ts';
@@ -44,6 +45,8 @@ function SaveBody({ onClose, busy, onBusy }: Readonly<{ onClose(): void; busy: b
   const [error, setError] = useState<string>();
   const [saved, setSaved] = useState<SavedFile>();
   const plainHelp = useId();
+  // In the desktop app the system's Save dialog opens now, and cancelling it saves nothing; a browser starts its download at once.
+  const desktop = useDesktop();
 
   async function save(e: SubmitEvent<HTMLFormElement>): Promise<void> {
     e.preventDefault();
@@ -68,7 +71,7 @@ function SaveBody({ onClose, busy, onBusy }: Readonly<{ onClose(): void; busy: b
   if (saved !== undefined) {
     return (
       <div className="space-y-3">
-        <FocusedStatus>{`Saved as ${saved.name}`}</FocusedStatus>
+        <FocusedStatus>{desktop === undefined ? `Saved as ${saved.name}` : `Choose where to save ${saved.name} in the window that opens.`}</FocusedStatus>
         <LeftOut lines={saved.left_out_fields} why="These were left out of the file, because a link or a name can work as a password. Loading the file asks for them:" />
         <LeftOut lines={saved.left_out} why="These were left out of the file, because this AIM cannot describe their type:" />
         <div className="flex justify-end">

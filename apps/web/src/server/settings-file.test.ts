@@ -42,6 +42,7 @@ const plugins = [
   described('exporter', 'immich', z.object({ url: z.string(), api_key: z.string().min(1).meta({ secret: true }) })),
   described('exporter', 'restic', z.object({ repo: z.string().meta({ widget: 'dir' }), password: z.string().optional().meta({ secret: true }) })),
   described('exporter', 'folder', z.object({ root: z.string().meta({ widget: 'dir' }) })),
+  described('exporter', 'mirror', z.object({ root: z.string().meta({ widget: 'dir' }), repo: z.string().meta({ widget: 'dir' }) })),
   described('transformer', 'convert', z.object({ profile: z.string() })),
   described('notifier', 'webhook', z.object({ url: z.string(), headers: z.record(z.string(), z.string()).default({}).meta({ secret: true }) })),
   described('source', 'block', z.object({})),
@@ -561,9 +562,9 @@ describe('reading a file into a list', () => {
       mark: 'new',
       tickable: true,
       ticked: true,
-      notes: ['comes in switched off: \\\\nas\\photos is a network folder, which AIM did not look for; switch it on in Settings'],
+      notes: ['comes in switched off: \\\\nas\\photos is a network folder, which AIM did not look for (switch it on in Settings)'],
     });
-    expect(itemOf(list, 'exporters:share-b').notes).toEqual(['comes in switched off: //nas/photos is a network folder, which AIM did not look for; switch it on in Settings']);
+    expect(itemOf(list, 'exporters:share-b').notes).toEqual(['comes in switched off: //nas/photos is a network folder, which AIM did not look for (switch it on in Settings)']);
     expect(itemOf(list, 'exporters:share-c').notes).toHaveLength(1);
     // A drive path in the long form is on this machine.
     expect(itemOf(list, 'exporters:drive-d').notes).toEqual([]);
@@ -592,7 +593,7 @@ describe('reading a file into a list', () => {
     const item = itemOf(await listOf(file), 'sources:drop-net');
     expect(item.ticked).toBe(false);
     expect(item.notes).toEqual([
-      'comes in switched off: \\\\nas\\drop is a network folder, which AIM did not look for; switch it on in Settings',
+      'comes in switched off: \\\\nas\\drop is a network folder, which AIM did not look for (switch it on in Settings)',
       'deletes its files from the drop folder after import',
     ]);
   });
@@ -684,10 +685,10 @@ describe('reading a file into a list', () => {
     expect(byId('drop-old')).toMatchObject({ mark: 'replaces', tickable: true, ticked: false, notes: ['deletes its files from the drop folder after import'] });
   });
 
-  it('puts the note on a card after the names taken out of its rules', async () => {
+  it('puts the note on a card after what its rules no longer use', async () => {
     await startStub();
     const { file } = await scenario(docOf(), docOf(), { cards: [{ id: 'drop-x', nickname: 'X', rules: { exporters: ['ghost'], after_import: 'delete' } }] });
-    expect((await listOf(file)).cards[0]?.notes).toEqual(['"ghost" is taken out of its rules', 'copies nothing here until set', 'deletes its files from the drop folder after import']);
+    expect((await listOf(file)).cards[0]?.notes).toEqual(['no longer uses "ghost"', 'sends its files nowhere until you pick a destination', 'deletes its files from the drop folder after import']);
   });
 
   it('says the same of a new drop folder source, and starts it unticked; a source that keeps its files starts ticked', async () => {
@@ -716,7 +717,7 @@ describe('reading a file into a list', () => {
     expect(itemOf(list, 'sources:drop-b')).toMatchObject({ mark: 'same', tickable: false, notes: [] });
   });
 
-  it('says which names are taken out of a card’s rules, and that it copies nothing here until set', async () => {
+  it('says which names a card’s rules no longer use, and that it sends its files nowhere until you pick a destination', async () => {
     const s = await startStub();
     const old = exporter('old', 'gone', 'Old one', 1, { token: SECRET });
     const rules = { exporters: ['old'], transforms: ['ghost'] };
@@ -726,7 +727,7 @@ describe('reading a file into a list', () => {
     });
     s.calls.length = 0;
     const card = (await listOf(file, password)).cards[0];
-    expect(card?.notes).toEqual(['"Old one" and "ghost" are taken out of its rules', 'copies nothing here until set']);
+    expect(card?.notes).toEqual(['no longer uses "Old one" and "ghost"', 'sends its files nowhere until you pick a destination']);
     // The card's rules as the file has them, whole, so the browser can trim them again as the ticks change.
     expect(card?.rules).toEqual(rules);
     const trial = s.calls.find((call) => call.path === '/volumes/import')?.body as { cards: Array<{ rules: unknown }>; trial: boolean };
@@ -869,8 +870,8 @@ describe('applying the ticked items', () => {
     expect(res.status).toBe(200);
     const answer = (await res.json()) as Answer;
     expect(answer.switched_off).toEqual([
-      { key: 'exporters:nas', why: '\\\\nas\\moved is a network folder, which AIM did not look for; switch it on in Settings' },
-      { key: 'exporters:share-a', why: '//nas/photos is a network folder, which AIM did not look for; switch it on in Settings' },
+      { key: 'exporters:nas', why: '\\\\nas\\moved is a network folder, which AIM did not look for (switch it on in Settings)' },
+      { key: 'exporters:share-a', why: '//nas/photos is a network folder, which AIM did not look for (switch it on in Settings)' },
     ]);
     const stored = readStoredSettings(getDb()).exporters;
     expect(stored.find((item) => item.id === 'nas')).toMatchObject({ enabled: false, config: { root: '\\\\nas\\moved' } });
@@ -886,6 +887,16 @@ describe('applying the ticked items', () => {
     const answer = (await (await apply(applyBody(file, {}))).json()) as Answer;
     expect(answer.switched_off).toEqual([]);
     expect(rowIds('exporters')).not.toContain('share-a');
+  });
+
+  it('joins the two reasons of an item that names a folder that is not here and a network folder with the line’s only semicolon', async () => {
+    await startStub();
+    const both = exporter('both', 'mirror', 'Mirror', 6, { root: 'D:\\Photos', repo: '//nas/backup' });
+    const { file } = await scenario(docOf({ exporters: [immichHome, resticB, nas, both] }), docOf());
+    const answer = (await (await apply(applyBody(file, { items: ['exporters:both'] }))).json()) as Answer;
+    const why = 'D:\\Photos is not on this machine; //nas/backup is a network folder, which AIM did not look for (switch it on in Settings)';
+    expect(answer.switched_off).toEqual([{ key: 'exporters:both', why }]);
+    expect(why.split(';')).toHaveLength(2);
   });
 
   it('keeps this machine’s keys for an item a file without keys replaces, and sets a key typed for a new item', async () => {
@@ -985,7 +996,7 @@ describe('applying the ticked items', () => {
     expect(stored?.config).toEqual({ url: 'http://two.lan' });
   });
 
-  it('says what was left out: a secret that has no box, and a name taken out of a card’s rules', async () => {
+  it('says what was left out: a secret that has no box, and a name a card’s rules no longer use', async () => {
     await startStub();
     const hookTwo = { id: 'hook-2', type: 'webhook', name: 'Second phone', enabled: true, config: { url: 'http://two.lan', headers: { authorization: SECRET } } };
     const { file } = await scenario(docOf({ notifiers: [hook, hookTwo] }), docOf({ exporters: [immichHome] }), {
@@ -994,19 +1005,19 @@ describe('applying the ticked items', () => {
     const answer = (await (await apply(applyBody(file, { items: ['notifiers:hook-2'], cards: ['CARD'] }))).json()) as Answer;
     expect(answer.left_out).toEqual([
       { key: 'notifiers:hook-2', why: 'headers is not in the file; set it on the Settings page' },
-      { key: 'cards:CARD', why: '"Backup (restic)" is taken out of its rules' },
+      { key: 'cards:CARD', why: 'no longer uses "Backup (restic)"' },
     ]);
     const written = readStoredSettings(getDb());
     expect(written.notifiers.map((item) => item.id)).toContain('hook-2');
   });
 
-  it('says both lines of a card’s trimmed rules in its left-out reason, joined with a semicolon, when its last destination is taken out', async () => {
+  it('says both lines of a card’s trimmed rules in its left-out reason, joined with a semicolon, when its last destination is left out', async () => {
     await startStub();
     const { file } = await scenario(docOf({ exporters: [immichHome, resticB] }), docOf({ exporters: [immichHome] }), {
       cards: [{ id: 'CARD', nickname: 'Body', rules: { exporters: ['restic-b'] } }],
     });
     const answer = (await (await apply(applyBody(file, { cards: ['CARD'] }))).json()) as Answer;
-    expect(answer.left_out).toEqual([{ key: 'cards:CARD', why: '"Backup (restic)" is taken out of its rules; copies nothing here until set' }]);
+    expect(answer.left_out).toEqual([{ key: 'cards:CARD', why: 'no longer uses "Backup (restic)"; sends its files nowhere until you pick a destination' }]);
   });
 
   it('gives an item whose id is used here by an item of another type a new id, and the cards’ rules follow it', async () => {
@@ -1040,7 +1051,7 @@ describe('applying the ticked items', () => {
     const res = await apply(applyBody(file, { cards: ['CARD'] }, { password }));
     expect(res.status).toBe(200);
     const answer = (await res.json()) as Answer;
-    expect(answer.left_out).toEqual([{ key: 'cards:CARD', why: '"A folder" is taken out of its rules' }]);
+    expect(answer.left_out).toEqual([{ key: 'cards:CARD', why: 'no longer uses "A folder"' }]);
     const written = s.calls.at(-1)?.body as { cards: Array<{ rules: { exporters: string[] } }> };
     expect(written.cards[0]?.rules.exporters).toEqual(['immich-home']);
   }, 20_000);

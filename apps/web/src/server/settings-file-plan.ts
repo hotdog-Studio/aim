@@ -328,7 +328,7 @@ export async function trialCards(cards: readonly CardToWrite[], settings: AppSet
 
 export const unboxedNote = (path: string): string => `${path} is not in the file; set it on the Settings page`;
 
-/** What a card's trimming says: the names taken out of its rules, and what follows when that leaves it no destination. */
+/** What a card's trimming says: the names its rules no longer use, and what follows when that leaves it no destination. */
 export function trimNotes(ctx: Context, original: SettingsFileCard, written: CardToWrite): string[] {
   if (written.taken.length === 0) return [];
   const nameOf = (id: string): string => LISTS.flatMap((list) => instancesOf(ctx.opened.body.settings, list)).find((item) => item.id === id)?.name ?? id;

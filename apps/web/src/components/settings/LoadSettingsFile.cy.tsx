@@ -76,7 +76,7 @@ const APPLIED: ApplyAnswer = {
   switched_off: [{ key: 'exporters:nas', why: 'root is not on this machine' }],
   left_out: [
     { key: 'sources:reader', why: 'not on this system' },
-    { key: 'cards:A7', why: '"Backup (restic)" is taken out of its rules' },
+    { key: 'cards:A7', why: 'no longer uses "Backup (restic)"' },
   ],
   cards: { written: true, count: 3 },
 };
@@ -314,18 +314,18 @@ describe('<LoadSettingsFile> the list', () => {
     loadButton('Load 5 items and 0 cards').should('be.enabled');
   });
 
-  it('follows the ticks in a card’s note: a destination left out is taken out of its rules, and the card copies nothing until set', () => {
+  it('follows the ticks in a card’s note: a destination left out is one the card no longer uses, and the card sends its files nowhere until you pick one', () => {
     mountList();
     cy.contains('summary', 'See the cards').click();
-    cy.get(row('SONY_A7')).should('not.contain.text', 'is taken out of its rules');
+    cy.get(row('SONY_A7')).should('not.contain.text', 'no longer uses');
     tick('Backup (restic)').uncheck();
-    cy.get(row('SONY_A7')).should('contain.text', '"Backup (restic)" is taken out of its rules').and('contain.text', 'copies nothing here until set');
-    cy.get(row('SONY_A6')).should('contain.text', '"Backup (restic)" is taken out of its rules').and('not.contain.text', 'copies nothing here until set');
-    cy.get(row('Body 1')).should('not.contain.text', 'is taken out');
-    cy.contains('li', '3 new cards').should('contain.text', '2 with names taken out of their rules');
+    cy.get(row('SONY_A7')).should('contain.text', 'no longer uses "Backup (restic)"').and('contain.text', 'sends its files nowhere until you pick a destination');
+    cy.get(row('SONY_A6')).should('contain.text', 'no longer uses "Backup (restic)"').and('not.contain.text', 'sends its files nowhere until you pick a destination');
+    cy.get(row('Body 1')).should('not.contain.text', 'no longer uses');
+    cy.contains('li', '3 new cards').should('contain.text', '2 lose a destination or a transform from their rules');
     tick('Backup (restic)').check();
-    cy.get(row('SONY_A7')).should('not.contain.text', 'is taken out of its rules');
-    cy.contains('li', '3 new cards').should('not.contain.text', 'taken out of their rules');
+    cy.get(row('SONY_A7')).should('not.contain.text', 'no longer uses');
+    cy.contains('li', '3 new cards').should('not.contain.text', 'a destination or a transform');
   });
 
   it('says on a card that moves or deletes after import what happens to its files, starts it unticked, and counts such cards in the folded line', () => {
@@ -349,10 +349,10 @@ describe('<LoadSettingsFile> the list', () => {
   it('says the folded line’s count in the singular, and keeps the count of the names taken out apart', () => {
     const ftp = card({ id: 'drop-ftp', nickname: 'Camera FTP', rules: { after_import: 'delete' }, ticked: false });
     mountList({ ...LIST, cards: [A7, ftp] });
-    cy.contains('li', '2 new cards').should('contain.text', '1 moves or deletes its files after import').and('not.contain.text', 'taken out of their rules');
+    cy.contains('li', '2 new cards').should('contain.text', '1 moves or deletes its files after import').and('not.contain.text', 'a destination or a transform');
     cy.contains('summary', 'See the cards').click();
     tick('Backup (restic)').uncheck();
-    cy.contains('li', '2 new cards').should('contain.text', '1 with names taken out of their rules').and('contain.text', '1 moves or deletes its files after import');
+    cy.contains('li', '2 new cards').should('contain.text', '1 loses a destination or a transform from its rules').and('contain.text', '1 moves or deletes its files after import');
   });
 
   it('says on a source that deletes after import what happens to its files, and does not tick it', () => {
@@ -378,11 +378,11 @@ describe('<LoadSettingsFile> the list', () => {
       list: 'exporters',
       id: 'share',
       name: 'Photo share',
-      notes: ['comes in switched off: \\\\nas\\photos is a network folder, which AIM did not look for; switch it on in Settings'],
+      notes: ['comes in switched off: \\\\nas\\photos is a network folder, which AIM did not look for (switch it on in Settings)'],
       values: { root: '\\\\nas\\photos' },
     });
     mountList({ ...LIST, items: [share], cards: [] });
-    cy.get(row('Photo share')).should('contain.text', 'is a network folder, which AIM did not look for; switch it on in Settings');
+    cy.get(row('Photo share')).should('contain.text', 'is a network folder, which AIM did not look for (switch it on in Settings)');
     tick('Photo share').should('be.checked');
   });
 
@@ -390,7 +390,7 @@ describe('<LoadSettingsFile> the list', () => {
     mountList();
     cy.contains('summary', 'See the cards').click();
     tick('Backup (restic)').uncheck();
-    cy.get(row('SONY_A6')).should('contain.text', '"Backup (restic)" is taken out of its rules').and('not.contain.text', 'old-here');
+    cy.get(row('SONY_A6')).should('contain.text', 'no longer uses "Backup (restic)"').and('not.contain.text', 'old-here');
   });
 
   it('shows the list’s own words on a card that cannot come in', () => {
@@ -437,7 +437,7 @@ describe('<LoadSettingsFile> loading', () => {
     cy.contains('li', '3 cards').should('exist');
     cy.contains('li', 'NAS folder: root is not on this machine').should('be.visible');
     cy.contains('li', 'Card reader: not on this system').should('be.visible');
-    cy.contains('li', 'SONY_A7: "Backup (restic)" is taken out of its rules').should('be.visible');
+    cy.contains('li', 'SONY_A7: no longer uses "Backup (restic)"').should('be.visible');
     cy.get('@loaded').should('have.been.calledOnce');
     cy.contains('h4', 'Destinations').should('not.exist');
     // The Load button went with the list: the focus is on the line that says it is done.

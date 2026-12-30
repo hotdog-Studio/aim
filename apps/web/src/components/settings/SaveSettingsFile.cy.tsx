@@ -1,3 +1,4 @@
+import { installBridge, removeBridge } from '../../../cypress/support/desktop-bridge.ts';
 import { pressEscape } from '../../../cypress/support/escape.ts';
 import { downloadJson } from '../../lib/download.ts';
 import { SaveSettingsFile } from './SaveSettingsFile.tsx';
@@ -28,6 +29,7 @@ function typePasswords(first: string, second: string): void {
 
 describe('<SaveSettingsFile>', () => {
   beforeEach(() => {
+    removeBridge();
     cy.intercept(POST, { body: { name: NAME, file: FILE, left_out: [], left_out_fields: [] } }).as('save');
   });
 
@@ -89,6 +91,26 @@ describe('<SaveSettingsFile>', () => {
     cy.contains('button', 'Save').click();
     cy.contains(`Saved as ${NAME}`).should('be.visible');
     cy.focused().should('have.text', `Saved as ${NAME}`);
+  });
+
+  it('in the desktop app says to choose where to save, in the window that opens, and not that it is saved', () => {
+    installBridge();
+    stubDownload();
+    mountWindow();
+    cy.contains('button', 'Save').click();
+    cy.contains(`Choose where to save ${NAME} in the window that opens.`).should('be.visible');
+    cy.focused().should('have.text', `Choose where to save ${NAME} in the window that opens.`);
+    cy.contains('Saved as').should('not.exist');
+    cy.contains('dialog button', 'Close').click();
+    cy.get('@close').should('have.been.calledOnce');
+  });
+
+  it('in a browser, where the download starts at once, keeps saying it is saved', () => {
+    stubDownload();
+    mountWindow();
+    cy.contains('button', 'Save').click();
+    cy.contains(`Saved as ${NAME}`).should('be.visible');
+    cy.contains('Choose where to save').should('not.exist');
   });
 
   it('saves with keys with the password, once it is long enough and typed twice', () => {

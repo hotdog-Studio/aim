@@ -4,7 +4,7 @@ import { Fragment, useId } from 'react';
 import type { ReactElement, ReactNode } from 'react';
 import { CARD_MARK_TEXT, ITEM_GROUPS, MARK_TEXT, canTick, cardName, cardNotes, rowLines } from '../../lib/settings-file-client.ts';
 import type { HereIds, Ticks, Typed } from '../../lib/settings-file-client.ts';
-import { GENERAL_KEY, PROBLEM, isAfterImportLine, movingCardsLine, problemLines } from '../../lib/settings-file-notes.ts';
+import { GENERAL_KEY, PROBLEM, isAfterImportLine, movingCardsLine, problemLines, trimmedCardsLine } from '../../lib/settings-file-notes.ts';
 import type { CardView, FileList, ItemView } from '../../server/settings-file-list.ts';
 import { Details } from '../ui/Details.tsx';
 import { Field } from '../ui/Field.tsx';
@@ -237,7 +237,7 @@ function NewCards({
   const count = ids.filter((id) => ticks.cards.has(id)).length;
   const trimmed = cards.filter((card) => (notes[card.id] ?? []).some((line) => !isAfterImportLine(line))).length;
   const removing = cards.filter((card) => (notes[card.id] ?? []).some((line) => isAfterImportLine(line))).length;
-  const lines = [...(trimmed === 0 ? [] : [`${trimmed} with names taken out of their rules`]), ...(removing === 0 ? [] : [movingCardsLine(removing)])];
+  const lines = [...(trimmed === 0 ? [] : [trimmedCardsLine(trimmed)]), ...(removing === 0 ? [] : [movingCardsLine(removing)])];
   return (
     <li aria-label={label} className="space-y-1 py-1.5">
       <RowHead name={label} mark="" tick={{ checked: count === ids.length, mixed: count > 0 && count < ids.length, disabled: false, onChange: (on) => onTickCards(ids, on) }} />
