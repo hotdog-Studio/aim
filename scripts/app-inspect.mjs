@@ -255,7 +255,7 @@ export async function readRuntimeVariables({ pid, io = linuxIo }) {
 }
 
 /** What the system said (`error.code`, else the message), for a sentence. */
-const whyNot = (error) => error?.code ?? (error instanceof Error ? error.message : String(error));
+export const whyNot = (error) => error?.code ?? (error instanceof Error ? error.message : String(error));
 
 /**
  * What /proc says of one process: the row `parseInspection` has (`{ pid, name, path, commandLine, readable, error, holdsSecretVariable, secretInVariables, secretInCommandLine }`) and

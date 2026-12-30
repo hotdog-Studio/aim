@@ -155,6 +155,14 @@ describe('the launch made while AIM stops, by system', () => {
     await assert.rejects(readOn(Object.assign(new Error('EACCES: permission denied'), { code: 'EACCES' })).read, /^Error: relaunch during a quit:\n {2}- expected to read the AppImage runtime's variables from the environment of the shell \(pid 11\), observed EACCES$/);
   });
 
+  it('Linux: ends the read of an unreadable environment itself, whatever its demand does', async () => {
+    const said = [];
+    const quiet = (step, problems) => said.push(...problems);
+    const unreadable = Object.assign(new Error('EACCES: permission denied'), { code: 'EACCES' });
+    assert.equal(await readOn(unreadable, { demand: quiet }).read, undefined);
+    assert.deepEqual(said, ["expected to read the AppImage runtime's variables from the environment of the shell (pid 11), observed EACCES"]);
+  });
+
   it('Linux: fails when the shell is not among the processes of the app', async () => {
     await assert.rejects(readOn({ ...VARIABLES }, { tree: [RUNTIME] }).read, /^Error: relaunch during a quit: expected the shell \(the runtime's child that runs the program aim\) among the app's processes, observed /);
   });

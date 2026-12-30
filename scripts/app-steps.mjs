@@ -6,6 +6,7 @@
 // rename (a Node renames its own threads, and its title). The Linux functions are pure over the records `list()` gives (`pid`, `ppid`, `name`, `exe`).
 import { FAKE_PROGRAMS, appDirOfExe, appPlaces, shellOf, unpackedLaunchProblems } from './app-linux.mjs';
 import { PROGRAM_NAME, appImageProblems, buildProblems, cardsProblems, extractedFolderProblems, fuseProblems, leftAfterKillProblems, manifestProblems, markerProblems, sandboxProblems, sandboxRunProblems, sandboxSummary, trayProblems } from './app-checks.mjs';
+import { whyNot } from './app-inspect.mjs';
 import { describeAll } from './preflight-native.mjs';
 
 const json = (value) => JSON.stringify(value);
@@ -101,7 +102,9 @@ const LINUX_WHILE_STOPPING = {
     try {
       variables = await d.runtimeVariables(shell.pid);
     } catch (error) {
-      demand(step, [`expected to read the AppImage runtime's variables from the environment of the shell (pid ${shell.pid}), observed ${error?.code ?? (error instanceof Error ? error.message : String(error))}`]);
+      demand(step, [`expected to read the AppImage runtime's variables from the environment of the shell (pid ${shell.pid}), observed ${whyNot(error)}`]);
+      // `demand` ends the run with these problems; the read does not go on without variables whatever `demand` is.
+      return undefined;
     }
     const { problems, program } = unpackedLaunchProblems({ variables, appDir: run.appDir, pid: shell.pid });
     demand(step, problems);
