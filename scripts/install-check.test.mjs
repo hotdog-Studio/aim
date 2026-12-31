@@ -682,19 +682,19 @@ describe('what is judged of a drive', () => {
   it('names a tree that does not start as it should (an upgrade must open with dnglab unticked), one that was not changed, and a page without its heading', () => {
     const lines = goodNewLines({ treeAfter: [] });
     const problems = driveProblems(parseDriveResult(resultText(...lines)), DRIVES.new, EXPECTED).join('\n');
-    assert.match(problems, /after the click: 'dnglab' is ticked, should be unticked/);
-    assert.match(driveProblems(parseDriveResult(resultText(...goodNewLines())), DRIVES.upgrade, EXPECTED).join('\n'), /before the click: 'dnglab' is ticked, should be unticked/);
-    assert.match(driveProblems(parseDriveResult(resultText(...goodNewLines({ treeBefore: [] }))), DRIVES.new, EXPECTED).join('\n'), /before the click: 'Desktop shortcut' is ticked, should be unticked/, 'a first install opens with the Desktop shortcut line unticked');
-    assert.match(driveProblems(parseDriveResult(resultText(...goodNewLines({ treeAfter: ['dnglab', 'desktop'] }))), DRIVES.new, EXPECTED).join('\n'), /after the click: 'Desktop shortcut' is unticked, should be ticked/, 'ticking the line must have taken');
+    assert.match(problems, /as it was left: 'dnglab' is ticked, should be unticked/);
+    assert.match(driveProblems(parseDriveResult(resultText(...goodNewLines())), DRIVES.upgrade, EXPECTED).join('\n'), /as it opened: 'dnglab' is ticked, should be unticked/);
+    assert.match(driveProblems(parseDriveResult(resultText(...goodNewLines({ treeBefore: [] }))), DRIVES.new, EXPECTED).join('\n'), /as it opened: 'Desktop shortcut' is ticked, should be unticked/, 'a first install opens with the Desktop shortcut line unticked');
+    assert.match(driveProblems(parseDriveResult(resultText(...goodNewLines({ treeAfter: ['dnglab', 'desktop'] }))), DRIVES.new, EXPECTED).join('\n'), /as it was left: 'Desktop shortcut' is unticked, should be ticked/, 'ticking the line must have taken');
     const noHeading = goodNewLines().filter((line) => line[0] !== 'static' || line[1] !== 'finish');
     assert.match(driveProblems(parseDriveResult(resultText(...noHeading)), DRIVES.new, EXPECTED).join('\n'), /finish page does not show its heading/);
   });
 
   it('names a Finish page whose boxes start or end wrong', () => {
     const lines = goodNewLines().map((line) => (line[0] === 'box' && line[1] === 'before' && line[2] === 'Start when I sign in' ? ['box', 'before', line[2], 1] : line));
-    assert.match(driveProblems(parseDriveResult(resultText(...lines)), DRIVES.new, EXPECTED).join('\n'), /on the Finish page before the click: 'Start when I sign in' is ticked, should be unticked/);
+    assert.match(driveProblems(parseDriveResult(resultText(...lines)), DRIVES.new, EXPECTED).join('\n'), /on the Finish page as it opened: 'Start when I sign in' is ticked, should be unticked/);
     const after = goodNewLines().map((line) => (line[0] === 'box' && line[1] === 'after' && line[2] === 'Run AIM' ? ['box', 'after', line[2], 0] : line));
-    assert.match(driveProblems(parseDriveResult(resultText(...after)), DRIVES.new, EXPECTED).join('\n'), /on the Finish page after the click: 'Run AIM' is unticked, should be ticked/);
+    assert.match(driveProblems(parseDriveResult(resultText(...after)), DRIVES.new, EXPECTED).join('\n'), /on the Finish page as it was left: 'Run AIM' is unticked, should be ticked/);
   });
 
   it('names an empty description, and a description box that was never found', () => {
@@ -1897,10 +1897,10 @@ describe('the whole check', () => {
   it('fails at the new install when the page opens with the Desktop shortcut line ticked, and when the upgrade opens with it unticked although the shortcut is there', async () => {
     const ticked = makeWorld({ driveText: (kind, lines) => (kind === 'new' ? lines.map((line) => (line[0] === 'tree' && line[1] === 'before' && line[4] === 'Desktop shortcut' ? ['tree', 'before', line[2], 2, line[4]] : line)) : lines) });
     assert.equal(await runInstallCheck(ticked.deps), 1);
-    assert.match(joined(ticked.world), /new install: the drive': on the components page before the click: 'Desktop shortcut' is ticked, should be unticked/);
+    assert.match(joined(ticked.world), /new install: the drive': on the components page as it opened: 'Desktop shortcut' is ticked, should be unticked/);
     const unticked = makeWorld({ driveText: (kind, lines) => (kind === 'upgrade' ? lines.map((line) => (line[0] === 'tree' && line[1] === 'before' && line[4] === 'Desktop shortcut' ? ['tree', 'before', line[2], 1, line[4]] : line)) : lines) });
     assert.equal(await runInstallCheck(unticked.deps), 1);
-    assert.match(joined(unticked.world), /upgrade: the drive': on the components page before the click: 'Desktop shortcut' is unticked, should be ticked/);
+    assert.match(joined(unticked.world), /upgrade: the drive': on the components page as it opened: 'Desktop shortcut' is unticked, should be ticked/);
   });
 
   it('removes a desktop shortcut an earlier failed check left, says so, and goes on', async () => {

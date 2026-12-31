@@ -578,12 +578,12 @@ export function driveProblems(result, drive, expected) {
   return [
     ...recorded,
     ...staticsProblems('components', result.statics.components),
-    ...prefixed('on the components page before the click: ', treeProblems(result.tree.before, expected, drive.treeBefore)),
+    ...prefixed('on the components page as it opened: ', treeProblems(result.tree.before, expected, drive.treeBefore)),
     ...prefixed('on the components page: ', descriptionProblems(labelled, count)),
-    ...prefixed('on the components page after the click: ', treeProblems(result.tree.after, expected, drive.treeAfter)),
+    ...prefixed('on the components page as it was left: ', treeProblems(result.tree.after, expected, drive.treeAfter)),
     ...staticsProblems('finish', result.statics.finish),
-    ...prefixed('on the Finish page before the click: ', finishProblems(result.boxes.before, drive.finishBefore)),
-    ...prefixed('on the Finish page after the click: ', finishProblems(result.boxes.after, drive.finishAfter)),
+    ...prefixed('on the Finish page as it opened: ', finishProblems(result.boxes.before, drive.finishBefore)),
+    ...prefixed('on the Finish page as it was left: ', finishProblems(result.boxes.after, drive.finishAfter)),
     ...(result.closed === undefined ? ['the installer window did not close after Finish'] : []),
   ];
 }
