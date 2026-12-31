@@ -284,6 +284,20 @@ describe('THIRD-PARTY-NOTICES.md of this checkout', () => {
 
 describe('the licence of the project itself', () => {
   const read = (file) => readFileSync(path.join(root, file), 'utf8');
+  const SITE_NAME = /hotdog[ .]?studio/i;
+  const PRODUCT_PAGE_LINE = 'Product page, with screenshots: [hotdog.studio/projects/aim](https://hotdog.studio/projects/aim).';
+
+  // The site's name must never stand as the holder of the licence, an author or a contact. One thing is allowed: the readme's link to
+  // the product page, as the whole of a line of its own, once. It is an address and names no holder, author or contact. The name
+  // anywhere else in the readme (another line, another address of the site, the same address inside a sentence, a second copy of the
+  // line) and anywhere in any other file still fails.
+  /** Whether `text`, the content of `file`, names the site where it must not. @returns {boolean} */
+  const namesTheSite = (file, text) => {
+    if (file !== 'README.md') return SITE_NAME.test(text);
+    const lines = text.split('\n');
+    const others = lines.filter((line) => line !== PRODUCT_PAGE_LINE);
+    return lines.length - others.length > 1 || SITE_NAME.test(others.join('\n'));
+  };
 
   it('is MIT, held by Thomas Southcott', () => {
     assert.ok(read('LICENSE').startsWith('MIT License\n\nCopyright (c) 2026 Thomas Southcott\n'));
@@ -299,7 +313,18 @@ describe('the licence of the project itself', () => {
     const templates = readdirSync(path.join(root, '.github', 'ISSUE_TEMPLATE')).map((f) => `.github/ISSUE_TEMPLATE/${f}`);
     const files = ['LICENSE', 'README.md', 'CONTRIBUTING.md', 'CODE_OF_CONDUCT.md', 'SECURITY.md', 'CHANGELOG.md', 'THIRD-PARTY-NOTICES.md', 'docs/architecture.md', '.github/pull_request_template.md', ...templates];
     // The GitHub organisation's name inside an address is allowed (it spells `hotdog-Studio`, with a hyphen); a holder, author or contact is not.
-    for (const file of files) assert.doesNotMatch(read(file), /hotdog[ .]?studio/i, file);
+    for (const file of files) assert.equal(namesTheSite(file, read(file)), false, file);
+  });
+
+  it('lets the readme link to the product page once, and nothing else name the site', () => {
+    const holder = 'Copyright (c) 2026 hotdog.studio';
+    const readme = (...lines) => lines.join('\n');
+    assert.equal(namesTheSite('README.md', readme('# AIM', '', PRODUCT_PAGE_LINE, '', '## Platforms')), false);
+    assert.equal(namesTheSite('README.md', readme(PRODUCT_PAGE_LINE, holder)), true);
+    assert.equal(namesTheSite('README.md', readme(PRODUCT_PAGE_LINE, '', PRODUCT_PAGE_LINE)), true);
+    assert.equal(namesTheSite('README.md', readme('[hotdog.studio/projects/other](https://hotdog.studio/projects/other).')), true);
+    assert.equal(namesTheSite('README.md', readme(`See the ${PRODUCT_PAGE_LINE}`)), true);
+    assert.equal(namesTheSite('LICENSE', readme(PRODUCT_PAGE_LINE)), true);
   });
 });
 

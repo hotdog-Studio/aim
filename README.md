@@ -8,6 +8,8 @@ through dnglab). Its web UI shows each import live, keeps a catalogue of past im
 look, and a Notifications page keeps a history of finished imports, problems and system errors, with or without a push notifier.
 A set-up (the settings and what is set on each card) can be saved to a file and loaded on another AIM, with or without its passwords and keys: [Copying a set-up to another AIM](docs/operations.md#copying-a-set-up-to-another-aim).
 
+Product page, with screenshots: [hotdog.studio/projects/aim](https://hotdog.studio/projects/aim).
+
 ## Platforms
 
 | Platform | How | Status |
