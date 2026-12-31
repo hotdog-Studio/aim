@@ -660,7 +660,7 @@ A preflight is a local run of what Jenkins will run, from the same commands.
 
 The project's own CI runs the `Jenkinsfile` on every push to every branch: install, lint, typecheck, the script tests, the Vitest suites
 with a coverage gate, the real-tool lane, the loop stage (where the agent allows it), the image build, the component and end-to-end
-suites, and a static-analysis scan with a quality gate. A build of `main` also builds the Linux arm64 image and the Windows app on their own build agents,
+suites, and a static-analysis scan with a quality gate. A build of `main` also builds the Linux arm64 image, the Windows app and the two Linux AppImages on build agents of their platforms,
 tags the release, and publishes the GitHub release ([versioning.md](versioning.md)). The CI is the maintainer's private
 infrastructure; a contributor's pull request is checked by the same commands you run locally, so `corepack pnpm preflight`
 (or at least `lint`, `typecheck`, `test:scripts` and `test:ci`) green on your machine is what the maintainer's CI will ask of it too.

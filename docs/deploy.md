@@ -340,7 +340,7 @@ AIM now also runs natively on Windows ([Windows](#windows)). On a Linux install 
 
 ## The two images
 
-Every release of `main` builds two images of the same commit and version, the Linux x64 one and the Linux arm64 one, and a release of a sprint branch builds the linux/amd64 image only (a branch build can ask for the arm64 image and the Windows app with the build parameter `BUILD_PLATFORMS`). From `1.19.29` the CI publishes both to GitHub's container registry as `ghcr.io/hotdog-studio/aim`, in one multi-platform tag, and you can also build the image from the repository's `Dockerfile` (`docker build -t aim .`). The maintainer's CI keeps its own private registry as well, with tags of its own ([versioning.md](versioning.md)); you do not need it. On Windows, AIM runs natively ([Windows](#windows)); Docker on Windows is the Linux image, in Docker Desktop's Linux mode.
+Every release of `main` builds two images of the same commit and version, the Linux x64 one and the Linux arm64 one, and a release of a sprint branch builds the linux/amd64 image only (a branch build can ask for the arm64 image, the Windows app and the two Linux AppImages with the build parameter `BUILD_PLATFORMS`). From `1.19.29` the CI publishes both to GitHub's container registry as `ghcr.io/hotdog-studio/aim`, in one multi-platform tag, and you can also build the image from the repository's `Dockerfile` (`docker build -t aim .`). The maintainer's CI keeps its own private registry as well, with tags of its own ([versioning.md](versioning.md)); you do not need it. On Windows, AIM runs natively ([Windows](#windows)); Docker on Windows is the Linux image, in Docker Desktop's Linux mode.
 
 | Image | Pull it | Build it yourself | Status |
 | --- | --- | --- | --- |

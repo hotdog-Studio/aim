@@ -6,6 +6,8 @@
 // The docs' own links count too: every Markdown link with an anchor, `(#x)` or `(path.md#x)`, in the pages of the wiki, the README and the release notes must reach a heading of its target.
 //
 // The changelog's link lines count too: a section headed "released up to" a version has a link line that compares up to that version, and the Unreleased link starts at the version of the first such section, which is the newest. A heading that says "released up to" in another form is a problem too.
+//
+// Six sentences of the manuals are held to what the code does on both desktop systems: what a platform build makes (the pipeline's AppImage stages), who sets the parent link, who opens the system's dialogs and whose window is signed in by itself.
 
 import assert from 'node:assert/strict';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
@@ -335,5 +337,30 @@ describe("the changelog's sections and its link lines", () => {
 
   it('holds for the changelog: each "released up to" heading and its link line name one version, and Unreleased starts at the newest', () => {
     assert.deepEqual(changelogLinkProblems(read('CHANGELOG.md')), []);
+  });
+});
+
+describe('the manuals name both desktop apps where the one shell does the same on both, and every platform artefact a platform build makes', () => {
+  const appImageStages = ["stage('AppImage: x64')", "stage('AppImage: arm64')"];
+
+  it('says that a build of main, and a branch build that asks for the platform work, also make the two Linux AppImages (the pipeline has their stages)', () => {
+    const pipeline = read('Jenkinsfile');
+    for (const stage of appImageStages) assert.ok(pipeline.includes(stage), `the pipeline has ${stage}`);
+    assert.ok(read('docs/testing.md').includes('also builds the Linux arm64 image, the Windows app and the two Linux AppImages on build agents of their platforms,'), 'docs/testing.md, how CI checks a change');
+    assert.ok(read('docs/deploy.md').includes('(a branch build can ask for the arm64 image, the Windows app and the two Linux AppImages with the build parameter `BUILD_PLATFORMS`)'), 'docs/deploy.md, the images of a release');
+  });
+
+  it('says that the desktop apps, not the Windows one alone, set the parent link, offer the system\'s folder and file dialogs and sign their own window in', () => {
+    assert.ok(read('apps/desktop/src/server.ts').includes("AIM_PARENT_LINK: 'stdin'"), 'the one shell of both apps sets the parent link');
+    assert.match(read('apps/desktop/src/pickers.ts'), /win32: [^\n]*linux: /, 'the pickers know both systems');
+    const operations = read('docs/operations.md');
+    const plugins = read('docs/plugins.md');
+    assert.ok(operations.includes('(`AIM_PARENT_LINK=stdin`, set by the desktop apps; [deploy.md](deploy.md#the-desktop-switches))'), 'docs/operations.md, the stop under a parent');
+    assert.ok(operations.includes("- In a desktop app's own window (Windows: [deploy.md](deploy.md#the-desktop-app); Linux: [deploy.md](deploy.md#the-linux-desktop-app)) the window is signed in by itself"), 'docs/operations.md, the account section in the window');
+    assert.ok(plugins.includes("In the desktop apps (Windows and Linux) it is the text input and a **Choose…** button that opens the system's folder dialog"), 'docs/plugins.md, the folder field');
+    assert.ok(plugins.includes("In the desktop apps (Windows and Linux) it is the text input and a **Choose…** button that opens the system's file dialog"), 'docs/plugins.md, the file field');
+    for (const [name, text] of [['docs/operations.md', operations], ['docs/plugins.md', plugins]]) {
+      for (const old of ["In the Windows desktop app's own window", 'set by the Windows desktop app', 'In the Windows desktop app it is']) assert.ok(!text.includes(old), `${name} no longer says "${old}"`);
+    }
   });
 });
