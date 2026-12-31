@@ -5,7 +5,7 @@
 //
 // The docs' own links count too: every Markdown link with an anchor, `(#x)` or `(path.md#x)`, in the pages of the wiki, the README and the release notes must reach a heading of its target.
 //
-// The changelog's link lines count too: a section headed "released up to" a version has a link line that compares up to that version, and the Unreleased link starts at the newest such version.
+// The changelog's link lines count too: a section headed "released up to" a version has a link line that compares up to that version, and the Unreleased link starts at the version of the first such section, which is the newest. A heading that says "released up to" in another form is a problem too.
 
 import assert from 'node:assert/strict';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
@@ -153,14 +153,23 @@ function problemsOf(file, text) {
 
 /**
  * Where the changelog's sections and the link lines at its end disagree. A section headed "released up to" a version has a link
- * line that compares up to that version, and the Unreleased link starts at the version the first such section names.
+ * line that compares up to that version, and the Unreleased link starts at the version of the first such section, which is the
+ * newest: the sections go from new to old. A heading that says "released up to" in another form than
+ * "## [name] - released up to `v1.2.3`" is a problem too, because nothing could be asked of it.
  */
 function changelogLinkProblems(markdown) {
   const links = new Map([...markdown.matchAll(/^\[([^\]\n]+)\]: (\S+)$/gm)].map((match) => [match[1], match[2]]));
-  const released = [...markdown.matchAll(/^## \[([^\]\n]+)\] - released up to `(v[0-9.]+)`$/gm)].map((match) => ({ name: match[1], version: match[2] }));
-  const problems = released
-    .filter(({ name, version }) => !(links.get(name) ?? '').endsWith(`...${version}`))
-    .map(({ name, version }) => `the section [${name}] is released up to ${version}, and its link line does not end at that version`);
+  const headings = markdown
+    .split('\n')
+    .filter((line) => line.startsWith('## ') && line.includes('released up to'))
+    .map((line) => ({ line, parts: /^## \[([^\]\n]+)\] - released up to `(v[0-9.]+)`$/.exec(line) }));
+  const released = headings.filter(({ parts }) => parts !== null).map(({ parts }) => ({ name: parts[1], version: parts[2] }));
+  const problems = [
+    ...headings.filter(({ parts }) => parts === null).map(({ line }) => `the heading "${line}" says "released up to" in another form than: ## [name] - released up to \`v1.2.3\``),
+    ...released
+      .filter(({ name, version }) => !(links.get(name) ?? '').endsWith(`...${version}`))
+      .map(({ name, version }) => `the section [${name}] is released up to ${version}, and its link line does not end at that version`),
+  ];
   const newest = released[0]?.version;
   if (newest !== undefined && !(links.get('Unreleased') ?? '').endsWith(`/compare/${newest}...HEAD`)) {
     problems.push(`the Unreleased link does not start at ${newest}`);
@@ -302,7 +311,7 @@ describe("the changelog's sections and its link lines", () => {
   const section = '[2.1.x]: https://example.org/compare/v2.0.9...v2.1.4';
   const behind = 'the section [2.1.x] is released up to v2.1.4, and its link line does not end at that version';
 
-  it('finds a released section whose link line is missing or ends at another version, and an Unreleased link that starts elsewhere', () => {
+  it('finds a released section whose link line is missing or ends at another version, and an Unreleased link that is missing or starts elsewhere', () => {
     assert.deepEqual(changelogLinkProblems(page(heading, unreleased, section)), []);
     assert.deepEqual(changelogLinkProblems(page(heading, unreleased)), [behind]);
     assert.deepEqual(changelogLinkProblems(page(heading, unreleased, '[2.1.x]: https://example.org/compare/v2.0.9...v2.1.3')), [behind]);
@@ -314,6 +323,14 @@ describe("the changelog's sections and its link lines", () => {
   it('asks nothing of a section whose heading names no version: one with a date, or one that is not released', () => {
     assert.deepEqual(changelogLinkProblems(page('## [2.1.x] - 2026-01-01', '[Unreleased]: https://example.org/compare/v1.0.0...HEAD')), []);
     assert.deepEqual(changelogLinkProblems(page('## [2.1.x] - not released yet')), []);
+  });
+
+  it('finds a heading that says "released up to" in another form, because nothing could be asked of it', () => {
+    const otherForm = (line) => [`the heading "${line}" says "released up to" in another form than: ## [name] - released up to \`v1.2.3\``];
+    assert.deepEqual(changelogLinkProblems(page('## [2.1.x] - released up to v2.1.4', unreleased, section)), otherForm('## [2.1.x] - released up to v2.1.4'));
+    assert.deepEqual(changelogLinkProblems(page('## [2.1.x] - released up to `v2.1.4` ', unreleased, section)), otherForm('## [2.1.x] - released up to `v2.1.4` '));
+    assert.deepEqual(changelogLinkProblems(page('## 2.1.x, released up to `v2.1.4`', unreleased, section)), otherForm('## 2.1.x, released up to `v2.1.4`'));
+    assert.deepEqual(changelogLinkProblems(page(`${heading}\n\n## [2.0.x] - released up to 2.0.9`, unreleased, section)), otherForm('## [2.0.x] - released up to 2.0.9'));
   });
 
   it('holds for the changelog: each "released up to" heading and its link line name one version, and Unreleased starts at the newest', () => {
