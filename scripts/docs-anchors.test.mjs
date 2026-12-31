@@ -4,6 +4,8 @@
 // is imported, so a change to a heading in the docs or to a pointer in the code fails here, not for a user.
 //
 // The docs' own links count too: every Markdown link with an anchor, `(#x)` or `(path.md#x)`, in the pages of the wiki, the README and the release notes must reach a heading of its target.
+//
+// The changelog's link lines count too: a section headed "released up to" a version has a link line that compares up to that version, and the Unreleased link starts at the newest such version.
 
 import assert from 'node:assert/strict';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
@@ -149,6 +151,23 @@ function problemsOf(file, text) {
   return { problems, addresses };
 }
 
+/**
+ * Where the changelog's sections and the link lines at its end disagree. A section headed "released up to" a version has a link
+ * line that compares up to that version, and the Unreleased link starts at the version the first such section names.
+ */
+function changelogLinkProblems(markdown) {
+  const links = new Map([...markdown.matchAll(/^\[([^\]\n]+)\]: (\S+)$/gm)].map((match) => [match[1], match[2]]));
+  const released = [...markdown.matchAll(/^## \[([^\]\n]+)\] - released up to `(v[0-9.]+)`$/gm)].map((match) => ({ name: match[1], version: match[2] }));
+  const problems = released
+    .filter(({ name, version }) => !(links.get(name) ?? '').endsWith(`...${version}`))
+    .map(({ name, version }) => `the section [${name}] is released up to ${version}, and its link line does not end at that version`);
+  const newest = released[0]?.version;
+  if (newest !== undefined && !(links.get('Unreleased') ?? '').endsWith(`/compare/${newest}...HEAD`)) {
+    problems.push(`the Unreleased link does not start at ${newest}`);
+  }
+  return problems;
+}
+
 describe('the slug of a heading', () => {
   it('follows GitHub: lower case, only letters, digits, spaces, hyphens and underscores kept, spaces to hyphens', () => {
     assert.equal(slugOf("Chromium's sandbox on Linux"), 'chromiums-sandbox-on-linux');
@@ -273,5 +292,31 @@ describe("the docs' own links with an anchor", () => {
       .filter((file) => file !== 'CHANGELOG.md')
       .flatMap((file) => repeatedHeadings(read(file)).map((text) => `${file}: the heading "${text}" is there more than once`));
     assert.deepEqual(problems, []);
+  });
+});
+
+describe("the changelog's sections and its link lines", () => {
+  const page = (heading, ...links) => `# Changelog\n\n${heading}\n\nText.\n\n${links.join('\n')}\n`;
+  const heading = '## [2.1.x] - released up to `v2.1.4`';
+  const unreleased = '[Unreleased]: https://example.org/compare/v2.1.4...HEAD';
+  const section = '[2.1.x]: https://example.org/compare/v2.0.9...v2.1.4';
+  const behind = 'the section [2.1.x] is released up to v2.1.4, and its link line does not end at that version';
+
+  it('finds a released section whose link line is missing or ends at another version, and an Unreleased link that starts elsewhere', () => {
+    assert.deepEqual(changelogLinkProblems(page(heading, unreleased, section)), []);
+    assert.deepEqual(changelogLinkProblems(page(heading, unreleased)), [behind]);
+    assert.deepEqual(changelogLinkProblems(page(heading, unreleased, '[2.1.x]: https://example.org/compare/v2.0.9...v2.1.3')), [behind]);
+    assert.deepEqual(changelogLinkProblems(page(heading, unreleased, '[2.1.x]: https://example.org/compare/v2.0.9...v2.1.40')), [behind]);
+    assert.deepEqual(changelogLinkProblems(page(heading, '[Unreleased]: https://example.org/compare/v2.1.3...HEAD', section)), ['the Unreleased link does not start at v2.1.4']);
+    assert.deepEqual(changelogLinkProblems(page(heading, section)), ['the Unreleased link does not start at v2.1.4']);
+  });
+
+  it('asks nothing of a section whose heading names no version: one with a date, or one that is not released', () => {
+    assert.deepEqual(changelogLinkProblems(page('## [2.1.x] - 2026-01-01', '[Unreleased]: https://example.org/compare/v1.0.0...HEAD')), []);
+    assert.deepEqual(changelogLinkProblems(page('## [2.1.x] - not released yet')), []);
+  });
+
+  it('holds for the changelog: each "released up to" heading and its link line name one version, and Unreleased starts at the newest', () => {
+    assert.deepEqual(changelogLinkProblems(read('CHANGELOG.md')), []);
   });
 });

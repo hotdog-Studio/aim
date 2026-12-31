@@ -5,9 +5,9 @@ numbers follow AIM's own scheme, `1.<sprint>.<patch>` ([docs/versioning.md](docs
 green release build is a patch release. There is one section per minor version, with its patch releases summarised. The releases are the git tags
 `v1.0.0` onward; 1.19 and later are released from `main`.
 
-## [1.20.x] - not released yet
+## [1.20.x] - released up to `v1.20.11`
 
-AIM as a desktop app on Linux, and a desktop app that updates itself. The release notes are in [docs/release-notes/1.20.md](docs/release-notes/1.20.md).
+AIM as a desktop app on Linux, and a desktop app that updates itself. The 1.20 releases are tagged from `v1.20.0`; the GitHub releases, with the Windows installer and zip, the two Linux AppImages, the three update files and `SHA256SUMS`, start at `v1.20.11`. The release notes are in [docs/release-notes/1.20.md](docs/release-notes/1.20.md).
 
 ### Added
 
@@ -530,8 +530,9 @@ The last release of 1.17, tag `v1.17.4`; the rest of 1.17 is under [1.17.x].
 - The monorepo, the shared core package (the SQLite schema and migrations, settings schemas with secret masking, the layout engine, the plugin and
   event contracts), and the Jenkins and SonarQube pipeline.
 
-[Unreleased]: https://github.com/hotdog-Studio/aim/compare/v1.19.28...HEAD
-[1.19.x]: https://github.com/hotdog-Studio/aim/compare/v1.18.6...v1.19.28
+[Unreleased]: https://github.com/hotdog-Studio/aim/compare/v1.20.11...HEAD
+[1.20.x]: https://github.com/hotdog-Studio/aim/compare/v1.19.30...v1.20.11
+[1.19.x]: https://github.com/hotdog-Studio/aim/compare/v1.18.6...v1.19.30
 [1.18.x]: https://github.com/hotdog-Studio/aim/compare/v1.17.4...v1.18.6
 [1.17.x]: https://github.com/hotdog-Studio/aim/compare/v1.16.3...v1.17.4
 [1.16.x]: https://github.com/hotdog-Studio/aim/compare/v1.15.4...v1.16.3
