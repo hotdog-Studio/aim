@@ -27,8 +27,8 @@ const code = withoutComments(raw);
 /** How long a stage waits for its turn on the shared host: the longest turn of the other side, and a minute over. The Linux desktop check waits for the Windows lane's longest turn (the install check's), a Windows step for the Linux check's turn. */
 const HOST_WAIT_LINUX_MINUTES = INSTALL_CHECK_MINUTES + 1;
 const HOST_WAIT_WINDOWS_MINUTES = CHECK_MINUTES + 1;
-/** The Windows app lane's whole bound: the steps' own 566, a full wait at each of its three turns, ten minutes for the node and five for the gaps. */
-const WINDOWS_LANE_MINUTES = 641;
+/** The Windows app lane's whole bound: the steps' own 602, a full wait at each of its three turns, ten minutes for the node and five for the gaps. */
+const WINDOWS_LANE_MINUTES = 677;
 
 /** The index of `needle` in the comment-free code; fails when it is missing. */
 function at(needle, from = 0) {
@@ -666,14 +666,14 @@ describe('the Windows app lane (on main or on request, beside the tests, in one 
     assert.match(stageText('Windows app: version back'), /bat 'node scripts\/ci-desktop\.mjs unstamp'/);
   });
 
-  it('asks for the windows-desktop agent through onAgentSoon: ten minutes to START, 641 for the work (the wait for the node, the three waits for a turn on the shared host and the gaps between stages count against it), and the sum of the steps\' own bounds leaves room in it', () => {
+  it('asks for the windows-desktop agent through onAgentSoon: ten minutes to START, 677 for the work (the wait for the node, the three waits for a turn on the shared host and the gaps between stages count against it), and the sum of the steps\' own bounds leaves room in it', () => {
     assert.equal(desktopText.split(`onAgentSoon('windows-desktop', 10, ${WINDOWS_LANE_MINUTES})`).length - 1, 1);
     assert.equal(desktopText.split('onAgentSoon(').length - 1, 1);
     const bounds = [...desktopText.matchAll(/stageTimeout\('[^']+', (\d+)\)/g)].map((m) => Number(m[1]));
     assert.equal(sumOf(bounds), sumOf(LANE.map(([, , minutes]) => minutes)) + CLEAN_MINUTES + CHECK_CLEAN_MINUTES, 'the lane\'s steps and the two clean-ups');
-    assert.equal(sumOf(bounds), 566, 'the steps\' own bounds and the clean-ups: the install check\'s 171 (the sum of its own waits, the silent update\'s and the restart update\'s included, and a clean-up that has to uninstall, 169.8, and a minute over: from its own table of bounds) and the 11 of its --clean, the test step\'s 75 minutes (no coverage, two workers), the two minutes of the version\'s undo, the five of the collect and the hand-over\'s 45 (a stash measured at 0.73 MB/s needs about 15.5 minutes for 680 MB) are part of it');
-    assert.equal(WINDOWS_LANE_MINUTES, 641, 'the steps (566), the three waits for a turn on the shared host (20 each), the ten minutes the node may take to come and five for the gaps between stages');
-    assert.equal(sumOf(bounds) + 3 * HOST_WAIT_WINDOWS_MINUTES + 10 + 5, WINDOWS_LANE_MINUTES, '566 + 3 x 20 + 10 + 5 = 641');
+    assert.equal(sumOf(bounds), 602, 'the steps\' own bounds and the clean-ups: the install check\'s 207 (the sum of its own waits, the silent update\'s and the restart update\'s included, and a clean-up that has to uninstall, 205.4, and a minute over: from its own table of bounds) and the 11 of its --clean, the test step\'s 75 minutes (no coverage, two workers), the two minutes of the version\'s undo, the five of the collect and the hand-over\'s 45 (a stash measured at 0.73 MB/s needs about 15.5 minutes for 680 MB) are part of it');
+    assert.equal(WINDOWS_LANE_MINUTES, 677, 'the steps (602), the three waits for a turn on the shared host (20 each), the ten minutes the node may take to come and five for the gaps between stages');
+    assert.equal(sumOf(bounds) + 3 * HOST_WAIT_WINDOWS_MINUTES + 10 + 5, WINDOWS_LANE_MINUTES, '602 + 3 x 20 + 10 + 5 = 677');
     assert.ok(sumOf(bounds) + 3 * HOST_WAIT_WINDOWS_MINUTES + 10 + 5 <= WINDOWS_LANE_MINUTES, 'a full wait at each of the three turns, the ten minutes for the node and the gaps fit in the lane\'s bound, so a hung step is reported as that step');
     for (const [name, , minutes] of LANE) assert.ok(stageText(name).includes(`stageTimeout('${name}', ${minutes}) {`), `${name} has its own bound, under its own name`);
   });
@@ -1032,8 +1032,8 @@ describe('the x64 AppImage lane (on main or on request, beside the tests, never 
   it('starts the stashed AppImage on the Linux desktop agent after the flag is cleared and inside the lane\'s outer try, so its failure is the lane\'s and the join throws it', () => {
     assert.match(linuxDesktopText, new RegExp(String.raw`^def commit = scmVars\.GIT_COMMIT\s+onAgentSoon\('linux-desktop', 10, ${DESKTOP_CHECK_LANE_MINUTES}\) \{\s+stage\('AppImage desktop: x64'\) \{`));
     assert.equal(CHECK_MINUTES, 19, 'the check\'s stage has the minutes of the script\'s own table of bounds: its sixteen steps and a minute');
-    assert.equal(HOST_WAIT_LINUX_MINUTES, 172, 'the Windows lane\'s longest turn (the install check\'s own bound) and a minute');
-    assert.equal(DESKTOP_CHECK_LANE_MINUTES, 226, 'ten minutes of waiting for the agent, the checkout\'s 5, the install\'s 15, the wait for a turn on the shared host (172), the check\'s own bound (19) and five for the gaps');
+    assert.equal(HOST_WAIT_LINUX_MINUTES, 208, 'the Windows lane\'s longest turn (the install check\'s own bound) and a minute');
+    assert.equal(DESKTOP_CHECK_LANE_MINUTES, 262, 'ten minutes of waiting for the agent, the checkout\'s 5, the install\'s 15, the wait for a turn on the shared host (208), the check\'s own bound (19) and five for the gaps');
     assert.ok(appImageText.indexOf('appImageRunning = false') < appImageText.indexOf("onAgentSoon('linux-desktop'"), 'after the flag is cleared');
     assert.ok(appImageText.indexOf("onAgentSoon('linux-desktop'") < appImageText.lastIndexOf('} catch (e) {'), 'before the lane\'s catch');
     assert.equal(appImageText.split("onAgentSoon('linux-desktop'").length - 1, 1, 'the one agent stage of the lane');
@@ -1669,7 +1669,7 @@ describe('the shared host: the Linux desktop agent and the Windows desktop agent
     for (const bound of turnBounds) assert.ok(HOST_WAIT_LINUX_MINUTES > bound, `the Linux check's wait (${HOST_WAIT_LINUX_MINUTES}) covers a Windows turn of ${bound} and a minute`);
     assert.equal(HOST_WAIT_LINUX_MINUTES, INSTALL_CHECK_MINUTES + 1);
     assert.equal(HOST_WAIT_WINDOWS_MINUTES, CHECK_MINUTES + 1);
-    assert.equal(HOST_WAIT_LINUX_MINUTES, 172);
+    assert.equal(HOST_WAIT_LINUX_MINUTES, 208);
     assert.equal(HOST_WAIT_WINDOWS_MINUTES, 20);
     assert.equal(code.split('onHostTurn(').length - 1, 5, 'the definition and the four calls');
   });
@@ -1713,7 +1713,7 @@ describe('the shared host: the Linux desktop agent and the Windows desktop agent
       assert.match(text, /meets one turn at most: the one that is running when it starts to wait/, 'a wait meets one turn at most');
       assert.ok(!/which takes no turn/.test(text), 'build:desktop takes a turn now');
     }
-    assert.ok(linux.includes('10 + 5 + 15 + 172 + 19 + 5 = 226'), 'the Linux lane\'s arithmetic');
-    assert.ok(windows.includes('566 + 3 x 20 + 10 + 5 = 641'), 'the Windows lane\'s arithmetic');
+    assert.ok(linux.includes('10 + 5 + 15 + 208 + 19 + 5 = 262'), 'the Linux lane\'s arithmetic');
+    assert.ok(windows.includes('602 + 3 x 20 + 10 + 5 = 677'), 'the Windows lane\'s arithmetic');
   });
 });

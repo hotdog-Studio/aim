@@ -849,13 +849,14 @@ export function installRanProblems({ installerSeen, installerEnded, installingSa
 
 /**
  * The bounds, in seconds: every wait the check makes, in one table. An install extracts about 1.1 GB in 11,000 files on two cores with a virus scanner reading each; the upgrade first runs the old
- * version's uninstaller (the same files, going). The waits that the first platform build to run this check measured are pinned to the largest measured time and a third, up to the next ten seconds: a whole new-install drive took 496 s at most, so
- * the new install has 670 s; the silent installs took 556 s and 573 s, so an install of the update has 770 s, and the upgrade (the same work, the old version's uninstaller first; its drives took 510 s and 532 s) the same; AIM's first start has 3 minutes (a
+ * version's uninstaller (the same files, going). Every wait that was measured on the Windows desktop agent has twice the largest whole time measured, up to the next ten seconds. The largest time and a third, the rule the first build's times were given, left too little room: the slowest build's three driven installs took
+ * 500.3, 583.2 and 583.5 s, against bounds then of 670 and 770 s, on a quiet host. An install is the agent's two cores at work for ten minutes, so anything else that runs there stretches it, and a bound here only has to catch an installer that hangs, which twice the largest time still does.
+ * A whole new-install drive took 436.5 to 500.3 s, so the new install has 1010 s; the installer an update starts took 518.5 to 600.8 s, so an install of the update has 1210 s, and the upgrade (the same work, the old version's uninstaller first; its drives took 475.0 to 583.5 s) the same; AIM's first start has 3 minutes (a
  * bound that was not measured). `reads` is the allowance for the registry, file and process-list calls of one phase (each of them is bounded by its own timeout, a minute or two, and takes milliseconds when it works);
  * `tail` the last list of the processes and the elevation read after a watched run (each bounded by a minute). `installerEnd` is how long an installer's own process may outlive its window, or another installer
  * may run before the upgrade starts, or the uninstaller's own copy may run: each is waited for at most this long, and a process of the check's still there at the bound is a problem and is ended.
- * The silent update's waits, each from the one before: `updateReady` is how long AIM, started with the feed, may take to start, check the feed, download the installer (the feed is on this computer) and say its update is ready. This wait has twice its largest time, up to the next ten seconds, and not a third over it: it took 26.8 s to 59.1 s in thirteen builds, and in one more build the download was at 90 % when a bound of 60 s ended (the start had taken about 26 s), so a third over the first build's 40.8 s was too little room: 120 s; `updateStop` how
- * long it may take to stop by itself after that (23.2 s, and 13.9 s in the restart update: 40 s); `updateAppear` how long the installer it starts may take to appear (it was seen at the same look that saw AIM end: the 15 s an appearance has after an install); `updateInstall` how long that silent install may take (the same work as the driven upgrade, which has
+ * The silent update's waits, each from the one before: `updateReady` is how long AIM, started with the feed, may take to start, check the feed, download the installer (the feed is on this computer) and say its update is ready. It took 26.8 s to 59.1 s, and in one build the download was at 90 % when a bound of 60 s ended (the start had taken about 26 s): 120 s; `updateStop` how
+ * long it may take to stop by itself after that (7.2 s to 29.3 s: 60 s); `updateAppear` how long the installer it starts may take to appear (it was seen at the same look that saw AIM end: the 15 s an appearance has after an install); `updateInstall` how long that silent install may take (the same work as the driven upgrade, which has
  * the same bound); `updateSettle` how long nothing may start AIM again (the restart update: nothing but the one AIM); `restartAppear` how long the AIM that the restart update's installer starts may take to appear once the installer has ended (it was there 1.5 s after: 15 s); `watchMargin` how much longer than the update's waits the watch may run before its own limit (`WATCH_SECONDS`) ends it.
  * `pageGet` cuts one look at the restarted AIM's page (`/api/health`); the restart update looks again every 2 s for `firstStart` (the first start's bound: the page of a fresh start is the same wait), so the last look may end `pageGet` after it.
  */
@@ -866,8 +867,8 @@ export const BOUNDS = Object.freeze({
   closeWait: 90,
   driveSlack: 60,
   installerEnd: 120,
-  newInstall: 670,
-  upgradeInstall: 770,
+  newInstall: 1010,
+  upgradeInstall: 1210,
   appear: 15,
   firstStart: 180,
   pageGet: 10,
@@ -882,9 +883,9 @@ export const BOUNDS = Object.freeze({
   watchEvery: 15,
   poll: 5,
   updateReady: 120,
-  updateStop: 40,
+  updateStop: 60,
   updateAppear: 15,
-  updateInstall: 770,
+  updateInstall: 1210,
   updateSettle: 20,
   restartAppear: 15,
   watchMargin: 120,
