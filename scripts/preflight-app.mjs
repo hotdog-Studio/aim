@@ -88,8 +88,8 @@ export const USER_FOLDER = 'Jos\u00e9 M\u00fcller';
 
 /**
  * Every bound of the run, in one place: a wait is a bound with its number, and no bare sleep proves anything. A bound is a limit, not an expectation: each one that waits for work that scales
- * with the machine leaves at least ten times the slowest time it took on the PC that timed it (two stamped runs); `quitEarlyExtraMs` guards a product limit and is added to what the same run measured, and `killGoneMs` is a ceiling a little above the supervisor's own bound
- * (43 s).
+ * with the machine leaves at least ten times the slowest time it took on the PC that timed it (two stamped runs); `quitEarlyExtraMs` guards a product limit and is added to what the same run measured. `killGoneMs` and `goneMs` are not that: they wait for Windows to finish with processes that have ended, which is
+ * not AIM's work and not a bound of the supervisor (that is judged from its own log), so each has at least three times the slowest time the Windows desktop agent took (see them below).
  */
 export const LIMITS = {
   /**
@@ -153,8 +153,12 @@ export const LIMITS = {
   toldMs: 10_000,
   /** One program the script runs and reads (icacls, taskkill, the clip's ffmpeg). */
   execMs: 60_000,
-  /** The tree after a quit. */
-  goneMs: 20_000,
+  /**
+   * The wait for ended processes to leave the listing after a quit: the tree after `--quit`, the processes of the AIM that was quit, nothing of the app after a bare `--quit`, and the processes still listed when the
+   * quit right after a kill answered. A run that passes leaves the wait as soon as the listing is empty. On the development PC the wait after a bare `--quit` takes 0.9 s; on the Windows desktop agent it took up to 15.9 s
+   * together with the read of the fuses that follows it (7.0 to 9.1 s in the builds before), so the ceiling is at least three times that.
+   */
+  goneMs: 60_000,
   /**
    * The end of the old AIM that the launch made at once met while it stopped: it ends when the 4 GiB file it is copying has landed and been hashed. The product has no time limit for that and the copy has never been measured on
    * the Windows agent (a stop there was cut at 33 s with the copy unfinished, so it is only known to take longer than that; an estimate from the development PC gives about a minute on a two-core VM with a scanner running).
@@ -162,8 +166,17 @@ export const LIMITS = {
    * took from the acknowledged launch to its end: the next limit should come from that measurement.
    */
   oldAimEndsMs: 10 * 60_000,
-  /** The tree after the shell was killed outright: the supervisor's stop is orderly (an import's file in flight lands first, with no time limit) and the shell's children end with it. */
-  killGoneMs: 60_000,
+  /**
+   * On Windows, the two waits that run from the kill of the shell: the killed AIM.exe's own exit and the old tree leaving the process listing. A run that passes leaves each at once when it sees what it waits for.
+   * This is not the supervisor's bound: the supervisor's stop after a kill is judged from its own log (`killedShellProblems`: the parent gone, the worker took the stop request, no forced end, its own bound of 43 s
+   * never ran out, `stopped, exit 0`), and took 10 to 17 s on the Windows desktop agent. What this ceiling measures is the time Windows takes to finish with the dead processes while a whole new AIM starts on the same
+   * two cores: in fourteen builds that passed the killed AIM.exe's exit was seen 38.8 to 54.6 s after the kill and the whole tree was gone 45.9 to 61.7 s after it; two builds were stopped by a ceiling of 60 s with
+   * the exit not seen after about a minute, each while the agent's host was under other load (other work in one build; in the other, the host was reading memory back from its swap). On the development PC it
+   * is within 8 s. The step after it (the quit right after a kill) starts nothing beside the killed app, and in the same builds every process was gone within 14.5 to 26.0 s. The new start does not wait for this exit
+   * either: its launch took the single-instance lock 4 to 20 s after it was refused, long before the exit was seen. What the dead process's last thread waits for is not known. The ceiling is four times the old one and
+   * at least three times the slowest tree the agent took.
+   */
+  killGoneMs: 240_000,
   /**
    * The tree after the shell was killed outright, on Linux: every process of it, the AppImage runtime included, is gone within this. The supervisor stops its children with SIGTERM and ends when they have
    * (no kill delay is waited for, and the stop of a file in flight is the shell's only reason to take longer); the runtime ends with its child. A process left after it is a finding, never waited for longer.
@@ -800,8 +813,8 @@ export async function runApp(deps) {
     // The old tree is watched while the app starts again: when it was seen gone is what says whether the new start could have found it stopping.
     const oldGone = goneWithin(tree, killGoneMs).then((left) => ({ left, at: d.now() }));
     oldGone.catch(() => undefined);
-    // The app starts again AT ONCE, without waiting for the killed AIM.exe's exit: while that process holds the profile's single-instance lock the launch is refused it, says it waits, and takes the lock when the exit frees it
-    // (the shell's relaunch wait); when the lock is free already it starts as a first start. This start sees no card: the long card is still plugged in the folder the old run held, and an app that found it
+    // The app starts again AT ONCE, without waiting for the killed AIM.exe's exit: while that process holds the profile's single-instance lock the launch is refused it, says it waits, and takes it again
+    // (the shell's relaunch wait; on the Windows desktop agent that was 4 to 20 s after the refusal, long before the exit was seen); when the lock is free already it starts as a first start. This start sees no card: the long card is still plugged in the folder the old run held, and an app that found it
     // would import it again, which is not what is being proved.
     const restart = { ...run, fakeDir: run.noDevicesDir };
     const began = await beginStart(restart, 'start right after the kill');
@@ -897,8 +910,9 @@ export async function runApp(deps) {
    * The wait for the killed shell's own exit (AIM.exe), the smoke's `proc.result`, and not for its place in the process listing; the restart does not wait for it (it is already running, and waits for the lock itself). The profile's
    * single-instance lock is a file that process holds open (a launch that meets the lock held was, before the shell waited for it, ended with exit 0 like a second launch). Measured on the development PC, a fast one: a killed process that another process still holds a handle to is not listed, and a file a killed
    * process held open with no sharing was free the moment its exit was seen, five rounds of five; the agent is not measured. On the Windows agent the killed AIM.exe stayed listed for 44.6 s in one build (the whole tree
-   * took 45.5 s) and for more than 60 s in another, which failed on it (there the supervisor's log shows its stop in about 8.5 s); why it stays listed on the agent is not known, so the listing is read once, at the exit,
-   * and printed as information. The rest of the killed tree (the supervisor, the worker, the web, ffmpeg) is not waited for here: the new start waiting for it is what this run proves.
+   * took 45.5 s) and for more than 60 s in another, which failed on it (there the supervisor's log shows its stop in about 8.5 s). What is known is what `LIMITS.killGoneMs` says: the exit was seen 38.8 to 54.6 s after
+   * the kill in the builds that passed, while a whole new AIM started on the same two cores, and the new start's launch took the lock long before it. What the dead process's last thread waits for is not known, so the
+   * listing is read once, at the exit, and printed as information. The rest of the killed tree (the supervisor, the worker, the web, ffmpeg) is not waited for here: the new start waiting for it is what this run proves.
    */
   async function waitForKilledShell(proc, tree, killedAt, look) {
     // The shell is the root of the tree seen before the kill (the check on the ffmpeg of that tree has found it there); listed by pid AND start time, since a pid can be reused.

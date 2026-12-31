@@ -800,7 +800,8 @@ describe('runApp', () => {
   });
 
   // Timed on a fast PC (two stamped runs), in ms: the slowest sample of each wait. Every bound that is not the regression guard of a product limit leaves at least 10 times that,
-  // so a 2-core VM several times slower still passes; `quitEarlyExtraMs` is the guard of a product limit and `killGoneMs` a ceiling a little above the supervisor's own bound (43 s).
+  // so a 2-core VM several times slower still passes; `quitEarlyExtraMs` is the guard of a product limit, and the two waits for dead processes to leave (`killGoneMs`, `goneMs`) are
+  // sized on what the Windows desktop agent measured, in the case below.
   it('leaves each wait at least ten times what it took on the PC that timed it', () => {
     const measured = {
       quitMs: 3345, // --quit of the running app: the orderly stop
@@ -841,11 +842,20 @@ describe('runApp', () => {
     assert.equal(REMOVAL_BOUND_MS, 60_000);
   });
 
-  it('keeps the two bounds that guard a product limit below what they guard: the early quit below the old 38 s kill delay, the tree after a kill below twice the orderly stop', () => {
+  it('keeps the early quit below the old 38 s kill delay, and gives the two waits for dead processes to leave at least three times the slowest time the Windows desktop agent took', () => {
     assert.ok(LIMITS.quitEarlyExtraMs > 10_000, "above the worker's token wait (ASK_WAIT_MS)");
     assert.ok(LIMITS.quitEarlyExtraMs < 36_000, 'below what the old kill delay added to a bare start (38 s in all)');
-    assert.ok(LIMITS.killGoneMs >= 6 * 8100, 'the tree after a kill takes 8 s at most here');
-    assert.ok(LIMITS.killGoneMs <= 60_000, "the shell's own absolute stop bound is 43 s: a tree that is still there after 60 s is a defect, not a slow machine");
+    // After a kill, the time Windows takes to finish with the dead processes while a whole new AIM starts on the same two cores: the killed AIM.exe's exit was seen 38.8 to 54.6 s after the kill
+    // and the whole tree was gone 45.9 to 61.7 s after it in fourteen builds that passed, and two builds that waited 60 s saw no exit, while the agent's host was under other load. It is not the supervisor's bound
+    // (43 s): the supervisor's stop is judged from its own log, and took 10 to 17 s there.
+    const slowestTreeOnTheAgentMs = 61_700;
+    assert.equal(LIMITS.killGoneMs, 240_000);
+    assert.ok(LIMITS.killGoneMs >= 3 * slowestTreeOnTheAgentMs, `${LIMITS.killGoneMs} < 3 x ${slowestTreeOnTheAgentMs}`);
+    assert.equal(LIMITS.killGoneLinuxMs, 30_000, 'a killed tree is gone in seconds on Linux, and a process left after that is a finding');
+    // After a quit, with nothing started beside it: the wait for ended processes to leave the listing took 0.9 s on the development PC and, with the read of the fuses that follows it, up to 15.9 s on the agent.
+    const slowestQuietAfterAQuitOnTheAgentMs = 15_900;
+    assert.equal(LIMITS.goneMs, 60_000);
+    assert.ok(LIMITS.goneMs >= 3 * slowestQuietAfterAQuitOnTheAgentMs, `${LIMITS.goneMs} < 3 x ${slowestQuietAfterAQuitOnTheAgentMs}`);
   });
 
   it('gives every start, besides its own work, the time the shell waits for a worker that answers later than the web', () => {
@@ -924,7 +934,7 @@ describe('runApp', () => {
   it('is red when a process of the app is left after the shell was killed, naming it', async () => {
     const { world, logLines } = fakeWorld({ survivors: true });
     assert.equal(await runApp(world), 1);
-    assert.match(logLines.find((l) => l.includes('FAILED at')), /kill run: expected nothing of the app's \d+ processes to run 60 s after the shell was killed, observed AIM\.exe\(\d+\), node\.exe\(\d+\)/);
+    assert.match(logLines.find((l) => l.includes('FAILED at')), /kill run: expected nothing of the app's \d+ processes to run 240 s after the shell was killed, observed AIM\.exe\(\d+\), node\.exe\(\d+\)/);
     assert.equal(world.procs.length, 1, 'the clean-up ended what the kill left');
   });
 
@@ -947,8 +957,9 @@ describe('runApp', () => {
     assert.equal(calls.filter((c) => c === 'plug big').length, 1, 'the big card is plugged once, for the quit that must find the old AIM copying');
   });
 
-  // The profile's single-instance lock is the killed AIM.exe's open file, and its exit is what frees it. The process listing is not that event: on the Windows agent the killed AIM.exe stayed listed for
-  // 44.6 s and over 60 s although the supervisor had stopped in about 8.5 s. The restart is made at once, without waiting for the exit: a launch refused the lock says it waits and takes the lock at the exit.
+  // The profile's single-instance lock is the killed AIM.exe's open file. The process listing is not the event that frees it: on the Windows agent the killed AIM.exe stayed listed for
+  // 44.6 s and over 60 s although the supervisor had stopped in about 8.5 s. The restart is made at once, without waiting for the exit: a launch refused the lock says it waits and takes the lock again (in this
+  // fake world at the exit, unless `lockFreeAfterMs` frees it earlier, as it was on the agent).
   it('starts again at once, before the killed AIM.exe has exited: the launch is refused the lock, says it waits, takes the lock at the exit, and the exit time is told', async () => {
     const { world, calls, logLines } = fakeWorld({ shellLingersMs: 2000 });
     const start = world.start;
@@ -979,15 +990,32 @@ describe('runApp', () => {
     assert.match(said[0], /^preflight:app: kill run: the killed AIM\.exe \(pid 110\) exited \d+ ms after the kill; it is still listed \(the listing is not what the restart waits for\)$/);
   });
 
+  // A slow Windows: dead processes stay listed for the better part of a minute while a whole new AIM starts beside them. The wait for the exit and the wait for the tree to leave the listing both run from the kill.
+  it('passes when the killed AIM.exe exit is seen 100 s after the kill, and says how long it took', async () => {
+    const { world, logLines } = fakeWorld({ shellLingersMs: 100_000 });
+    assert.equal(await runApp(world), 0, logLines.join('\n'));
+    const said = logLines.filter((l) => l.startsWith('preflight:app: kill run: the killed AIM.exe'));
+    const [, ms] = /^preflight:app: kill run: the killed AIM\.exe \(pid 110\) exited (\d+) ms after the kill/.exec(said[0]) ?? [];
+    assert.ok(Number(ms) >= 100_000, said.join('\n'));
+  });
+
+  it('passes when the exit is seen 50 s after the kill and the killed AIM.exe stays in the listing 50 s longer, and the closing line says the tree took 100 s or more', async () => {
+    const { world, logLines } = fakeWorld({ shellLingersMs: 50_000, listedAfterExitMs: 50_000 });
+    assert.equal(await runApp(world), 0, logLines.join('\n'));
+    const closing = logLines.find((l) => l.includes('the shell was killed with an encode running'));
+    const [, took] = /: all \d+ processes gone after (\d+(?:\.\d)?) s/.exec(closing) ?? [];
+    assert.ok(Number(took) >= 100, closing);
+  });
+
   it('is red, naming the exit that did not come, when the killed AIM.exe has not exited after the bound, and says whether it is listed then; the restart that waits is ended by the clean-up', async () => {
     const listed = fakeWorld({ shellStays: true });
     assert.equal(await runApp(listed.world), 1);
-    assert.match(listed.logLines.find((l) => l.includes('FAILED at')), /kill run: expected the killed AIM\.exe \(pid 110\) to exit within 60 s after the kill, observed no exit, and it is still listed at that moment \(Windows had not ended it in that time; a new start cannot take the profile's single-instance lock before its exit\)/);
+    assert.match(listed.logLines.find((l) => l.includes('FAILED at')), /kill run: expected the killed AIM\.exe \(pid 110\) to exit within 240 s after the kill, observed no exit, and it is still listed at that moment \(Windows had not finished ending the dead process in that time; whether the new start got the profile's single-instance lock is said by its own lines, not by this exit\)/);
     assert.equal(listed.calls.filter((c) => c === 'start main').length, 3, 'the restart was made at once and waits for the lock');
     assert.equal(listed.world.procs.length, 1, 'the clean-up ended what the run left');
     const gone = fakeWorld({ exitNeverSeen: true });
     assert.equal(await runApp(gone.world), 1);
-    assert.match(gone.logLines.find((l) => l.includes('FAILED at')), /kill run: expected the killed AIM\.exe \(pid 110\) to exit within 60 s after the kill, observed no exit, and it is not listed at that moment \(Windows had not ended it in that time/);
+    assert.match(gone.logLines.find((l) => l.includes('FAILED at')), /kill run: expected the killed AIM\.exe \(pid 110\) to exit within 240 s after the kill, observed no exit, and it is not listed at that moment \(Windows had not finished ending the dead process in that time/);
     assert.equal(gone.calls.filter((c) => c === 'start main').length, 3, 'the restart was made at once and waits for the lock');
   });
 
@@ -1067,7 +1095,7 @@ describe('runApp', () => {
     };
     assert.equal(await runApp(world), 1);
     const failed = logLines.find((l) => l.includes('FAILED at'));
-    assert.match(failed, /kill run: expected the killed AIM\.exe \(pid 110\) to exit within 60 s after the kill, observed no exit, and the listing could not be read: the process listing did not answer \(Windows had not ended it in that time/);
+    assert.match(failed, /kill run: expected the killed AIM\.exe \(pid 110\) to exit within 240 s after the kill, observed no exit, and the listing could not be read: the process listing did not answer \(Windows had not finished ending the dead process in that time/);
     assert.equal(calls.filter((c) => c === 'start main').length, 3, 'the restart was made at once');
   });
 
@@ -1379,7 +1407,7 @@ describe('runApp', () => {
       assert.match(code.logLines.find((l) => l.includes('FAILED at')), /relaunch during a quit: expected the AIM that was quit to exit 0 within 600 s of the acknowledged launch \(the copy of the big file lands first, however long it takes\), observed \{"code":1,"signal":null\}/);
       const left = fakeWorld({ quitLeaves: true });
       assert.equal(await runApp(left.world), 1);
-      assert.match(left.logLines.find((l) => l.includes('FAILED at')), /relaunch during a quit: expected nothing of the quit app's \d+ processes to run 20 s after the AIM that was quit exited, observed node\.exe\(\d+\)/);
+      assert.match(left.logLines.find((l) => l.includes('FAILED at')), /relaunch during a quit: expected nothing of the quit app's \d+ processes to run 60 s after the AIM that was quit exited, observed node\.exe\(\d+\)/);
     });
 
     it('is red when the relaunched app is not a loaded app', async () => {
@@ -1699,7 +1727,19 @@ describe('runApp', () => {
     const stuck = fakeWorld();
     stuck.world.leftovers = () => Promise.resolve([{ pid: 4242, name: 'AIM.exe', path: 'AIM.exe' }]);
     assert.equal(await runApp(stuck.world), 1);
-    assert.match(stuck.logLines.find((l) => l.includes('FAILED at')), /--quit with no AIM running: expected nothing of the app to run 20 s after it exited, observed \["AIM\.exe\(4242\)"\]/);
+    assert.match(stuck.logLines.find((l) => l.includes('FAILED at')), /--quit with no AIM running: expected nothing of the app to run 60 s after it exited, observed \["AIM\.exe\(4242\)"\]/);
+  });
+
+  it('passes when a program of the app is still listed 40 s after a bare --quit and gone after it (a slow Windows)', async () => {
+    const { world, logLines } = fakeWorld();
+    const leftovers = world.leftovers;
+    let firstLookAt;
+    world.leftovers = () => {
+      firstLookAt ??= world.now();
+      return world.now() < firstLookAt + 40_000 ? Promise.resolve([{ pid: 4242, name: 'AIM.exe', path: 'AIM.exe' }]) : leftovers();
+    };
+    assert.equal(await runApp(world), 0, logLines.join('\n'));
+    assert.ok(world.now() - firstLookAt >= 40_000, 'the wait went on until the program was gone');
   });
 
   it("says it saw a line of Chromium's own log from a quit, and does not read it as the app's output", async () => {
@@ -2583,7 +2623,7 @@ describe('the second ask waits until nothing of the first launch still runs, as 
     world.leftovers = () => Promise.resolve([{ pid: 4242, name: 'AIM.exe', path: 'AIM.exe' }]);
     assert.equal(await runApp(world), 1);
     const failed = logLines.find((l) => l.includes('FAILED at'));
-    assert.match(failed, /; asked once more \(AIM\.exe\(4242\) was still running 20 s after the first launch\): exit 0 after 9 ms/);
+    assert.match(failed, /; asked once more \(AIM\.exe\(4242\) was still running 60 s after the first launch\): exit 0 after 9 ms/);
     assert.equal(calls.filter((c) => c.startsWith('launch')).length, 2);
   });
 });
@@ -3025,16 +3065,16 @@ describe('runApp: the kill run samples the killed AIM.exe while it waits for its
     const { world, calls, logLines, sampled } = fakeWorld({ shellStays: true });
     assert.equal(await runApp(world), 1);
     const failed = logLines.find((l) => l.includes('FAILED at'));
-    assert.match(failed, /kill run: expected the killed AIM\.exe \(pid 110\) to exit within 60 s after the kill, observed no exit, and it is still listed at that moment \(Windows had not ended it in that time; a new start cannot take the profile's single-instance lock before its exit\); samples of the killed AIM\.exe \(pid 110\), every 2 s from the kill: \d+ answered \(the first at \d+ ms and the last at \d+ ms after the kill\); threads 30 then \d+; handles 800 then \d+; CPU time did not advance between the first and the last sample \(it had used 1200 ms\); still listed at the last look: /);
+    assert.match(failed, /kill run: expected the killed AIM\.exe \(pid 110\) to exit within 240 s after the kill, observed no exit, and it is still listed at that moment \(Windows had not finished ending the dead process in that time; whether the new start got the profile's single-instance lock is said by its own lines, not by this exit\); samples of the killed AIM\.exe \(pid 110\), every 2 s from the kill: \d+ answered \(the first at \d+ ms and the last at \d+ ms after the kill\); threads 30 then \d+; handles 800 then \d+; CPU time did not advance between the first and the last sample \(it had used 1200 ms\); still listed at the last look: /);
     assert.ok(sampled.length > 2, 'it sampled while it waited for the bound');
-    assert.equal(LIMITS.killGoneMs, 60_000, 'the bound is as it was');
+    assert.equal(LIMITS.killGoneMs, 240_000, 'the bound is four minutes');
     assert.equal(calls.filter((c) => c === 'start main').length, 3, 'the restart was made at once');
   });
 
   it('puts the samples in the sentence of a bound that ran out even when every sample hangs', async () => {
     const { world, logLines } = fakeWorld({ exitNeverSeen: true, sampleHangs: true });
     assert.equal(await runApp(world), 1);
-    assert.match(logLines.find((l) => l.includes('FAILED at')), /observed no exit, and it is not listed at that moment \(Windows had not ended it in that time; a new start cannot take the profile's single-instance lock before its exit\); samples of the killed AIM\.exe \(pid 110\), every 2 s from the kill: none answered before the wait ended; .*; 1 sample asked at \d+ ms had not answered/);
+    assert.match(logLines.find((l) => l.includes('FAILED at')), /observed no exit, and it is not listed at that moment \(Windows had not finished ending the dead process in that time; whether the new start got the profile's single-instance lock is said by its own lines, not by this exit\); samples of the killed AIM\.exe \(pid 110\), every 2 s from the kill: none answered before the wait ended; .*; 1 sample asked at \d+ ms had not answered/);
   });
 
   it('asks for nothing more when the wait is cut short: a run that was interrupted at the wait leaves no read going on', async () => {

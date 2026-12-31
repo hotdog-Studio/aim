@@ -24,7 +24,7 @@ const WINDOWS_WHILE_STOPPING = {
 
 /** The steps on Windows: what the smoke always did. */
 const WINDOWS_STEPS = {
-  words: { shell: PROGRAM_NAME.win32, proc: PROGRAM_NAME.win32, nodeProgram: 'a node.exe', nodes: 'node.exe', copy: 'unpacked app', fuses: "the fuses are as the packager's configuration says, and ", cause: " (Windows had not ended it in that time; a new start cannot take the profile's single-instance lock before its exit)", leftOut: '' },
+  words: { shell: PROGRAM_NAME.win32, proc: PROGRAM_NAME.win32, nodeProgram: 'a node.exe', nodes: 'node.exe', copy: 'unpacked app', fuses: "the fuses are as the packager's configuration says, and ", cause: " (Windows had not finished ending the dead process in that time; whether the new start got the profile's single-instance lock is said by its own lines, not by this exit)", leftOut: '' },
   learn: () => Promise.resolve([]),
   whileStopping: WINDOWS_WHILE_STOPPING,
   knowsApp: () => true,
