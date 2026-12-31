@@ -1731,10 +1731,12 @@ describe('runApp', () => {
   });
 
   it('passes when a program of the app is still listed 40 s after a bare --quit and gone after it (a slow Windows)', async () => {
-    const { world, logLines } = fakeWorld();
+    const { world, calls, logLines } = fakeWorld();
     const leftovers = world.leftovers;
+    // The stub's first look is the first wait after the first bare `--quit` of the run (the only launch made until then, pinned below), which is what makes its 40 s the 40 s after that quit.
     let firstLookAt;
     world.leftovers = () => {
+      if (firstLookAt === undefined) assert.deepEqual(calls.filter((c) => c.startsWith('launch')), ['launch quit']);
       firstLookAt ??= world.now();
       return world.now() < firstLookAt + 40_000 ? Promise.resolve([{ pid: 4242, name: 'AIM.exe', path: 'AIM.exe' }]) : leftovers();
     };

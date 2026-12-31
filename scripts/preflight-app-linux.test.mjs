@@ -3,7 +3,7 @@
 import assert from 'node:assert/strict';
 import { Buffer } from 'node:buffer';
 import console from 'node:console';
-import { realpathSync } from 'node:fs';
+import { readFileSync, realpathSync } from 'node:fs';
 import path from 'node:path';
 import process from 'node:process';
 import { describe, it } from 'node:test';
@@ -758,6 +758,12 @@ describe('runApp on Linux: the whole smoke with the sandbox on', () => {
     const { world, logLines } = fakeLinuxWorld(undefined, { orphan: { lingerMs: LIMITS.goneMs + 5000 } });
     assert.equal(await runApp(world), 1);
     assert.match(failed(logLines), new RegExp(`^preflight:app: FAILED at quit right after a kill: expected the Chromium children of the killed shell still listed when --quit answered 0 \\(aim\\(142, Utility "Network Service"\\)\\) to end within ${LIMITS.goneMs / 1000} s of the answer, observed aim\\(142, Utility "Network Service"\\) still running`, 'm'));
+  });
+
+  it('is told in the testing manual with the same number of seconds as the wait after the answer', () => {
+    const manual = readFileSync(path.join(import.meta.dirname, '..', 'docs', 'testing.md'), 'utf8').replaceAll(/\s+/g, ' ');
+    const said = `get ${LIMITS.goneMs / 1000} s after the answer`;
+    assert.ok(manual.includes(said), `docs/testing.md must say "${said}" (the wait of the quit right after a kill, LIMITS.goneMs): change the seconds in that sentence of the Linux paragraph`);
   });
 
   it('is red when the shell says it runs from another AppImage than the copy the run started', async () => {

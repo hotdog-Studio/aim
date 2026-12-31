@@ -88,8 +88,9 @@ export const USER_FOLDER = 'Jos\u00e9 M\u00fcller';
 
 /**
  * Every bound of the run, in one place: a wait is a bound with its number, and no bare sleep proves anything. A bound is a limit, not an expectation: each one that waits for work that scales
- * with the machine leaves at least ten times the slowest time it took on the PC that timed it (two stamped runs); `quitEarlyExtraMs` guards a product limit and is added to what the same run measured. `killGoneMs` and `goneMs` are not that: they wait for Windows to finish with processes that have ended, which is
- * not AIM's work and not a bound of the supervisor (that is judged from its own log), so each has at least three times the slowest time the Windows desktop agent took (see them below).
+ * with the machine leaves at least ten times the slowest time it took on the PC that timed it (two stamped runs); `quitEarlyExtraMs` guards a product limit and is added to what the same run measured. `killGoneMs` (Windows) and `goneMs` (both systems) are not that: they wait for what is left of an AIM that was killed,
+ * has answered its quit or has already exited to leave the system (its exit seen, the listing empty). The Windows desktop agent takes many times longer over that than the PC that timed the other bounds, and the supervisor's own bound is judged from its
+ * log, not by these waits, so each has at least three times the slowest time that agent took (see them below).
  */
 export const LIMITS = {
   /**
@@ -154,7 +155,7 @@ export const LIMITS = {
   /** One program the script runs and reads (icacls, taskkill, the clip's ffmpeg). */
   execMs: 60_000,
   /**
-   * The wait for ended processes to leave the listing after a quit: the tree after `--quit`, the processes of the AIM that was quit, nothing of the app after a bare `--quit`, and the processes still listed when the
+   * The wait for what is left of the app to leave the listing after a quit: the tree after `--quit`, the processes of the AIM that was quit, nothing of the app after a bare `--quit`, and the processes still listed when the
    * quit right after a kill answered. A run that passes leaves the wait as soon as the listing is empty. On the development PC the wait after a bare `--quit` takes 0.9 s; on the Windows desktop agent it took up to 15.9 s
    * together with the read of the fuses that follows it (7.0 to 9.1 s in the builds before), so the ceiling is at least three times that.
    */
