@@ -12,7 +12,7 @@
 ;   components  a SysTreeView32 and the static text "Choose what AIM installs" (ten lines in the tree, a description box)
 ;   progress    an msctls_progress32 (NSIS's bar), waited through
 ;   finish      the two boxes, the buttons "Run AIM" and "Start when I sign in" (MUI's heading "Completing AIM Setup" is read and judged by the driver, never relied on here)
-; The next button is the dialog item 1, Cancel 2, Back 3. The window is the installer's own top-level dialog (by the pid Run gave, else by the program's name).
+; The next button is the dialog item 1, Cancel 2, Back 3. The window is the installer's own top-level dialog (by the pid Run gave, else by the program's name). A button is pressed by its own command, posted to the dialog (Press), never by a posted mouse click.
 ; A step that is not needed to go on safely and fails (the tree reads no lines, a line cannot be unticked, a box cannot be set) writes a `problem` line and the drive goes on with what the
 ; installer offers; a step that cannot go on (no window, the Finish page never comes) throws, with the windows dumped, and the driver cleans up.
 ; An NSIS installer is a 32 bit program, so a tree line's text is read through its own process's memory (a tree view's text message carries a pointer), laid out as its bitness says; its
@@ -426,12 +426,15 @@ Buttons(page, win) {
     }
 }
 
+; Presses a button of the dialog by the button's own command: WM_COMMAND (0x0111) with the button's id and its handle, posted to the dialog, which is what the button itself sends when a person clicks it.
+; The installer looks the button up by the id and does nothing when it is disabled, as with a click. No posted mouse click: a click has to pass the button's own mouse handling (capture, focus, an active
+; window) before the button sends this command, and it can be lost on the way. Posted, never sent: the Finish page's leave function holds the installer's window while it starts AIM, and the script must not wait in it.
 Press(win, id, page) {
     btn := DllCall("GetDlgItem", "Ptr", win, "Int", id, "Ptr")
     if (!btn)
         throw Error("there is no button with the id " id " on the " page " page")
     Out("pressed`t" page "`t" id "`t" Flat(ControlGetText(btn)))
-    ControlClick(btn)
+    PostMessage(0x0111, id, btn, win)
 }
 
 ; the Finish page's two boxes, by their words

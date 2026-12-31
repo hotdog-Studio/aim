@@ -394,7 +394,7 @@ export function estimatedSizeProblems(value, bytes) {
   return difference <= SIZE_TOLERANCE ? [] : [`EstimatedSize says ${megabytes(stated)} MB and the program folder holds ${megabytes(actual)} MB: they differ by more than ${SIZE_TOLERANCE * 100} percent (${(difference * 100).toFixed(1)})`];
 }
 
-// ── the drive: scripts/install-check.ahk clicks through the installer's pages and writes what it read; this is the plan it is given and the judging of its result ──────────────────────
+// ── the drive: scripts/install-check.ahk goes through the installer's pages and writes what it read; this is the plan it is given and the judging of its result ──────────────────────
 
 /** The kinds of line the drive script writes (scripts/install-check.test.mjs compares this list with the script's own `Out` calls). */
 export const DRIVE_LINE_KINDS = ['started', 'page', 'static', 'button', 'tree', 'desc', 'how', 'pressed', 'box', 'closed', 'closedproc', 'close', 'error', 'dump', 'problem', 'treeinfo', 'note', 'watching', 'shown', 'unwatched'];

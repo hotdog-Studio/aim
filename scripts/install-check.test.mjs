@@ -879,6 +879,22 @@ describe('the drive script itself (scripts/install-check.ahk; it cannot run here
     assert.match(body, /\} catch \{\s+return false/, 'a window that cannot be read is not pressed');
   });
 
+  it('presses a button by the button\'s own command, posted to the installer\'s dialog, and never by a posted mouse click: a click can be lost before the button sends that command', () => {
+    const start = script.indexOf('Press(win, id, page) {');
+    const steps = script.slice(start, script.indexOf('\n}\n', start)).split('\n').map((line) => line.trim()).filter((line) => line !== '' && !line.startsWith(';'));
+    assert.deepEqual(steps, [
+      'Press(win, id, page) {',
+      'btn := DllCall("GetDlgItem", "Ptr", win, "Int", id, "Ptr")',
+      'if (!btn)',
+      'throw Error("there is no button with the id " id " on the " page " page")',
+      'Out("pressed`t" page "`t" id "`t" Flat(ControlGetText(btn)))',
+      'PostMessage(0x0111, id, btn, win)',
+    ], 'the button is found by its id, the press is written, then WM_COMMAND with the id and the button goes to the dialog: posted, so a leave function that holds the window does not hold the script');
+    assert.ok(script.includes('Press(win, 1, "components")') && script.includes('Press(finish, 1, "finish")'), 'both presses of a drive go this way');
+    assert.deepEqual([...script.matchAll(/^[ \t]*(ControlClick\([^\n]*)$/gm)].map((match) => match[1]), ['ControlClick(h)'], 'the one posted click left is a box\'s');
+    assert.match(script, /ControlClick\(h\)\s+if \(WaitBox\(h, want, 1500\)\)\s+return\s+ControlSetChecked\(want, h\)\s+if \(WaitBox\(h, want, 1500\)\)\s+return\s+throw Error\(/, 'and a box is looked at after its click and has a second way');
+  });
+
   it('stops, with a fresh dump of the window, when the installer does not close after Finish: nothing else may be pressed and no second installer may start beside it', () => {
     const at = script.indexOf('if (!WinWaitClose("ahk_id " finish, , 90)) {');
     assert.ok(at > 0, 'the wait for the close');
