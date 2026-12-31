@@ -567,7 +567,7 @@ def appImageStages() {
 }
 
 // The Windows app lane, run BESIDE the controller's stages and the arm64 image when this build makes platform work (platformsNow) and by no other. ONE node block
-// on `windows-desktop` (the smoke needs the real desktop; one executor, 2 cores, 8 GB, so nothing else runs beside it there): the workspace and what `tools:fetch` put in it serve every step. It is
+// on `windows-desktop` (the smoke needs the real desktop; one executor, 2 cores, 6 GB, so nothing else runs beside it there): the workspace and what `tools:fetch` put in it serve every step. It is
 // asked for through onAgentSoon, ten minutes to START there, then 677 for the work (the wait for the node, the waits for a turn on the shared host and the gaps between the stages count against it): the steps' own bounds add up to 602, and with three waits of 20 minutes for a turn (below), the ten minutes to wait for the node and five for the gaps, 602 + 3 x 20 + 10 + 5 = 677, the lane's total (an install, the tools' downloads, the Windows tests, the app's
 // smoke and the packager's build are each given what 2 cores need and no more), so a hung step is the one that is reported. Every step is its own stage and a step that fails
 // stops the lane: the stages after it never start, so the stage view does not show them at all. The app stages (the stamp, the smoke, the build, the collect of the installer, the zip and their update file) run first, right after tools:fetch, so the smoke is reached in minutes; the stamp is UNDONE (unstamp: the manifests go back to

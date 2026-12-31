@@ -3687,6 +3687,12 @@ describe('no AIM installer runs when the upgrade starts', () => {
     assert.equal(WORST_CASE_SECONDS, 12_325);
     assert.equal(INSTALL_CHECK_MINUTES, 207);
   });
+
+  it('is told to the reader of the testing manual: its sentence has the minutes of the check\'s own table', () => {
+    const manual = readFileSync(path.join(import.meta.dirname, '..', 'docs', 'testing.md'), 'utf8').replaceAll(/\s+/g, ' ');
+    const sentence = `The whole install check is bounded at ${INSTALL_CHECK_MINUTES} minutes.`;
+    assert.ok(manual.includes(sentence), `docs/testing.md must say "${sentence}": the install check's bound moved with the table in scripts/install-check.mjs, so change the number in that sentence of the manual to ${INSTALL_CHECK_MINUTES}`);
+  });
 });
 
 describe("the uninstaller's own copy, after the uninstaller returned", () => {
