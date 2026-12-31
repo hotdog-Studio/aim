@@ -77,6 +77,7 @@ import {
   LOG_TAIL_BYTES,
   LOG_TAIL_LINES,
   logTailOf,
+  lastUpdateWords,
   estimatedSizeProblems,
   finishProblems,
   leftoversBefore,
@@ -1455,10 +1456,15 @@ function makeWorld(options = {}) {
   const startRestart = () => {
     const flaws = restartFlaws;
     world.processes.push(...AIM_UPDATING);
-    if (flaws.neverReady) return;
-    world.at(5000, () => shellLog('aim: update: 1.19.19 is ready: it installs when AIM restarts to update or quits'));
+    if (flaws.neverReady) {
+      if (flaws.updateLine !== undefined) world.at(5000, () => shellLog(flaws.updateLine));
+      return;
+    }
+    // the time of the ready line (flaws.readyAfterMs: a slow download) and the steps that follow it, each a second after the one before
+    const readyMs = flaws.readyAfterMs ?? 5000;
+    world.at(readyMs, () => shellLog('aim: update: 1.19.19 is ready: it installs when AIM restarts to update or quits'));
     if (flaws.aimStays) return;
-    world.at(6000, () => {
+    world.at(readyMs + 1000, () => {
       if (!flaws.noRestartingLine) shellLog('aim: update: restarting to install 1.19.19: AIM stops first');
       if (!flaws.noInstallingLine) shellLog('aim: update: installing 1.19.19 and starting it');
       const args = ['--updated', ...(flaws.notSilent ? [] : ['/S']), ...(flaws.notForced ? [] : ['--force-run'])];
@@ -1466,19 +1472,19 @@ function makeWorld(options = {}) {
       for (const aim of AIM_UPDATING) world.end(aim.pid);
     });
     // the settings the app writes once it has stepped around a port in use (shell.ts `portsForStart`): the whole file, with the pair
-    if (flaws.ports) world.at(7000 + (flaws.installMs ?? 30_000) + 1000, () => world.put(`${DATA}\\desktop.json`, Buffer.from(JSON.stringify({ ...flaws.ports, startAtSignIn: true }))));
-    world.at(7000, () => {
+    if (flaws.ports) world.at(readyMs + 2000 + (flaws.installMs ?? 30_000) + 1000, () => world.put(`${DATA}\\desktop.json`, Buffer.from(JSON.stringify({ ...flaws.ports, startAtSignIn: true }))));
+    world.at(readyMs + 2000, () => {
       world.processes.push(UPDATER_INSTALLER);
       world.put(UPDATER_INSTALLER.path, Buffer.alloc(10));
       if (flaws.windowShown) world.shown.push([UPDATER_INSTALLER.name, '#32770', 'AIM Setup']);
     });
-    world.at(7000 + (flaws.installMs ?? 30_000), () => {
+    world.at(readyMs + 2000 + (flaws.installMs ?? 30_000), () => {
       world.end(UPDATER_INSTALLER.pid);
       if (!flaws.noInstall) world.silentInstall(flaws);
       flaws.afterInstall?.(world);
     });
     if (flaws.aimNeverBack) return;
-    world.at(7000 + (flaws.installMs ?? 30_000) + (flaws.backAfterMs ?? 3000), () => {
+    world.at(readyMs + 2000 + (flaws.installMs ?? 30_000) + (flaws.backAfterMs ?? 3000), () => {
       world.processes.push(...AIM_BACK);
       if (flaws.twoAims) world.processes.push({ pid: 810, ppid: 4000, name: 'AIM.exe', path: `${PROGRAM}\\AIM.exe` });
       if (!flaws.noUpdatedLine) shellLog(UPDATED_LINE);
@@ -1493,20 +1499,25 @@ function makeWorld(options = {}) {
     }
     if (silent.startFails) throw new Error('the program could not be started');
     world.processes.push(...AIM_UPDATING);
-    if (silent.neverReady) return;
-    world.at(5000, () => shellLog('aim: update: 1.19.19 is ready: it installs when AIM restarts to update or quits'));
+    if (silent.neverReady) {
+      if (silent.updateLine !== undefined) world.at(5000, () => shellLog(silent.updateLine));
+      return;
+    }
+    // the time of the ready line (silent.readyAfterMs: a slow download) and the steps that follow it, each a second after the one before
+    const readyMs = silent.readyAfterMs ?? 5000;
+    world.at(readyMs, () => shellLog('aim: update: 1.19.19 is ready: it installs when AIM restarts to update or quits'));
     if (silent.aimStays) return;
-    world.at(6000, () => {
+    world.at(readyMs + 1000, () => {
       if (!silent.noInstallingLine) shellLog('aim: update: installing 1.19.19');
       for (const aim of AIM_UPDATING) world.end(aim.pid);
     });
     if (silent.installerNeverStarts) return;
-    world.at(7000, () => {
+    world.at(readyMs + 2000, () => {
       if (!silent.installerUnseen) world.processes.push(UPDATER_INSTALLER);
       world.put(UPDATER_INSTALLER.path, Buffer.alloc(10));
       if (silent.windowShown) world.shown.push([UPDATER_INSTALLER.name, '#32770', 'AIM Setup']);
     });
-    world.at(7000 + (silent.installMs ?? 30_000), () => {
+    world.at(readyMs + 2000 + (silent.installMs ?? 30_000), () => {
       if (!silent.installerNeverEnds) world.end(UPDATER_INSTALLER.pid);
       if (!silent.noInstall) world.silentInstall();
       if (silent.startsAim) world.processes.push({ pid: 700, name: 'AIM.exe', path: `${PROGRAM}\\AIM.exe` });
@@ -1576,6 +1587,11 @@ function makeWorld(options = {}) {
     processes: {
       list: async () => {
         if (silent.listFailsOnce && !world.listFailed && world.processes.some((p) => p.pid === UPDATER_INSTALLER.pid)) {
+          world.listFailed = true;
+          throw new Error('the process list could not be read');
+        }
+        // the first look at the processes after AIM was started (silent.listFailsAfterStart): the one that ends an AIM whose update was not ready
+        if (silent.listFailsAfterStart && !world.listFailed && world.started.length > 0) {
           world.listFailed = true;
           throw new Error('the process list could not be read');
         }
@@ -2050,6 +2066,13 @@ describe('the whole check: the silent update', () => {
     assert.match(problemAt(joined(world), 'silentUpdate: the update'), /never said '1\.19\.19 is ready'/);
   });
 
+  it('judges what the update said by the log of this run only: an update line left by an earlier start is not this one', async () => {
+    const { world, deps } = makeWorld({ silent: { neverReady: true } });
+    world.shellLog('aim: update: downloading 1.19.19: 50 %');
+    assert.equal(await runInstallCheck(deps), 1);
+    assert.ok(problemAt(joined(world), 'silentUpdate: the update').endsWith('; it wrote no line about the update'), problemAt(joined(world), 'silentUpdate: the update'));
+  });
+
   it('names the left-out tool\'s folder when it came back, and the record when it was written wrong', async () => {
     const back = await runWith({ bringsToolBack: true });
     assert.match(problemAt(back.text, "silentUpdate: the record and the tools' folders"), /ffmpeg's folder is still there, it was left out/);
@@ -2139,13 +2162,48 @@ describe('the whole check: the silent update', () => {
     assert.match(problemAt(text, 'silentUpdate: the install ran'), /shell log has no .*installing.*; left-out-at-install\.txt was not written after the update began/);
   });
 
-  it('names an update that never became ready, within 60 s, and goes on to say the install did not run; the feed is closed and the watch stopped', async () => {
+  it('names an update that never became ready, within 120 s, says it wrote no line about the update, and goes on to say the install did not run; the feed is closed and the watch stopped', async () => {
     const { world, code, text } = await runWith({ neverReady: true });
     assert.equal(code, 1);
-    assert.match(problemAt(text, 'silentUpdate: the update'), /AIM never said '1\.19\.19 is ready' in its shell log within 60 s/);
+    assert.equal(
+      problemAt(text, 'silentUpdate: the update'),
+      "install check: PROBLEM at step 'silentUpdate: the update': AIM never said '1.19.19 is ready' in its shell log within 120 s of starting with the feed; it wrote no line about the update",
+    );
     assert.match(problemAt(text, 'silentUpdate: the install ran'), /the install did not run/);
     assert.equal(world.feeds[0].closed, true);
     assert.equal(world.watchDone, undefined, 'the watch was stopped, whatever happened');
+  });
+
+  it('says how far the update got when it never became ready: the last line AIM wrote about it', async () => {
+    const { text } = await runWith({ neverReady: true, updateLine: 'aim: update: downloading 1.19.19: 90 %' });
+    assert.ok(
+      problemAt(text, 'silentUpdate: the update').endsWith("within 120 s of starting with the feed; its last line about the update: '2026-12-23T10:00:00.000Z aim: update: downloading 1.19.19: 90 %'"),
+      problemAt(text, 'silentUpdate: the update'),
+    );
+  });
+
+  it('ends the AIM whose update was not ready in time, after reading the log and before the problem is told, and before the restart update starts its own', async () => {
+    const { world, text } = await runWith({ neverReady: true });
+    const endedShell = text.indexOf('silentUpdate: ended AIM.exe pid 600 (the AIM whose update was not ready in time)');
+    const endedServer = text.indexOf('silentUpdate: ended node.exe pid 601 (the AIM whose update was not ready in time)');
+    assert.ok(endedShell > 0 && endedServer > endedShell, text);
+    assert.ok(endedServer < text.indexOf("PROBLEM at step 'silentUpdate: the update'"), 'the AIM is ended, then the wait fails');
+    assert.ok(endedServer < text.indexOf('restartUpdate:'), 'the restart update does not meet the silent update\'s AIM');
+    assert.deepEqual(world.calls.filter((call) => call.startsWith('end 60')).slice(0, 2), ['end 600', 'end 601']);
+    assert.ok(world.feeds[0].closed, 'the feed is closed after that');
+  });
+
+  it('says a process list that cannot be read at that look in one line, and the problem is still the update that was not ready', async () => {
+    const { text } = await runWith({ neverReady: true, listFailsAfterStart: true });
+    assert.match(text, /silentUpdate: the AIM whose update was not ready in time could not be looked for \(the process list could not be read\)/);
+    assert.doesNotMatch(text, /silentUpdate: ended AIM\.exe pid 600 \(the AIM whose update was not ready in time\)/);
+    assert.match(problemAt(text, 'silentUpdate: the update'), /AIM never said '1\.19\.19 is ready' in its shell log within 120 s of starting with the feed; it wrote no line about the update$/);
+  });
+
+  it('lets a slow update pass: AIM says its update is ready 100 s after it started, and the check goes on as for a fast one', async () => {
+    const { code, text } = await runWith({ readyAfterMs: 100_000 });
+    assert.equal(code, 0, text);
+    assert.match(text, /silentUpdate: aim: update: 1\.19\.19 is ready \(in the shell log, 10\d\.\d s after AIM started\)/);
   });
 
   it('names an AIM that did not end by itself within the bound, and an installer that never started or never ended', async () => {
@@ -2331,12 +2389,32 @@ describe('the whole check: the restart update', () => {
 
   it('names an update that never became ready, an AIM that did not stop for it, and one that stopped without saying it was restarting', async () => {
     const never = await runWith({ neverReady: true });
-    assert.match(problemAt(never.text, 'restartUpdate: the update'), /AIM never said '1\.19\.19 is ready' in its shell log within 60 s/);
+    assert.equal(
+      problemAt(never.text, 'restartUpdate: the update'),
+      "install check: PROBLEM at step 'restartUpdate: the update': AIM never said '1.19.19 is ready' in its shell log within 120 s of starting with the feed; it wrote no line about the update",
+    );
     const stays = await runWith({ aimStays: true });
     assert.match(problemAt(stays.text, 'restartUpdate: the update'), /AIM did not end by itself within 40 s of saying its update is ready/);
     assert.match(stays.text, /restartUpdate: ended AIM\.exe pid 600/);
     const quiet = await runWith({ noRestartingLine: true });
     assert.match(problemAt(quiet.text, 'restartUpdate: the update'), /AIM ended, but its shell log has no 'restarting to install 1\.19\.19' line: it did not stop to restart/);
+  });
+
+  it('says how far the restart update got when it never became ready, and ends the AIM it started', async () => {
+    const { text } = await runWith({ neverReady: true, updateLine: 'aim: update: downloading 1.19.19: 90 %' });
+    assert.ok(
+      problemAt(text, 'restartUpdate: the update').endsWith("; its last line about the update: '2026-12-23T10:00:00.000Z aim: update: downloading 1.19.19: 90 %'"),
+      problemAt(text, 'restartUpdate: the update'),
+    );
+    assert.match(text, /restartUpdate: ended AIM\.exe pid 600 \(the AIM whose update was not ready in time\)/);
+    assert.match(text, /restartUpdate: ended node\.exe pid 601 \(the AIM whose update was not ready in time\)/);
+    assert.ok(text.indexOf('restartUpdate: ended AIM.exe pid 600') < text.indexOf("PROBLEM at step 'restartUpdate: the update'"), 'the AIM is ended, then the wait fails');
+  });
+
+  it('lets a slow restart update pass: AIM says its update is ready 100 s after it started, and the check goes on as for a fast one', async () => {
+    const { code, text } = await runWith({ readyAfterMs: 100_000 });
+    assert.equal(code, 0, text);
+    assert.match(text, /restartUpdate: aim: update: 1\.19\.19 is ready \(in the shell log, 10\d\.\d s after AIM started\)/);
   });
 
   it('names a record the restart rewrote in other bytes than it was, with both, beside what is wrong with it for the tools left out', async () => {
@@ -2601,6 +2679,24 @@ describe("AIM's own logs, kept when something went wrong", () => {
   it('keeps the bound arithmetic exact: the clean-up phase is the window close, the removal of an install, one dump and two reads allowances, and the logs\' local reads (two, one bounded read each) are inside the second', () => {
     assert.equal(PHASE_SECONDS.cleanup, BOUNDS.close + BOUNDS.quit + BOUNDS.cleanupUninstall + BOUNDS.dump + 2 * BOUNDS.reads);
     assert.equal(CLEAN_WORST_SECONDS, BOUNDS.close + BOUNDS.quit + BOUNDS.cleanupUninstall + 2 * BOUNDS.reads, '`--clean` prints no log');
+  });
+});
+
+describe('the words for how far an update got', () => {
+  it('say the last line of the log that holds an update line, trimmed, or that there is none', () => {
+    assert.equal(lastUpdateWords(''), 'it wrote no line about the update');
+    assert.equal(lastUpdateWords('2026-12-23T10:00:00.000Z aim: tray: made\n'), 'it wrote no line about the update');
+    assert.equal(
+      lastUpdateWords('2026-12-23T10:00:01.000Z aim: update: downloading 1.19.19: 80 %\n2026-12-23T10:00:02.000Z aim: update: downloading 1.19.19: 90 %\n2026-12-23T10:00:03.000Z aim: tray: made\n'),
+      "its last line about the update: '2026-12-23T10:00:02.000Z aim: update: downloading 1.19.19: 90 %'",
+    );
+    assert.equal(lastUpdateWords('  aim: update: one  \r\naim: update: two  \r\n'), "its last line about the update: 'aim: update: two'", 'a CRLF line end and spaces around the line are not part of it');
+  });
+
+  it('cut a line longer than the log dump allows as the dump cuts it', () => {
+    const line = `2026-12-23T10:00:01.000Z aim: update: ${'x'.repeat(5000)}`;
+    assert.equal(lastUpdateWords(`${line}\n`), `its last line about the update: '${logTailOf(line, { lines: 1 })[0]}'`);
+    assert.equal(lastUpdateWords(`${line}\n`), `its last line about the update: '${line.slice(0, LOG_LINE_CHARS)}... (cut, ${line.length} characters)'`);
   });
 });
 
@@ -2882,7 +2978,7 @@ describe('the bounds', () => {
     assert.ok(PHASE_SECONDS.newInstall >= driveSeconds(BOUNDS.newInstall) + BOUNDS.tail + BOUNDS.appear + BOUNDS.firstStart + BOUNDS.quit + BOUNDS.quitSettle);
     assert.ok(PHASE_SECONDS.before >= BOUNDS.quit + BOUNDS.cleanupUninstall, 'the removal of what an earlier check left is counted');
     assert.ok(PHASE_SECONDS.cleanup >= BOUNDS.close + BOUNDS.quit + BOUNDS.cleanupUninstall + BOUNDS.dump);
-    assert.ok(WORST_CASE_SECONDS / 60 > 150 && WORST_CASE_SECONDS / 60 < 180, `about 168 minutes: the first six phases, the silent update's 47 and the restart update's 31: ${WORST_CASE_SECONDS / 60}`);
+    assert.ok(WORST_CASE_SECONDS / 60 > 150 && WORST_CASE_SECONDS / 60 < 180, `about 170 minutes: the first six phases, the silent update's 48 and the restart update's 32: ${WORST_CASE_SECONDS / 60}`);
   });
 
   it('count the silent update\'s waits once each: another installer to end, the set-up drive and its installer\'s end, the three reads of its set-up, the update\'s five waits, the end of the watch, the judging reads and one dump', () => {
@@ -2900,16 +2996,21 @@ describe('the bounds', () => {
     assert.equal(BOUNDS.updateInstall, BOUNDS.upgradeInstall, 'a silent install extracts what the driven upgrade extracts');
   });
 
-  it('have the waits the platform build measured: the largest measured time and a third, up to the next ten seconds, and the bound an appearance already has where the build saw it at the same look', () => {
+  it('have the waits the platform build measured: the largest measured time and a third, up to the next ten seconds (one wait has twice its time), and the bound an appearance already has where the build saw it at the same look', () => {
     const pinned = (measured) => Math.ceil((measured * 4) / 3 / 10) * 10;
-    assert.equal(BOUNDS.updateReady, pinned(40.8), 'AIM said its update was ready 40.8 s after it started');
+    const twice = (measured) => Math.ceil((measured * 2) / 10) * 10;
+    assert.equal(
+      BOUNDS.updateReady,
+      twice(59.1),
+      'the wait is AIM\'s start, the check of the feed and the download of the installer: it took 26.8 s to 59.1 s in thirteen builds, and in one more build the download was at 90 % when a bound of 60 s ended (the start had taken about 26 s); a third over the first build\'s 40.8 s was too little room',
+    );
     assert.equal(BOUNDS.updateStop, pinned(23.2), 'it stopped 23.2 s after that (13.9 s in the restart update)');
     assert.equal(BOUNDS.updateInstall, pinned(572.5), 'the silent installs took 555.8 and 572.5 s');
     assert.equal(BOUNDS.upgradeInstall, pinned(572.5), 'the same work as the silent install, which has the same bound; the driven upgrades took 510 s and 532 s whole');
     assert.equal(BOUNDS.newInstall, pinned(496), 'a whole new-install drive took 496 s at most');
     assert.equal(BOUNDS.updateAppear, BOUNDS.appear, 'the installer was seen at the same look that saw AIM end');
     assert.equal(BOUNDS.restartAppear, BOUNDS.appear, 'AIM was back 1.5 s after the installer ended');
-    assert.deepEqual([BOUNDS.updateReady, BOUNDS.updateStop, BOUNDS.updateInstall, BOUNDS.upgradeInstall, BOUNDS.newInstall, BOUNDS.updateAppear, BOUNDS.restartAppear], [60, 40, 770, 770, 670, 15, 15]);
+    assert.deepEqual([BOUNDS.updateReady, BOUNDS.updateStop, BOUNDS.updateInstall, BOUNDS.upgradeInstall, BOUNDS.newInstall, BOUNDS.updateAppear, BOUNDS.restartAppear], [120, 40, 770, 770, 670, 15, 15]);
   });
 
   it('count the restart update\'s waits once each: another installer to end, the read of the choices, the update\'s waits and the wait for AIM to come back, the end of the watch, the judging reads, one dump and the quit', () => {
@@ -3521,8 +3622,9 @@ describe('no AIM installer runs when the upgrade starts', () => {
 
   it('counts the bound once more in the upgrade\'s phase, and once in the uninstall\'s, and the stage has the minutes of the sum', () => {
     assert.equal(PHASE_SECONDS.upgrade, BOUNDS.installerEnd + driveSeconds(BOUNDS.upgradeInstall) + BOUNDS.installerEnd + BOUNDS.tail + BOUNDS.poll + BOUNDS.reads);
-    assert.equal(WORST_CASE_SECONDS, 10_065);
-    assert.equal(INSTALL_CHECK_MINUTES, 169);
+    assert.deepEqual([PHASE_SECONDS.silentUpdate, PHASE_SECONDS.restartUpdate], [2855, 1920], 'the two updates have the minute the longer wait for the ready line adds');
+    assert.equal(WORST_CASE_SECONDS, 10_185);
+    assert.equal(INSTALL_CHECK_MINUTES, 171);
   });
 });
 

@@ -854,7 +854,7 @@ export function installRanProblems({ installerSeen, installerEnded, installingSa
  * bound that was not measured). `reads` is the allowance for the registry, file and process-list calls of one phase (each of them is bounded by its own timeout, a minute or two, and takes milliseconds when it works);
  * `tail` the last list of the processes and the elevation read after a watched run (each bounded by a minute). `installerEnd` is how long an installer's own process may outlive its window, or another installer
  * may run before the upgrade starts, or the uninstaller's own copy may run: each is waited for at most this long, and a process of the check's still there at the bound is a problem and is ended.
- * The silent update's waits, each from the one before: `updateReady` is how long AIM, started with the feed, may take to check, download the installer (the feed is on this computer) and say its update is ready (it took 40.8 s: 60 s); `updateStop` how
+ * The silent update's waits, each from the one before: `updateReady` is how long AIM, started with the feed, may take to start, check the feed, download the installer (the feed is on this computer) and say its update is ready. This wait has twice its largest time, up to the next ten seconds, and not a third over it: it took 26.8 s to 59.1 s in thirteen builds, and in one more build the download was at 90 % when a bound of 60 s ended (the start had taken about 26 s), so a third over the first build's 40.8 s was too little room: 120 s; `updateStop` how
  * long it may take to stop by itself after that (23.2 s, and 13.9 s in the restart update: 40 s); `updateAppear` how long the installer it starts may take to appear (it was seen at the same look that saw AIM end: the 15 s an appearance has after an install); `updateInstall` how long that silent install may take (the same work as the driven upgrade, which has
  * the same bound); `updateSettle` how long nothing may start AIM again (the restart update: nothing but the one AIM); `restartAppear` how long the AIM that the restart update's installer starts may take to appear once the installer has ended (it was there 1.5 s after: 15 s); `watchMargin` how much longer than the update's waits the watch may run before its own limit (`WATCH_SECONDS`) ends it.
  * `pageGet` cuts one look at the restarted AIM's page (`/api/health`); the restart update looks again every 2 s for `firstStart` (the first start's bound: the page of a fresh start is the same wait), so the last look may end `pageGet` after it.
@@ -881,7 +881,7 @@ export const BOUNDS = Object.freeze({
   reads: 60,
   watchEvery: 15,
   poll: 5,
-  updateReady: 60,
+  updateReady: 120,
   updateStop: 40,
   updateAppear: 15,
   updateInstall: 770,
@@ -1738,12 +1738,33 @@ async function startAim(ctx, feed, update) {
   }
 }
 
+/** How far AIM's update got, from its shell log (`log`): the last line about the update, trimmed and cut as the log dump cuts a line, or that it wrote none. */
+export function lastUpdateWords(log) {
+  const last = log.split(/\r?\n/).findLast((line) => line.includes('aim: update: '));
+  if (last === undefined) return 'it wrote no line about the update';
+  return `its last line about the update: '${logTailOf(last.trim(), { lines: 1 })[0]}'`;
+}
+
+/** Ends every process of the program folder after a wait for the ready line that ran out: it would stay (nothing acts on an update that is not ready) and the next round would hand over to it. A list that cannot be read is said, and is not the wait's failure. */
+async function endUnreadyAim(ctx, update) {
+  try {
+    await endProcesses(ctx, update.label, await aimProcesses(ctx), 'the AIM whose update was not ready in time');
+  } catch (error) {
+    ctx.say(`${update.label}: the AIM whose update was not ready in time could not be looked for (${error.message})`);
+  }
+}
+
 /** The wait for AIM to say its update is ready: a line of the shell log newer than this start. */
 async function waitForReady(ctx, update) {
   const { deps } = ctx;
   const readyLine = `aim: update: ${update.next} is ready`;
   const ready = await waitUntil(ctx, BOUNDS.updateReady, 2, async () => (await shellLogSince(ctx, update)).includes(readyLine));
-  if (!ready) throw new CheckFailure(`AIM never said '${update.next} is ready' in its shell log within ${BOUNDS.updateReady} s of starting with the feed`);
+  if (!ready) {
+    // the log is read first, so that its last line is what AIM was doing; then the AIM is ended (the feed is closed after that, by the update's own end), so the next round does not meet it
+    const log = await shellLogSince(ctx, update);
+    await endUnreadyAim(ctx, update);
+    throw new CheckFailure(`AIM never said '${update.next} is ready' in its shell log within ${BOUNDS.updateReady} s of starting with the feed; ${lastUpdateWords(log)}`);
+  }
   ctx.say(`${update.label}: ${readyLine} (in the shell log, ${secondsSince(deps, update.started)} s after AIM started)`);
 }
 
