@@ -321,6 +321,7 @@ describe('the licence of the project itself', () => {
     const readme = (...lines) => lines.join('\n');
     assert.equal(namesTheSite('README.md', readme('# AIM', '', PRODUCT_PAGE_LINE, '', '## Platforms')), false);
     assert.equal(namesTheSite('README.md', readme(PRODUCT_PAGE_LINE, holder)), true);
+    assert.equal(namesTheSite('README.md', readme(`${PRODUCT_PAGE_LINE} ${holder}`)), true, 'a holder\'s words after the line, on the same line, still name the site');
     assert.equal(namesTheSite('README.md', readme(PRODUCT_PAGE_LINE, '', PRODUCT_PAGE_LINE)), true);
     assert.equal(namesTheSite('README.md', readme('[hotdog.studio/projects/other](https://hotdog.studio/projects/other).')), true);
     assert.equal(namesTheSite('README.md', readme(`See the ${PRODUCT_PAGE_LINE}`)), true);
