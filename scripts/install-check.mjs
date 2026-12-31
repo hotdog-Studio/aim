@@ -1758,10 +1758,13 @@ async function endUnreadyAim(ctx, update) {
 async function waitForReady(ctx, update) {
   const { deps } = ctx;
   const readyLine = `aim: update: ${update.next} is ready`;
-  const ready = await waitUntil(ctx, BOUNDS.updateReady, 2, async () => (await shellLogSince(ctx, update)).includes(readyLine));
+  let log = '';
+  const ready = await waitUntil(ctx, BOUNDS.updateReady, 2, async () => {
+    log = await shellLogSince(ctx, update);
+    return log.includes(readyLine);
+  });
   if (!ready) {
-    // the log is read first, so that its last line is what AIM was doing; then the AIM is ended (the feed is closed after that, by the update's own end), so the next round does not meet it
-    const log = await shellLogSince(ctx, update);
+    // the failure's words are from the wait's last look at the log, the one that found no ready line, so its last line is what AIM was doing; the AIM is ended before the update's own end closes the feed, so the next round does not meet it
     await endUnreadyAim(ctx, update);
     throw new CheckFailure(`AIM never said '${update.next} is ready' in its shell log within ${BOUNDS.updateReady} s of starting with the feed; ${lastUpdateWords(log)}`);
   }

@@ -1493,6 +1493,7 @@ function makeWorld(options = {}) {
   };
   const startAim = (file, args, env, cwd) => {
     world.started.push({ file, args, env, cwd });
+    world.aimStartedAt ??= world.clock;
     if (env.AIM_UPDATE_TEST_ACT === '1') {
       startRestart();
       return;
@@ -1539,6 +1540,14 @@ function makeWorld(options = {}) {
     fs: {
       exists: async (p) => world.files.has(lower(p)),
       read: async (p) => {
+        // silent.readyAfterLastLook: AIM writes its ready line only after the wait's last look at the shell log, at the first read of it that comes at the same time as the read before it (no pause between them) at or after the bound
+        if (silent.readyAfterLastLook && lower(p) === lower(SHELL_LOG)) {
+          if (world.aimStartedAt !== undefined && !world.lateReadyWritten && world.clock >= world.aimStartedAt + BOUNDS.updateReady * 1000 && world.clock === world.lastShellReadAt) {
+            world.lateReadyWritten = true;
+            shellLog('aim: update: 1.19.19 is ready: it installs when AIM restarts to update or quits');
+          }
+          world.lastShellReadAt = world.clock;
+        }
         const entry = world.files.get(lower(p));
         return entry === undefined || entry.data === DIR ? undefined : entry.data;
       },
@@ -1687,7 +1696,13 @@ function makeWorld(options = {}) {
       if (silent.feedFails) throw new Error('the feed could not listen');
       const feed = { ...request, url: 'http://127.0.0.1:5151', closed: false, startedAt: world.clock };
       world.feeds.push(feed);
-      return { url: feed.url, close: async () => { feed.closed = true; } };
+      return {
+        url: feed.url,
+        close: async () => {
+          feed.closed = true;
+          feed.callsBeforeClose = world.calls.length; // how many calls (the ending of processes among them) were made before the feed was closed
+        },
+      };
     },
     start: async (file, args, request) => {
       startAim(file, args, request.env, request.cwd);
@@ -2182,7 +2197,18 @@ describe('the whole check: the silent update', () => {
     );
   });
 
-  it('ends the AIM whose update was not ready in time, after reading the log and before the problem is told, and before the restart update starts its own', async () => {
+  it('says what the wait\'s last look saw, and not a ready line that came after it: the failure and its words come from one read of the log', async () => {
+    const { text } = await runWith({ neverReady: true, updateLine: 'aim: update: downloading 1.19.19: 90 %', readyAfterLastLook: true });
+    const problem = problemAt(text, 'silentUpdate: the update');
+    assert.ok(
+      problem.endsWith("within 120 s of starting with the feed; its last line about the update: '2026-12-23T10:00:00.000Z aim: update: downloading 1.19.19: 90 %'"),
+      problem,
+    );
+    assert.ok(!problem.slice(problem.indexOf('its last line about the update:')).includes("is ready'"), 'the late ready line is not quoted');
+    assert.match(text, /silentUpdate: ended AIM\.exe pid 600 \(the AIM whose update was not ready in time\)/);
+  });
+
+  it('ends the AIM whose update was not ready in time, before the problem is told, before the feed is closed and before the restart update starts its own', async () => {
     const { world, text } = await runWith({ neverReady: true });
     const endedShell = text.indexOf('silentUpdate: ended AIM.exe pid 600 (the AIM whose update was not ready in time)');
     const endedServer = text.indexOf('silentUpdate: ended node.exe pid 601 (the AIM whose update was not ready in time)');
@@ -2190,7 +2216,8 @@ describe('the whole check: the silent update', () => {
     assert.ok(endedServer < text.indexOf("PROBLEM at step 'silentUpdate: the update'"), 'the AIM is ended, then the wait fails');
     assert.ok(endedServer < text.indexOf('restartUpdate:'), 'the restart update does not meet the silent update\'s AIM');
     assert.deepEqual(world.calls.filter((call) => call.startsWith('end 60')).slice(0, 2), ['end 600', 'end 601']);
-    assert.ok(world.feeds[0].closed, 'the feed is closed after that');
+    assert.ok(world.feeds[0].closed, 'the feed is closed');
+    assert.ok(world.calls.indexOf('end 601') < world.feeds[0].callsBeforeClose, 'the feed is closed after the AIM is ended: its end cuts the connection of a download that is still going');
   });
 
   it('says a process list that cannot be read at that look in one line, and the problem is still the update that was not ready', async () => {
